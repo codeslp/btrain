@@ -1110,6 +1110,33 @@ describe("spec 025 WS4 (T022): orchestrator turns", () => {
     }
   })
 
+  it("a turn waiting on a deferred read does not read or run while the listener is paused (codex-reviewer round 2)", async () => {
+    const fixture = await createFixture()
+    await setTurns(fixture, { reply: "should not run" })
+    const fake = createFakeSlack({ expectedToken: TOKEN })
+    const parent = message(OPERATOR, NOW, `${BOT_MENTION} hi`)
+    fake.history(CHANNEL, [parent])
+    fake.replies(CHANNEL, parent.ts, [parent])
+    fake.queue("conversations.replies", { retryAfter: 5 })
+    const clock = clockAt(NOW + 1000)
+    const { listener } = await started(fixture, fake, clock)
+    try {
+      await listener.cycle()
+      await new Promise((resolve) => setTimeout(resolve, 200))
+      await listener.cycle()
+      await fs.writeFile(path.join(fixture.slackDir, "listen.paused"), "")
+      const repliesBefore = fake.callsTo("conversations.replies").length
+      clock.advance(10_000)
+      await listener.cycle()
+      await listener.turnsSettled()
+      await listener.cycle()
+      assert.equal((await turnRecords(fixture)).length, 0, "no run while paused")
+      assert.equal(fake.callsTo("conversations.replies").length, repliesBefore, "no thread read while paused")
+    } finally {
+      await listener.stop()
+    }
+  })
+
   it("a proposal in the reply is not run: the prose is posted with a not-built-yet note", async () => {
     const fixture = await createFixture()
     await setTurns(fixture, { reply: "Here is a plan.\nbtrain> status" })
