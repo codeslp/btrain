@@ -236,6 +236,42 @@ describe("refreshSkillSurfaces", () => {
     ])
   })
 
+  it("treats a dangling directory symlink inside a skill as customized", async () => {
+    // realpath of a dangling link is ENOENT, the same as a missing directory;
+    // only an lstat of each component tells them apart.
+    const root = await fs.mkdtemp(path.join(tmp, "dangling-"))
+    const bundle = await makeBundle(root)
+    await write(path.join(bundle.claudeSource, "demo/references/guide.md"), "guide v2\n")
+    bundle.manifest.surfaces[".claude/skills"]["demo/references/guide.md"] = [hashContent("guide v2\n")]
+    const repo = path.join(root, "repo")
+    const later = path.join(root, "created-later")
+    await write(path.join(repo, ".claude/skills/demo/SKILL.md"), V1)
+    await write(path.join(repo, ".claude/skills/demo/notes.md"), NOTES)
+    await fs.symlink(later, path.join(repo, ".claude/skills/demo/references"))
+
+    const result = await refreshSkillSurfaces({ surfaces: surfacesFor(bundle, repo), manifest: bundle.manifest })
+
+    assert.deepEqual(result.surfaces[0].customized, [path.join(repo, ".claude/skills/demo/references/guide.md")])
+    await assert.rejects(fs.access(later), { code: "ENOENT" })
+    assert.equal(await fs.readFile(path.join(repo, ".claude/skills/demo/SKILL.md"), "utf8"), V2, "the rest of the skill is refreshed")
+  })
+
+  it("reports a symlinked skill directory as customized", async () => {
+    const root = await fs.mkdtemp(path.join(tmp, "skill-link-"))
+    const bundle = await makeBundle(root)
+    const repo = path.join(root, "repo")
+    const shared = path.join(root, "shared-demo")
+    await write(path.join(shared, "SKILL.md"), V1)
+    await fs.mkdir(path.join(repo, ".claude/skills"), { recursive: true })
+    await fs.symlink(shared, path.join(repo, ".claude/skills/demo"))
+
+    const result = await refreshSkillSurfaces({ surfaces: surfacesFor(bundle, repo), manifest: bundle.manifest })
+
+    assert.equal(await fs.readFile(path.join(shared, "SKILL.md"), "utf8"), V1)
+    await assert.rejects(fs.access(path.join(shared, "notes.md")), { code: "ENOENT" })
+    assert.deepEqual(result.surfaces[0].customized, [path.join(repo, ".claude/skills/demo")])
+  })
+
   it("reports a file blocked by a non-directory and keeps going", async () => {
     const root = await fs.mkdtemp(path.join(tmp, "enotdir-"))
     const bundle = await makeBundle(root)
@@ -357,13 +393,16 @@ describe("generate-skill-manifest", () => {
 })
 
 describe("the shipped skill manifest", () => {
-  it("is what the generator writes now", async () => {
+  it("has every hash the generator finds in history and the working tree", async (t) => {
     // A skill edit must regenerate the manifest in the same change, or the
-    // version it replaces would read as a local edit forever after. Rebuilding
-    // from the shipped file keeps every recorded hash, so this also fails when
-    // a hash that git history still has was dropped by hand.
+    // version it replaces would read as a local edit forever after. Rebuilt
+    // without the shipped file, so a hash dropped by hand that git history
+    // still has fails too. CI checks out full history for this; a shallow
+    // clone only proves the working tree.
+    const shallow = (await exec("git", ["rev-parse", "--is-shallow-repository"], { cwd: REPO_ROOT })).stdout.trim()
+    if (shallow === "true") t.diagnostic("shallow clone: only the working tree and the commits present are checked")
     const shipped = await readSkillManifest(BUNDLED_SKILL_MANIFEST_PATH)
-    const rebuilt = await buildSkillManifest({ repoRoot: REPO_ROOT, existing: shipped })
+    const rebuilt = await buildSkillManifest({ repoRoot: REPO_ROOT })
     const missing = []
     for (const [surface, files] of Object.entries(rebuilt.surfaces)) {
       for (const [key, hashes] of Object.entries(files)) {
@@ -374,7 +413,7 @@ describe("the shipped skill manifest", () => {
     assert.equal(
       serializeSkillManifest(shipped),
       await fs.readFile(BUNDLED_SKILL_MANIFEST_PATH, "utf8"),
-      "run: node scripts/generate-skill-manifest.mjs",
+      "the shipped file is in the generator's sorted form; run: node scripts/generate-skill-manifest.mjs",
     )
   })
 })

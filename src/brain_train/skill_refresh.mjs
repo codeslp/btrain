@@ -11,10 +11,11 @@
 //
 // The refresh only enters skill directories the repo already has. Which
 // skills a repo gets (features, exclusions) stays with init's ordinary sync.
-// It writes only to a path whose parent resolves inside the skill directory:
-// a symlinked file or directory, or a file where the bundle has a directory,
-// is the repo's own arrangement and is reported as customized.
+// It writes only through real directories below the skill directory: a
+// symlinked skill, file or directory, or a file where the bundle has a
+// directory, is the repo's own arrangement and is reported as customized.
 import { createHash } from "node:crypto"
+import { constants as fsConstants } from "node:fs"
 import fs from "node:fs/promises"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
@@ -52,45 +53,22 @@ async function lstatOrNull(target) {
   }
 }
 
-// A path component that is a file (ENOTDIR) or a symlink loop (ELOOP).
-const BLOCKED_PATH_CODES = new Set(["ENOTDIR", "ELOOP"])
-
-function isInside(rootReal, candidateReal) {
-  const relative = path.relative(rootReal, candidateReal)
-  return relative === "" || (relative.split(path.sep)[0] !== ".." && !path.isAbsolute(relative))
-}
-
-// "missing", "file", or "blocked". A file is writable only when it is a
-// regular file (not a link) and its nearest existing parent is a directory
-// that resolves inside the skill directory.
-async function classifyTarget(targetPath, skillReal) {
-  let kind
-  try {
-    const stats = await fs.lstat(targetPath)
-    kind = stats.isFile() ? "file" : "blocked"
-  } catch (error) {
-    if (error.code === "ENOENT") kind = "missing"
-    else if (BLOCKED_PATH_CODES.has(error.code)) return "blocked"
-    else throw error
+// "missing", "file", or "blocked", from an lstat of each component below the
+// skill directory. Any symlink (dangling or not) or non-directory on the way
+// blocks the path, so the refresh never writes through a link. lstat never
+// follows a link and each parent is checked before its child, so ENOTDIR and
+// ELOOP cannot arise here.
+async function classifyTarget(skillDir, relative) {
+  const parts = relative.split(path.sep)
+  let current = skillDir
+  for (const [index, part] of parts.entries()) {
+    current = path.join(current, part)
+    const stats = await lstatOrNull(current)
+    if (!stats) return "missing"
+    if (index === parts.length - 1) return stats.isFile() ? "file" : "blocked"
+    if (!stats.isDirectory()) return "blocked"
   }
-  if (kind === "blocked") return kind
-
-  let parent = path.dirname(targetPath)
-  for (;;) {
-    let parentReal
-    try {
-      parentReal = await fs.realpath(parent)
-    } catch (error) {
-      if (error.code === "ENOENT") {
-        parent = path.dirname(parent)
-        continue
-      }
-      if (BLOCKED_PATH_CODES.has(error.code)) return "blocked"
-      throw error
-    }
-    if (!isInside(skillReal, parentReal) || !(await fs.stat(parentReal)).isDirectory()) return "blocked"
-    return kind
-  }
+  return "blocked"
 }
 
 // Every regular file under `dir` (symlinks followed, as init's copy does),
@@ -115,10 +93,21 @@ function surfaceResult(label, targetDir, skippedReason = "") {
   return { label, targetDir, updated: [], copied: [], customized: [], unchanged: 0, skippedReason }
 }
 
-async function writeFromBundle(targetPath, content, sourcePath) {
-  await fs.mkdir(path.dirname(targetPath), { recursive: true })
-  await fs.writeFile(targetPath, content)
-  await fs.chmod(targetPath, (await fs.stat(sourcePath)).mode)
+// O_NOFOLLOW (where the platform has it) keeps a link put in place of the
+// file after classifyTarget from being followed; the handle's chmod cannot
+// follow one either. A new file is created exclusively.
+async function writeFromBundle(targetPath, content, sourcePath, { create }) {
+  const { O_WRONLY, O_CREAT, O_EXCL, O_TRUNC, O_NOFOLLOW = 0 } = fsConstants
+  const mode = (await fs.stat(sourcePath)).mode & 0o7777
+  if (create) await fs.mkdir(path.dirname(targetPath), { recursive: true })
+  const flags = O_WRONLY | O_NOFOLLOW | (create ? O_CREAT | O_EXCL : O_TRUNC)
+  const handle = await fs.open(targetPath, flags, mode)
+  try {
+    await handle.writeFile(content)
+    await handle.chmod(mode)
+  } finally {
+    await handle.close()
+  }
 }
 
 async function refreshSurface({ label, sourceDir, targetDir }, { manifest, transformText }) {
@@ -137,9 +126,14 @@ async function refreshSurface({ label, sourceDir, targetDir }, { manifest, trans
 
   for (const skill of (await fs.readdir(sourceReal)).sort()) {
     if (skill.startsWith(".")) continue
-    const targetSkillStats = await lstatOrNull(path.join(targetDir, skill))
-    if (!targetSkillStats?.isDirectory()) continue
-    const skillReal = await fs.realpath(path.join(targetDir, skill))
+    const skillDir = path.join(targetDir, skill)
+    const targetSkillStats = await lstatOrNull(skillDir)
+    if (!targetSkillStats) continue
+    // A linked skill (or a file under a skill's name) is the repo's own.
+    if (!targetSkillStats.isDirectory()) {
+      result.customized.push(skillDir)
+      continue
+    }
     const knownHashes = manifest.surfaces[label] || {}
 
     for (const relative of await listSourceFiles(path.join(sourceReal, skill))) {
@@ -148,14 +142,14 @@ async function refreshSurface({ label, sourceDir, targetDir }, { manifest, trans
       // The manifest keys paths with "/" whatever the platform.
       const manifestKey = [skill, ...relative.split(path.sep)].join("/")
       const expected = await expectedContent(sourcePath, transformText)
-      const kind = await classifyTarget(targetPath, skillReal)
+      const kind = await classifyTarget(skillDir, relative)
 
       if (kind === "blocked") {
         result.customized.push(targetPath)
         continue
       }
       if (kind === "missing") {
-        await writeFromBundle(targetPath, expected, sourcePath)
+        await writeFromBundle(targetPath, expected, sourcePath, { create: true })
         result.copied.push(targetPath)
         continue
       }
@@ -164,7 +158,7 @@ async function refreshSurface({ label, sourceDir, targetDir }, { manifest, trans
       if (targetHash === hashContent(expected)) {
         result.unchanged += 1
       } else if (knownHashes[manifestKey]?.includes(targetHash)) {
-        await writeFromBundle(targetPath, expected, sourcePath)
+        await writeFromBundle(targetPath, expected, sourcePath, { create: false })
         result.updated.push(targetPath)
       } else {
         result.customized.push(targetPath)
