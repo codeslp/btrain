@@ -3,13 +3,17 @@
 // `btrain init` copies only missing skill files, so a repo keeps whatever
 // version it first received. `--refresh-skills` also replaces a file that is
 // a stock copy: one whose sha256 matches a version btrain shipped at that
-// path. The known versions come from bundled-skill-hashes.json, generated
+// path on that surface (.claude/skills and .agents/skills ship different
+// text at some paths). The known versions come from bundled-skill-hashes.json, generated
 // from git history by scripts/generate-skill-manifest.mjs, because an
 // installed CLI may have no history to ask. Any other file that differs from
 // the bundle is a local edit: it is kept and reported by path.
 //
 // The refresh only enters skill directories the repo already has. Which
 // skills a repo gets (features, exclusions) stays with init's ordinary sync.
+// It writes only to a path whose parent resolves inside the skill directory:
+// a symlinked file or directory, or a file where the bundle has a directory,
+// is the repo's own arrangement and is reported as customized.
 import { createHash } from "node:crypto"
 import fs from "node:fs/promises"
 import path from "node:path"
@@ -24,8 +28,8 @@ export function hashContent(content) {
 
 export async function readSkillManifest(manifestPath = BUNDLED_SKILL_MANIFEST_PATH) {
   const manifest = JSON.parse(await fs.readFile(manifestPath, "utf8"))
-  if (manifest?.version !== 1 || typeof manifest.files !== "object" || manifest.files === null) {
-    throw new Error(`${manifestPath} is not a version 1 skill manifest`)
+  if (manifest?.version !== 2 || typeof manifest.surfaces !== "object" || manifest.surfaces === null) {
+    throw new Error(`${manifestPath} is not a version 2 skill manifest`)
   }
   return manifest
 }
@@ -45,6 +49,47 @@ async function lstatOrNull(target) {
   } catch (error) {
     if (error.code === "ENOENT") return null
     throw error
+  }
+}
+
+// A path component that is a file (ENOTDIR) or a symlink loop (ELOOP).
+const BLOCKED_PATH_CODES = new Set(["ENOTDIR", "ELOOP"])
+
+function isInside(rootReal, candidateReal) {
+  const relative = path.relative(rootReal, candidateReal)
+  return relative === "" || (relative.split(path.sep)[0] !== ".." && !path.isAbsolute(relative))
+}
+
+// "missing", "file", or "blocked". A file is writable only when it is a
+// regular file (not a link) and its nearest existing parent is a directory
+// that resolves inside the skill directory.
+async function classifyTarget(targetPath, skillReal) {
+  let kind
+  try {
+    const stats = await fs.lstat(targetPath)
+    kind = stats.isFile() ? "file" : "blocked"
+  } catch (error) {
+    if (error.code === "ENOENT") kind = "missing"
+    else if (BLOCKED_PATH_CODES.has(error.code)) return "blocked"
+    else throw error
+  }
+  if (kind === "blocked") return kind
+
+  let parent = path.dirname(targetPath)
+  for (;;) {
+    let parentReal
+    try {
+      parentReal = await fs.realpath(parent)
+    } catch (error) {
+      if (error.code === "ENOENT") {
+        parent = path.dirname(parent)
+        continue
+      }
+      if (BLOCKED_PATH_CODES.has(error.code)) return "blocked"
+      throw error
+    }
+    if (!isInside(skillReal, parentReal) || !(await fs.stat(parentReal)).isDirectory()) return "blocked"
+    return kind
   }
 }
 
@@ -94,6 +139,8 @@ async function refreshSurface({ label, sourceDir, targetDir }, { manifest, trans
     if (skill.startsWith(".")) continue
     const targetSkillStats = await lstatOrNull(path.join(targetDir, skill))
     if (!targetSkillStats?.isDirectory()) continue
+    const skillReal = await fs.realpath(path.join(targetDir, skill))
+    const knownHashes = manifest.surfaces[label] || {}
 
     for (const relative of await listSourceFiles(path.join(sourceReal, skill))) {
       const sourcePath = path.join(sourceReal, skill, relative)
@@ -101,25 +148,22 @@ async function refreshSurface({ label, sourceDir, targetDir }, { manifest, trans
       // The manifest keys paths with "/" whatever the platform.
       const manifestKey = [skill, ...relative.split(path.sep)].join("/")
       const expected = await expectedContent(sourcePath, transformText)
-      const targetStats = await lstatOrNull(targetPath)
+      const kind = await classifyTarget(targetPath, skillReal)
 
-      if (!targetStats) {
-        await writeFromBundle(targetPath, expected, sourcePath)
-        result.copied.push(targetPath)
+      if (kind === "blocked") {
+        result.customized.push(targetPath)
         continue
       }
-      // A symlink or a directory where the bundle has a file is the repo's
-      // own arrangement; writing through a link could change a file outside
-      // the skills directory.
-      if (!targetStats.isFile()) {
-        result.customized.push(targetPath)
+      if (kind === "missing") {
+        await writeFromBundle(targetPath, expected, sourcePath)
+        result.copied.push(targetPath)
         continue
       }
 
       const targetHash = hashContent(await fs.readFile(targetPath))
       if (targetHash === hashContent(expected)) {
         result.unchanged += 1
-      } else if (manifest.files[manifestKey]?.includes(targetHash)) {
+      } else if (knownHashes[manifestKey]?.includes(targetHash)) {
         await writeFromBundle(targetPath, expected, sourcePath)
         result.updated.push(targetPath)
       } else {
@@ -130,7 +174,8 @@ async function refreshSurface({ label, sourceDir, targetDir }, { manifest, trans
   return result
 }
 
-// `surfaces` is a list of { label, sourceDir, targetDir }. A surface whose
+// `surfaces` is a list of { label, sourceDir, targetDir }; `label` names the
+// surface's list in the manifest (".claude/skills", ".agents/skills"). A surface whose
 // target resolves to an earlier surface's target (a repo that links
 // .agents/skills to .claude/skills) is skipped, so one bundle is never
 // written over the other.

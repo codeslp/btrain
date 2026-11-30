@@ -260,7 +260,7 @@ Environment:
 Notes:
   - \`init\`, \`agents set\`, and \`agents add\` are safe to re-run. They refresh the managed docs and scaffold any missing lane sections/files.
   - \`init\` also scaffolds the bundled skills and the dev tools for enabled features unless you pass \`--core-only\`. Local repos get them under \`.btrain/\`; tracked repos under \`.claude/skills/\`, \`.agents/skills/\`, \`scripts/\`, and \`agentchattr/\`.
-  - \`init\` copies only missing skill files. \`--refresh-skills\` also updates a bundled skill file that is an unedited copy of an earlier btrain version, and lists every other file that differs from the bundle as customized, unchanged.
+  - \`init\` copies only missing skill files. \`--refresh-skills\` also updates a bundled skill file that is an unedited copy of an earlier btrain version and lists each updated or copied file. It leaves every other file that differs from the bundle in place and lists it as customized.
   - An existing repo keeps its storage mode on re-init. btrain never migrates between local and tracked.
   - \`handoff claim\` resets the peer-review context and review response sections for a new task.
   - \`loop\` reads the active harness profile from \`[harness].active_profile\` in \`.btrain/project.toml\`; new repos default to the bundled \`default\` profile.

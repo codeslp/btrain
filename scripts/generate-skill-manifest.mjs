@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // Writes src/brain_train/bundled-skill-hashes.json: for every bundled skill
-// file, the sha256 of each version btrain has shipped at that path.
+// file on each surface, the sha256 of each version btrain has shipped at that
+// path on that surface.
 // `btrain init --refresh-skills` replaces a repo's file only when its hash is
 // in this list (a stock copy) and reports any other difference as a local
 // edit. The installed CLI may have no git history, so the list ships with it.
@@ -11,10 +12,11 @@
 // Sources, merged: the existing manifest (entries are never dropped, so a
 // squashed or rewritten history cannot forget a version), every version in
 // git history of .claude/skills and .agents/skills, and the working tree.
-// Keys are paths inside a skills directory ("bug-fix/SKILL.md"), shared by
-// both surfaces: a file btrain shipped at that path on either surface is a
-// stock copy. Each text version also records its localized text, the form
-// a local-mode init writes.
+// Each surface (".claude/skills", ".agents/skills") has its own map, keyed by
+// path inside the skills directory ("bug-fix/SKILL.md"): the two surfaces
+// ship different text at some paths, so a version from one is not a stock
+// copy on the other. Each text version also records its localized text, the
+// form a local-mode init writes.
 import { execFileSync, spawnSync } from "node:child_process"
 import fs from "node:fs/promises"
 import path from "node:path"
@@ -26,13 +28,13 @@ export const SKILL_SURFACES = [".claude/skills", ".agents/skills"]
 
 const PACKAGE_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
 
-// "<surface>/<key>" → "<key>", or null for a path outside a skill directory
-// (a dotfile at the top of a surface is not a skill).
-function manifestKey(surfacePath) {
-  const surface = SKILL_SURFACES.find((prefix) => surfacePath.startsWith(`${prefix}/`))
+// "<surface>/<key>" → { surface, key }, or null for a path outside a skill
+// directory (a dotfile at the top of a surface is not a skill).
+function manifestEntry(repoPath) {
+  const surface = SKILL_SURFACES.find((prefix) => repoPath.startsWith(`${prefix}/`))
   if (!surface) return null
-  const key = surfacePath.slice(surface.length + 1)
-  return key.includes("/") && !key.startsWith(".") ? key : null
+  const key = repoPath.slice(surface.length + 1)
+  return key.includes("/") && !key.startsWith(".") ? { surface, key } : null
 }
 
 function gitLines(repoRoot, args, separator = "\n") {
@@ -41,7 +43,7 @@ function gitLines(repoRoot, args, separator = "\n") {
     .filter(Boolean)
 }
 
-// Every (key, blob) pair in the history of the skill surfaces.
+// Every (surface, key, blob) in the history of the skill surfaces.
 function historyBlobs(repoRoot) {
   let commits
   try {
@@ -55,8 +57,8 @@ function historyBlobs(repoRoot) {
       // "<mode> <type> <sha>\t<path>"; symlinks (120000) hold a link target, not content.
       const match = /^(\d+) blob ([0-9a-f]+)\t(.+)$/.exec(line)
       if (!match || match[1] === "120000") continue
-      const key = manifestKey(match[3])
-      if (key) pairs.set(`${key}\0${match[2]}`, { key, blob: match[2] })
+      const entry = manifestEntry(match[3])
+      if (entry) pairs.set(`${match[3]}\0${match[2]}`, { ...entry, blob: match[2] })
     }
   }
   return [...pairs.values()]
@@ -107,33 +109,41 @@ async function workingTreeFiles(repoRoot) {
 }
 
 export async function buildSkillManifest({ repoRoot = PACKAGE_ROOT, existing = null } = {}) {
-  const hashes = new Map()
-  const add = (key, hash) => {
-    if (!hashes.has(key)) hashes.set(key, new Set())
-    hashes.get(key).add(hash)
+  const hashes = new Map(SKILL_SURFACES.map((surface) => [surface, new Map()]))
+  const add = (surface, key, hash) => {
+    if (!hashes.has(surface)) hashes.set(surface, new Map())
+    const byKey = hashes.get(surface)
+    if (!byKey.has(key)) byKey.set(key, new Set())
+    byKey.get(key).add(hash)
   }
-  const addVersion = (key, content) => {
-    add(key, hashContent(content))
-    if (isLocalizableTextFile(key)) add(key, hashContent(localizeStateText(content.toString("utf8"))))
+  const addVersion = ({ surface, key }, content) => {
+    add(surface, key, hashContent(content))
+    if (isLocalizableTextFile(key)) add(surface, key, hashContent(localizeStateText(content.toString("utf8"))))
   }
 
-  for (const [key, list] of Object.entries(existing?.files || {})) {
-    for (const hash of list) add(key, hash)
+  for (const [surface, files] of Object.entries(existing?.surfaces || {})) {
+    for (const [key, list] of Object.entries(files)) {
+      for (const hash of list) add(surface, key, hash)
+    }
   }
   const pairs = historyBlobs(repoRoot)
   const contents = readBlobs(repoRoot, pairs.map((pair) => pair.blob))
-  for (const { key, blob } of pairs) addVersion(key, contents.get(blob))
+  for (const pair of pairs) addVersion(pair, contents.get(pair.blob))
   for (const file of await workingTreeFiles(repoRoot)) {
-    const key = manifestKey(file)
-    if (key) addVersion(key, await fs.readFile(path.join(repoRoot, file)))
+    const entry = manifestEntry(file)
+    if (entry) addVersion(entry, await fs.readFile(path.join(repoRoot, file)))
   }
 
-  const files = {}
-  for (const key of [...hashes.keys()].sort()) files[key] = [...hashes.get(key)].sort()
+  const surfaces = {}
+  for (const surface of [...hashes.keys()].sort()) {
+    const byKey = hashes.get(surface)
+    surfaces[surface] = {}
+    for (const key of [...byKey.keys()].sort()) surfaces[surface][key] = [...byKey.get(key)].sort()
+  }
   return {
-    version: 1,
+    version: 2,
     generated_by: "node scripts/generate-skill-manifest.mjs",
-    files,
+    surfaces,
   }
 }
 
@@ -162,8 +172,9 @@ async function main(argv) {
     return
   }
   await fs.writeFile(BUNDLED_SKILL_MANIFEST_PATH, next, "utf8")
-  const count = Object.values(manifest.files).reduce((sum, list) => sum + list.length, 0)
-  console.log(`Wrote ${relative}: ${Object.keys(manifest.files).length} paths, ${count} hashes.`)
+  const lists = Object.values(manifest.surfaces).flatMap((files) => Object.values(files))
+  const count = lists.reduce((sum, list) => sum + list.length, 0)
+  console.log(`Wrote ${relative}: ${lists.length} paths, ${count} hashes.`)
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
