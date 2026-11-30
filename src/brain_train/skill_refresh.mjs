@@ -66,8 +66,18 @@ async function expectedContent(sourcePath, transformText) {
   return transformText && isLocalizableTextFile(sourcePath) ? Buffer.from(transformText(raw.toString("utf8")), "utf8") : raw
 }
 
+function surfaceResult(label, targetDir, skippedReason = "") {
+  return { label, targetDir, updated: [], copied: [], customized: [], unchanged: 0, skippedReason }
+}
+
+async function writeFromBundle(targetPath, content, sourcePath) {
+  await fs.mkdir(path.dirname(targetPath), { recursive: true })
+  await fs.writeFile(targetPath, content)
+  await fs.chmod(targetPath, (await fs.stat(sourcePath)).mode)
+}
+
 async function refreshSurface({ label, sourceDir, targetDir }, { manifest, transformText }) {
-  const result = { label, targetDir, updated: [], copied: [], customized: [], unchanged: 0, skippedReason: "" }
+  const result = surfaceResult(label, targetDir)
   const sourceReal = await realpathOrNull(sourceDir)
   if (!sourceReal) {
     result.skippedReason = "bundle-missing"
@@ -94,9 +104,7 @@ async function refreshSurface({ label, sourceDir, targetDir }, { manifest, trans
       const targetStats = await lstatOrNull(targetPath)
 
       if (!targetStats) {
-        await fs.mkdir(path.dirname(targetPath), { recursive: true })
-        await fs.writeFile(targetPath, expected)
-        await fs.chmod(targetPath, (await fs.stat(sourcePath)).mode)
+        await writeFromBundle(targetPath, expected, sourcePath)
         result.copied.push(targetPath)
         continue
       }
@@ -112,8 +120,7 @@ async function refreshSurface({ label, sourceDir, targetDir }, { manifest, trans
       if (targetHash === hashContent(expected)) {
         result.unchanged += 1
       } else if (manifest.files[manifestKey]?.includes(targetHash)) {
-        await fs.writeFile(targetPath, expected)
-        await fs.chmod(targetPath, (await fs.stat(sourcePath)).mode)
+        await writeFromBundle(targetPath, expected, sourcePath)
         result.updated.push(targetPath)
       } else {
         result.customized.push(targetPath)
@@ -133,7 +140,7 @@ export async function refreshSkillSurfaces({ surfaces, manifest, transformText }
   for (const surface of surfaces) {
     const targetReal = await realpathOrNull(surface.targetDir)
     if (targetReal && seenTargets.has(targetReal)) {
-      results.push({ label: surface.label, targetDir: surface.targetDir, updated: [], copied: [], customized: [], unchanged: 0, skippedReason: "same-directory" })
+      results.push(surfaceResult(surface.label, surface.targetDir, "same-directory"))
       continue
     }
     if (targetReal) seenTargets.add(targetReal)

@@ -148,7 +148,8 @@ async function main(argv) {
   } catch (error) {
     if (error.code !== "ENOENT") throw error
   }
-  const next = serializeSkillManifest(await buildSkillManifest({ repoRoot: PACKAGE_ROOT, existing }))
+  const manifest = await buildSkillManifest({ repoRoot: PACKAGE_ROOT, existing })
+  const next = serializeSkillManifest(manifest)
   const relative = path.relative(PACKAGE_ROOT, BUNDLED_SKILL_MANIFEST_PATH)
   if (argv.includes("--check")) {
     const current = existing ? serializeSkillManifest(existing) : ""
@@ -161,8 +162,8 @@ async function main(argv) {
     return
   }
   await fs.writeFile(BUNDLED_SKILL_MANIFEST_PATH, next, "utf8")
-  const count = Object.values(JSON.parse(next).files).reduce((sum, list) => sum + list.length, 0)
-  console.log(`Wrote ${relative}: ${Object.keys(JSON.parse(next).files).length} paths, ${count} hashes.`)
+  const count = Object.values(manifest.files).reduce((sum, list) => sum + list.length, 0)
+  console.log(`Wrote ${relative}: ${Object.keys(manifest.files).length} paths, ${count} hashes.`)
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
