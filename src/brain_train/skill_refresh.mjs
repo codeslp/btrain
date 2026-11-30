@@ -1,0 +1,163 @@
+// Safe refresh of bundled skills (`btrain init --refresh-skills`).
+//
+// `btrain init` copies only missing skill files, so a repo keeps whatever
+// version it first received. `--refresh-skills` also replaces a file that is
+// a stock copy: one whose sha256 matches a version btrain shipped at that
+// path. The known versions come from bundled-skill-hashes.json, generated
+// from git history by scripts/generate-skill-manifest.mjs, because an
+// installed CLI may have no history to ask. Any other file that differs from
+// the bundle is a local edit: it is kept and reported by path.
+//
+// The refresh only enters skill directories the repo already has. Which
+// skills a repo gets (features, exclusions) stays with init's ordinary sync.
+import { createHash } from "node:crypto"
+import fs from "node:fs/promises"
+import path from "node:path"
+import { fileURLToPath } from "node:url"
+import { isLocalizableTextFile } from "./repo_mode.mjs"
+
+export const BUNDLED_SKILL_MANIFEST_PATH = fileURLToPath(new URL("./bundled-skill-hashes.json", import.meta.url))
+
+export function hashContent(content) {
+  return createHash("sha256").update(content).digest("hex")
+}
+
+export async function readSkillManifest(manifestPath = BUNDLED_SKILL_MANIFEST_PATH) {
+  const manifest = JSON.parse(await fs.readFile(manifestPath, "utf8"))
+  if (manifest?.version !== 1 || typeof manifest.files !== "object" || manifest.files === null) {
+    throw new Error(`${manifestPath} is not a version 1 skill manifest`)
+  }
+  return manifest
+}
+
+async function realpathOrNull(target) {
+  try {
+    return await fs.realpath(target)
+  } catch (error) {
+    if (error.code === "ENOENT") return null
+    throw error
+  }
+}
+
+async function lstatOrNull(target) {
+  try {
+    return await fs.lstat(target)
+  } catch (error) {
+    if (error.code === "ENOENT") return null
+    throw error
+  }
+}
+
+// Every regular file under `dir` (symlinks followed, as init's copy does),
+// as a path relative to it.
+async function listSourceFiles(dir, relative = "") {
+  const files = []
+  for (const name of (await fs.readdir(path.join(dir, relative))).sort()) {
+    const entryRelative = relative ? path.join(relative, name) : name
+    const stats = await fs.stat(path.join(dir, entryRelative))
+    if (stats.isDirectory()) files.push(...(await listSourceFiles(dir, entryRelative)))
+    else if (stats.isFile()) files.push(entryRelative)
+  }
+  return files
+}
+
+async function expectedContent(sourcePath, transformText) {
+  const raw = await fs.readFile(sourcePath)
+  return transformText && isLocalizableTextFile(sourcePath) ? Buffer.from(transformText(raw.toString("utf8")), "utf8") : raw
+}
+
+async function refreshSurface({ label, sourceDir, targetDir }, { manifest, transformText }) {
+  const result = { label, targetDir, updated: [], copied: [], customized: [], unchanged: 0, skippedReason: "" }
+  const sourceReal = await realpathOrNull(sourceDir)
+  if (!sourceReal) {
+    result.skippedReason = "bundle-missing"
+    return result
+  }
+  const targetReal = await realpathOrNull(targetDir)
+  if (!targetReal) return result
+  if (targetReal === sourceReal) {
+    result.skippedReason = "self"
+    return result
+  }
+
+  for (const skill of (await fs.readdir(sourceReal)).sort()) {
+    if (skill.startsWith(".")) continue
+    const targetSkillStats = await lstatOrNull(path.join(targetDir, skill))
+    if (!targetSkillStats?.isDirectory()) continue
+
+    for (const relative of await listSourceFiles(path.join(sourceReal, skill))) {
+      const sourcePath = path.join(sourceReal, skill, relative)
+      const targetPath = path.join(targetDir, skill, relative)
+      // The manifest keys paths with "/" whatever the platform.
+      const manifestKey = [skill, ...relative.split(path.sep)].join("/")
+      const expected = await expectedContent(sourcePath, transformText)
+      const targetStats = await lstatOrNull(targetPath)
+
+      if (!targetStats) {
+        await fs.mkdir(path.dirname(targetPath), { recursive: true })
+        await fs.writeFile(targetPath, expected)
+        await fs.chmod(targetPath, (await fs.stat(sourcePath)).mode)
+        result.copied.push(targetPath)
+        continue
+      }
+      // A symlink or a directory where the bundle has a file is the repo's
+      // own arrangement; writing through a link could change a file outside
+      // the skills directory.
+      if (!targetStats.isFile()) {
+        result.customized.push(targetPath)
+        continue
+      }
+
+      const targetHash = hashContent(await fs.readFile(targetPath))
+      if (targetHash === hashContent(expected)) {
+        result.unchanged += 1
+      } else if (manifest.files[manifestKey]?.includes(targetHash)) {
+        await fs.writeFile(targetPath, expected)
+        await fs.chmod(targetPath, (await fs.stat(sourcePath)).mode)
+        result.updated.push(targetPath)
+      } else {
+        result.customized.push(targetPath)
+      }
+    }
+  }
+  return result
+}
+
+// `surfaces` is a list of { label, sourceDir, targetDir }. A surface whose
+// target resolves to an earlier surface's target (a repo that links
+// .agents/skills to .claude/skills) is skipped, so one bundle is never
+// written over the other.
+export async function refreshSkillSurfaces({ surfaces, manifest, transformText } = {}) {
+  const results = []
+  const seenTargets = new Set()
+  for (const surface of surfaces) {
+    const targetReal = await realpathOrNull(surface.targetDir)
+    if (targetReal && seenTargets.has(targetReal)) {
+      results.push({ label: surface.label, targetDir: surface.targetDir, updated: [], copied: [], customized: [], unchanged: 0, skippedReason: "same-directory" })
+      continue
+    }
+    if (targetReal) seenTargets.add(targetReal)
+    results.push(await refreshSurface(surface, { manifest, transformText }))
+  }
+  return {
+    surfaces: results,
+    updated: results.flatMap((surface) => surface.updated),
+    copied: results.flatMap((surface) => surface.copied),
+    customized: results.flatMap((surface) => surface.customized),
+  }
+}
+
+const PACKAGE_ROOT = fileURLToPath(new URL("../..", import.meta.url))
+
+// The refresh `btrain init --refresh-skills` runs: both skill surfaces of a
+// repo against the bundles and manifest this package ships.
+export async function refreshBundledSkills({ skillsPath, agentSkillsPath, transformText } = {}) {
+  return refreshSkillSurfaces({
+    surfaces: [
+      { label: ".claude/skills", sourceDir: path.join(PACKAGE_ROOT, ".claude", "skills"), targetDir: skillsPath },
+      { label: ".agents/skills", sourceDir: path.join(PACKAGE_ROOT, ".agents", "skills"), targetDir: agentSkillsPath },
+    ],
+    manifest: await readSkillManifest(),
+    transformText,
+  })
+}

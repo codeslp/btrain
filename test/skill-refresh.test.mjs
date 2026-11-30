@@ -1,0 +1,364 @@
+import { describe, it, before, after } from "node:test"
+import assert from "node:assert/strict"
+import { execFile } from "node:child_process"
+import fs from "node:fs/promises"
+import os from "node:os"
+import path from "node:path"
+import { fileURLToPath } from "node:url"
+import { promisify } from "node:util"
+import {
+  BUNDLED_SKILL_MANIFEST_PATH,
+  hashContent,
+  readSkillManifest,
+  refreshSkillSurfaces,
+} from "../src/brain_train/skill_refresh.mjs"
+import { localizeStateText } from "../src/brain_train/repo_mode.mjs"
+import { buildSkillManifest, SKILL_SURFACES } from "../scripts/generate-skill-manifest.mjs"
+import { listFiles } from "./helpers/skill-files.mjs"
+
+const exec = promisify(execFile)
+const REPO_ROOT = fileURLToPath(new URL("..", import.meta.url))
+const CLI_PATH = path.join(REPO_ROOT, "src/brain_train/cli.mjs")
+
+// `btrain init --refresh-skills` replaces a bundled skill file in a repo only
+// when the file is a stock copy: its sha256 matches a version btrain shipped
+// at that path (the generated manifest). Every other file that differs from
+// the bundle is a local edit, so it stays and is reported by path.
+
+const V1 = "---\nname: demo\n---\nOld text. See .claude/skills/demo/notes.md\n"
+const V2 = "---\nname: demo\n---\nNew text. See .claude/skills/demo/notes.md\n"
+const NOTES = "notes v2\n"
+const AGENTS_V1 = "---\nname: demo\n---\nOld agents text.\n"
+const AGENTS_V2 = "---\nname: demo\n---\nNew agents text.\n"
+
+async function write(file, content) {
+  await fs.mkdir(path.dirname(file), { recursive: true })
+  await fs.writeFile(file, content)
+}
+
+async function makeTmp(prefix) {
+  return fs.mkdtemp(path.join(os.tmpdir(), prefix))
+}
+
+// A bundle with two surfaces and a manifest that knows V1 and V2.
+async function makeBundle(root) {
+  const claudeSource = path.join(root, "bundle/.claude/skills")
+  const agentsSource = path.join(root, "bundle/.agents/skills")
+  await write(path.join(claudeSource, "demo/SKILL.md"), V2)
+  await write(path.join(claudeSource, "demo/notes.md"), NOTES)
+  await write(path.join(claudeSource, "other/SKILL.md"), "other\n")
+  await write(path.join(agentsSource, "demo/SKILL.md"), AGENTS_V2)
+  const manifest = {
+    version: 1,
+    files: {
+      "demo/SKILL.md": [V1, V2, AGENTS_V1, AGENTS_V2].map(hashContent),
+      "demo/notes.md": [hashContent(NOTES)],
+      "other/SKILL.md": [hashContent("other\n")],
+    },
+  }
+  return { claudeSource, agentsSource, manifest }
+}
+
+function surfacesFor(bundle, repo) {
+  return [
+    { label: ".claude/skills", sourceDir: bundle.claudeSource, targetDir: path.join(repo, ".claude/skills") },
+    { label: ".agents/skills", sourceDir: bundle.agentsSource, targetDir: path.join(repo, ".agents/skills") },
+  ]
+}
+
+describe("refreshSkillSurfaces", () => {
+  let tmp
+  before(async () => { tmp = await makeTmp("btrain-skill-refresh-") })
+  after(async () => { await fs.rm(tmp, { recursive: true, force: true }) })
+
+  it("replaces a stale stock copy with the current bundled file", async () => {
+    const root = await fs.mkdtemp(path.join(tmp, "stale-"))
+    const bundle = await makeBundle(root)
+    const repo = path.join(root, "repo")
+    await write(path.join(repo, ".claude/skills/demo/SKILL.md"), V1)
+    await write(path.join(repo, ".claude/skills/demo/notes.md"), NOTES)
+
+    const result = await refreshSkillSurfaces({ surfaces: surfacesFor(bundle, repo), manifest: bundle.manifest })
+
+    assert.equal(await fs.readFile(path.join(repo, ".claude/skills/demo/SKILL.md"), "utf8"), V2)
+    assert.deepEqual(result.surfaces[0].updated, [path.join(repo, ".claude/skills/demo/SKILL.md")])
+    assert.deepEqual(result.surfaces[0].customized, [])
+    assert.equal(result.surfaces[0].unchanged, 1, "notes.md is already current")
+  })
+
+  it("keeps a customized copy and reports its path", async () => {
+    const root = await fs.mkdtemp(path.join(tmp, "custom-"))
+    const bundle = await makeBundle(root)
+    const repo = path.join(root, "repo")
+    const custom = `${V1}\nOur team runs the repro in CI first.\n`
+    const target = path.join(repo, ".claude/skills/demo/SKILL.md")
+    await write(target, custom)
+    await write(path.join(repo, ".claude/skills/demo/notes.md"), NOTES)
+
+    const result = await refreshSkillSurfaces({ surfaces: surfacesFor(bundle, repo), manifest: bundle.manifest })
+
+    assert.equal(await fs.readFile(target, "utf8"), custom, "a local edit is never overwritten")
+    assert.deepEqual(result.surfaces[0].customized, [target])
+    assert.deepEqual(result.surfaces[0].updated, [])
+    assert.deepEqual(result.customized, [target], "the top-level list names every customized file")
+  })
+
+  it("treats a file with no manifest entry as customized", async () => {
+    const root = await fs.mkdtemp(path.join(tmp, "unknown-"))
+    const bundle = await makeBundle(root)
+    delete bundle.manifest.files["demo/notes.md"]
+    const repo = path.join(root, "repo")
+    const target = path.join(repo, ".claude/skills/demo/notes.md")
+    await write(path.join(repo, ".claude/skills/demo/SKILL.md"), V2)
+    await write(target, "notes v1\n")
+
+    const result = await refreshSkillSurfaces({ surfaces: surfacesFor(bundle, repo), manifest: bundle.manifest })
+
+    assert.equal(await fs.readFile(target, "utf8"), "notes v1\n")
+    assert.deepEqual(result.surfaces[0].customized, [target])
+  })
+
+  it("copies a file missing from an installed skill", async () => {
+    const root = await fs.mkdtemp(path.join(tmp, "missing-"))
+    const bundle = await makeBundle(root)
+    const repo = path.join(root, "repo")
+    await write(path.join(repo, ".claude/skills/demo/SKILL.md"), V2)
+
+    const result = await refreshSkillSurfaces({ surfaces: surfacesFor(bundle, repo), manifest: bundle.manifest })
+
+    assert.equal(await fs.readFile(path.join(repo, ".claude/skills/demo/notes.md"), "utf8"), NOTES)
+    assert.deepEqual(result.surfaces[0].copied, [path.join(repo, ".claude/skills/demo/notes.md")])
+  })
+
+  it("does not install a skill the repo does not have", async () => {
+    // init's ordinary sync decides which skills a repo gets (features,
+    // exclusions); the refresh only touches skills that are already there.
+    const root = await fs.mkdtemp(path.join(tmp, "absent-"))
+    const bundle = await makeBundle(root)
+    const repo = path.join(root, "repo")
+    await write(path.join(repo, ".claude/skills/demo/SKILL.md"), V2)
+
+    await refreshSkillSurfaces({ surfaces: surfacesFor(bundle, repo), manifest: bundle.manifest })
+
+    await assert.rejects(fs.access(path.join(repo, ".claude/skills/other")), { code: "ENOENT" })
+    await assert.rejects(fs.access(path.join(repo, ".agents/skills")), { code: "ENOENT" })
+  })
+
+  it("refreshes .claude/skills and .agents/skills, each from its own bundle", async () => {
+    const root = await fs.mkdtemp(path.join(tmp, "surfaces-"))
+    const bundle = await makeBundle(root)
+    const repo = path.join(root, "repo")
+    const agentsCustom = `${AGENTS_V1}Local edit.\n`
+    await write(path.join(repo, ".claude/skills/demo/SKILL.md"), V1)
+    await write(path.join(repo, ".claude/skills/demo/notes.md"), NOTES)
+    await write(path.join(repo, ".claude/skills/other/SKILL.md"), "other edited\n")
+    await write(path.join(repo, ".agents/skills/demo/SKILL.md"), AGENTS_V1)
+
+    const result = await refreshSkillSurfaces({ surfaces: surfacesFor(bundle, repo), manifest: bundle.manifest })
+
+    assert.equal(await fs.readFile(path.join(repo, ".claude/skills/demo/SKILL.md"), "utf8"), V2)
+    assert.equal(await fs.readFile(path.join(repo, ".agents/skills/demo/SKILL.md"), "utf8"), AGENTS_V2)
+    assert.deepEqual(result.surfaces.map((surface) => surface.label), [".claude/skills", ".agents/skills"])
+    assert.deepEqual(result.surfaces[1].updated, [path.join(repo, ".agents/skills/demo/SKILL.md")])
+    assert.deepEqual(result.customized, [path.join(repo, ".claude/skills/other/SKILL.md")])
+
+    // The same check on the agents surface keeps a local edit there too.
+    await write(path.join(repo, ".agents/skills/demo/SKILL.md"), agentsCustom)
+    const second = await refreshSkillSurfaces({ surfaces: surfacesFor(bundle, repo), manifest: bundle.manifest })
+    assert.equal(await fs.readFile(path.join(repo, ".agents/skills/demo/SKILL.md"), "utf8"), agentsCustom)
+    assert.deepEqual(second.surfaces[1].customized, [path.join(repo, ".agents/skills/demo/SKILL.md")])
+  })
+
+  it("compares local-mode copies against the localized text", async () => {
+    // Local repos get skills with paths rewritten by localizeStateText, so
+    // the current copy and a stale stock copy are both localized text.
+    const root = await fs.mkdtemp(path.join(tmp, "local-"))
+    const bundle = await makeBundle(root)
+    bundle.manifest.files["demo/SKILL.md"].push(hashContent(localizeStateText(V1)))
+    const repo = path.join(root, "repo")
+    await write(path.join(repo, ".claude/skills/demo/SKILL.md"), localizeStateText(V1))
+    await write(path.join(repo, ".claude/skills/demo/notes.md"), NOTES)
+
+    const result = await refreshSkillSurfaces({
+      surfaces: surfacesFor(bundle, repo),
+      manifest: bundle.manifest,
+      transformText: localizeStateText,
+    })
+
+    assert.equal(await fs.readFile(path.join(repo, ".claude/skills/demo/SKILL.md"), "utf8"), localizeStateText(V2))
+    assert.equal(result.surfaces[0].updated.length, 1)
+    assert.equal(result.surfaces[0].unchanged, 1)
+  })
+
+  it("never writes through a symlinked target file", async () => {
+    const root = await fs.mkdtemp(path.join(tmp, "symlink-"))
+    const bundle = await makeBundle(root)
+    const repo = path.join(root, "repo")
+    const outside = path.join(root, "outside.md")
+    await write(outside, V1)
+    await fs.mkdir(path.join(repo, ".claude/skills/demo"), { recursive: true })
+    await fs.symlink(outside, path.join(repo, ".claude/skills/demo/SKILL.md"))
+    await write(path.join(repo, ".claude/skills/demo/notes.md"), NOTES)
+
+    const result = await refreshSkillSurfaces({ surfaces: surfacesFor(bundle, repo), manifest: bundle.manifest })
+
+    assert.equal(await fs.readFile(outside, "utf8"), V1)
+    assert.deepEqual(result.surfaces[0].customized, [path.join(repo, ".claude/skills/demo/SKILL.md")])
+  })
+
+  it("skips a surface whose skills directory is the other surface's", async () => {
+    // A repo that links .agents/skills to .claude/skills would otherwise get
+    // the agents bundle written over its Claude skills.
+    const root = await fs.mkdtemp(path.join(tmp, "shared-dir-"))
+    const bundle = await makeBundle(root)
+    const repo = path.join(root, "repo")
+    await write(path.join(repo, ".claude/skills/demo/SKILL.md"), V1)
+    await write(path.join(repo, ".claude/skills/demo/notes.md"), NOTES)
+    await fs.mkdir(path.join(repo, ".agents"), { recursive: true })
+    await fs.symlink(path.join(repo, ".claude/skills"), path.join(repo, ".agents/skills"))
+
+    const result = await refreshSkillSurfaces({ surfaces: surfacesFor(bundle, repo), manifest: bundle.manifest })
+
+    assert.equal(await fs.readFile(path.join(repo, ".claude/skills/demo/SKILL.md"), "utf8"), V2)
+    assert.equal(result.surfaces[1].skippedReason, "same-directory")
+  })
+
+  it("skips the bundle's own directory", async () => {
+    const root = await fs.mkdtemp(path.join(tmp, "self-"))
+    const bundle = await makeBundle(root)
+    const result = await refreshSkillSurfaces({
+      surfaces: [{ label: ".claude/skills", sourceDir: bundle.claudeSource, targetDir: bundle.claudeSource }],
+      manifest: bundle.manifest,
+    })
+    assert.equal(result.surfaces[0].skippedReason, "self")
+  })
+})
+
+describe("generate-skill-manifest", () => {
+  let tmp
+  before(async () => { tmp = await makeTmp("btrain-skill-manifest-") })
+  after(async () => { await fs.rm(tmp, { recursive: true, force: true }) })
+
+  async function git(cwd, ...args) {
+    return (await exec("git", args, { cwd })).stdout
+  }
+
+  it("records every committed version, the working tree, and the localized text", async () => {
+    const repo = path.join(tmp, "made-up-bundle")
+    await fs.mkdir(repo)
+    await git(repo, "init", "-q", "-b", "main")
+    await git(repo, "config", "user.email", "test@example.com")
+    await git(repo, "config", "user.name", "test")
+    await write(path.join(repo, ".claude/skills/demo/SKILL.md"), V1)
+    await write(path.join(repo, ".agents/skills/demo/SKILL.md"), AGENTS_V1)
+    await git(repo, "add", "-A")
+    await git(repo, "commit", "-q", "-m", "v1")
+    await write(path.join(repo, ".claude/skills/demo/SKILL.md"), V2)
+    await git(repo, "commit", "-q", "-am", "v2")
+    await write(path.join(repo, ".claude/skills/demo/notes.md"), NOTES) // uncommitted
+
+    const manifest = await buildSkillManifest({ repoRoot: repo })
+
+    const known = new Set(manifest.files["demo/SKILL.md"])
+    for (const text of [V1, V2, AGENTS_V1, localizeStateText(V1), localizeStateText(V2)]) {
+      assert.ok(known.has(hashContent(text)), `missing hash for ${JSON.stringify(text)}`)
+    }
+    assert.deepEqual(manifest.files["demo/notes.md"], [hashContent(NOTES)])
+  })
+
+  it("keeps the hashes of an existing manifest", async () => {
+    const repo = path.join(tmp, "made-up-bundle")
+    const manifest = await buildSkillManifest({
+      repoRoot: repo,
+      existing: { version: 1, files: { "gone/SKILL.md": ["a".repeat(64)] } },
+    })
+    assert.deepEqual(manifest.files["gone/SKILL.md"], ["a".repeat(64)])
+  })
+})
+
+describe("the shipped skill manifest", () => {
+  it("knows the current hash of every bundled skill file", async () => {
+    // A skill edit must regenerate the manifest in the same change, or the
+    // version it replaces would read as a local edit forever after.
+    const manifest = await readSkillManifest(BUNDLED_SKILL_MANIFEST_PATH)
+    const missing = []
+    for (const surface of SKILL_SURFACES) {
+      const dir = path.join(REPO_ROOT, surface)
+      for (const file of await listFiles(dir)) {
+        if (file.startsWith(".")) continue
+        const hash = hashContent(await fs.readFile(path.join(dir, file)))
+        if (!manifest.files[file]?.includes(hash)) missing.push(`${surface}/${file}`)
+      }
+    }
+    assert.deepEqual(missing, [], "run: node scripts/generate-skill-manifest.mjs")
+  })
+})
+
+describe("btrain init --refresh-skills", () => {
+  let tmp
+  let env
+  before(async () => {
+    tmp = await makeTmp("btrain-init-refresh-")
+    env = {
+      PATH: process.env.PATH,
+      HOME: tmp,
+      BRAIN_TRAIN_HOME: path.join(tmp, ".btrain-test-home"),
+      BTRAIN_NO_REVIEW_DISPATCH: "1",
+    }
+  })
+  after(async () => { await fs.rm(tmp, { recursive: true, force: true }) })
+
+  async function init(repo, ...flags) {
+    return exec(process.execPath, [CLI_PATH, "init", repo, "--tracked", "--agent", "alpha", "--agent", "beta", "--no-hooks", ...flags], { cwd: repo, env })
+  }
+
+  it("updates stock copies, restores missing files, and keeps local edits", async () => {
+    const repo = path.join(tmp, "made-up-repo")
+    await fs.mkdir(repo)
+    await exec("git", ["init", "-q", repo])
+    await init(repo)
+
+    // feedback-triage/SKILL.md names .claude/ paths, so its localized text is
+    // a version btrain wrote (a local-mode install) that differs from the
+    // tracked one: a stock copy, not a local edit.
+    const stockPath = path.join(repo, ".claude/skills/feedback-triage/SKILL.md")
+    const current = await fs.readFile(path.join(REPO_ROOT, ".claude/skills/feedback-triage/SKILL.md"), "utf8")
+    assert.notEqual(localizeStateText(current), current, "fixture needs a file the localizer changes")
+    await fs.writeFile(stockPath, localizeStateText(current))
+
+    const customPath = path.join(repo, ".agents/skills/feedback-triage/SKILL.md")
+    const custom = `${await fs.readFile(customPath, "utf8")}\nLocal rule: run the repro twice.\n`
+    await fs.writeFile(customPath, custom)
+
+    const skillDir = path.join(repo, ".claude/skills/feedback-triage")
+    const skillFiles = await listFiles(skillDir)
+    const nested = skillFiles.find((file) => file !== "SKILL.md")
+    assert.ok(nested, "fixture needs a skill with more than one file")
+    await fs.rm(path.join(skillDir, nested))
+
+    // Default init leaves both files alone.
+    await init(repo)
+    assert.equal(await fs.readFile(stockPath, "utf8"), localizeStateText(current))
+    assert.equal(await fs.readFile(customPath, "utf8"), custom)
+
+    await fs.rm(path.join(skillDir, nested))
+    const { stdout } = await init(repo, "--refresh-skills")
+
+    assert.equal(await fs.readFile(stockPath, "utf8"), current, "the stock copy is updated")
+    assert.equal(await fs.readFile(customPath, "utf8"), custom, "the local edit is kept")
+    await fs.access(path.join(skillDir, nested))
+    assert.match(stdout, /skill refresh: updated 1 file, kept 1 customized file/)
+    assert.match(stdout, /customized: \.agents\/skills\/feedback-triage\/SKILL\.md/)
+    assert.match(stdout, /updated: \.claude\/skills\/feedback-triage\/SKILL\.md/)
+  })
+
+  it("rejects --refresh-skills with --core-only", async () => {
+    const repo = path.join(tmp, "made-up-core-only")
+    await fs.mkdir(repo)
+    await exec("git", ["init", "-q", repo])
+    await assert.rejects(init(repo, "--core-only", "--refresh-skills"), (error) => {
+      assert.match(error.stderr, /--refresh-skills/)
+      return true
+    })
+  })
+})
