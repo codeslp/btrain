@@ -14,7 +14,7 @@
 // It writes only through real directories below the skill directory: a
 // symlinked skill, file or directory, or a file where the bundle has a
 // directory, is the repo's own arrangement and is reported as customized.
-import { createHash } from "node:crypto"
+import { createHash, randomBytes } from "node:crypto"
 import { constants as fsConstants } from "node:fs"
 import fs from "node:fs/promises"
 import path from "node:path"
@@ -27,10 +27,15 @@ export function hashContent(content) {
   return createHash("sha256").update(content).digest("hex")
 }
 
+// Version 3: `surfaces` holds the hashes of the bytes btrain shipped, and
+// `localized` the hashes of the same versions after localizeStateText (what
+// a local-mode init writes), keyed the same way. A tracked repo matches only
+// `surfaces`; a local repo matches both.
 export async function readSkillManifest(manifestPath = BUNDLED_SKILL_MANIFEST_PATH) {
   const manifest = JSON.parse(await fs.readFile(manifestPath, "utf8"))
-  if (manifest?.version !== 2 || typeof manifest.surfaces !== "object" || manifest.surfaces === null) {
-    throw new Error(`${manifestPath} is not a version 2 skill manifest`)
+  const isMap = (value) => typeof value === "object" && value !== null
+  if (manifest?.version !== 3 || !isMap(manifest.surfaces) || !isMap(manifest.localized)) {
+    throw new Error(`${manifestPath} is not a version 3 skill manifest`)
   }
   return manifest
 }
@@ -93,20 +98,29 @@ function surfaceResult(label, targetDir, skippedReason = "") {
   return { label, targetDir, updated: [], copied: [], customized: [], unchanged: 0, skippedReason }
 }
 
-// O_NOFOLLOW (where the platform has it) keeps a link put in place of the
-// file after classifyTarget from being followed; the handle's chmod cannot
-// follow one either. A new file is created exclusively.
+// The whole file is written to a new temporary file beside the target
+// first, so a failed write never leaves the target empty or partial (that
+// would read as a local edit and block every later refresh). A stock copy is
+// then replaced by rename, which swaps the directory entry and never follows
+// a link put there after classifyTarget; a new file is hard-linked into
+// place, which fails if anything appeared at the path meanwhile.
 async function writeFromBundle(targetPath, content, sourcePath, { create }) {
-  const { O_WRONLY, O_CREAT, O_EXCL, O_TRUNC, O_NOFOLLOW = 0 } = fsConstants
+  const { O_WRONLY, O_CREAT, O_EXCL, O_NOFOLLOW = 0 } = fsConstants
   const mode = (await fs.stat(sourcePath)).mode & 0o7777
   if (create) await fs.mkdir(path.dirname(targetPath), { recursive: true })
-  const flags = O_WRONLY | O_NOFOLLOW | (create ? O_CREAT | O_EXCL : O_TRUNC)
-  const handle = await fs.open(targetPath, flags, mode)
+  const temp = path.join(path.dirname(targetPath), `.${path.basename(targetPath)}.btrain-${randomBytes(6).toString("hex")}`)
   try {
-    await handle.writeFile(content)
-    await handle.chmod(mode)
+    const handle = await fs.open(temp, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, mode)
+    try {
+      await handle.writeFile(content)
+      await handle.chmod(mode)
+    } finally {
+      await handle.close()
+    }
+    if (create) await fs.link(temp, targetPath)
+    else await fs.rename(temp, targetPath)
   } finally {
-    await handle.close()
+    await fs.rm(temp, { force: true })
   }
 }
 
@@ -134,7 +148,8 @@ async function refreshSurface({ label, sourceDir, targetDir }, { manifest, trans
       result.customized.push(skillDir)
       continue
     }
-    const knownHashes = manifest.surfaces[label] || {}
+    const shipped = manifest.surfaces[label] || {}
+    const localized = transformText ? manifest.localized[label] || {} : {}
 
     for (const relative of await listSourceFiles(path.join(sourceReal, skill))) {
       const sourcePath = path.join(sourceReal, skill, relative)
@@ -157,7 +172,7 @@ async function refreshSurface({ label, sourceDir, targetDir }, { manifest, trans
       const targetHash = hashContent(await fs.readFile(targetPath))
       if (targetHash === hashContent(expected)) {
         result.unchanged += 1
-      } else if (knownHashes[manifestKey]?.includes(targetHash)) {
+      } else if (shipped[manifestKey]?.includes(targetHash) || localized[manifestKey]?.includes(targetHash)) {
         await writeFromBundle(targetPath, expected, sourcePath, { create: false })
         result.updated.push(targetPath)
       } else {

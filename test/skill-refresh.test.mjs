@@ -51,7 +51,8 @@ async function makeBundle(root) {
   await write(path.join(claudeSource, "other/SKILL.md"), "other\n")
   await write(path.join(agentsSource, "demo/SKILL.md"), AGENTS_V2)
   const manifest = {
-    version: 2,
+    version: 3,
+    localized: { ".claude/skills": {}, ".agents/skills": {} },
     surfaces: {
       ".claude/skills": {
         "demo/SKILL.md": [V1, V2].map(hashContent),
@@ -181,7 +182,7 @@ describe("refreshSkillSurfaces", () => {
     // the current copy and a stale stock copy are both localized text.
     const root = await fs.mkdtemp(path.join(tmp, "local-"))
     const bundle = await makeBundle(root)
-    bundle.manifest.surfaces[".claude/skills"]["demo/SKILL.md"].push(hashContent(localizeStateText(V1)))
+    bundle.manifest.localized[".claude/skills"]["demo/SKILL.md"] = [hashContent(localizeStateText(V1))]
     const repo = path.join(root, "repo")
     await write(path.join(repo, ".claude/skills/demo/SKILL.md"), localizeStateText(V1))
     await write(path.join(repo, ".claude/skills/demo/notes.md"), NOTES)
@@ -195,6 +196,39 @@ describe("refreshSkillSurfaces", () => {
     assert.equal(await fs.readFile(path.join(repo, ".claude/skills/demo/SKILL.md"), "utf8"), localizeStateText(V2))
     assert.equal(result.surfaces[0].updated.length, 1)
     assert.equal(result.surfaces[0].unchanged, 1)
+  })
+
+  it("does not take local-mode text for a stock copy in a tracked repo", async () => {
+    // A tracked skill whose only edits match localizeStateText's rewrites is
+    // a local edit there: the localized hashes count only in local mode.
+    const root = await fs.mkdtemp(path.join(tmp, "tracked-localized-"))
+    const bundle = await makeBundle(root)
+    bundle.manifest.localized[".claude/skills"]["demo/SKILL.md"] = [hashContent(localizeStateText(V1))]
+    const repo = path.join(root, "repo")
+    const target = path.join(repo, ".claude/skills/demo/SKILL.md")
+    await write(target, localizeStateText(V1))
+
+    const result = await refreshSkillSurfaces({ surfaces: surfacesFor(bundle, repo), manifest: bundle.manifest })
+
+    assert.equal(await fs.readFile(target, "utf8"), localizeStateText(V1))
+    assert.deepEqual(result.surfaces[0].customized, [target])
+  })
+
+  it("replaces a stock copy by renaming a complete file over it and leaves no temporary file", async () => {
+    // Writing in place would truncate first, so a failed write would leave a
+    // partial file that every later refresh reports as customized.
+    const root = await fs.mkdtemp(path.join(tmp, "rename-"))
+    const bundle = await makeBundle(root)
+    const repo = path.join(root, "repo")
+    const target = path.join(repo, ".claude/skills/demo/SKILL.md")
+    await write(target, V1)
+    const before = await fs.stat(target)
+
+    await refreshSkillSurfaces({ surfaces: surfacesFor(bundle, repo), manifest: bundle.manifest })
+
+    assert.equal(await fs.readFile(target, "utf8"), V2)
+    assert.notEqual((await fs.stat(target)).ino, before.ino, "the stock copy is replaced, not rewritten in place")
+    assert.deepEqual((await fs.readdir(path.dirname(target))).sort(), ["SKILL.md", "notes.md"])
   })
 
   it("checks each surface against its own versions", async () => {
@@ -427,9 +461,13 @@ describe("generate-skill-manifest", () => {
 
     const manifest = await buildSkillManifest({ repoRoot: repo })
 
+    assert.equal(manifest.version, 3)
     const claude = new Set(manifest.surfaces[".claude/skills"]["demo/SKILL.md"])
-    for (const text of [V1, V2, localizeStateText(V1), localizeStateText(V2)]) {
-      assert.ok(claude.has(hashContent(text)), `missing hash for ${JSON.stringify(text)}`)
+    for (const text of [V1, V2]) assert.ok(claude.has(hashContent(text)), `missing hash for ${JSON.stringify(text)}`)
+    const localized = new Set(manifest.localized[".claude/skills"]["demo/SKILL.md"])
+    for (const text of [V1, V2]) {
+      assert.ok(localized.has(hashContent(localizeStateText(text))), `missing localized hash for ${JSON.stringify(text)}`)
+      assert.ok(!claude.has(hashContent(localizeStateText(text))), "a localized hash is not a tracked version")
     }
     assert.ok(!claude.has(hashContent(AGENTS_V1)), "agents text is not a Claude version")
     assert.deepEqual(manifest.surfaces[".agents/skills"]["demo/SKILL.md"], [hashContent(AGENTS_V1)])
@@ -440,9 +478,29 @@ describe("generate-skill-manifest", () => {
     const repo = path.join(tmp, "made-up-bundle")
     const manifest = await buildSkillManifest({
       repoRoot: repo,
-      existing: { version: 2, surfaces: { ".agents/skills": { "gone/SKILL.md": ["a".repeat(64)] } } },
+      existing: {
+        version: 3,
+        surfaces: { ".agents/skills": { "gone/SKILL.md": ["a".repeat(64)] } },
+        localized: { ".agents/skills": { "gone/SKILL.md": ["b".repeat(64)] } },
+      },
     })
     assert.deepEqual(manifest.surfaces[".agents/skills"]["gone/SKILL.md"], ["a".repeat(64)])
+    assert.deepEqual(manifest.localized[".agents/skills"]["gone/SKILL.md"], ["b".repeat(64)])
+  })
+
+  it("fails when git history cannot be read, and reads the working tree alone outside a repository", async () => {
+    // Only "not a git repository" may skip history; any other git failure
+    // would silently drop shipped versions from the rebuild.
+    const empty = path.join(tmp, "made-up-empty-repo")
+    await write(path.join(empty, ".claude/skills/demo/SKILL.md"), V1)
+    await git(empty, "init", "-q", "-b", "main") // no commits: git log fails
+    await assert.rejects(buildSkillManifest({ repoRoot: empty }), /git/)
+
+    const plain = path.join(tmp, "made-up-plain-dir")
+    await write(path.join(plain, ".claude/skills/demo/SKILL.md"), V1)
+    await fs.writeFile(path.join(plain, ".git"), "gitdir: /nonexistent\n") // stops git's upward search
+    const manifest = await buildSkillManifest({ repoRoot: plain })
+    assert.deepEqual(manifest.surfaces[".claude/skills"]["demo/SKILL.md"], [hashContent(V1)])
   })
 })
 
@@ -458,9 +516,11 @@ describe("the shipped skill manifest", () => {
     const shipped = await readSkillManifest(BUNDLED_SKILL_MANIFEST_PATH)
     const rebuilt = await buildSkillManifest({ repoRoot: REPO_ROOT })
     const missing = []
-    for (const [surface, files] of Object.entries(rebuilt.surfaces)) {
-      for (const [key, hashes] of Object.entries(files)) {
-        if (hashes.some((hash) => !shipped.surfaces[surface]?.[key]?.includes(hash))) missing.push(`${surface}/${key}`)
+    for (const map of ["surfaces", "localized"]) {
+      for (const [surface, files] of Object.entries(rebuilt[map])) {
+        for (const [key, hashes] of Object.entries(files)) {
+          if (hashes.some((hash) => !shipped[map][surface]?.[key]?.includes(hash))) missing.push(`${map}: ${surface}/${key}`)
+        }
       }
     }
     assert.deepEqual(missing, [], "run: node scripts/generate-skill-manifest.mjs")
@@ -492,19 +552,26 @@ describe("btrain init --refresh-skills", () => {
     return exec(process.execPath, [CLI_PATH, "init", ...flags, repo, "--agent", "alpha", "--agent", "beta", "--no-hooks"], { cwd: repo, env })
   }
 
-  it("updates stock copies, restores missing files, and keeps local edits", async () => {
+  it("updates stock copies, restores missing files, and keeps local edits", async (t) => {
+    // An older version of feedback-triage/SKILL.md from btrain's own history
+    // is a stock copy a tracked repo could still have.
+    const stockRelative = ".claude/skills/feedback-triage/SKILL.md"
+    const current = await fs.readFile(path.join(REPO_ROOT, stockRelative), "utf8")
+    const commits = (await exec("git", ["log", "--format=%H", "--full-history", "--", stockRelative], { cwd: REPO_ROOT })).stdout.split("\n").filter(Boolean)
+    let older = null
+    for (const commit of commits) {
+      const text = (await exec("git", ["show", `${commit}:${stockRelative}`], { cwd: REPO_ROOT })).stdout
+      if (text !== current) { older = text; break }
+    }
+    if (!older) return t.skip("no older version of the fixture in this checkout's history")
+
     const repo = path.join(tmp, "made-up-repo")
     await fs.mkdir(repo)
     await exec("git", ["init", "-q", repo])
     await init(repo, "--tracked")
 
-    // feedback-triage/SKILL.md names .claude/ paths, so its localized text is
-    // a version btrain wrote (a local-mode install) that differs from the
-    // tracked one: a stock copy, not a local edit.
-    const stockPath = path.join(repo, ".claude/skills/feedback-triage/SKILL.md")
-    const current = await fs.readFile(path.join(REPO_ROOT, ".claude/skills/feedback-triage/SKILL.md"), "utf8")
-    assert.notEqual(localizeStateText(current), current, "fixture needs a file the localizer changes")
-    await fs.writeFile(stockPath, localizeStateText(current))
+    const stockPath = path.join(repo, stockRelative)
+    await fs.writeFile(stockPath, older)
 
     const customPath = path.join(repo, ".agents/skills/feedback-triage/SKILL.md")
     const custom = `${await fs.readFile(customPath, "utf8")}\nLocal rule: run the repro twice.\n`
@@ -518,7 +585,7 @@ describe("btrain init --refresh-skills", () => {
 
     // Default init leaves both files alone.
     await init(repo, "--tracked")
-    assert.equal(await fs.readFile(stockPath, "utf8"), localizeStateText(current))
+    assert.equal(await fs.readFile(stockPath, "utf8"), older)
     assert.equal(await fs.readFile(customPath, "utf8"), custom)
 
     await fs.rm(path.join(skillDir, nested))

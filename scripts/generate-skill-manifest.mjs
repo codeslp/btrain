@@ -15,8 +15,9 @@
 // Each surface (".claude/skills", ".agents/skills") has its own map, keyed by
 // path inside the skills directory ("bug-fix/SKILL.md"): the two surfaces
 // ship different text at some paths, so a version from one is not a stock
-// copy on the other. Each text version also records its localized text, the
-// form a local-mode init writes.
+// copy on the other. The hash of each text version's localized text (the
+// form a local-mode init writes) goes in a separate `localized` map with the
+// same keys, so a tracked repo never matches it.
 import { execFileSync, spawnSync } from "node:child_process"
 import fs from "node:fs/promises"
 import path from "node:path"
@@ -38,7 +39,7 @@ function manifestEntry(repoPath) {
 }
 
 function gitLines(repoRoot, args, separator = "\n") {
-  return execFileSync("git", args, { cwd: repoRoot, encoding: "utf8", maxBuffer: 1 << 28 })
+  return execFileSync("git", args, { cwd: repoRoot, encoding: "utf8", maxBuffer: 1 << 28, stdio: ["ignore", "pipe", "pipe"] })
     .split(separator)
     .filter(Boolean)
 }
@@ -47,9 +48,14 @@ function gitLines(repoRoot, args, separator = "\n") {
 function historyBlobs(repoRoot) {
   let commits
   try {
-    commits = gitLines(repoRoot, ["log", "--format=%H", "--", ...SKILL_SURFACES])
-  } catch {
-    return [] // not a git checkout: the existing manifest and working tree only
+    // --full-history keeps commits a simplified history would skip, such as
+    // a merge side whose version was later replaced.
+    commits = gitLines(repoRoot, ["log", "--format=%H", "--full-history", "--", ...SKILL_SURFACES])
+  } catch (error) {
+    // Not a git checkout: the existing manifest and working tree only. Any
+    // other failure would silently drop shipped versions, so it is fatal.
+    if (/not a git repository/i.test(String(error.stderr))) return []
+    throw new Error(`git log failed in ${repoRoot}: ${String(error.stderr || error.message).trim()}`)
   }
   const pairs = new Map()
   for (const commit of commits) {
@@ -109,21 +115,28 @@ async function workingTreeFiles(repoRoot) {
 }
 
 export async function buildSkillManifest({ repoRoot = PACKAGE_ROOT, existing = null } = {}) {
-  const hashes = new Map(SKILL_SURFACES.map((surface) => [surface, new Map()]))
-  const add = (surface, key, hash) => {
+  const maps = { surfaces: new Map(), localized: new Map() }
+  for (const map of Object.values(maps)) for (const surface of SKILL_SURFACES) map.set(surface, new Map())
+  const add = (map, surface, key, hash) => {
+    const hashes = maps[map]
     if (!hashes.has(surface)) hashes.set(surface, new Map())
     const byKey = hashes.get(surface)
     if (!byKey.has(key)) byKey.set(key, new Set())
     byKey.get(key).add(hash)
   }
   const addVersion = ({ surface, key }, content) => {
-    add(surface, key, hashContent(content))
-    if (isLocalizableTextFile(key)) add(surface, key, hashContent(localizeStateText(content.toString("utf8"))))
+    const raw = hashContent(content)
+    add("surfaces", surface, key, raw)
+    if (!isLocalizableTextFile(key)) return
+    const localized = hashContent(localizeStateText(content.toString("utf8")))
+    if (localized !== raw) add("localized", surface, key, localized)
   }
 
-  for (const [surface, files] of Object.entries(existing?.surfaces || {})) {
-    for (const [key, list] of Object.entries(files)) {
-      for (const hash of list) add(surface, key, hash)
+  for (const map of Object.keys(maps)) {
+    for (const [surface, files] of Object.entries(existing?.[map] || {})) {
+      for (const [key, list] of Object.entries(files)) {
+        for (const hash of list) add(map, surface, key, hash)
+      }
     }
   }
   const pairs = historyBlobs(repoRoot)
@@ -134,16 +147,20 @@ export async function buildSkillManifest({ repoRoot = PACKAGE_ROOT, existing = n
     if (entry) addVersion(entry, await fs.readFile(path.join(repoRoot, file)))
   }
 
-  const surfaces = {}
-  for (const surface of [...hashes.keys()].sort()) {
-    const byKey = hashes.get(surface)
-    surfaces[surface] = {}
-    for (const key of [...byKey.keys()].sort()) surfaces[surface][key] = [...byKey.get(key)].sort()
+  const sorted = (hashes) => {
+    const out = {}
+    for (const surface of [...hashes.keys()].sort()) {
+      const byKey = hashes.get(surface)
+      out[surface] = {}
+      for (const key of [...byKey.keys()].sort()) out[surface][key] = [...byKey.get(key)].sort()
+    }
+    return out
   }
   return {
-    version: 2,
+    version: 3,
     generated_by: "node scripts/generate-skill-manifest.mjs",
-    surfaces,
+    surfaces: sorted(maps.surfaces),
+    localized: sorted(maps.localized),
   }
 }
 
@@ -156,7 +173,9 @@ async function main(argv) {
   try {
     existing = await readSkillManifest(BUNDLED_SKILL_MANIFEST_PATH)
   } catch (error) {
-    if (error.code !== "ENOENT") throw error
+    // No manifest yet, or the unshipped version 2 layout (raw and localized
+    // hashes mixed): rebuild from history and the working tree.
+    if (error.code !== "ENOENT" && !/not a version 3/.test(error.message)) throw error
   }
   const manifest = await buildSkillManifest({ repoRoot: PACKAGE_ROOT, existing })
   const next = serializeSkillManifest(manifest)
@@ -172,7 +191,7 @@ async function main(argv) {
     return
   }
   await fs.writeFile(BUNDLED_SKILL_MANIFEST_PATH, next, "utf8")
-  const lists = Object.values(manifest.surfaces).flatMap((files) => Object.values(files))
+  const lists = [manifest.surfaces, manifest.localized].flatMap((map) => Object.values(map).flatMap((files) => Object.values(files)))
   const count = lists.reduce((sum, list) => sum + list.length, 0)
   console.log(`Wrote ${relative}: ${lists.length} paths, ${count} hashes.`)
 }
