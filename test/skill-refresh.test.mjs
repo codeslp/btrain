@@ -498,9 +498,16 @@ describe("generate-skill-manifest", () => {
 
     const plain = path.join(tmp, "made-up-plain-dir")
     await write(path.join(plain, ".claude/skills/demo/SKILL.md"), V1)
-    await fs.writeFile(path.join(plain, ".git"), "gitdir: /nonexistent\n") // stops git's upward search
-    const manifest = await buildSkillManifest({ repoRoot: plain })
-    assert.deepEqual(manifest.surfaces[".claude/skills"]["demo/SKILL.md"], [hashContent(V1)])
+    // Keep git from finding a repository above the temp directory.
+    const ceiling = process.env.GIT_CEILING_DIRECTORIES
+    process.env.GIT_CEILING_DIRECTORIES = tmp
+    try {
+      const manifest = await buildSkillManifest({ repoRoot: plain })
+      assert.deepEqual(manifest.surfaces[".claude/skills"]["demo/SKILL.md"], [hashContent(V1)])
+    } finally {
+      if (ceiling === undefined) delete process.env.GIT_CEILING_DIRECTORIES
+      else process.env.GIT_CEILING_DIRECTORIES = ceiling
+    }
   })
 })
 
