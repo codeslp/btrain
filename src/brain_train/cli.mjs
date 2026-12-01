@@ -93,6 +93,7 @@ import { reviewCode, formatSummary as formatReviewCodeSummary } from "./review/c
 import { reviewContext, formatReviewContextSummary } from "./review/context.mjs"
 import { runUnblockedHelper } from "./unblocked/context.mjs"
 import { TRANSITION_ROWS, formatTransitionsMermaid } from "./transitions.mjs"
+import { refreshBundledSkills } from "./skill_refresh.mjs"
 import {
   DEFAULT_INIT_AGENTS,
   DEV_TOOL_FEATURE_IDS,
@@ -108,6 +109,7 @@ import {
   getStorageMode,
   hasFeaturesTable,
   isFeatureEnabled,
+  localizeStateText,
   normalizeStorageMode,
   parseAgentList,
   parseFeatureList,
@@ -123,7 +125,7 @@ function printHelp() {
 
 Usage:
   btrain init <repo-path> [--tracked|--local|--exclude-local] [--features a,b] [--feature x] [--no-feature x]
-               [--agents a,b | --agent <name>...] [--reviewer <name>] [--yes] [--hooks|--no-hooks] [--lanes-per-agent <n>] [--core-only]
+               [--agents a,b | --agent <name>...] [--reviewer <name>] [--yes] [--hooks|--no-hooks] [--lanes-per-agent <n>] [--core-only] [--refresh-skills]
                                                                                 Bootstrap a repo. Local by default: all state in .btrain/, added to .gitignore.
   btrain features [list|enable|disable] [<name>[,<name>...]] [--repo <path>]    Show or change per-repo feature toggles ([features] in project.toml)
   btrain agents set --repo <path> --agent <name>... [--lanes-per-agent <n>]     Replace the active agent list and refresh docs/lanes
@@ -258,6 +260,7 @@ Environment:
 Notes:
   - \`init\`, \`agents set\`, and \`agents add\` are safe to re-run. They refresh the managed docs and scaffold any missing lane sections/files.
   - \`init\` also scaffolds the bundled skills and the dev tools for enabled features unless you pass \`--core-only\`. Local repos get them under \`.btrain/\`; tracked repos under \`.claude/skills/\`, \`.agents/skills/\`, \`scripts/\`, and \`agentchattr/\`.
+  - \`init\` copies only missing skill files. \`--refresh-skills\` also updates a bundled skill file that is an unedited copy of an earlier btrain version and lists each updated or copied file. It leaves every other file that differs from the bundle in place and lists it as customized.
   - An existing repo keeps its storage mode on re-init. btrain never migrates between local and tracked.
   - \`handoff claim\` resets the peer-review context and review response sections for a new task.
   - \`loop\` reads the active harness profile from \`[harness].active_profile\` in \`.btrain/project.toml\`; new repos default to the bundled \`default\` profile.
@@ -272,7 +275,24 @@ Notes:
 `)
 }
 
-const INIT_BOOLEAN_FLAGS = ["tracked", "shared", "local", "exclude-local", "yes", "hooks", "no-hooks", "core-only"]
+const INIT_BOOLEAN_FLAGS = ["tracked", "shared", "local", "exclude-local", "yes", "hooks", "no-hooks", "core-only", "refresh-skills"]
+
+function printSkillRefresh(repoRoot, refresh) {
+  const plural = (count, noun) => `${count} ${noun}${count === 1 ? "" : "s"}`
+  const show = (file) => path.relative(repoRoot, file) || file
+  console.log(
+    `skill refresh: updated ${plural(refresh.updated.length, "file")}, kept ${plural(refresh.customized.length, "customized file")}`
+      + (refresh.copied.length > 0 ? `, copied ${plural(refresh.copied.length, "missing file")}` : ""),
+  )
+  for (const file of refresh.updated) console.log(`  updated: ${show(file)}`)
+  for (const file of refresh.copied) console.log(`  copied: ${show(file)}`)
+  for (const file of refresh.customized) console.log(`  customized: ${show(file)}`)
+  for (const surface of refresh.surfaces) {
+    if (surface.skippedReason === "same-directory") {
+      console.log(`  ${surface.label}: skipped (same directory as another surface)`)
+    }
+  }
+}
 
 // parseOptions() binds the next token to any flag. For boolean init flags a
 // following positional (e.g. `btrain init --tracked /repo`) belongs to `_`.
@@ -1737,6 +1757,13 @@ async function run() {
         fix: "Pick one: `btrain init <path>` (local, default) or `btrain init <path> --tracked`.",
       })
     }
+    if (options["refresh-skills"] && options["core-only"]) {
+      throw new BtrainError({
+        message: "`btrain init` cannot combine --refresh-skills with --core-only.",
+        reason: "--core-only skips the bundled skills, and --refresh-skills updates them.",
+        fix: "Drop one flag: `btrain init <path> --refresh-skills`.",
+      })
+    }
     const storage = wantsTracked ? "tracked" : wantsLocal ? "local" : ""
     const resolvedTarget = path.resolve(targetPath)
     let existingConfig = null
@@ -1835,6 +1862,16 @@ async function run() {
           ? `bundled skills: copied ${copiedCount} skill${copiedCount === 1 ? "" : "s"}`
           : "bundled skills: no missing bundled skills",
       )
+    }
+    if (options["refresh-skills"] && result.bundledSkillsResult && result.bundledSkillsResult.skippedReason !== "self") {
+      printSkillRefresh(result.repoRoot, await refreshBundledSkills({
+        skillsPath: result.repoPaths.skillsPath,
+        agentSkillsPath: result.repoPaths.agentSkillsPath,
+        transformText: result.storageMode === "local" ? localizeStateText : undefined,
+        // Leave alone what the ordinary sync left alone: excluded skills and
+        // skills of disabled features.
+        skipSkills: result.bundledSkillsResult.skippedSkills,
+      }))
     }
     if (options["core-only"]) {
       console.log("dev tools: skipped (--core-only)")

@@ -605,7 +605,7 @@ btrain scaffolds a `.claude/collab/FEEDBACK_LOG.md` during init and monitors it 
 
 ## Bundled Skills
 
-`btrain init` scaffolds these skills into `.claude/skills/` and `.agents/skills/` (skip with `--core-only`). Re-running `init` restores missing files but preserves existing skill content. Use `btrain sync-skills --force --skill <name>` to refresh an existing mirror from the bundled source; omit `--skill` to sync the whole bundle, and omit `--force` to preserve local edits while restoring missing files. Skill sync also refreshes the shared Unblocked helper required by the context-aware workflows.
+`btrain init` scaffolds these skills into `.claude/skills/` and `.agents/skills/` (skip with `--core-only`). Re-running `init` restores missing files but preserves existing skill content. Pass `--refresh-skills` to also update skill files that are unedited copies of an earlier btrain version: `init` replaces a file only when its sha256 is listed for that surface (`.claude/skills` or `.agents/skills`) in `src/brain_train/bundled-skill-hashes.json`, and it lists every other file that differs from the bundle as `customized` and leaves it as it is. A change to a bundled skill must regenerate that manifest with `node scripts/generate-skill-manifest.mjs` (a test fails until it does). Use `btrain sync-skills --force --skill <name>` to refresh an existing mirror from the bundled source; omit `--skill` to sync the whole bundle, and omit `--force` to preserve local edits while restoring missing files. Skill sync also refreshes the shared Unblocked helper required by the context-aware workflows.
 
 | Skill | Purpose |
 |-------|---------|

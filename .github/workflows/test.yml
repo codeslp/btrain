@@ -31,6 +31,10 @@ jobs:
     steps:
       - name: Check out the repository
         uses: actions/checkout@v4
+        with:
+          # test/skill-refresh.test.mjs rebuilds the skill hash manifest from
+          # git history; a shallow clone would hide a dropped historical hash.
+          fetch-depth: 0
 
       - name: Set up Node.js ${{ matrix.node }}
         uses: actions/setup-node@v4
@@ -104,6 +108,10 @@ jobs:
     steps:
       - name: Check out the repository
         uses: actions/checkout@v4
+        with:
+          # test/skill-refresh.test.mjs rebuilds the skill hash manifest from
+          # git history; a shallow clone would hide a dropped historical hash.
+          fetch-depth: 0
 
       - name: Set up Node.js ${{ matrix.node }}
         uses: actions/setup-node@v4
