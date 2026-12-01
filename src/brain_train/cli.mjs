@@ -1868,6 +1868,9 @@ async function run() {
         skillsPath: result.repoPaths.skillsPath,
         agentSkillsPath: result.repoPaths.agentSkillsPath,
         transformText: result.storageMode === "local" ? localizeStateText : undefined,
+        // Leave alone what the ordinary sync left alone: excluded skills and
+        // skills of disabled features.
+        skipSkills: result.bundledSkillsResult.skippedSkills,
       }))
     }
     if (options["core-only"]) {

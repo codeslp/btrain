@@ -346,6 +346,51 @@ describe("refreshSkillSurfaces", () => {
     assert.deepEqual(result.surfaces[1].updated, [target])
   })
 
+  it("refreshes the real directory from its own bundle when .claude links to .agents", async () => {
+    // The link is a parent of the skills directory, so .claude/skills itself
+    // is not a symlink; it still is not the real directory.
+    const root = await fs.mkdtemp(path.join(tmp, "shared-parent-"))
+    const bundle = await makeBundle(root)
+    bundle.manifest.surfaces[".claude/skills"]["demo/SKILL.md"].push(hashContent(AGENTS_V1))
+    const repo = path.join(root, "repo")
+    const target = path.join(repo, ".agents/skills/demo/SKILL.md")
+    await write(target, AGENTS_V1)
+    await fs.symlink(path.join(repo, ".agents"), path.join(repo, ".claude"))
+
+    const result = await refreshSkillSurfaces({ surfaces: surfacesFor(bundle, repo), manifest: bundle.manifest })
+
+    assert.equal(await fs.readFile(target, "utf8"), AGENTS_V2)
+    assert.equal(
+      await fs.access(path.join(repo, ".agents/skills/demo/notes.md")).then(() => true, () => false),
+      false,
+      "no Claude-only file is added to the agents tree",
+    )
+    assert.equal(result.surfaces[0].skippedReason, "same-directory")
+    assert.deepEqual(result.surfaces[1].updated, [target])
+  })
+
+  it("never enters a skill named in skipSkills", async () => {
+    const root = await fs.mkdtemp(path.join(tmp, "skip-"))
+    const bundle = await makeBundle(root)
+    const repo = path.join(root, "repo")
+    const target = path.join(repo, ".claude/skills/demo/SKILL.md")
+    await write(target, V1)
+
+    const result = await refreshSkillSurfaces({
+      surfaces: surfacesFor(bundle, repo),
+      manifest: bundle.manifest,
+      skipSkills: ["demo"],
+    })
+
+    assert.equal(await fs.readFile(target, "utf8"), V1, "a skipped skill's stock copy is not updated")
+    assert.equal(
+      await fs.access(path.join(repo, ".claude/skills/demo/notes.md")).then(() => true, () => false),
+      false,
+      "a skipped skill's missing file is not copied",
+    )
+    assert.deepEqual([result.updated, result.copied, result.customized], [[], [], []])
+  })
+
   it("skips the bundle's own directory", async () => {
     const root = await fs.mkdtemp(path.join(tmp, "self-"))
     const bundle = await makeBundle(root)
@@ -485,6 +530,21 @@ describe("btrain init --refresh-skills", () => {
     assert.match(stdout, /skill refresh: updated 1 file, kept 1 customized file/)
     assert.match(stdout, /customized: \.agents\/skills\/feedback-triage\/SKILL\.md/)
     assert.match(stdout, /updated: \.claude\/skills\/feedback-triage\/SKILL\.md/)
+  })
+
+  it("leaves a disabled feature's skills alone", async () => {
+    const repo = path.join(tmp, "made-up-feature-repo")
+    await fs.mkdir(repo)
+    await exec("git", ["init", "-q", repo])
+    await init(repo, "--tracked", "--feature", "formal")
+    const skillFile = path.join(repo, ".claude/skills/tla-author/SKILL.md")
+    await fs.access(skillFile)
+    await fs.rm(skillFile)
+
+    const { stdout } = await init(repo, "--tracked", "--no-feature", "formal", "--refresh-skills")
+
+    assert.equal(await fs.access(skillFile).then(() => true, () => false), false, "a disabled feature's file is not restored")
+    assert.doesNotMatch(stdout, /tla-author/)
   })
 
   it("writes localized text in a local repo", async () => {

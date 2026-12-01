@@ -110,7 +110,7 @@ async function writeFromBundle(targetPath, content, sourcePath, { create }) {
   }
 }
 
-async function refreshSurface({ label, sourceDir, targetDir }, { manifest, transformText }) {
+async function refreshSurface({ label, sourceDir, targetDir }, { manifest, transformText, skipSkills }) {
   const result = surfaceResult(label, targetDir)
   const sourceReal = await realpathOrNull(sourceDir)
   if (!sourceReal) {
@@ -125,7 +125,7 @@ async function refreshSurface({ label, sourceDir, targetDir }, { manifest, trans
   }
 
   for (const skill of (await fs.readdir(sourceReal)).sort()) {
-    if (skill.startsWith(".")) continue
+    if (skill.startsWith(".") || skipSkills.has(skill)) continue
     const skillDir = path.join(targetDir, skill)
     const targetSkillStats = await lstatOrNull(skillDir)
     if (!targetSkillStats) continue
@@ -168,18 +168,43 @@ async function refreshSurface({ label, sourceDir, targetDir }, { manifest, trans
   return result
 }
 
+// The deepest directory that contains every one of `dirs` (absolute paths).
+function commonAncestor(dirs) {
+  let ancestor = path.dirname(dirs[0])
+  while (!dirs.every((dir) => dir.startsWith(ancestor.endsWith(path.sep) ? ancestor : ancestor + path.sep))) {
+    ancestor = path.dirname(ancestor)
+  }
+  return ancestor
+}
+
+// Whether a symlink sits on `dir`'s path anywhere below `ancestor` (`dir`
+// itself included). Links above the ancestor (macOS /var -> /private/var)
+// are shared by every surface and do not count.
+async function linkedBelow(ancestor, dir) {
+  let current = ancestor
+  for (const part of path.relative(ancestor, dir).split(path.sep).filter(Boolean)) {
+    current = path.join(current, part)
+    if ((await lstatOrNull(current))?.isSymbolicLink()) return true
+  }
+  return false
+}
+
 // `surfaces` is a list of { label, sourceDir, targetDir }; `label` names the
 // surface's list in the manifest (".claude/skills", ".agents/skills"). When
 // two surfaces resolve to one directory (a repo that links one skills
-// directory to the other), only one bundle refreshes it, so one bundle is
-// never written over the other: the surface whose own targetDir is the real
-// directory, not the link, whatever the list order. If every one of them is
-// a link, the first listed refreshes it.
-export async function refreshSkillSurfaces({ surfaces, manifest, transformText } = {}) {
+// directory, or its parent such as .claude, to the other), only one bundle
+// refreshes it, so one bundle is never written over the other: the surface
+// whose path has no symlink below the surfaces' common ancestor, whatever
+// the list order. If every one of them has a link, the first listed
+// refreshes it. `skipSkills` names skills the refresh never enters (those
+// init's ordinary sync skips: excluded skills and disabled features).
+export async function refreshSkillSurfaces({ surfaces, manifest, transformText, skipSkills = [] } = {}) {
+  const skip = new Set(skipSkills)
+  const ancestor = commonAncestor(surfaces.map((surface) => path.resolve(surface.targetDir)))
   const resolved = []
   for (const surface of surfaces) {
     const targetReal = await realpathOrNull(surface.targetDir)
-    const isLink = Boolean(targetReal) && (await lstatOrNull(surface.targetDir))?.isSymbolicLink() === true
+    const isLink = Boolean(targetReal) && (await linkedBelow(ancestor, path.resolve(surface.targetDir)))
     resolved.push({ surface, targetReal, isLink })
   }
   const owners = new Map()
@@ -195,7 +220,7 @@ export async function refreshSkillSurfaces({ surfaces, manifest, transformText }
       results.push(surfaceResult(surface.label, surface.targetDir, "same-directory"))
       continue
     }
-    results.push(await refreshSurface(surface, { manifest, transformText }))
+    results.push(await refreshSurface(surface, { manifest, transformText, skipSkills: skip }))
   }
   return {
     surfaces: results,
@@ -209,7 +234,7 @@ const PACKAGE_ROOT = fileURLToPath(new URL("../..", import.meta.url))
 
 // The refresh `btrain init --refresh-skills` runs: both skill surfaces of a
 // repo against the bundles and manifest this package ships.
-export async function refreshBundledSkills({ skillsPath, agentSkillsPath, transformText } = {}) {
+export async function refreshBundledSkills({ skillsPath, agentSkillsPath, transformText, skipSkills } = {}) {
   return refreshSkillSurfaces({
     surfaces: [
       { label: ".claude/skills", sourceDir: path.join(PACKAGE_ROOT, ".claude", "skills"), targetDir: skillsPath },
@@ -217,5 +242,6 @@ export async function refreshBundledSkills({ skillsPath, agentSkillsPath, transf
     ],
     manifest: await readSkillManifest(),
     transformText,
+    skipSkills,
   })
 }
