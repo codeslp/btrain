@@ -1860,7 +1860,9 @@ async function run() {
       console.log(
         copiedCount > 0
           ? `bundled skills: copied ${copiedCount} skill${copiedCount === 1 ? "" : "s"}`
-          : "bundled skills: no missing bundled skills",
+          : result.bundledSkillsResult.blockedPaths?.length > 0
+            ? "bundled skills: nothing copied (skipped paths below)"
+            : "bundled skills: no missing bundled skills",
       )
     }
     if (options["refresh-skills"] && result.bundledSkillsResult && result.bundledSkillsResult.skippedReason !== "self") {
@@ -1884,8 +1886,18 @@ async function run() {
       console.log(
         copiedCount > 0
           ? `dev tools: copied ${copiedCount} file${copiedCount === 1 ? "" : "s"} (${result.devToolsResult.copiedTools.join(", ")})`
-          : "dev tools: no missing dashboard / agentchattr files",
+          : result.devToolsResult.blockedPaths?.length > 0
+            ? "dev tools: nothing copied (skipped paths below)"
+            : "dev tools: no missing dashboard / agentchattr files",
       )
+    }
+    // A symlink, or a file where the bundle has a directory, is the repo's
+    // own arrangement: init skips it rather than writing through it.
+    for (const blockedPath of [
+      ...(result.bundledSkillsResult?.blockedPaths || []),
+      ...(result.devToolsResult?.blockedPaths || []),
+    ]) {
+      console.log(`bundled copy skipped (symlink or wrong file type): ${blockedPath}`)
     }
 
     if (result.hookResult) {
@@ -2586,6 +2598,9 @@ async function run() {
       }
       if (repoResult.copiedTools?.length > 0) {
         console.log(`  tools: ${repoResult.copiedTools.join(", ")}`)
+      }
+      for (const blockedPath of repoResult.blockedPaths || []) {
+        console.log(`  skipped (symlink or wrong file type): ${blockedPath}`)
       }
       console.log("")
     }

@@ -2446,8 +2446,41 @@ async function copyMissingTree(sourcePath, targetPath, options = {}, relativePat
     return 0
   }
 
+  // Write only through real directories from targetPath down: a symlink
+  // (dangling or not), or a file where the bundle has a directory, is the
+  // repo's own arrangement. Skip it, add it to options.blocked, and never
+  // follow it. Each parent below targetPath was checked by the caller, so
+  // only targetPath's own parents are handled here. With options.root (a
+  // dev tool's repo or tools root) each folder between the root and
+  // targetPath is created one at a time and must be a real directory.
+  // Without it (a skill, whose surface .claude/skills or .agents/skills may
+  // itself be a link) the parents are created as before.
+  if (!relativePath && options.root) {
+    await ensureDir(options.root)
+    let parent = options.root
+    for (const part of path.relative(options.root, path.dirname(targetPath)).split(path.sep).filter(Boolean)) {
+      parent = path.join(parent, part)
+      await fs.mkdir(parent).catch((error) => {
+        if (error.code !== "EEXIST") throw error
+      })
+      if (!(await fs.lstat(parent)).isDirectory()) {
+        options.blocked?.push(parent)
+        return 0
+      }
+    }
+  } else if (!relativePath) {
+    await ensureDir(path.dirname(targetPath))
+  }
   if (sourceStats.isDirectory()) {
-    await ensureDir(targetPath)
+    // mkdir never follows a link in the last component; it fails EEXIST on
+    // any existing entry, a dangling link included.
+    await fs.mkdir(targetPath).catch((error) => {
+      if (error.code !== "EEXIST") throw error
+    })
+    if (!(await fs.lstat(targetPath)).isDirectory()) {
+      options.blocked?.push(targetPath)
+      return 0
+    }
     const entries = await fs.readdir(sourcePath)
     let copiedCount = 0
     for (const entry of entries.sort((left, right) => left.localeCompare(right))) {
@@ -2462,18 +2495,43 @@ async function copyMissingTree(sourcePath, targetPath, options = {}, relativePat
     return copiedCount
   }
 
-  if (!options.overwrite && (await pathExists(targetPath))) {
+  const targetStats = await fs.lstat(targetPath).catch((error) => {
+    if (error.code === "ENOENT") return null
+    throw error
+  })
+  if (targetStats && !targetStats.isFile()) {
+    options.blocked?.push(targetPath)
+    return 0
+  }
+  if (targetStats && !options.overwrite) {
     return 0
   }
 
-  await ensureDir(path.dirname(targetPath))
-  if (options.transformText && isLocalizableTextFile(sourcePath)) {
-    const original = await fs.readFile(sourcePath, "utf8")
-    await fs.writeFile(targetPath, options.transformText(original), "utf8")
-  } else {
-    await fs.copyFile(sourcePath, targetPath)
+  // O_NOFOLLOW (where the platform has it) refuses a link put in place of
+  // the file after the lstat (ELOOP); a new file is created exclusively
+  // (EEXIST if something appeared there meanwhile). Any such failure means
+  // the path changed under the copy, so it is blocked, not written. The
+  // handle's chmod cannot follow a link either. A parent swapped for a link
+  // after its lstat is not caught: Node has no openat to pin the directory.
+  const { O_WRONLY, O_CREAT, O_EXCL, O_TRUNC, O_NOFOLLOW = 0 } = fs.constants
+  const content = options.transformText && isLocalizableTextFile(sourcePath)
+    ? options.transformText(await fs.readFile(sourcePath, "utf8"))
+    : await fs.readFile(sourcePath)
+  const flags = O_WRONLY | O_NOFOLLOW | (targetStats ? O_TRUNC : O_CREAT | O_EXCL)
+  const handle = await fs.open(targetPath, flags, sourceStats.mode).catch((error) => {
+    if (["ELOOP", "EEXIST", "EISDIR", "ENOTDIR", "ENOENT"].includes(error.code)) return null
+    throw error
+  })
+  if (!handle) {
+    options.blocked?.push(targetPath)
+    return 0
   }
-  await fs.chmod(targetPath, sourceStats.mode)
+  try {
+    await handle.writeFile(content)
+    await handle.chmod(sourceStats.mode)
+  } finally {
+    await handle.close()
+  }
   return 1
 }
 
@@ -2483,6 +2541,7 @@ async function syncBundledSkills(targetSkillsPath, options = {}) {
     return {
       copiedSkills: [],
       skippedSkills: [],
+      blockedPaths: [],
       skippedReason: "bundle-missing",
     }
   }
@@ -2491,6 +2550,7 @@ async function syncBundledSkills(targetSkillsPath, options = {}) {
     return {
       copiedSkills: [],
       skippedSkills: [],
+      blockedPaths: [],
       skippedReason: "self",
     }
   }
@@ -2499,6 +2559,7 @@ async function syncBundledSkills(targetSkillsPath, options = {}) {
 
   const copiedSkills = []
   const skippedSkills = []
+  const blockedPaths = []
   const sourceEntries = await fs.readdir(sourceSkillsDir, { withFileTypes: true })
 
   for (const entry of sourceEntries.sort((left, right) => left.name.localeCompare(right.name))) {
@@ -2526,8 +2587,9 @@ async function syncBundledSkills(targetSkillsPath, options = {}) {
     const copiedCount = await copyMissingTree(sourcePath, targetPath, {
       overwrite: options.overwrite,
       transformText: options.transformText,
+      blocked: blockedPaths,
     })
-    if (!targetExisted || (options.overwrite && copiedCount > 0)) {
+    if (copiedCount > 0 && (!targetExisted || options.overwrite)) {
       copiedSkills.push(entry.name)
     }
   }
@@ -2535,6 +2597,7 @@ async function syncBundledSkills(targetSkillsPath, options = {}) {
   return {
     copiedSkills,
     skippedSkills,
+    blockedPaths,
     skippedReason: "",
   }
 }
@@ -2567,6 +2630,7 @@ async function syncBundledSkillTargets(repoPaths, { featureMap = null } = {}) {
   return {
     copiedSkills,
     skippedSkills,
+    blockedPaths: [...claude.blockedPaths, ...agents.blockedPaths],
     skippedReason,
     targets: {
       claude,
@@ -2579,6 +2643,7 @@ async function syncBundledDevTools(repoRoot, { overwrite = false, labels = null,
   const copiedTools = []
   const missingTools = []
   const selfTools = []
+  const blockedPaths = []
   let copiedFileCount = 0
 
   for (const tool of BUNDLED_DEV_TOOLS) {
@@ -2605,6 +2670,8 @@ async function syncBundledDevTools(repoRoot, { overwrite = false, labels = null,
       // Only the small helper scripts carry state paths; never rewrite the
       // agentchattr tree.
       transformText: tool.label === "agentchattr" ? undefined : transformText,
+      root: targetRoot || repoRoot,
+      blocked: blockedPaths,
     })
     copiedFileCount += copiedForTool
 
@@ -2629,6 +2696,8 @@ async function syncBundledDevTools(repoRoot, { overwrite = false, labels = null,
     copiedFileCount,
     missingTools,
     selfTools,
+    // Tools that share a blocked parent (scripts/) report it once.
+    blockedPaths: Array.from(new Set(blockedPaths)),
     skippedReason,
   }
 }
@@ -11177,12 +11246,16 @@ async function syncSkills({ repoRoot, skillName, overwrite = false } = {}) {
       }),
     ])
     const copiedTools = supportToolResults.flatMap((result) => result.copiedTools)
+    const blockedPaths = Array.from(new Set([
+      ...[claude, agents, ...scout, ...supportToolResults].flatMap((result) => result.blockedPaths),
+    ]))
 
     results.push({
       name: repo.name,
       path: absoluteRepoRoot,
       copiedSkills,
       copiedTools,
+      blockedPaths,
       status: copiedSkills.length > 0 || copiedTools.length > 0 ? "updated" : "unchanged",
     })
   }
