@@ -289,7 +289,7 @@ function printSkillRefresh(repoRoot, refresh) {
   for (const file of refresh.customized) console.log(`  customized: ${show(file)}`)
   for (const surface of refresh.surfaces) {
     if (surface.skippedReason === "same-directory") {
-      console.log(`  ${surface.label}: skipped (same directory as an earlier surface)`)
+      console.log(`  ${surface.label}: skipped (same directory as another surface)`)
     }
   }
 }

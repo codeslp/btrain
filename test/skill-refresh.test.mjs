@@ -321,9 +321,13 @@ describe("refreshSkillSurfaces", () => {
     assert.equal(result.surfaces[1].skippedReason, "same-directory")
   })
 
-  it("leaves agents stock text alone when .claude/skills links to .agents/skills", async () => {
+  it("refreshes the real directory from its own bundle when .claude/skills links to .agents/skills", async () => {
+    // .claude/skills is listed first, but the shared directory is the agents
+    // tree. Refreshing it from the Claude bundle would rewrite agents text
+    // whose old hash both manifests list, and add Claude-only files.
     const root = await fs.mkdtemp(path.join(tmp, "shared-agents-"))
     const bundle = await makeBundle(root)
+    bundle.manifest.surfaces[".claude/skills"]["demo/SKILL.md"].push(hashContent(AGENTS_V1))
     const repo = path.join(root, "repo")
     const target = path.join(repo, ".agents/skills/demo/SKILL.md")
     await write(target, AGENTS_V1)
@@ -332,9 +336,14 @@ describe("refreshSkillSurfaces", () => {
 
     const result = await refreshSkillSurfaces({ surfaces: surfacesFor(bundle, repo), manifest: bundle.manifest })
 
-    assert.equal(await fs.readFile(target, "utf8"), AGENTS_V1, "the Claude bundle is not written over agents text")
-    assert.deepEqual(result.surfaces[0].customized, [path.join(repo, ".claude/skills/demo/SKILL.md")])
-    assert.equal(result.surfaces[1].skippedReason, "same-directory")
+    assert.equal(await fs.readFile(target, "utf8"), AGENTS_V2, "the agents bundle refreshes its own stock copy")
+    assert.equal(
+      await fs.access(path.join(repo, ".agents/skills/demo/notes.md")).then(() => true, () => false),
+      false,
+      "no Claude-only file is added to the agents tree",
+    )
+    assert.equal(result.surfaces[0].skippedReason, "same-directory")
+    assert.deepEqual(result.surfaces[1].updated, [target])
   })
 
   it("skips the bundle's own directory", async () => {

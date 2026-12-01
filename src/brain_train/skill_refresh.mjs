@@ -169,20 +169,32 @@ async function refreshSurface({ label, sourceDir, targetDir }, { manifest, trans
 }
 
 // `surfaces` is a list of { label, sourceDir, targetDir }; `label` names the
-// surface's list in the manifest (".claude/skills", ".agents/skills"). A surface whose
-// target resolves to an earlier surface's target (a repo that links
-// .agents/skills to .claude/skills) is skipped, so one bundle is never
-// written over the other.
+// surface's list in the manifest (".claude/skills", ".agents/skills"). When
+// two surfaces resolve to one directory (a repo that links one skills
+// directory to the other), only one bundle refreshes it, so one bundle is
+// never written over the other: the surface whose own targetDir is the real
+// directory, not the link, whatever the list order. If every one of them is
+// a link, the first listed refreshes it.
 export async function refreshSkillSurfaces({ surfaces, manifest, transformText } = {}) {
-  const results = []
-  const seenTargets = new Set()
+  const resolved = []
   for (const surface of surfaces) {
     const targetReal = await realpathOrNull(surface.targetDir)
-    if (targetReal && seenTargets.has(targetReal)) {
+    const isLink = Boolean(targetReal) && (await lstatOrNull(surface.targetDir))?.isSymbolicLink() === true
+    resolved.push({ surface, targetReal, isLink })
+  }
+  const owners = new Map()
+  for (const entry of resolved) {
+    if (!entry.targetReal) continue
+    const owner = owners.get(entry.targetReal)
+    if (!owner || (owner.isLink && !entry.isLink)) owners.set(entry.targetReal, entry)
+  }
+  const results = []
+  for (const entry of resolved) {
+    const { surface, targetReal } = entry
+    if (targetReal && owners.get(targetReal) !== entry) {
       results.push(surfaceResult(surface.label, surface.targetDir, "same-directory"))
       continue
     }
-    if (targetReal) seenTargets.add(targetReal)
     results.push(await refreshSurface(surface, { manifest, transformText }))
   }
   return {
