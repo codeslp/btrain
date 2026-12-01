@@ -151,4 +151,32 @@ describe("bundled copy never writes through a link", () => {
       assert.ok(result.stdout.includes(`skipped (symlink or wrong file type): ${blocked}\n`), `sync-skills reports ${blocked} as blocked:\n${result.stdout}`)
     }
   })
+  it("init --refresh-skills does not write through a link to an older bundled file", async (t) => {
+    // The refresh replaces a stock copy, so link feedback-triage/SKILL.md to
+    // a version btrain shipped before: it must still be left alone.
+    const relative = ".claude/skills/feedback-triage/SKILL.md"
+    const current = await fs.readFile(path.join(REPO_ROOT, relative), "utf8")
+    const commits = (await exec("git", ["log", "--format=%H", "--full-history", "--", relative], { cwd: REPO_ROOT })).stdout.split("\n").filter(Boolean)
+    let older = null
+    for (const commit of commits) {
+      const text = (await exec("git", ["show", `${commit}:${relative}`], { cwd: REPO_ROOT })).stdout
+      if (text !== current) { older = text; break }
+    }
+    if (!older) return t.skip("no older version of feedback-triage/SKILL.md in this checkout's history")
+    const outsideOlder = path.join(outside, "older-skill.md")
+    await fs.writeFile(outsideOlder, older)
+    await fs.rm(path.join(repo, relative))
+    await fs.symlink(outsideOlder, path.join(repo, relative))
+
+    const result = await run(["init", repo, "--tracked", "--refresh-skills"], repo)
+    assert.equal(result.code, 0, result.stderr)
+    assert.equal(await fs.readFile(outsideOlder, "utf8"), older, "the link target is not rewritten")
+    assert.ok((await fs.lstat(path.join(repo, relative))).isSymbolicLink(), "the link stays a link")
+    assert.equal(await fs.readFile(path.join(outside, "linked-file.md"), "utf8"), "mine\n")
+    assert.deepEqual(await fs.readdir(path.join(outside, "linked-dir")), [])
+    assert.equal(await exists(path.join(outside, "dangling-dir")), false)
+    assert.equal(await exists(path.join(outside, "dangling-file.md")), false)
+    assert.match(result.stdout, /customized: \.claude\/skills\/feedback-triage\/SKILL\.md/)
+    assert.match(result.stdout, /customized: \.claude\/skills\/bug-rca\/SKILL\.md/)
+  })
 })
