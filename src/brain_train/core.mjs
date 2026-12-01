@@ -8174,8 +8174,29 @@ function parseProjectToml(content) {
   let currentSection = null
 
   for (const line of content.split("\n")) {
-    const trimmed = line.trim()
-    if (!trimmed || trimmed.startsWith("#")) {
+    // Drop a trailing "# comment". A "#" counts only outside quotes: inside a
+    // basic string ("...") a backslash escapes the next character, and a
+    // literal string ('...') has no escapes. (Inline on purpose: core.mjs is
+    // pinned to gain no function; see scripts/decomposition_inventory.mjs.)
+    let end = line.length
+    let quote = null
+    for (let index = 0; index < line.length; index += 1) {
+      const char = line[index]
+      if (quote) {
+        if (quote === "\"" && char === "\\") {
+          index += 1
+        } else if (char === quote) {
+          quote = null
+        }
+      } else if (char === "\"" || char === "'") {
+        quote = char
+      } else if (char === "#") {
+        end = index
+        break
+      }
+    }
+    const trimmed = line.slice(0, end).trim()
+    if (!trimmed) {
       continue
     }
 
