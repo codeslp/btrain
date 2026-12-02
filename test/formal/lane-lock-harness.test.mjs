@@ -200,6 +200,16 @@ function resolveActor(model, lane, selector) {
   return AGENTS.find((a) => a !== s.owner && a !== s.reviewer) || AGENTS[2]
 }
 
+// No FallbackResolve command yet (contract row 21, spec 002 "The evidenced
+// reviewer-outage fallback"). core.mjs does not pass
+// `localReviewFallbackCurrent` into the transition gate, so row 21 never
+// matches and the real `handoff update --status ready-for-pr` is refused for
+// every actor; a generated command would make the model accept a transition
+// the implementation rejects, which fails as a hard divergence rather than a
+// ledgered candidate. The mirror and its guards are covered meanwhile in
+// lane-lock-model-fallback.test.mjs, and that mirror refuses the transition
+// in implementation mode. Both land with the core integration (lane d holds
+// core.mjs and cli.mjs).
 function commandArb() {
   const lane = fc.constantFrom(...LANES)
   const actorSel = fc.constantFrom("owner", "owner", "reviewer", "reviewer", "third")

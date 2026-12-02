@@ -85,6 +85,11 @@ function emptyLane() {
     // Only the contract coverage invariant reads it; a re-acquire or a
     // rescope to a new set leaves it set, so doctorRepair reads the registry.
     uncovered: false,
+    // spec 002 "The evidenced reviewer-outage fallback" (LaneLock
+    // fallbackAdmitted): TRUE while the fallback, not a peer, admitted this
+    // lane to the PR flow. It is not an approval, so a later peer round or
+    // bot feedback clears it.
+    fallbackAdmitted: false,
   }
 }
 
@@ -165,6 +170,7 @@ export class LaneLockModel {
       s.disposition = false
     }
     s.prFeedbackEntered = false
+    s.fallbackAdmitted = false
     s.lastActor = actor
   }
 
@@ -225,6 +231,7 @@ export class LaneLockModel {
       prFeedbackEntered: false,
       authors: [owner],
       uncovered: false,
+      fallbackAdmitted: false,
     })
     this.#setRegistry(lane, normalized)
     return this.#accept()
@@ -509,6 +516,7 @@ export class LaneLockModel {
     // in the canonical record. The harness submits a fixed reason.
     s.reasonCode = "spec-mismatch"
     s.prFeedbackEntered = false
+    s.fallbackAdmitted = false
     s.lastActor = actor
     return this.#accept()
   }
@@ -577,6 +585,9 @@ export class LaneLockModel {
       s.status = "ready-for-pr"
       s.fileExists = true
       s.reasonCode = ""
+      // The peer ran: a fallback has nothing left to stand in for
+      // (LaneLock PeerResolve).
+      s.fallbackAdmitted = false
       s.lastActor = actor
       return this.#accept()
     }
@@ -600,10 +611,42 @@ export class LaneLockModel {
     s.escalationExpected = false
     s.disposition = false
     s.prFeedbackEntered = false
+    s.fallbackAdmitted = false
     s.reasonCode = ""
     s.repairOwner = ""
     s.lastActor = actor
     this.#releaseRegistry(lane)
+    return this.#accept()
+  }
+
+  // spec 002 "The evidenced reviewer-outage fallback" (contract row 21,
+  // LaneLock FallbackResolve): with every configured reviewer's own current
+  // provider quota evidence on the lane log, the owner admits the lane to
+  // ready-for-pr without a peer approval. Locks are retained, and the entry
+  // is not an approval: it records the fallback instead, so a later round
+  // reads no stale approval (the implementation's decision fold withdraws
+  // one at any non-PR status snapshot).
+  //
+  // `evidenceCurrent` is the caller's fold over the lane log
+  // (localReviewFallbackState). An absent fold is no evidence.
+  //
+  // Implementation mirror: core.mjs does not pass
+  // `localReviewFallbackCurrent` into the transition gate yet (lane d holds
+  // core.mjs and cli.mjs), so row 21 never matches and the real
+  // `handoff update --status ready-for-pr` is refused for every actor. The
+  // mirror refuses with it until that integration lands.
+  fallbackResolve({ lane, actor, evidenceCurrent = false }) {
+    const s = this.lane(lane)
+    if (this.mode === "implementation") return this.#reject("fallback-not-integrated")
+    if (s.status !== "needs-review") return this.#reject("fallback-from-invalid-status")
+    if (actor !== s.owner) return this.#reject("fallback-requires-owner")
+    if (!this.prFlowEnabled) return this.#reject("fallback-requires-pr-flow")
+    if (s.uncovered || this.#coverageMismatch(lane)) return this.#reject("fallback-requires-covered-lane")
+    if (evidenceCurrent !== true) return this.#reject("fallback-requires-current-evidence")
+    s.status = "ready-for-pr"
+    s.reasonCode = ""
+    s.fallbackAdmitted = true
+    s.lastActor = actor
     return this.#accept()
   }
 
@@ -656,6 +699,7 @@ export class LaneLockModel {
       s.repairOwner = ""
       s.disposition = false
       s.prFeedbackEntered = false
+      s.fallbackAdmitted = false
       s.lastActor = s.owner || s.lastActor
       this.#releaseRegistry(lane)
       return this.#accept()
@@ -677,6 +721,9 @@ export class LaneLockModel {
     if (outcome === "feedback") {
       s.status = "changes-requested"
       s.prFeedbackEntered = true
+      // Bot feedback withdraws the local decision, fallback included
+      // (LaneLock PrFeedback).
+      s.fallbackAdmitted = false
       s.reasonCode = "pr-review-feedback"
       s.lastActor = s.owner || s.lastActor
       if (suppliedPr && !s.prNumber) s.prNumber = suppliedPr
