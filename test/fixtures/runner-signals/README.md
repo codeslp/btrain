@@ -11,6 +11,12 @@ sample.
 | --- | --- | --- | --- |
 | `codex-usage-limit.txt` | `codex` | `tool_unavailable` (quota) | The turn error the Codex CLI recorded in its local session log on 2026-11-23, when the account was out of usage. Copied verbatim, including the curly apostrophe. |
 | `claude-not-logged-in.txt` | `claude` | `tool_unavailable` (authentication) | The `result` text of `claude -p --output-format json` run with an empty config directory on 2026-09-02 (`is_error: true`). |
+| `cursor-weekly-usage-limit.txt` | `agent` (Cursor CLI 2026.12.01-2cce722) | `tool_unavailable` (quota) | The first line the Cursor CLI wrote before exit 1 on this machine on 2026-12-02, when the weekly limit was reached. Copied verbatim. |
+| `cursor-usage-limit-forum.txt` | `agent` (Cursor CLI) | `tool_unavailable` (quota) | The first line reported in <https://forum.cursor.com/t/cursor-agent-cli-limit-hit/128577>. A second wording of the same limit, kept because the CLI prints either one. |
+
+The two Cursor samples feed `PROVIDER_QUOTA_SIGNATURES`, not `RUNNER_TABLE`:
+the table still has no `agent` entry, so `agent` still has no lab and no
+fresh-session flags.
 
 No sample exists yet for:
 
@@ -18,9 +24,7 @@ No sample exists yet for:
 - a refusal (`policy_blocked`) from any runner;
 - a Gemini message of any class;
 - the Codex `model_not_found` error (the plan names it, but only a config
-  comment mentions it, not captured output);
-- the Cursor Agent CLI (`agent`) weekly-usage message. `agent` has no runner
-  table entry until PR #113 merges.
+  comment mentions it, not captured output).
 
 Add a sample here first, then its pattern. Until then those exits classify as
 `failed`, and the request loop still tries the next reviewer; only the label

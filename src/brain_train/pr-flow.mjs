@@ -1018,6 +1018,31 @@ export async function fetchPrMergeState(repoRoot, prNumber, prRepo = null) {
   return ghJson(["pr", "view", prNumber, ...ghRepoArgs(repo), "--json", "url,mergeable,mergeStateStatus"], repoRoot)
 }
 
+/**
+ * The open PRs whose head branch is `branch`, for the
+ * `pr-opened-before-review` audit (`src/brain_train/local_review.mjs`).
+ *
+ * `gh pr create --head <branch>` opens a PR with no btrain command and no
+ * push, so no gate and no push hook sees it. This read is how `handoff`,
+ * `status`, and `doctor` still find it. It never throws: a repository with no
+ * `gh`, no network, or no GitHub remote reports no finding rather than
+ * blocking the command that asked.
+ */
+export async function listOpenPrsForBranch(repoRoot, branch, prRepo = "") {
+  const name = String(branch || "").trim()
+  if (!name) return []
+  if (!(await isGhAvailable())) return []
+  try {
+    const list = await ghJson([
+      "pr", "list", "--state", "open", "--head", name, ...ghRepoArgs(prRepo),
+      "--json", "number,url,state,headRefName",
+    ], repoRoot)
+    return Array.isArray(list) ? list : []
+  } catch {
+    return []
+  }
+}
+
 export async function fetchPrReviewStatus(repoRoot, options = {}) {
   const config = await readProjectConfig(repoRoot)
   const prFlowConfig = getPrFlowConfig(config)

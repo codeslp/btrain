@@ -217,6 +217,92 @@ export function findRejectedRunnerArgs(executable, args = []) {
   return found
 }
 
+// Terminal provider quota signatures, used to authorize the local-review
+// fallback. Separate from RUNNER_TABLE on purpose:
+//
+//   * RUNNER_TABLE classifies an exit to pick the next reviewer. A wrong label
+//     there costs one attempt. These signatures authorize a review gate, so
+//     they must not match a reviewer that merely *wrote about* a quota error.
+//   * `agent` (Cursor CLI) still has no table entry, so it still has no lab
+//     and no fresh-session flags.
+//
+// Each signature carries the source of its wording, like the table's samples.
+// `anchored` patterns match at the start of an output line only, which is
+// where a CLI writes its own terminal error; a quotation inside a sentence
+// does not match. `requiresFailureExit` is false only for a machine-emitted
+// error envelope, which no agent writes as prose on a line of its own.
+const CURSOR_QUOTA_SIGNATURES = Object.freeze([
+  Object.freeze({
+    kind: "quota",
+    pattern: /^\s*ActionRequiredError: Weekly usage limit reached\b/m,
+    requiresFailureExit: true,
+    sample: "cursor-weekly-usage-limit.txt",
+    source: "Cursor CLI 2026.12.01-2cce722 exit 1 captured on this machine, 2026-12-02",
+  }),
+  Object.freeze({
+    kind: "quota",
+    // The CLI writes a curly apostrophe; accept either spelling.
+    pattern: /^\s*Error: You[’']ve hit your usage limit\b/m,
+    requiresFailureExit: true,
+    sample: "cursor-usage-limit-forum.txt",
+    source: "https://forum.cursor.com/t/cursor-agent-cli-limit-hit/128577",
+  }),
+])
+
+export const PROVIDER_QUOTA_SIGNATURES = Object.freeze({
+  codex: Object.freeze([
+    Object.freeze({
+      kind: "quota",
+      // The turn-error envelope the CLI writes; the code, not the prose, matches.
+      pattern: /^\s*\{"error":\{.*"codex_error_info":"usage_limit_exceeded"/m,
+      requiresFailureExit: false,
+      sample: "codex-usage-limit.txt",
+      source: "Codex CLI session log captured on this machine, 2026-11-23",
+    }),
+  ]),
+  // The Cursor CLI ships under both names. One signature list, two spellings.
+  agent: CURSOR_QUOTA_SIGNATURES,
+  "cursor-agent": CURSOR_QUOTA_SIGNATURES,
+})
+
+/** The sourced quota signatures of an executable basename, empty when none. */
+export function providerQuotaSignatures(executable) {
+  const key = String(executable || "").trim().toLowerCase()
+  return Object.hasOwn(PROVIDER_QUOTA_SIGNATURES, key) ? PROVIDER_QUOTA_SIGNATURES[key] : []
+}
+
+/**
+ * The terminal quota error of one runner exit, or null.
+ *
+ * Only an exit of the named executable counts, so a Cursor wording in a Codex
+ * run proves nothing. An exit code of 0 counts only for an error envelope
+ * (`requiresFailureExit: false`); a runner killed by a signal (exit code
+ * null) never counts, because a kill is a generic failure.
+ */
+export function classifyProviderQuota({ executable = "", exitCode = 0, tail = "" } = {}) {
+  const signatures = providerQuotaSignatures(executable)
+  if (signatures.length === 0) return null
+  const text = tailText(tail)
+  const failed = typeof exitCode === "number" || typeof exitCode === "string"
+    ? Number(exitCode) !== 0 && Number.isFinite(Number(exitCode))
+    : false
+  for (const signature of signatures) {
+    if (signature.requiresFailureExit && !failed) continue
+    const found = signature.pattern.exec(text)
+    if (!found) continue
+    return {
+      outcome: FAILURE_CLASSES.TOOL_UNAVAILABLE,
+      kind: signature.kind,
+      executable: String(executable).trim().toLowerCase(),
+      match: String(signature.pattern),
+      sample: signature.sample,
+      source: signature.source,
+      line: text.slice(0, found.index).split("\n").length,
+    }
+  }
+  return null
+}
+
 function tailText(tail) {
   const text = Array.isArray(tail) ? tail.join("\n") : String(tail ?? "")
   return text.split("\n").slice(-SIGNAL_TAIL_LINES).join("\n")
