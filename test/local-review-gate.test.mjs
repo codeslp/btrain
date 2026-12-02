@@ -1340,9 +1340,14 @@ describe("pending integration: early PR links, detection, and the fallback", () 
           const result = await btrain(command, { cwd: repo, home })
           assert.match(`${result.stdout}\n${result.stderr}`, /pr-opened-before-review|no merge clearance/,
             `${command.join(" ")} must report the PR: ${result.stdout}\n${result.stderr}`)
+          // An agent runs these commands repeatedly. The warning repeats; the
+          // audit entry does not.
+          const again = await btrain(command, { cwd: repo, home })
+          assert.match(`${again.stdout}\n${again.stderr}`, /pr-opened-before-review|no merge clearance/)
         })
         const events = await readLaneEvents(repo, "a")
-        assert.ok(events.some((event) => event.type === PR_OPENED_BEFORE_REVIEW), "the finding must be audited")
+        const audited = events.filter((event) => event.type === PR_OPENED_BEFORE_REVIEW)
+        assert.equal(audited.length, 1, `the finding is audited once: ${JSON.stringify(audited)}`)
       })
     })
   }

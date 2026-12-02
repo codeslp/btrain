@@ -140,7 +140,7 @@ export async function readLocalReviewFallbackCurrent(repoRoot, { laneId = "", pr
  * reach `ok: true`: `claim` is a withdrawal event, so no earlier approval,
  * grant, or fallback survives it.
  */
-export async function authorizePrLink(repoRoot, { lane = {}, laneId = "", now = Date.now() } = {}) {
+async function authorizePrLink(repoRoot, { lane = {}, laneId = "", now = Date.now() } = {}) {
   const events = await readLaneEvents(repoRoot, laneId)
   const decision = localReviewDecision(events, lane, laneId)
   if (decision) return { ok: true, reason: decision }
@@ -525,7 +525,7 @@ export function currentClaimOutageEvidence(events, { laneId = "" } = {}) {
 }
 
 /** One line for `btrain handoff` when a lane runs on the fallback. */
-export function describeLocalReviewFallback(state) {
+function describeLocalReviewFallback(state) {
   if (!state) return ""
   const minutes = Math.max(1, Math.round(Number(state.expiresInMs || 0) / 60_000))
   const reviewers = (state.reviewers || []).join(", ") || "(none recorded)"
@@ -562,7 +562,7 @@ export async function recordPrOpenedBeforeReview(repoRoot, config, { laneId = ""
  * audit would bury the lane log in copies of one finding. The warning is still
  * printed every time: deduplication is about the log, not the reader.
  */
-export async function recordPrOpenedBeforeReviewOnce(repoRoot, config, { laneId = "", actor = "", finding, events } = {}) {
+async function recordPrOpenedBeforeReviewOnce(repoRoot, config, { laneId = "", actor = "", finding, events } = {}) {
   const log = Array.isArray(events) ? events : await readLaneEvents(repoRoot, laneId)
   let seen = false
   for (const event of log) {
@@ -634,13 +634,13 @@ export async function collectPrBeforeReviewFindings(repoRoot, config, { lanes = 
 }
 
 /** The `handoff`/`status` lines for the findings, empty when there are none. */
-export function formatPrBeforeReviewWarnings(findings, { indent = "  " } = {}) {
+function formatPrBeforeReviewWarnings(findings, { indent = "  " } = {}) {
   if (!findings || findings.length === 0) return ""
   return `\n\nPR audit:\n${findings.map((finding) => `${indent}${PR_OPENED_BEFORE_REVIEW}: ${finding.warning}`).join("\n")}`
 }
 
 /** The `handoff` lines for every probed lane that runs on the fallback. */
-export async function collectLocalReviewFallbackNotes(repoRoot, lanes = []) {
+async function collectLocalReviewFallbackNotes(repoRoot, lanes = []) {
   const notes = []
   for (const lane of lanes) {
     const laneId = lane?._laneId || ""
