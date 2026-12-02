@@ -427,6 +427,52 @@ resolves the lane and releases its locks. Closure was previously routed to
 `repair-needed` with the locks retained; the checks below caught that, and a
 regression test now holds the corrected behavior in place.
 
+### Local Peer Review Before GitHub Bots
+
+In PR-flow repos a lane reaches GitHub only through a local peer. The order
+does not change.
+
+1. **The peer reviews first.** `btrain handoff resolve` by the recorded
+   reviewer is the local approval, and it moves the lane to `ready-for-pr`.
+   `btrain pr create` and `btrain pr request-review` refuse to run before
+   that, and a `--pr` link at claim time or on a later update is refused the
+   same way. A PR opened outside btrain does not satisfy the gate either: the
+   lane reports it and still waits for the peer.
+2. **The fallback needs proof from every configured reviewer.** When no
+   reviewer can run at all, the owner may enter `ready-for-pr` on the
+   evidenced reviewer-outage fallback. btrain must have observed a terminal
+   provider quota error from each configured reviewer itself — the assigned
+   peer first, then every other name in `[review].reviewer_order` — on the
+   channel that provider writes (the Codex CLI's `--json` failure events, the
+   Cursor CLI's standard error), with a failing exit of that same process,
+   inside `[review].local_review_fallback_window` (30 minutes by default).
+   One reviewer out of usage is no outage; the request loop tries the next.
+   An agent's report, a lane note, a handoff summary, the runner's stdout, a
+   timed-out dispatch, a killed runner, a crash, and a network error are not
+   evidence. Nothing an agent writes can authorize a PR step.
+3. **The author asks the bots.** Only after an authorized lane transition —
+   the peer's approval, or a current fallback — does the lane owner run
+   `btrain pr create` or `btrain pr request-review`. Each gated stage reads
+   the authorization again and audits the stage it allowed, so one activation
+   covers the stage in hand and nothing later.
+4. **Bot clearance belongs to the current head.** Clearance recorded against
+   an earlier commit does not carry forward. After a push, the lane returns
+   through local `needs-review`, relinks the PR, and asks the bots again.
+   Bot feedback withdraws the local decision, fallback included.
+5. **A human can override, on the record.** `btrain override grant --action
+   local-review --lane <id> --requested-by <agent> --confirmed-by <human>
+   --reason "..."` admits one PR cycle without a current peer approval. The
+   grant is audited and consumed while the lane sits in a PR status in that
+   cycle. A new claim, a request for changes, a watchdog repair, or any
+   non-PR status snapshot after the grant retires it, and the next cycle
+   needs fresh human confirmation.
+6. **Reviewers never write on the pull request.** A local reviewer ends the
+   job with `btrain handoff resolve` or `btrain handoff request-changes`.
+   `gh pr comment`, `gh pr review`, and a hand-posted bot trigger such as
+   `@codex review` are all forbidden to the reviewer; the dispatch prompt
+   says so, because a reviewer who comments on the PR turns local review into
+   the GitHub round it is supposed to precede.
+
 ### Review Context Fields
 
 Every `needs-review` handoff must include:
