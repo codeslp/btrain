@@ -1236,7 +1236,18 @@ describe("pending integration: early PR links, detection, and the fallback", () 
         const created = await runPrCreate(repo, { lane: "a", actor: "alpha", bots: "all" })
         assert.equal(created.number, "7")
         await request(repo)
+        await poll(repo, { apply: false })
       })
+      // Every step the fallback authorized is audited, with the window it
+      // stood on, so a reader can tell which PR steps ran without a peer.
+      const used = (await readLaneEvents(repo, "a")).filter((event) => event.type === "local-review-fallback-used")
+      assert.ok(used.length >= 2, `expected an audit entry per step: ${JSON.stringify(used)}`)
+      for (const event of used) {
+        assert.ok(event.details.stage, "the entry names the step it authorized")
+        assert.deepEqual(event.details.reviewers, ["beta", "gamma"])
+        assert.ok(event.details.expiresAt > event.details.activatedAt)
+      }
+      assert.ok(used.some((event) => /creat/i.test(event.details.stage)), JSON.stringify(used.map((event) => event.details.stage)))
     })
   })
 

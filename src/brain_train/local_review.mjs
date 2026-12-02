@@ -450,10 +450,35 @@ export async function recordPrOpenedBeforeReview(repoRoot, config, { laneId = ""
   })
 }
 
+export const LOCAL_REVIEW_FALLBACK_USED_EVENT = "local-review-fallback-used"
+
+// Each PR step reads the fallback again, so an activation authorizes the step
+// in hand and nothing later: once the window closes, or a reviewer runs, the
+// lane is back to normal peer review. Every use is audited, because a reader
+// of the log must be able to tell which PR steps ran without a peer.
+async function fallbackAuthorizes(repoRoot, config, { events, lane, laneId, stage }) {
+  const state = localReviewFallbackState(events, { laneId })
+  if (!state) return false
+  await appendWorkflowEvent(repoRoot, config, {
+    type: LOCAL_REVIEW_FALLBACK_USED_EVENT,
+    actor: lane.owner || "",
+    laneId,
+    details: {
+      stage,
+      activatedAt: state.activatedAt,
+      expiresAt: state.expiresAt,
+      expiresInMs: state.expiresInMs,
+      reviewers: state.reviewers || [],
+    },
+  })
+  return true
+}
+
 export async function enforceLocalReview(repoRoot, config, { lane, laneId, stage, headSha }) {
   const laneLabel = laneId || "(single)"
   if (PR_STATUSES.has(lane.status)) {
-    const decision = localReviewDecision(await readLaneEvents(repoRoot, laneId), lane, laneId)
+    const events = await readLaneEvents(repoRoot, laneId)
+    const decision = localReviewDecision(events, lane, laneId)
     if (decision === "override") return
     let headMismatch = ""
     if (decision === "peer") {
@@ -475,6 +500,11 @@ export async function enforceLocalReview(repoRoot, config, { lane, laneId, stage
       })
       return
     }
+
+    // No peer approval and no override: a current, evidenced fallback stands
+    // in for the review until it expires. A head the peer did not review is a
+    // different refusal and keeps its message.
+    if (!headMismatch && await fallbackAuthorizes(repoRoot, config, { events, lane, laneId, stage })) return
     if (headMismatch) throw new Error(headMismatch)
   }
 
