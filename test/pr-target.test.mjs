@@ -712,10 +712,17 @@ describe("the lane's PR repository is pinned, not re-derived", () => {
       await linkPr(repo, home)
       assert.equal(await resolvePrRepository(repo, { laneId: "a", prNumber: "7", linked: true }), GH_REPO)
       const claim = await btrain(
-        ["handoff", "claim", "--lane", "b", "--task", "Other PR", "--owner", "alpha", "--reviewer", "beta", "--files", "src/b/", "--pr", "7"],
+        ["handoff", "claim", "--lane", "b", "--task", "Other PR", "--owner", "alpha", "--reviewer", "beta", "--files", "src/b/"],
         { cwd: repo, home },
       )
       assert.equal(claim.code, 0, claim.stderr)
+      // A claim no longer takes `--pr`: a fresh claim carries no local
+      // approval to link a PR against. What this test needs is the end state
+      // — two lanes holding #7 — so the number is written into lane b's
+      // record the way a btrain older than the link gate left it.
+      const laneB = path.join(repo, ".claude", "collab", "HANDOFF_B.md")
+      const content = await fs.readFile(laneB, "utf8")
+      await fs.writeFile(laneB, content.replace(/^Last Updated: /m, "PR: 7\nLast Updated: "))
       assert.equal(
         await resolvePrRepository(repo, {
           laneId: "b",

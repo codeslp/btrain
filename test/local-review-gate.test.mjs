@@ -147,8 +147,29 @@ async function finishPeerReview(repo, home) {
 }
 
 
-async function linkPr(repo, home) {
+// The real route: `--pr` on a lane whose peer already approved it.
+async function linkApprovedPr(repo, home) {
   const result = await btrain(["handoff", "update", "--lane", "a", "--status", "pr-review", "--pr", "7"], { cwd: repo, home })
+  assert.equal(result.code, 0, result.stderr)
+}
+
+// A PR number on a lane with no local approval behind it: the state a btrain
+// older than the link gate could leave in a handoff file. It is written
+// straight into the file, because the CLI now refuses to produce it, and what
+// these fixtures cover is how the override fold and the bot gates behave on
+// such a lane — not how it came to exist.
+async function seedLegacyPrLink(repo, lane = "a", prNumber = "7") {
+  const file = path.join(repo, ".claude", "collab", `HANDOFF_${lane.toUpperCase()}.md`)
+  const content = await fs.readFile(file, "utf8")
+  assert.match(content, /^Last Updated: /m)
+  await fs.writeFile(file, /^PR: /m.test(content)
+    ? content.replace(/^PR: .*$/m, `PR: ${prNumber}`)
+    : content.replace(/^Last Updated: /m, `PR: ${prNumber}\nLast Updated: `))
+}
+
+async function linkPr(repo, home) {
+  await seedLegacyPrLink(repo)
+  const result = await btrain(["handoff", "update", "--lane", "a", "--status", "pr-review"], { cwd: repo, home })
   assert.equal(result.code, 0, result.stderr)
 }
 
@@ -180,14 +201,19 @@ case "$1 $2" in
 esac
 `, { mode: 0o755 })
 
-  const setReview = (state) => fs.writeFile(reviews, JSON.stringify(
+  // A bot review is submitted for one commit. `commit` names which, so a test
+  // can show that a review of an older head is not a review of this one.
+  const setReview = (state, commit = headA) => fs.writeFile(reviews, JSON.stringify(
     ["chatgpt-codex-connector[bot]", "unblocked[bot]"].map((login, index) => ({
-      id: index + 1, state, commit_id: headA, user: { login }, submitted_at: "2026-11-20T09:00:00Z",
+      id: index + 1, state, commit_id: commit, user: { login }, submitted_at: "2026-11-20T09:00:00Z",
     })),
   ))
   return withPath(bin, () => fn({
     setReview,
     setState: (state) => fs.writeFile(pullFile, JSON.stringify({ ...JSON.parse(pull), state })),
+    // The PR's head moves when the owner pushes again. The recorded bot
+    // reviews stay on the commit they were submitted for.
+    setHead: (sha) => fs.writeFile(pullFile, JSON.stringify({ ...JSON.parse(pull), headRefOid: sha })),
     posts: () => fs.readFile(posted, "utf8").catch(() => ""),
     // The PRs `gh pr list --state open --head <branch>` reports.
     setOpenPrs: (prs) => fs.writeFile(listFile, JSON.stringify(prs)),
@@ -357,7 +383,7 @@ describe("local peer-review workflow", () => {
       await git(repo, "remote", "add", "upstream", "https://github.com/o/r.git")
       await handOff(repo, home)
       await finishPeerReview(repo, home)
-      await linkPr(repo, home)
+      await linkApprovedPr(repo, home)
       await withGitHub(repo, headA, baseSha, async ({ setReview, posts }) => {
         await setReview("CHANGES_REQUESTED")
         await poll(repo, { apply: true })
@@ -372,7 +398,7 @@ describe("local peer-review workflow", () => {
 
         await handOff(repo, home)
         await finishPeerReview(repo, home)
-        await linkPr(repo, home)
+        await linkApprovedPr(repo, home)
         await request(repo)
         assert.match(await posts(), /@codex review/)
         await poll(repo, { apply: true })
@@ -448,8 +474,10 @@ describe("local peer-review workflow", () => {
             ...(target === "pr-review" ? ["--pr", "7"] : []),
           ], { cwd: repo, home })
           assert.equal((await listActiveOverrides(repo)).length, 0)
-          if (status === "needs-review" && target === "pr-review") {
-            // The status-update guard rejects this route before the gate runs.
+          if (target === "pr-review") {
+            // The link gate rejects this route before the gate runs, from
+            // every source status: a consumed grant is not an approval, and
+            // `--pr` needs one.
             assert.equal(update.code, 1, update.stderr)
             assert.match(update.stderr, /Local peer review must finish before linking a PR\./)
             assert.equal((await laneA(repo)).status, status)
@@ -772,6 +800,22 @@ describe("reviewer dispatch policy text", () => {
     for (const line of REVIEWER_DISPATCH_POLICY_LINES) {
       if (!line.startsWith("End this job")) assert.ok(prompt.includes(line), line)
     }
+  })
+
+  // The prompt forbids it, and the CLI refuses it: a reviewer whose turn is
+  // the local review cannot ask the GitHub bots to review instead. The lane is
+  // `needs-review`, which is not a PR status, so every bot route is closed.
+  it("refuses a bot-review request during the reviewer's own turn", async () => {
+    await withRepo(async ({ repo, home, headA, baseSha }) => {
+      await handOff(repo, home)
+      assert.equal((await laneA(repo)).status, "needs-review")
+      await withGitHub(repo, headA, baseSha, async ({ posts }) => {
+        const request = await btrain(["pr", "request-review", "--lane", "a", "--bots", "all"], { cwd: repo, home, agent: "beta" })
+        assert.equal(request.code, 1, `${request.stdout}\n${request.stderr}`)
+        assert.match(`${request.stdout}\n${request.stderr}`, /needs a current local peer review|No PR/)
+        assert.equal(await posts(), "")
+      })
+    })
   })
 
   it("keeps the ban in a single-lane repository, with no lane argument", () => {
@@ -1332,6 +1376,43 @@ describe("pending integration: early PR links, detection, and the fallback", () 
     })
   })
 
+  // The fallback replaces the *local* review. The GitHub bots still clear the
+  // actual remote head, so a head they never reviewed carries no clearance,
+  // fallback or not.
+  it("still needs bot review of the new head while the fallback is active", async () => {
+    await withRepo(async ({ repo, home, headA, baseSha }) => {
+      await withBackupReviewer(repo)
+      assert.equal((await activateLocalReviewFallback(repo, await readProjectConfig(repo), {
+        lane: await laneA(repo), laneId: "a", actor: "alpha", evidence: await bothReviewersOutOfUsage(),
+      })).ok, true)
+      const ready = await btrain(["handoff", "update", "--lane", "a", "--status", "ready-for-pr", "--files", "src/a/"], { cwd: repo, home })
+      assert.equal(ready.code, 0, ready.stderr)
+
+      await withGitHub(repo, headA, baseSha, async ({ setReview, setHead }) => {
+        await runPrCreate(repo, { lane: "a", actor: "alpha", bots: "none" })
+        await setReview("APPROVED")
+        await poll(repo, { apply: true })
+        assert.equal((await laneA(repo)).status, "ready-to-merge")
+
+        // A new head with the same approvals: the bots approved the old
+        // commit, so the new one has no clearance and the lane falls back to
+        // waiting on the bots.
+        const headB = await commit(repo, "export const feature = 2\n")
+        await setHead(headB)
+        const stale = await poll(repo, { apply: true })
+        assert.notEqual(stale.overall, "ready-to-merge")
+        assert.equal((await laneA(repo)).status, "pr-review")
+
+        // The bots review the new head: clearance returns, and the fallback
+        // never had to be renewed for it.
+        await setReview("APPROVED", headB)
+        const fresh = await poll(repo, { apply: true })
+        assert.equal(fresh.overall, "ready-to-merge")
+        assert.equal((await laneA(repo)).status, "ready-to-merge")
+      })
+    })
+  })
+
   it("stops authorizing PR steps once the fallback expires", async () => {
     await withRepo(async ({ repo, home, headA, baseSha }) => {
       await withBackupReviewer(repo)
@@ -1387,10 +1468,13 @@ async function gate(repo) {
 
 async function setFixtureStatus(repo, home, status) {
   if (status === "needs-review") return handOff(repo, home)
+  // A `pr-review` fixture needs a linked PR, and the link gate now refuses to
+  // produce one without an approval. The lane is seeded with the legacy link
+  // instead, so these fixtures still start where they always did.
+  if (status === "pr-review") await seedLegacyPrLink(repo)
   const result = await btrain(status === "resolved"
     ? ["handoff", "resolve", "--lane", "a", "--final", "--summary", "Abandoned work"]
     : ["handoff", "update", "--lane", "a", "--status", status,
-      ...(["changes-requested", "repair-needed"].includes(status) ? ["--reason-code", status === "repair-needed" ? "state-conflict" : "regression-risk"] : []),
-      ...(status === "pr-review" ? ["--pr", "7"] : [])], { cwd: repo, home })
+      ...(["changes-requested", "repair-needed"].includes(status) ? ["--reason-code", status === "repair-needed" ? "state-conflict" : "regression-risk"] : [])], { cwd: repo, home })
   assert.equal(result.code, 0, result.stderr)
 }

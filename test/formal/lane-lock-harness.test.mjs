@@ -41,6 +41,17 @@ import {
   BtrainError,
 } from "../../src/brain_train/core.mjs"
 import { applyPrStatusToHandoff } from "../../src/brain_train/pr-flow.mjs"
+import {
+  activateLocalReviewFallback,
+  buildReviewerUnavailableEvidence,
+  EVIDENCE_SOURCE_RUNNER_EXIT,
+  readLaneEvents,
+} from "../../src/brain_train/local_review.mjs"
+
+// The captured provider errors the fallback reads (test/fixtures/runner-signals).
+const SIGNAL_FIXTURES = path.resolve(
+  path.dirname(new URL(import.meta.url).pathname), "..", "fixtures", "runner-signals",
+)
 import { TransitionRejection } from "../../src/brain_train/transitions.mjs"
 import { LaneLockModel } from "./lane-lock-model.mjs"
 
@@ -200,16 +211,20 @@ function resolveActor(model, lane, selector) {
   return AGENTS.find((a) => a !== s.owner && a !== s.reviewer) || AGENTS[2]
 }
 
-// No FallbackResolve command yet (contract row 21, spec 002 "The evidenced
-// reviewer-outage fallback"). core.mjs does not pass
-// `localReviewFallbackCurrent` into the transition gate, so row 21 never
-// matches and the real `handoff update --status ready-for-pr` is refused for
-// every actor; a generated command would make the model accept a transition
-// the implementation rejects, which fails as a hard divergence rather than a
-// ledgered candidate. The mirror and its guards are covered meanwhile in
-// lane-lock-model-fallback.test.mjs, and that mirror refuses the transition
-// in implementation mode. Both land with the core integration (lane d holds
-// core.mjs and cli.mjs).
+// No *generated* FallbackResolve command (contract row 21, spec 002 "The
+// evidenced reviewer-outage fallback"), although core.mjs now passes
+// `localReviewFallbackCurrent` into the transition gate and row 21 is
+// reachable in production.
+//
+// The reason is the evidence, not the gate: an activation needs each
+// configured reviewer's own provider quota error, observed by btrain from a
+// runner exit. A generated command cannot produce one — the generator would
+// have to write the activation event itself, which is exactly the authorship
+// the evidence design refuses, and the model would then accept a transition
+// on proof the implementation never saw. The real transition is driven
+// instead by the deterministic row 21 production witness at the end of this
+// file, which activates the fallback from the captured provider fixtures, and
+// the guards are covered in lane-lock-model-fallback.test.mjs.
 function commandArb() {
   const lane = fc.constantFrom(...LANES)
   const actorSel = fc.constantFrom("owner", "owner", "reviewer", "reviewer", "third")
@@ -797,6 +812,74 @@ test(
       const { lanes } = await realSnapshot(repo, config)
       assert.equal(lanes.x.status, "resolved", "contract: close without merge is terminal resolved")
       assert.deepEqual(lanes.x.registry, [], "contract: terminal resolved releases the lane's locks")
+    } finally {
+      await fs.rm(root, { recursive: true, force: true })
+    }
+  },
+)
+
+// Row 21 production witness (contract row 21, LaneLock FallbackResolve).
+//
+// The owner's `handoff update --status ready-for-pr` at needs-review is
+// accepted either way during the spec 015 FR-5 advisory window, so what this
+// witness shows is *which row matched*: without evidence the write lands on
+// an advisory legacy row and is recorded as one, and with a current evidenced
+// fallback on the lane log it matches designated row 21 and carries no
+// advisory. That is the production proof that core.mjs folds the lane log and
+// passes `localReviewFallbackCurrent` into the gate.
+//
+// The evidence comes from the captured provider fixture through the same
+// helpers the request loop uses, so nothing here authorizes itself.
+test(
+  "row 21: an evidenced fallback matches the designated row, not an advisory one",
+  { skip: ENABLED ? false : "set BTRAIN_FORMAL=1 to run the formal harness" },
+  async () => {
+    const { root, repo } = await makeRepo()
+    try {
+      const config = await readProjectConfig(repo)
+      const handOff = async (lane) => {
+        await asAgent("alpha", () =>
+          claimHandoff(repo, { lane, task: `row 21 witness ${lane}`, owner: "alpha", reviewer: "beta", files: `src/${lane === "x" ? "a" : "b"}/` }),
+        )
+        await asAgent("alpha", () =>
+          patchHandoff(repo, { lane, actor: "alpha", status: "needs-review", "no-dispatch": true, ...NEEDS_REVIEW_CONTEXT }),
+        )
+      }
+      const approveAsOwner = (lane) => asAgent("alpha", () =>
+        patchHandoff(repo, { lane, actor: "alpha", status: "ready-for-pr", "no-dispatch": true }),
+      )
+      const lastAdvisory = async (lane) => {
+        const events = await readLaneEvents(repo, lane)
+        const update = [...events].reverse().find((event) => event.type === "update")
+        return update?.details?.["transition-advisory"] || ""
+      }
+
+      // No evidence: an advisory legacy row carries the write.
+      await handOff("x")
+      await approveAsOwner("x")
+      assert.ok(await lastAdvisory("x"), "without evidence the owner's approval is recorded as advisory")
+
+      // A current evidenced fallback: designated row 21 carries it instead.
+      await handOff("y")
+      const quota = buildReviewerUnavailableEvidence({
+        agent: "beta",
+        executable: "codex",
+        exitCode: 1,
+        providerEvents: await fs.readFile(path.join(SIGNAL_FIXTURES, "codex-usage-limit.txt"), "utf8"),
+        source: EVIDENCE_SOURCE_RUNNER_EXIT,
+      })
+      assert.equal(quota.ok, true, JSON.stringify(quota))
+      const laneY = (await readAllLaneStates(repo, config)).find((lane) => lane._laneId === "y")
+      const activation = await activateLocalReviewFallback(repo, config, {
+        lane: laneY, laneId: "y", actor: "alpha", evidence: [quota.evidence],
+      })
+      assert.equal(activation.ok, true, JSON.stringify(activation))
+
+      await approveAsOwner("y")
+      assert.equal(await lastAdvisory("y"), "", "row 21 is designated, so the write carries no advisory")
+      const { lanes } = await realSnapshot(repo, config)
+      assert.equal(lanes.y.status, "ready-for-pr")
+      assert.deepEqual(lanes.y.registry, ["src/b/"], "row 21 retains the lane's locks")
     } finally {
       await fs.rm(root, { recursive: true, force: true })
     }

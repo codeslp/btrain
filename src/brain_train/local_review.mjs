@@ -81,6 +81,81 @@ function localReviewDecision(events, lane, laneId) {
 }
 
 // ---------------------------------------------------------------------------
+// Linking a PR to a lane
+//
+// A linked PR is the lane's claim on a GitHub review, so it waits for the
+// local peer. The authorization is read from the lane log, never from the
+// caller: `--actor` is a label, and the status a caller asks for is what the
+// caller wants, not what happened. Only three things authorize a link: a
+// recorded peer resolve into `ready-for-pr`, an audited human override, and a
+// current evidenced fallback.
+// ---------------------------------------------------------------------------
+
+export const PR_LINK_REFUSAL_MESSAGE = "Local peer review must finish before linking a PR."
+
+export function prLinkRefusalFix(laneId = "") {
+  const laneArg = laneId ? ` --lane ${laneId}` : ""
+  return `Run btrain handoff update${laneArg} --status needs-review, let the assigned peer run `
+    + `btrain handoff resolve${laneArg}, then link the PR from ready-for-pr. `
+    + `For an audited override, run btrain override grant --action local-review${laneArg} `
+    + '--requested-by <agent> --confirmed-by <human> --reason "...".'
+}
+
+/**
+ * The refusal a hand-run `--pr` gets when the lane's history authorizes
+ * nothing, or null when it may link. `handoff update` calls this before the
+ * write and again at publication inside the registry lock, because a
+ * concurrent claim or change request between the two withdraws the approval
+ * the first read saw.
+ *
+ * btrain's own PR commands link through `transitionEvent` (`pr-create`,
+ * `pr-poll`) after passing `enforceLocalReview`, and that path stays open.
+ */
+export async function refusePrLinkWithoutReview(repoRoot, { lane, laneId = "", prFlowEnabled = true, prNumber = "", transitionEvent = "" } = {}) {
+  if (!prFlowEnabled || transitionEvent || !String(prNumber || "").trim()) return null
+  const verdict = await authorizePrLink(repoRoot, { lane, laneId })
+  if (verdict.ok) return null
+  return {
+    message: PR_LINK_REFUSAL_MESSAGE,
+    reason: `Lane ${laneId || "(single)"} has no recorded peer approval, audited override, or current `
+      + "reviewer-outage fallback, so nothing authorizes a linked PR.",
+    fix: prLinkRefusalFix(laneId),
+  }
+}
+
+/**
+ * Contract row 21's fact (spec 002 "The evidenced reviewer-outage fallback"):
+ * the fold over the lane log, so the transition gate reads the same evidence
+ * the PR steps do.
+ */
+export async function readLocalReviewFallbackCurrent(repoRoot, { laneId = "", prFlowEnabled = true } = {}) {
+  if (!prFlowEnabled) return false
+  return Boolean(localReviewFallbackState(await readLaneEvents(repoRoot, laneId), { laneId }))
+}
+
+/**
+ * Whether the lane's own history authorizes linking a PR right now.
+ *
+ * `{ ok: false, reason }` is the fail-closed answer. A fresh claim can never
+ * reach `ok: true`: `claim` is a withdrawal event, so no earlier approval,
+ * grant, or fallback survives it.
+ */
+export async function authorizePrLink(repoRoot, { lane = {}, laneId = "", now = Date.now() } = {}) {
+  const events = await readLaneEvents(repoRoot, laneId)
+  const decision = localReviewDecision(events, lane, laneId)
+  if (decision) return { ok: true, reason: decision }
+
+  const grant = (await listActiveOverrides(repoRoot)).find((record) => record.action === "local-review"
+    && (record.laneId || "") === (laneId || "")
+    && record.scope === (laneId ? "lane" : "repo")
+    && isLocalReviewGrantCurrent(events, record))
+  if (grant) return { ok: true, reason: "override-granted", overrideId: grant.id }
+
+  if (localReviewFallbackState(events, { laneId, now })) return { ok: true, reason: "fallback" }
+  return { ok: false, reason: "no-local-review" }
+}
+
+// ---------------------------------------------------------------------------
 // Reviewer dispatch policy
 //
 // A dispatched reviewer reviews locally. It must not speak for the lane on
@@ -430,6 +505,36 @@ export function detectPrOpenedBeforeReview({
   }
 }
 
+/**
+ * The reviewer-unavailable observations of the current claim, newest last.
+ *
+ * Scoped to the claim because the fallback stands in for *this* lane's review:
+ * an outage observed before the lane was claimed again authorizes nothing.
+ */
+export function currentClaimOutageEvidence(events, { laneId = "" } = {}) {
+  const evidence = []
+  for (const event of events) {
+    if (WITHDRAWAL_EVENTS.has(event?.type)) {
+      evidence.length = 0
+      continue
+    }
+    if (event?.type === REVIEWER_UNAVAILABLE_EVENT && (event.laneId || "") === (laneId || "")
+      && event.details?.source === EVIDENCE_SOURCE_RUNNER_EXIT) evidence.push(event.details)
+  }
+  return evidence
+}
+
+/** One line for `btrain handoff` when a lane runs on the fallback. */
+export function describeLocalReviewFallback(state) {
+  if (!state) return ""
+  const minutes = Math.max(1, Math.round(Number(state.expiresInMs || 0) / 60_000))
+  const reviewers = (state.reviewers || []).join(", ") || "(none recorded)"
+  return `Local-review fallback active (${minutes}m left, expires ${state.expiresAt}). `
+    + `No configured reviewer could run: ${reviewers}. `
+    + "PR steps are authorized without a peer and every use is audited. "
+    + "A reviewer that runs again revokes it."
+}
+
 /** Append the audit entry for a PR that was opened before local review. */
 export async function recordPrOpenedBeforeReview(repoRoot, config, { laneId = "", actor = "", finding } = {}) {
   if (!finding || finding.audit !== PR_OPENED_BEFORE_REVIEW) {
@@ -448,6 +553,116 @@ export async function recordPrOpenedBeforeReview(repoRoot, config, { laneId = ""
       mergeClearance: false,
     },
   })
+}
+
+/**
+ * Audit the finding once per branch and PR number within the current claim,
+ * and report whether this call wrote the entry. `handoff`, `status`, and
+ * `doctor` all probe, and an agent runs them repeatedly, so an un-deduplicated
+ * audit would bury the lane log in copies of one finding. The warning is still
+ * printed every time: deduplication is about the log, not the reader.
+ */
+export async function recordPrOpenedBeforeReviewOnce(repoRoot, config, { laneId = "", actor = "", finding, events } = {}) {
+  const log = Array.isArray(events) ? events : await readLaneEvents(repoRoot, laneId)
+  let seen = false
+  for (const event of log) {
+    if (WITHDRAWAL_EVENTS.has(event?.type)) {
+      seen = false
+      continue
+    }
+    if (event?.type === PR_OPENED_BEFORE_REVIEW && (event.laneId || "") === (laneId || "")
+      && String(event.details?.branch || "") === String(finding?.branch || "")
+      && String(event.details?.prNumber || "") === String(finding?.prNumber || "")) seen = true
+  }
+  if (seen) return { recorded: false }
+  await recordPrOpenedBeforeReview(repoRoot, config, { laneId, actor, finding })
+  return { recorded: true }
+}
+
+// ---------------------------------------------------------------------------
+// The probe the user-facing commands run
+//
+// `btrain handoff`, `btrain status`, and `btrain doctor` compare each lane's
+// recorded head branch with the repository's open PRs. It lives here, and the
+// CLI calls it, because it reaches the network: a lane read must stay a read,
+// so no internal caller of the state functions pays for it or depends on it.
+//
+// Best-effort and bounded throughout: no `gh`, no network, or no GitHub
+// remote reports no finding instead of failing the command that asked. A
+// finding is a warning and an audit entry, never merge clearance.
+// ---------------------------------------------------------------------------
+
+const PR_PROBE_STATUSES = new Set([
+  "in-progress", "needs-review", "changes-requested", "repair-needed",
+  "fix-confirmation", "ready-for-pr", "pr-review", "ready-to-merge",
+])
+
+export async function collectPrBeforeReviewFindings(repoRoot, config, { lanes = [], actor = "", prFlowEnabled = true } = {}) {
+  if (!prFlowEnabled) return []
+  const candidates = lanes.filter((lane) => PR_PROBE_STATUSES.has(lane?.status) && String(lane?.headBranch || "").trim())
+  if (candidates.length === 0) return []
+
+  let prFlow
+  try {
+    prFlow = await import("./pr-flow.mjs")
+  } catch {
+    return []
+  }
+
+  const findings = []
+  for (const lane of candidates) {
+    const laneId = lane._laneId || ""
+    const branch = String(lane.headBranch).trim()
+    // The lane's own repository: its pinned PR association when it has one,
+    // so a probe never leaves the repository the lane's PR lives in.
+    const prRepo = await prFlow.resolvePrRepository(repoRoot, {
+      laneId: laneId || null,
+      prNumber: String(lane.prNumber || ""),
+      linked: Boolean(lane.prNumber),
+    }).catch(() => "")
+    const rest = prFlow.restIdentityFor(prRepo)
+    const repo = rest ? { owner: rest.owner, name: rest.repo } : {}
+    const openPrs = await prFlow.listOpenPrsForBranch(repoRoot, branch, prRepo).catch(() => [])
+    if (openPrs.length === 0) continue
+    const events = await readLaneEvents(repoRoot, laneId).catch(() => [])
+    const finding = detectPrOpenedBeforeReview({ lane, laneId, events, openPrs, branch, repo })
+    if (!finding) continue
+    await recordPrOpenedBeforeReviewOnce(repoRoot, config, { laneId, actor, finding, events }).catch(() => {})
+    findings.push(finding)
+  }
+  return findings
+}
+
+/** The `handoff`/`status` lines for the findings, empty when there are none. */
+export function formatPrBeforeReviewWarnings(findings, { indent = "  " } = {}) {
+  if (!findings || findings.length === 0) return ""
+  return `\n\nPR audit:\n${findings.map((finding) => `${indent}${PR_OPENED_BEFORE_REVIEW}: ${finding.warning}`).join("\n")}`
+}
+
+/** The `handoff` lines for every probed lane that runs on the fallback. */
+export async function collectLocalReviewFallbackNotes(repoRoot, lanes = []) {
+  const notes = []
+  for (const lane of lanes) {
+    const laneId = lane?._laneId || ""
+    const events = await readLaneEvents(repoRoot, laneId).catch(() => [])
+    const state = localReviewFallbackState(events, { laneId })
+    if (state) notes.push(`  ${laneId || "(single)"}: ${describeLocalReviewFallback(state)}`)
+  }
+  return notes
+}
+
+/**
+ * Everything the local-review policy adds to a `btrain handoff` dump: the
+ * live fallback of each probed lane, then the PRs no local review cleared.
+ */
+export async function buildLocalReviewGuidance(repoRoot, config, { lanes = [], actor = "", prFlowEnabled = true } = {}) {
+  const notes = await collectLocalReviewFallbackNotes(repoRoot, lanes)
+  const findings = await collectPrBeforeReviewFindings(repoRoot, config, { lanes, actor, prFlowEnabled })
+  return {
+    findings,
+    text: (notes.length > 0 ? `\n\nActive local-review fallback:\n${notes.join("\n")}` : "")
+      + formatPrBeforeReviewWarnings(findings),
+  }
 }
 
 export const LOCAL_REVIEW_FALLBACK_USED_EVENT = "local-review-fallback-used"
@@ -472,6 +687,141 @@ async function fallbackAuthorizes(repoRoot, config, { events, lane, laneId, stag
     },
   })
   return true
+}
+
+/**
+ * The prompt one dispatch receives. A reviewer's turn carries the review
+ * policy; a writer's turn is untouched.
+ */
+export function dispatchPromptFor(loopPrompt, { laneId = "", status = "" } = {}) {
+  return status === "needs-review" ? buildReviewerDispatchPrompt(loopPrompt, { laneId }) : loopPrompt
+}
+
+// ---------------------------------------------------------------------------
+// A reviewer that could not run
+//
+// The fallback stands in for a peer review, so btrain's own observations
+// authorize it and nothing else: the exit of a runner this process started,
+// carrying a sourced quota signature on the provider's own channel. A generic
+// crash, a network error, a timeout, and a kill keep the behavior they always
+// had — the lane stays `needs-review` and the dispatch reports a failure.
+//
+// One reviewer out of usage is not an outage. The driver walks the configured
+// chain and dispatches each candidate, and activates the fallback only once
+// every reviewer has fresh proof in the current claim. A candidate the lane
+// does not name cannot end the review, and an automatic dispatch must not
+// hand the reviewer role to another agent, so `reassign` records that the
+// lane needs it and the owner decides. A candidate the lane *does* name
+// reviews as usual, and its verdict ends the round.
+//
+// The loop injects what it already has (`dispatch`, `reassign`, `readLane`,
+// `serialize`), so this stays the policy and the loop stays the mechanism.
+// ---------------------------------------------------------------------------
+
+function runnerExitEvidence({ agent, executable, result }) {
+  return buildReviewerUnavailableEvidence({
+    agent,
+    executable,
+    exitCode: result.exitCode,
+    timedOut: result.timedOut === true || result.status === "timed-out",
+    providerStderr: result.providerStderr || "",
+    providerEvents: result.providerEvents || "",
+    source: EVIDENCE_SOURCE_RUNNER_EXIT,
+  })
+}
+
+/**
+ * Dispatch one candidate reviewer with the loop's own runner tools, and
+ * report what was observed: whether its process ran at all, which executable
+ * it was, and how it exited. A notify-only reviewer never runs, so it can
+ * never contribute evidence.
+ */
+async function dispatchCandidate(candidate, candidateLane, { laneId, runners, onEvent }) {
+  const runner = runners.resolve(candidate, {
+    prompt: dispatchPromptFor(runners.loopPrompt, { laneId, status: candidateLane.status }),
+    permissionPhase: runners.permissionPhase(candidateLane),
+    peerReview: candidateLane.status === "needs-review",
+  })
+  if (runner.type !== "cli") return { ran: false, reason: "no-runner" }
+  try {
+    return {
+      ran: true,
+      executable: path.basename(runner.command || ""),
+      result: await runners.execute(candidate, runner, { reviewState: candidateLane }),
+    }
+  } catch (error) {
+    onEvent(`reviewer ${candidate} could not be dispatched: ${error.message}`)
+    return { ran: false, reason: "dispatch-error" }
+  }
+}
+
+export async function driveReviewerOutage(repoRoot, config, {
+  laneId = "",
+  lane,
+  agent,
+  executable,
+  result,
+  runners,
+  reassign,
+  readLane,
+  serialize,
+  beforeFingerprint,
+  onEvent = () => {},
+} = {}) {
+  const first = runnerExitEvidence({ agent, executable, result })
+  if (!first.ok) return { evidence: false, reason: first.reason }
+
+  const actor = lane.owner || agent
+  await recordReviewerUnavailable(repoRoot, config, { laneId, actor: agent, evidence: first.evidence })
+  onEvent(`reviewer unavailable: ${agent} (${first.evidence.kind} on ${first.evidence.channel}): ${first.evidence.excerpt}`)
+
+  const originalReviewer = String(lane.reviewer || "").trim()
+  let reassigned = false
+
+  for (const candidate of resolveFallbackReviewerChain({ lane, config })) {
+    const covered = new Set(currentClaimOutageEvidence(await readLaneEvents(repoRoot, laneId), { laneId })
+      .map((item) => String(item.agent || "").trim().toLowerCase()))
+    if (covered.has(candidate)) continue
+
+    // A backup can only end a review the lane names it for. The need is
+    // recorded, and the dispatch runs either way: its exit is the evidence
+    // the fallback needs.
+    reassigned = await reassign({ reviewer: candidate, actor }) || reassigned
+    const attempt = await dispatchCandidate(candidate, await readLane(), { laneId, runners, onEvent })
+    if (!attempt.ran) {
+      onEvent(`the fallback needs an observed exit from ${candidate}: ${attempt.reason}`)
+      return { evidence: true, activated: false, reason: attempt.reason, reassigned, originalReviewer }
+    }
+
+    // The backup reviewed: its verdict is the lane's, and no fallback is
+    // needed. The reassignment stays, recorded, because the lane's reviewer
+    // really did change.
+    const after = await readLane()
+    if (serialize(after) !== beforeFingerprint && after.status !== "needs-review") {
+      onEvent(`reviewer ${candidate} completed the review after ${agent} was unavailable`)
+      return { evidence: true, activated: false, verdict: after, reassigned: true, originalReviewer }
+    }
+
+    const next = runnerExitEvidence({ agent: candidate, executable: attempt.executable, result: attempt.result })
+    if (!next.ok) {
+      onEvent(`reviewer ${candidate} failed without a provider outage (${next.reason}); no fallback`)
+      return { evidence: true, activated: false, reason: next.reason, reassigned, originalReviewer }
+    }
+    await recordReviewerUnavailable(repoRoot, config, { laneId, actor: candidate, evidence: next.evidence })
+    onEvent(`reviewer unavailable: ${candidate} (${next.evidence.kind} on ${next.evidence.channel}): ${next.evidence.excerpt}`)
+  }
+
+  const activation = await activateLocalReviewFallback(repoRoot, config, {
+    lane,
+    laneId,
+    actor,
+    evidence: currentClaimOutageEvidence(await readLaneEvents(repoRoot, laneId), { laneId }),
+  })
+  onEvent(activation.ok
+    ? `local-review fallback active for ${Math.round(activation.windowMs / 60_000)}m: `
+      + `no configured reviewer could run (${(activation.reviewers || []).join(", ")})`
+    : `local-review fallback refused: ${activation.reason}`)
+  return { evidence: true, activated: activation.ok, reason: activation.reason, reassigned, originalReviewer }
 }
 
 export async function enforceLocalReview(repoRoot, config, { lane, laneId, stage, headSha }) {

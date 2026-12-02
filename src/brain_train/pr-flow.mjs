@@ -868,8 +868,8 @@ export function formatPrStatusSummary(status) {
   return lines.join("\n")
 }
 
-async function ghJson(args, cwd) {
-  const { stdout } = await execFileAsync("gh", args, { cwd, maxBuffer: GH_MAX_BUFFER })
+async function ghJson(args, cwd, options = {}) {
+  const { stdout } = await execFileAsync("gh", args, { cwd, maxBuffer: GH_MAX_BUFFER, ...options })
   return JSON.parse(stdout)
 }
 
@@ -1028,7 +1028,9 @@ export async function fetchPrMergeState(repoRoot, prNumber, prRepo = null) {
  * `gh`, no network, or no GitHub remote reports no finding rather than
  * blocking the command that asked.
  */
-export async function listOpenPrsForBranch(repoRoot, branch, prRepo = "") {
+export const PR_PROBE_TIMEOUT_MS = 5000
+
+export async function listOpenPrsForBranch(repoRoot, branch, prRepo = "", { timeoutMs = PR_PROBE_TIMEOUT_MS } = {}) {
   const name = String(branch || "").trim()
   if (!name) return []
   if (!(await isGhAvailable())) return []
@@ -1038,7 +1040,9 @@ export async function listOpenPrsForBranch(repoRoot, branch, prRepo = "") {
       // The head repository too: a fork can carry a branch of the same name,
       // and `detectPrOpenedBeforeReview` must not take it for the lane's own.
       "--json", "number,url,state,headRefName,isCrossRepository,headRepositoryOwner,headRepository",
-    ], repoRoot)
+      // A read on the command path of `handoff`, `status`, and `doctor` is
+      // bounded: an unreachable GitHub must not hang the command that asked.
+    ], repoRoot, { timeout: timeoutMs })
     return Array.isArray(list) ? list : []
   } catch {
     return []

@@ -659,6 +659,10 @@ function formatRepoStatus(status) {
   if (status.overrides && status.overrides.length > 0) {
     lines.push(`  overrides: ${status.overrides.map((record) => record.id).join(", ")}`)
   }
+  // A PR that local review never cleared, found on the lane's head branch.
+  for (const finding of status.prAudit || []) {
+    lines.push(`  pr-opened-before-review: ${finding.warning}`)
+  }
 
   return lines.join("\n")
 }
@@ -2167,7 +2171,10 @@ async function run() {
       return
     }
 
-    const result = await checkHandoff(repoRoot, { laneId: options.lane })
+    // The read command, so it also runs the local-review probe: the lane's
+    // head branch against the repository's open PRs. The mutating
+    // subcommands above leave it to this one.
+    const result = await checkHandoff(repoRoot, { laneId: options.lane, localReviewGuidance: true })
     const sinceHash = typeof options.since === "string" ? options.since.trim() : ""
     if (sinceHash && result.stateHash && sinceHash === result.stateHash) {
       console.log("unchanged")
@@ -2632,7 +2639,7 @@ async function run() {
       : lane
         ? await resolveRepoRoot()
         : null
-    const statuses = await getStatus({ repoRoot, lane })
+    const statuses = await getStatus({ repoRoot, lane, probePrs: true })
     if (options.json) {
       console.log(JSON.stringify(statuses, null, 2))
       return
@@ -2669,6 +2676,7 @@ async function run() {
       repair: !!options.repair,
       skipFeedback: !!options["skip-feedback"],
       lane: scopedLane,
+      probePrs: true,
     })
     console.log(`btrain home: ${getBrainTrainHome()}`)
     console.log("")

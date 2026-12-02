@@ -90,6 +90,14 @@ function emptyLane() {
     // lane to the PR flow. It is not an approval, so a later peer round or
     // bot feedback clears it.
     fallbackAdmitted: false,
+    // spec 002 "Local peer review before a PR": TRUE while a recorded peer
+    // approval of this claim stands — the reviewer's own resolve of a
+    // needs-review lane into ready-for-pr. It is what authorizes `--pr`, so
+    // an owner's advisory resolve never sets it, and anything that withdraws
+    // approval in the implementation's decision fold (a claim, a change
+    // request, a repair, any non-PR status, a PR-feedback entry, a terminal
+    // resolve) clears it.
+    localApproved: false,
   }
 }
 
@@ -171,6 +179,9 @@ export class LaneLockModel {
     }
     s.prFeedbackEntered = false
     s.fallbackAdmitted = false
+    // A status snapshot outside the PR flow withdraws an approval in the
+    // implementation's decision fold; a move inside it does not.
+    if (!PR_FLOW_STATUSES.has(status)) s.localApproved = false
     s.lastActor = actor
   }
 
@@ -232,6 +243,7 @@ export class LaneLockModel {
       authors: [owner],
       uncovered: false,
       fallbackAdmitted: false,
+      localApproved: false,
     })
     this.#setRegistry(lane, normalized)
     return this.#accept()
@@ -383,6 +395,14 @@ export class LaneLockModel {
   update({ lane, actor, status, pr, reason }) {
     const s = this.lane(lane)
     if (status === "resolved") return this.#reject("resolved-via-update-forbidden")
+    // spec 002 "Local peer review before a PR": a hand-run `--pr` is a PR
+    // acquisition, so it needs the lane's own recorded authorization — a peer
+    // approval of this claim or a current evidenced fallback. It is a
+    // precondition on the input, checked before the transition, exactly as
+    // the implementation checks it before (and again at) publication.
+    if (this.prFlowEnabled && pr && !s.localApproved && !s.fallbackAdmitted) {
+      return this.#reject("pr-link-needs-local-review")
+    }
     if (this.mode === "implementation" && this.#coverageMismatch(lane)) {
       return this.#reject("lock-state-mismatch")
     }
@@ -517,6 +537,7 @@ export class LaneLockModel {
     s.reasonCode = "spec-mismatch"
     s.prFeedbackEntered = false
     s.fallbackAdmitted = false
+    s.localApproved = false
     s.lastActor = actor
     return this.#accept()
   }
@@ -588,6 +609,10 @@ export class LaneLockModel {
       // The peer ran: a fallback has nothing left to stand in for
       // (LaneLock PeerResolve).
       s.fallbackAdmitted = false
+      // Only the assigned reviewer's own approval authorizes a PR link. In
+      // implementation mode an owner's resolve still reaches ready-for-pr
+      // (L8 advisory), and it is no approval.
+      s.localApproved = actor === s.reviewer
       s.lastActor = actor
       return this.#accept()
     }
@@ -612,6 +637,7 @@ export class LaneLockModel {
     s.disposition = false
     s.prFeedbackEntered = false
     s.fallbackAdmitted = false
+    s.localApproved = false
     s.reasonCode = ""
     s.repairOwner = ""
     s.lastActor = actor
@@ -630,14 +656,13 @@ export class LaneLockModel {
   // `evidenceCurrent` is the caller's fold over the lane log
   // (localReviewFallbackState). An absent fold is no evidence.
   //
-  // Implementation mirror: core.mjs does not pass
-  // `localReviewFallbackCurrent` into the transition gate yet (lane d holds
-  // core.mjs and cli.mjs), so row 21 never matches and the real
-  // `handoff update --status ready-for-pr` is refused for every actor. The
-  // mirror refuses with it until that integration lands.
+  // Implementation mirror: core.mjs now folds the lane log and passes
+  // `localReviewFallbackCurrent` into the transition gate, so row 21 matches
+  // the real `handoff update --status ready-for-pr` under the same guards.
+  // Both modes therefore share this one, and the production witness in
+  // lane-lock-harness.test.mjs drives the real command.
   fallbackResolve({ lane, actor, evidenceCurrent = false }) {
     const s = this.lane(lane)
-    if (this.mode === "implementation") return this.#reject("fallback-not-integrated")
     if (s.status !== "needs-review") return this.#reject("fallback-from-invalid-status")
     if (actor !== s.owner) return this.#reject("fallback-requires-owner")
     if (!this.prFlowEnabled) return this.#reject("fallback-requires-pr-flow")
@@ -700,6 +725,7 @@ export class LaneLockModel {
       s.disposition = false
       s.prFeedbackEntered = false
       s.fallbackAdmitted = false
+      s.localApproved = false
       s.lastActor = s.owner || s.lastActor
       this.#releaseRegistry(lane)
       return this.#accept()
@@ -721,9 +747,11 @@ export class LaneLockModel {
     if (outcome === "feedback") {
       s.status = "changes-requested"
       s.prFeedbackEntered = true
-      // Bot feedback withdraws the local decision, fallback included
-      // (LaneLock PrFeedback).
+      // Bot feedback withdraws the local decision, fallback and peer approval
+      // included (LaneLock PrFeedback): changes-requested is not a PR status,
+      // so the implementation's fold reads no approval after it.
       s.fallbackAdmitted = false
+      s.localApproved = false
       s.reasonCode = "pr-review-feedback"
       s.lastActor = s.owner || s.lastActor
       if (suppliedPr && !s.prNumber) s.prNumber = suppliedPr

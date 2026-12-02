@@ -243,6 +243,13 @@ describe("lane transition contract", () => {
         prNumber: fixture.state.prLinked ? "42" : "",
       })
       if (fixture.state.prLinked) model.lane("a").prNumber = "42"
+      // A lane already in the PR flow got there through its peer's approval,
+      // and that approval is what a `--pr` link stands on. The row table does
+      // not model the precondition; the gate ahead of it does
+      // (local_review.mjs), and the model mirrors the gate.
+      if (["ready-for-pr", "pr-review", "ready-to-merge"].includes(fixture.state.status)) {
+        model.lane("a").localApproved = true
+      }
       if (fixture.state.disposed) {
         model.lane("a").escalationExpected = true
         model.lane("a").disposition = true

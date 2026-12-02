@@ -189,13 +189,20 @@ async function withWorktreeLaneInReview(fn, { lanes = true, cgraph = false } = {
 }
 
 describe("metadata-only update on a needs-review lane (spec 015 row 19)", () => {
-  it("accepts --pr and --next from either lane agent without --no-diff when the diff lives on a worktree branch", async () => {
+  it("accepts metadata from either lane agent without --no-diff when the diff lives on a worktree branch", async () => {
     await withWorktreeLaneInReview(async ({ repo, lane }) => {
-      const linked = await asAgent("alpha", () =>
-        patchHandoff(repo, { ...lane, actor: "alpha", pr: "84", "no-dispatch": true }),
+      // `--pr` is no longer one of them: a lane under review has no local
+      // approval behind it, so the link gate refuses the number whether or
+      // not the update is metadata-only.
+      await assert.rejects(
+        asAgent("alpha", () => patchHandoff(repo, { ...lane, actor: "alpha", pr: "84", "no-dispatch": true })),
+        /Local peer review must finish before linking a PR/,
       )
-      assert.equal(linked.status, "needs-review")
-      assert.equal(String(linked.prNumber), "84")
+      const tasked = await asAgent("alpha", () =>
+        patchHandoff(repo, { ...lane, actor: "alpha", task: "lane x work, restated", "no-dispatch": true }),
+      )
+      assert.equal(tasked.status, "needs-review")
+      assert.equal(tasked.task, "lane x work, restated")
 
       const noted = await asAgent("beta", () =>
         patchHandoff(repo, { ...lane, actor: "beta", next: "reviewing branch lane-x-work", "no-dispatch": true }),
@@ -265,7 +272,7 @@ describe("cgraph on a needs-review lane (spec 015 row 19)", () => {
       await fakeCgraph.reportHardViolation()
 
       const linked = await asAgent("alpha", () =>
-        patchHandoff(repo, { ...lane, actor: "alpha", pr: "84", "no-dispatch": true }),
+        patchHandoff(repo, { ...lane, actor: "alpha", task: "lane x work, restated", "no-dispatch": true }),
       )
       assert.equal(linked.status, "needs-review")
       // A reviewer-context or base edit re-checks completeness only.
@@ -296,10 +303,10 @@ describe("single-handoff mode (spec 015 row 19)", () => {
       await fakeCgraph.reportHardViolation()
 
       const linked = await asAgent("alpha", () =>
-        patchHandoff(repo, { ...lane, actor: "alpha", pr: "84", "no-dispatch": true }),
+        patchHandoff(repo, { ...lane, actor: "alpha", task: "lane x work, restated", "no-dispatch": true }),
       )
       assert.equal(linked.status, "needs-review")
-      assert.equal(String(linked.prNumber), "84")
+      assert.equal(linked.task, "lane x work, restated")
       for (const edit of [{ verification: "node --test passed again" }, { base: "main (lane-x-work rebased)" }]) {
         const edited = await asAgent("alpha", () => patchHandoff(repo, { ...lane, actor: "alpha", ...edit, "no-dispatch": true }))
         assert.equal(edited.status, "needs-review")

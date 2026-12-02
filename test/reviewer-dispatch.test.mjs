@@ -193,6 +193,7 @@ async function setupTwoReviewerRepo({ quota = true } = {}) {
   await exec("git", ["init", tmpDir])
   await exec("git", ["-C", tmpDir, "config", "user.email", "test@example.com"])
   await exec("git", ["-C", tmpDir, "config", "user.name", "Test Bot"])
+  await exec("git", ["-C", tmpDir, "config", "commit.gpgsign", "false"])
   const init = await runBtrain(
     ["init", tmpDir, "--agent", "owner", "--agent", "reviewer", "--agent", "cursor", "--core-only"],
     tmpDir,
@@ -200,6 +201,15 @@ async function setupTwoReviewerRepo({ quota = true } = {}) {
   assert.equal(init.code, 0, init.stderr)
   await fs.mkdir(path.join(tmpDir, "src"), { recursive: true })
   await fs.writeFile(path.join(tmpDir, "src", "feature.ts"), "export const feature = true\n", "utf8")
+  // A real committed range, because the Cursor reviewer reviews an isolated
+  // patch: without one it never reaches its CLI, and a dispatch that never
+  // ran is no evidence about the provider.
+  await exec("git", ["-C", tmpDir, "add", "-A"])
+  await exec("git", ["-C", tmpDir, "commit", "-q", "-m", "base"])
+  const { stdout: baseSha } = await exec("git", ["-C", tmpDir, "rev-parse", "HEAD"])
+  await fs.writeFile(path.join(tmpDir, "src", "feature.ts"), "export const feature = 1\n", "utf8")
+  await exec("git", ["-C", tmpDir, "add", "-A"])
+  await exec("git", ["-C", tmpDir, "commit", "-q", "-m", "change"])
 
   const codexEnvelope = await fs.readFile(path.join(SIGNAL_SAMPLES, "codex-usage-limit.txt"), "utf8")
   const cursorLine = await fs.readFile(path.join(SIGNAL_SAMPLES, "cursor-weekly-usage-limit.txt"), "utf8")
@@ -227,14 +237,14 @@ async function setupTwoReviewerRepo({ quota = true } = {}) {
     { BTRAIN_AGENT: "owner" },
   )
   assert.equal(claim.code, 0, claim.stderr)
-  return { tmpDir }
+  return { tmpDir, baseSha: baseSha.trim() }
 }
 
-function needsReviewArgs(tmpDir) {
+function needsReviewArgs(tmpDir, { base = "feat/review-dispatch" } = {}) {
   return [
     "handoff", "update", "--repo", tmpDir, "--lane", "a", "--status", "needs-review",
     "--actor", "owner",
-    "--base", "feat/review-dispatch",
+    "--base", base,
     "--no-diff",
     "--preflight",
     "--changed", "src/feature.ts - implement the change",
@@ -738,7 +748,9 @@ describe("lane-scope stripping keeps pace with the runner env", () => {
       })
       assert.equal(result.code, 0, `${result.stdout}\n${result.stderr}`)
       const argv = JSON.parse(await fs.readFile(argvPath, "utf8"))
-      const prompt = argv.find((token) => String(token).includes("bth"))
+      // The prompt is the token the loop prompt starts, not every token that
+      // mentions `bth`: the Claude allow-list names `Bash(bth)` too.
+      const prompt = argv.find((token) => String(token).startsWith("bth"))
       assert.ok(prompt, `expected a prompt in ${JSON.stringify(argv)}`)
 
       const expected = buildReviewerDispatchPrompt("bth --lane a", { laneId: "a" })
@@ -750,6 +762,17 @@ describe("lane-scope stripping keeps pace with the runner env", () => {
       }
       assert.ok(prompt.includes("btrain handoff resolve --lane a"), prompt)
       assert.ok(prompt.includes("btrain handoff request-changes --lane a"), prompt)
+
+      // The policy is in the permissions too, not only in the prose: the
+      // reviewer's own turn denies the writing routes by name.
+      const denied = argv.find((token) => String(token).startsWith("--disallowedTools="))
+      assert.ok(denied, `expected a deny-list in ${JSON.stringify(argv)}`)
+      for (const entry of ["Edit", "Write", "Bash(gh pr comment)", "Bash(gh pr review)", "Bash(btrain pr)"]) {
+        assert.ok(denied.includes(entry), `the reviewer deny-list must name ${entry}: ${denied}`)
+      }
+      const allowed = argv.find((token) => String(token).startsWith("--allowedTools="))
+      assert.ok(allowed.includes("Bash(gh pr view)"), allowed)
+      assert.ok(!allowed.includes("Bash(gh pr comment)"), allowed)
     } finally {
       await rmDir(tmpDir)
     }
@@ -763,21 +786,21 @@ describe("lane-scope stripping keeps pace with the runner env", () => {
   // and `btrain loop` (`runLoop`). A fallback that only one path records would
   // leave the other able to take a PR step with no evidence at all.
   const FALLBACK_TRIGGERS = [
-    ["the needs-review dispatch", (tmpDir) => needsReviewArgs(tmpDir)],
+    ["the needs-review dispatch", (tmpDir, baseSha) => needsReviewArgs(tmpDir, { base: baseSha })],
     ["btrain loop", (tmpDir) => ["loop", "--repo", tmpDir, "--lane", "a", "--timeout", "30", "--poll-interval", "0.05"]],
   ]
   for (const [trigger, args] of FALLBACK_TRIGGERS) {
     for (const [name, quota] of [["quota errors", true], ["generic crashes", false]]) {
       it(`${quota ? "activates" : "refuses"} the local-review fallback after ${name} from both reviewers, through ${trigger}`, async () => {
-        const { tmpDir } = await setupTwoReviewerRepo({ quota })
+        const { tmpDir, baseSha } = await setupTwoReviewerRepo({ quota })
         try {
           if (trigger === "btrain loop") {
-            const handoff = await runBtrain([...needsReviewArgs(tmpDir), "--no-dispatch"], tmpDir)
+            const handoff = await runBtrain([...needsReviewArgs(tmpDir, { base: baseSha }), "--no-dispatch"], tmpDir)
             assert.equal(handoff.code, 0, `${handoff.stdout}\n${handoff.stderr}`)
           }
           // Both runners fail, so the dispatch itself reports a failure. What is
           // under test is the audit trail it leaves, not its exit code.
-          const result = await runBtrain(args(tmpDir), tmpDir, { REVIEWER_ACTION: "noop" })
+          const result = await runBtrain(args(tmpDir, baseSha), tmpDir, { REVIEWER_ACTION: "noop" })
           const output = `${result.stdout}\n${result.stderr}`
           const events = await readLaneEvents(tmpDir, "a")
           const outages = events.filter((event) => event.type === "reviewer-unavailable")

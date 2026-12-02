@@ -1,8 +1,8 @@
 // spec 002 "The evidenced reviewer-outage fallback" in the lane/lock model
 // (contract row 21, LaneLock FallbackResolve). These checks run in the
 // default suite, like the FR-18 ones; the opt-in harness drives the same
-// transition against the real entry points, and cannot do so yet (see the
-// end of this file).
+// transition against the real entry points in its row 21 production witness
+// (see the end of this file).
 //
 // The fallback is the owner's entry to ready-for-pr when every configured
 // reviewer's own provider quota evidence is current. It is not an approval:
@@ -98,16 +98,24 @@ test("row 21 guards: evidence, owner, needs-review, PR flow, and coverage", () =
   assert.equal(fallback(uncovered).reason, "fallback-requires-covered-lane")
 })
 
-// Pending integration, named so a reviewer sees the gap: core.mjs does not
-// pass `localReviewFallbackCurrent` into the transition gate yet (lane d
-// holds core.mjs and cli.mjs), so row 21 never matches and the real
-// `handoff update --status ready-for-pr` is refused for every actor. The
-// implementation mirror refuses with it, and the harness therefore ships no
-// generated FallbackResolve command: one would make the model accept a
-// transition the implementation rejects, which is a hard divergence, not a
-// ledgered candidate. Both land with the core integration.
-test("row 21: the implementation mirror refuses the fallback until core.mjs passes the evidence", () => {
+// core.mjs now folds the lane log and passes `localReviewFallbackCurrent`
+// into the transition gate, so row 21 is reachable in production and both
+// modes share the guards. The real command is driven by the production
+// witness in lane-lock-harness.test.mjs ("row 21: ..."), which is where the
+// evidence has to be genuine. The harness still ships no *generated*
+// FallbackResolve command: a generated one would need real provider quota
+// evidence per reviewer in a throwaway repo, and fabricating it in the model
+// would prove nothing about the implementation.
+test("row 21: the implementation mirror admits the fallback on the same guards", () => {
   const model = reviewLane({ mode: "implementation" })
-  assert.deepEqual(fallback(model), { ok: false, reason: "fallback-not-integrated" })
-  assert.equal(model.lane("x").status, "needs-review")
+  assert.deepEqual(fallback(model), { ok: true })
+  assert.equal(model.lane("x").status, "ready-for-pr")
+  assert.equal(model.lane("x").fallbackAdmitted, true)
+  // It is an admission, not an approval: nothing may read it as one.
+  assert.equal(model.lane("x").localApproved, false)
+
+  const refused = reviewLane({ mode: "implementation" })
+  assert.deepEqual(refused.fallbackResolve({ lane: "x", actor: "alpha" }),
+    { ok: false, reason: "fallback-requires-current-evidence" })
+  assert.equal(refused.lane("x").status, "needs-review")
 })

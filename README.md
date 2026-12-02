@@ -434,8 +434,10 @@ In PR-flow repos a lane reaches GitHub only through a local peer.
 1. **The peer reviews first.** The recorded reviewer's `btrain handoff
    resolve` is the local approval and moves the lane to `ready-for-pr`.
    Before that, btrain refuses `btrain pr create`, `btrain pr
-   request-review`, and a `--pr` link at claim time or on an update. btrain
-   reports a PR opened outside the tool; the lane still waits for the peer.
+   request-review`, and a `--pr` link at claim time or on an update. `btrain
+   handoff`, `btrain status`, and `btrain doctor` compare the lane's head
+   branch with the repository's open PRs and report one opened outside the
+   tool, once per finding in the lane log; the lane still waits for the peer.
 2. **The fallback needs proof from every configured reviewer.** When no
    reviewer can run, the owner enters `ready-for-pr` on the evidenced
    reviewer-outage fallback. btrain must observe a terminal provider quota
@@ -444,10 +446,11 @@ In PR-flow repos a lane reaches GitHub only through a local peer.
    CLI's `--json` failure events, the Cursor CLI's standard error), with a
    failing exit of that same process, inside
    `[review].local_review_fallback_window` (30 minutes by default). One
-   reviewer out of usage is no outage: the request loop tries the next. An
-   agent's report, a lane note, a handoff summary, the runner's stdout, a
-   timed-out dispatch, a killed runner, a crash, and a network error are not
-   evidence.
+   reviewer out of usage is no outage: the dispatch assigns and tries the next
+   name, and records the reassignment either way. An agent's report, a lane
+   note, a handoff summary, the runner's stdout, a timed-out dispatch, a
+   killed runner, a crash, and a network error are not evidence. While a
+   fallback stands, `btrain handoff` shows it and when it expires.
 3. **The author asks the bots.** After an authorized transition — the peer's
    approval or a current fallback — the lane owner runs `btrain pr create` or
    `btrain pr request-review`. Each gated stage re-reads the authorization and
