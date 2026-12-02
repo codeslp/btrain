@@ -276,6 +276,17 @@ const PROVIDER_QUOTA_SIGNATURES = Object.freeze({
       sample: "codex-usage-limit.txt",
       source: "Codex CLI terminal error envelope from its session log, captured on this machine 2026-11-23",
     }),
+    Object.freeze({
+      kind: "quota",
+      channel: PROVIDER_QUOTA_CHANNELS.EVENTS,
+      // codex-cli 0.162.1 reports a terminal failure as a message and nothing
+      // else, so the installed CLI proves its outage by wording. Anchored at
+      // the start of the error message, never a line inside it. The CLI writes
+      // a curly apostrophe; accept either spelling.
+      pattern: /^\s*You[’']ve hit your usage limit\b/,
+      sample: "codex-turn-failed-usage-limit.txt",
+      source: "codex-rs/exec/src/exec_events.rs (ThreadErrorEvent) and event_processor_with_jsonl_output.rs (TurnStatus::Failed) at rust-v0.162.1 carry a message with no error code; the same shape appears in the captured incident https://github.com/character-ai/larch/issues/3390",
+    }),
   ]),
   // The Cursor CLI ships under both names. One signature list, two spellings.
   agent: CURSOR_QUOTA_SIGNATURES,
@@ -329,9 +340,16 @@ function quotaFromEvents(signature, events) {
   if (!last) return null
   const error = terminalEventError(last)
   if (!error) return null
-  const info = String(error.codex_error_info ?? error.code ?? "").trim()
-  if (info !== signature.errorInfo) return null
-  return { match: `codex_error_info=${signature.errorInfo}`, excerpt: String(error.message ?? info) }
+  if (signature.errorInfo) {
+    const info = String(error.codex_error_info ?? error.code ?? "").trim()
+    if (info !== signature.errorInfo) return null
+    return { match: `codex_error_info=${signature.errorInfo}`, excerpt: String(error.message ?? info) }
+  }
+  // A release that drops the error code still names the outage in the message
+  // of that same terminal event.
+  const message = String(error.message ?? "")
+  if (!signature.pattern.test(message)) return null
+  return { match: String(signature.pattern), excerpt: message }
 }
 
 function quotaFromStderr(signature, providerStderr) {

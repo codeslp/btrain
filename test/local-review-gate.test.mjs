@@ -909,6 +909,87 @@ describe("provider quota proof comes from the provider's own channel", () => {
   })
 })
 
+// The installed codex-cli 0.162.1 ends a quota-stopped run with a message and
+// nothing else: the last event of the `--json` stream is `turn.failed`, and
+// its error object carries no `codex_error_info` field. See
+// codex-rs/exec/src/exec_events.rs (ThreadErrorEvent holds only `message`)
+// and codex-rs/exec/src/event_processor_with_jsonl_output.rs
+// (TurnStatus::Failed), both at rust-v0.162.1. Matching the error code alone
+// left the installed CLI unable to prove its own outage, so no run of it
+// could ever authorize the fallback. The message is still read on the
+// provider's own channel, in a terminal event an agent inside the run cannot
+// write.
+describe("a Codex quota error that carries no error code", () => {
+  const terminalEvent = async () => JSON.parse((await sample("codex-turn-failed-usage-limit.txt")).trim())
+
+  it("accepts the terminal turn.failed event the installed CLI writes", async () => {
+    const quota = classifyProviderQuota({
+      executable: "codex",
+      exitCode: 1,
+      ...await providerChannel("codex-turn-failed-usage-limit.txt"),
+    })
+    assert.ok(quota, "the installed CLI must be able to prove its own outage")
+    assert.equal(quota.kind, "quota")
+    assert.equal(quota.channel, PROVIDER_QUOTA_CHANNELS.EVENTS)
+    assert.equal(quota.sample, "codex-turn-failed-usage-limit.txt")
+    assert.match(quota.excerpt, /^You[’']ve hit your usage limit/)
+  })
+
+  it("records it as reviewer-unavailable evidence", async () => {
+    const evidence = await quotaEvidence("beta", "codex-turn-failed-usage-limit.txt")
+    assert.equal(evidence.errorClass, "tool_unavailable")
+    assert.equal(evidence.kind, "quota")
+    assert.equal(evidence.executable, "codex")
+    assert.match(evidence.signature.source, /rust-v0\.162\.1/)
+    assert.match(evidence.excerpt, /hit your usage limit/)
+  })
+
+  it("refuses the same message from an agent item, a continued run, and a non-failing exit", async () => {
+    const event = await terminalEvent()
+    const { message } = event.error
+    for (const [name, events] of [
+      ["an agent message item", [{ type: "item.completed", item: { type: "agent_message", text: message } }]],
+      ["a command transcript", [{ type: "item.completed", item: { type: "command_execution", aggregated_output: JSON.stringify(event) } }]],
+      ["a streamed delta", [{ type: "agent_message_delta", delta: message }]],
+      ["an event the run continued past", [event, { type: "turn.completed" }]],
+    ]) {
+      assert.equal(classifyProviderQuota({ executable: "codex", exitCode: 1, providerEvents: events }), null, name)
+    }
+    for (const [name, extra] of [
+      ["a killed runner", { exitCode: null }],
+      ["a timed-out dispatch", { exitCode: 1, timedOut: true }],
+      ["a clean exit", { exitCode: 0 }],
+      // This shape belongs to codex; the Cursor signatures read stderr only.
+      ["another executable", { executable: "agent", exitCode: 1 }],
+    ]) {
+      assert.equal(classifyProviderQuota({ executable: "codex", providerEvents: [event], ...extra }), null, name)
+    }
+  })
+
+  it("refuses a failed turn whose message is not the quota message", async () => {
+    for (const message of [
+      "stream disconnected before completion",
+      "",
+      "usage limit documentation is at https://chatgpt.com/settings/usage",
+      "the reviewer said You’ve hit your usage limit, so it stopped",
+    ]) {
+      assert.equal(classifyProviderQuota({
+        executable: "codex",
+        exitCode: 1,
+        providerEvents: [{ type: "turn.failed", error: { message } }],
+      }), null, JSON.stringify(message))
+    }
+  })
+
+  it("ships the message pattern only with the captured message it matches", async () => {
+    const message = (await terminalEvent()).error.message
+    const patterned = providerQuotaSignatures("codex").filter((signature) => signature.pattern)
+    assert.equal(patterned.length, 1, "one sourced message signature")
+    assert.match(message, patterned[0].pattern)
+    await fs.access(path.join(SAMPLES, patterned[0].sample))
+  })
+})
+
 describe("reviewer-unavailable evidence", () => {
   it("accepts the captured Codex and Cursor quota errors", async () => {
     const codex = await quotaEvidence("beta", "codex-usage-limit.txt")
