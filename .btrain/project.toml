@@ -7,7 +7,7 @@ writer_default = "codex"
 # PR #70 (2026-09-22) made this list Codex-only. Every lane since PR #92 has
 # been owned by claude and reviewed by claude-reviewer, so doctor reported the
 # repo unhealthy on each of them. The list now names the agents that work here.
-active = ["codex", "codex-reviewer", "claude", "claude-reviewer"]
+active = ["codex", "codex-reviewer", "claude", "claude-reviewer", "cursor-reviewer"]
 
 [agents.runners]
 # Both Codex collaborators pin different model versions. The reviewer also has
@@ -25,6 +25,17 @@ active = ["codex", "codex-reviewer", "claude", "claude-reviewer"]
 # handoff update to skip that.
 "claude" = "claude -p"
 "claude-reviewer" = "claude -p"
+# Cursor Agent CLI (PR #113) as a cross-lab reviewer when Codex is out of
+# usage. On needs-review btrain dispatches it read-only (--mode ask) on an
+# isolated patch of the lane's committed diff; it reports findings, and the
+# lane verdict is still submitted with handoff resolve or request-changes.
+"cursor-reviewer" = "agent -p --model grok-4.7-high-fast"
+
+[agents.labs]
+# The Cursor runner (`agent`) has no lab in the runner table, and a lab-less
+# reviewer counts as same-lab. cursor-reviewer runs Grok, so it is xai: an
+# other-lab reviewer for claude and codex lanes.
+"cursor-reviewer" = "xai"
 
 [lanes]
 per_agent = 3
