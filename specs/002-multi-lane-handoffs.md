@@ -69,7 +69,7 @@ These statuses and actors are the designated contract for the spec 014 first mod
 
 | Status | Meaning | Who may enter it | Locks |
 |---|---|---|---|
-| `ready-for-pr` | Local peer approved; a PR may be opened or relinked | Assigned reviewer via `handoff resolve`. The owner acts next (opens or relinks the PR) after the lane is already in this status. | retained |
+| `ready-for-pr` | Local peer approved, or admitted by the evidenced reviewer-outage fallback; a PR may be opened or relinked | Assigned reviewer via `handoff resolve`. The owner acts next (opens or relinks the PR) after the lane is already in this status. The owner may also enter this status while an evidenced reviewer outage stands (see "Local peer review before GitHub bot review"); that entry records no approval. | retained |
 | `pr-review` | A GitHub PR is linked and waiting on GitHub review/CI | Owner via `btrain pr create`, or owner via `handoff update --status pr-review --pr` to relink | retained |
 | `ready-to-merge` | GitHub review/CI disposition is mergeable | `btrain pr poll --apply` (PR-flow), not a peer `handoff resolve` | retained |
 | `changes-requested` (PR-flow) | GitHub review returned findings | `btrain pr poll --apply` when overall status is feedback; then the writer acts (spec 005). After pushing the fix the owner returns the lane directly to `pr-review` with `btrain pr request-review` or `handoff update --status pr-review`; GitHub review covers the fix and local approval survives GitHub feedback (spec 015 Q1, Option A, decided 2026-09-08) | retained |
@@ -145,6 +145,41 @@ action and lane is allowed. Manual consumption outside a PR status does not
 authorize a later PR cycle.
 
 The repository, head, and base checks still run.
+
+#### The evidenced reviewer-outage fallback
+
+A second authorization exists for the case where no reviewer can run at all.
+It is not a second kind of approval and adds no lane status: the lane goes
+from `needs-review` to `ready-for-pr` as it always does.
+
+btrain activates it only from its own observations. Each configured reviewer
+must have a terminal provider quota error of its own, observed by btrain from
+that runner's exit, inside the fallback window
+(`[review].local_review_fallback_window`, 30 minutes by default). The chain is
+the assigned peer first, then every other reviewer in
+`[review].reviewer_order`. One reviewer out of usage is not an outage; the
+request loop tries the next one.
+
+The proof reaches btrain on the channel the provider itself writes: the
+runner's own standard error, or its structured event stream, with a failing
+exit of that same process. A report by an agent, a lane note, a handoff
+summary, and the runner's stdout transcript are all text an agent can write,
+so none of them is evidence. A timed-out dispatch, a killed runner, a generic
+crash, and a network error are failures, not outages. Nothing an agent writes
+can authorize a PR step.
+
+The activation records the window and the evidence of every reviewer it
+covers. Each gated stage reads it again, so an activation authorizes the stage
+in hand and nothing later, and each use is audited with the stage it
+authorized. When the window closes, or any reviewer runs, authorization
+returns to normal peer review and the gate refuses the next stage with its
+usual message. A new claim, a request for changes, a watchdog repair, and bot
+feedback all withdraw it, as they withdraw a peer approval.
+
+The fallback does not cover a head the peer did not review: that refusal
+stands on its own. It is not a substitute for GitHub bot review either. Bot
+review is requested after the gate, as always, and peer approval remains the
+normal path.
 
 ### `handoff resolve --final`
 

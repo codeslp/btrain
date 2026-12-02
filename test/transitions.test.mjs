@@ -19,19 +19,47 @@ import {
 const execFileAsync = promisify(execFile)
 
 describe("lane transition contract", () => {
-  it("contains the 20 contract rows, 15 legacy rows, and one system row", () => {
-    assert.equal(TRANSITION_ROWS.length, 36)
+  it("contains the 21 contract rows, 15 legacy rows, and one system row", () => {
+    assert.equal(TRANSITION_ROWS.length, 37)
     assert.deepEqual(
       TRANSITION_ROWS.map((row) => row.id),
       [
-        ...Array.from({ length: 20 }, (_, index) => String(index + 1)),
+        ...Array.from({ length: 21 }, (_, index) => String(index + 1)),
         ...Array.from({ length: 15 }, (_, index) => `L${index + 1}`),
         "L16",
       ],
     )
-    assert.equal(TRANSITION_ROWS.filter((row) => row.kind === "contract").length, 20)
+    assert.equal(TRANSITION_ROWS.filter((row) => row.kind === "contract").length, 21)
     assert.equal(TRANSITION_ROWS.filter((row) => row.kind === "legacy").length, 15)
     assert.equal(TRANSITION_ROWS.filter((row) => row.kind === "system").length, 1)
+  })
+
+  // spec 002 "The evidenced reviewer-outage fallback": the owner enters
+  // ready-for-pr while btrain's own observations say no reviewer can run.
+  // Without that evidence the row does not match, and the request falls to
+  // the legacy row it falls to today.
+  it("admits the owner on row 21 only with a current fallback", () => {
+    const lane = { status: "needs-review", owner: "codex", reviewer: "claude" }
+    const act = (input) => applyTransition(lane, "handoff update --status", {
+      to: "ready-for-pr", prFlowEnabled: true, ...input,
+    })
+
+    const accepted = act({ actor: "codex", localReviewFallbackCurrent: true })
+    assert.equal(accepted.row.id, "21")
+    assert.equal(accepted.row.action, "FallbackResolve")
+    assert.equal(accepted.next.status, "ready-for-pr")
+
+    // No evidence, the reviewer instead of the owner, an uncovered lane, and
+    // PR flow off are all outside the row.
+    assert.notEqual(act({ actor: "codex" }).row.id, "21")
+    assert.notEqual(act({ actor: "codex", localReviewFallbackCurrent: false }).row.id, "21")
+    assert.notEqual(act({ actor: "claude", localReviewFallbackCurrent: true }).row.id, "21")
+    assert.notEqual(act({ actor: "codex", localReviewFallbackCurrent: true, laneCovered: false }).row.id, "21")
+    assert.notEqual(act({ actor: "codex", localReviewFallbackCurrent: true, prFlowEnabled: false }).row.id, "21")
+    // The reviewer's own approval still matches row 4, not row 21.
+    assert.equal(applyTransition(lane, "handoff resolve", {
+      to: "ready-for-pr", actor: "claude", prFlowEnabled: true, localReviewFallbackCurrent: true,
+    }).row.id, "4")
   })
 
   it("identifies one primary transition for every lane status", () => {
@@ -72,11 +100,13 @@ describe("lane transition contract", () => {
     const modeledActions = [...tla.matchAll(/^([A-Z][A-Za-z]+)\([^)]*\) ==/gm)]
       .map((match) => match[1])
       // Predicates are not actions. RepairDispose and RepairOverrideGrant are
-      // spec 006 FR-29 human records: they change no status, lock, owner, or
-      // reviewer, so spec 015 FR-1 gives them no transition row.
+      // spec 006 FR-29 human records, and ReviewerOutageObserved and
+      // OutageExpire are btrain's own records of a reviewer outage and its
+      // window: none of them changes a status, lock, owner, or reviewer, so
+      // spec 015 FR-1 gives them no transition row.
       .filter((name) => ![
         "Conflicts", "IsOwner", "IsReviewer", "IsLaneAgent", "IsRepairOwner", "NoConflictWithOthers", "Authors",
-        "RepairDispose", "RepairOverrideGrant",
+        "RepairDispose", "RepairOverrideGrant", "ReviewerOutageObserved", "OutageExpire",
       ].includes(name))
     const tableActions = new Set(TRANSITION_ROWS.map((entry) => entry.action))
 
@@ -506,7 +536,7 @@ describe("lane transition contract", () => {
     const cliPath = path.resolve("src/brain_train/cli.mjs")
     const jsonRun = await execFileAsync("node", [cliPath, "transitions", "--format", "json"])
     const rows = JSON.parse(jsonRun.stdout)
-    assert.equal(rows.length, 36)
+    assert.equal(rows.length, 37)
     assert.equal(rows[0].action, "Claim")
 
     const mermaidRun = await execFileAsync("node", [cliPath, "transitions", "--format", "mermaid"])

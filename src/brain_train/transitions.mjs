@@ -51,6 +51,7 @@ export const TRANSITION_ROWS = Object.freeze([
   row("18", "ForceRelease", ["locks release", "locks release-lane"], ACTIVE_STATUSES, "$same", "override", "consumed override", "suspend", "002 Force-release override", "designated"),
   row("19", "MetadataUpdate", "handoff update --metadata", "$any", "$same", "lane-agent", "none", "unchanged", "002 CLI Commands, update authority", "designated"),
   row("20", "Reassign", "handoff update --reassign", ["in-progress", "needs-review", "changes-requested"], "$same", "reassign authority", "distinct owner and reviewer; no prior author as reviewer; no linked PR", "unchanged", "005 FR-5 reassignment (Q8, swap policy A-i)", "designated"),
+  row("21", "FallbackResolve", "handoff update --status", ["needs-review"], "ready-for-pr", "owner", "PR flow enabled; lane covered; current fallback evidence", "retain", "002 The evidenced reviewer-outage fallback; LaneLock FallbackResolve", "designated"),
 
   row("L1", "legacy", "handoff resolve", [...PR_FLOW_STATUSES, "changes-requested"], "resolved", "any", "PR flow or linked changes-requested", "release", "forbidden by 002 Lock Enforcement", "advisory", "legacy"),
   // spec 015 FR-5 retirements (2026-10-13; test/formal/README.md ledger entry
@@ -159,6 +160,15 @@ function guardMatches(rowValue, state, input) {
     // spec 002 Force-release override: local approval does not re-acquire
     // suspended coverage; an uncovered lane falls to L9 until claim or rescope.
     "PR flow enabled; lane covered": () => input.prFlowEnabled === true && input.laneCovered !== false,
+    // spec 002 "The evidenced reviewer-outage fallback": btrain's own
+    // observations said no configured reviewer could run, and the window is
+    // still open. The caller passes the fold over the lane log
+    // (localReviewFallbackState); an absent flag is no evidence, because this
+    // row stands in for a peer review.
+    "PR flow enabled; lane covered; current fallback evidence": () =>
+      input.prFlowEnabled === true
+      && input.laneCovered !== false
+      && input.localReviewFallbackCurrent === true,
     "PR flow disabled": () => input.prFlowEnabled !== true,
     "no linked PR": () => !input.prLinked,
     "PR number": () => input.prLinked === true,
