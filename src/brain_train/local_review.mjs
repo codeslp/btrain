@@ -133,7 +133,6 @@ export const REVIEWER_UNAVAILABLE_EVENT = "reviewer-unavailable"
 export const LOCAL_REVIEW_FALLBACK_EVENT = "local-review-fallback"
 export const FALLBACK_WINDOW_DEFAULT_MS = 30 * 60_000
 export const EXCERPT_MAX_CHARS = 240
-export const EXCERPT_MAX_LINES = 2
 
 export const EVIDENCE_REJECTIONS = Object.freeze({
   NO_AGENT: "no-agent",
@@ -151,29 +150,31 @@ function controlFree(text) {
   }).join("")
 }
 
-/**
- * A bounded excerpt of the raw provider output, starting at the line the
- * signature matched. Bounded in both lines and characters: an audit entry
- * records what the provider said, not a runner's whole transcript.
- */
-export function boundedProviderExcerpt(tail, { line = 1, maxChars = EXCERPT_MAX_CHARS, maxLines = EXCERPT_MAX_LINES } = {}) {
-  const lines = String(tail ?? "").split("\n")
-  const start = Math.max(0, Number(line) - 1)
-  const text = controlFree(lines.slice(start, start + Math.max(1, maxLines)).join(" ").trim())
-  return text.length > maxChars ? `${text.slice(0, maxChars)}…` : text
+// A bounded, control-free copy of the one line the provider wrote. An audit
+// entry records what the provider said, not a runner's transcript.
+function boundedProviderExcerpt(text) {
+  const clean = controlFree(String(text ?? "")).replace(/\s+/g, " ").trim()
+  return clean.length > EXCERPT_MAX_CHARS ? `${clean.slice(0, EXCERPT_MAX_CHARS)}…` : clean
 }
 
 /**
  * Turn one observed runner exit into a reviewer-unavailable record, or say
  * why it is not evidence. `{ ok: false, reason }` is the fail-closed answer:
- * a generic crash, a network error, and a kill all land there, because only a
- * sourced quota signature of that executable passes.
+ * a generic crash, a network error, a timed-out dispatch, and a kill all land
+ * there, because only a sourced quota signature of that executable, on that
+ * provider's own channel, passes.
+ *
+ * `providerStderr` is the runner's standard error and `providerEvents` its
+ * structured event stream. Neither is the runner's stdout transcript, and
+ * neither may be a merge of the two.
  */
 export function buildReviewerUnavailableEvidence({
   agent = "",
   executable = "",
   exitCode = 0,
-  tail = "",
+  timedOut = false,
+  providerStderr = "",
+  providerEvents = [],
   observedAt = "",
   source = "",
 } = {}) {
@@ -183,7 +184,7 @@ export function buildReviewerUnavailableEvidence({
   if (!exe) return { ok: false, reason: EVIDENCE_REJECTIONS.NO_EXECUTABLE }
   if (source !== EVIDENCE_SOURCE_RUNNER_EXIT) return { ok: false, reason: EVIDENCE_REJECTIONS.UNTRUSTED_SOURCE }
 
-  const quota = classifyProviderQuota({ executable: exe, exitCode, tail })
+  const quota = classifyProviderQuota({ executable: exe, exitCode, timedOut, providerStderr, providerEvents })
   if (!quota) return { ok: false, reason: EVIDENCE_REJECTIONS.NO_QUOTA_SIGNATURE }
 
   return {
@@ -193,9 +194,10 @@ export function buildReviewerUnavailableEvidence({
       executable: exe,
       errorClass: quota.outcome,
       kind: quota.kind,
-      exitCode: exitCode === null ? null : Number(exitCode),
+      exitCode: Number(exitCode),
+      channel: quota.channel,
       signature: { match: quota.match, sample: quota.sample, source: quota.source },
-      excerpt: boundedProviderExcerpt(tail, { line: quota.line }),
+      excerpt: boundedProviderExcerpt(quota.excerpt),
       observedAt: String(observedAt || new Date().toISOString()),
       source: EVIDENCE_SOURCE_RUNNER_EXIT,
     },
@@ -346,11 +348,6 @@ export function localReviewFallbackState(events, { laneId = "", now = Date.now()
   return { ...active, expiresInMs: activatedAt + windowMs - now }
 }
 
-/** Whether a lane may take a PR step on the fallback instead of a peer review. */
-export function isLocalReviewFallbackCurrent(events, options = {}) {
-  return Boolean(localReviewFallbackState(events, options))
-}
-
 // ---------------------------------------------------------------------------
 // A PR opened outside btrain
 //
@@ -367,25 +364,56 @@ function laneWasPeerApproved(events, lane, laneId) {
   return localReviewDecision(events, lane, laneId) === "peer"
 }
 
+// A PR's head is the lane's branch only when it is the same branch of the
+// same repository. Branch names are case-sensitive in git and on GitHub, so
+// they are compared verbatim, and a fork's branch of the same name belongs to
+// another repository. A PR read without the head-repository fields is treated
+// as same-repository: `gh pr list --head <branch>` already scopes the query to
+// the repository that was asked.
+function isLaneHeadPr(pr, laneBranch, laneRepo) {
+  if (String(pr?.headRefName || "").trim() !== laneBranch) return false
+  if (String(pr?.state || "OPEN").trim().toUpperCase() !== "OPEN") return false
+  if (pr?.isCrossRepository === true) return false
+  const owner = String(pr?.headRepositoryOwner?.login || pr?.headRepositoryOwner || "").trim().toLowerCase()
+  const name = String(pr?.headRepository?.name || pr?.headRepository || "").trim().toLowerCase()
+  if (laneRepo.owner && owner && owner !== laneRepo.owner) return false
+  if (laneRepo.name && name && name !== laneRepo.name) return false
+  return true
+}
+
 /**
  * The finding for a lane whose branch already has an open PR that local
  * review did not clear, or null. Pure: the caller supplies the open PRs, so
  * `handoff`, `status`, and `doctor` can each pass what they already fetched.
+ *
+ * A linked PR that a current local-review fallback authorized is not a
+ * finding: the fallback is the authorization, and it already carries the
+ * provider evidence in the lane log. When it expires, the PR is audited again.
  */
-export function detectPrOpenedBeforeReview({ lane = {}, laneId = "", events = [], openPrs = [], branch = "" } = {}) {
+export function detectPrOpenedBeforeReview({
+  lane = {},
+  laneId = "",
+  events = [],
+  openPrs = [],
+  branch = "",
+  repo = {},
+  now = Date.now(),
+} = {}) {
   // The lane's head branch only. `lane.base` is the merge target, so a lane
   // based on `main` must never be matched against a PR whose head is `main`.
-  const laneBranch = String(branch || lane.branch || lane.headBranch || "").trim().toLowerCase()
+  const laneBranch = String(branch || lane.branch || lane.headBranch || "").trim()
   if (!laneBranch) return null
-  const match = (Array.isArray(openPrs) ? openPrs : []).find((pr) => {
-    const head = String(pr?.headRefName || "").trim().toLowerCase()
-    const state = String(pr?.state || "OPEN").trim().toUpperCase()
-    return head === laneBranch && state === "OPEN"
-  })
+  const laneRepo = {
+    owner: String(repo.owner || "").trim().toLowerCase(),
+    name: String(repo.name || "").trim().toLowerCase(),
+  }
+  const match = (Array.isArray(openPrs) ? openPrs : []).find((pr) => isLaneHeadPr(pr, laneBranch, laneRepo))
   if (!match) return null
   const linked = String(lane.prNumber || "").trim()
   const number = String(match.number ?? "").trim()
-  if (linked && linked === number && laneWasPeerApproved(events, lane, laneId)) return null
+  const isLinked = Boolean(linked && linked === number)
+  const peerApproved = laneWasPeerApproved(events, lane, laneId)
+  if (isLinked && (peerApproved || localReviewFallbackState(events, { laneId, now }))) return null
 
   return {
     audit: PR_OPENED_BEFORE_REVIEW,
@@ -393,8 +421,8 @@ export function detectPrOpenedBeforeReview({ lane = {}, laneId = "", events = []
     branch: laneBranch,
     prNumber: number,
     url: String(match.url || ""),
-    linked: Boolean(linked && linked === number),
-    peerApproved: laneWasPeerApproved(events, lane, laneId),
+    linked: isLinked,
+    peerApproved,
     mergeClearance: false,
     warning: `Lane ${laneId || "(single)"} has open PR #${number || "?"} on ${laneBranch} `
       + "without a current local peer review. The PR carries no merge clearance. "

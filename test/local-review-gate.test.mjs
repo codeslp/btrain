@@ -8,16 +8,15 @@ import { promisify } from "node:util"
 import { checkHandoff, getRepoPaths, listActiveOverrides, readProjectConfig } from "../src/brain_train/core.mjs"
 import {
   activateLocalReviewFallback,
-  boundedProviderExcerpt,
   buildReviewerDispatchPrompt,
   buildReviewerUnavailableEvidence,
   detectPrOpenedBeforeReview,
   enforceLocalReview,
   evaluateLocalReviewFallback,
   EVIDENCE_SOURCE_RUNNER_EXIT,
+  EXCERPT_MAX_CHARS,
   FALLBACK_WINDOW_DEFAULT_MS,
   getLocalReviewFallbackWindowMs,
-  isLocalReviewFallbackCurrent,
   localReviewFallbackState,
   PR_OPENED_BEFORE_REVIEW,
   readLaneEvents,
@@ -26,6 +25,11 @@ import {
   resolveFallbackReviewerChain,
   REVIEWER_DISPATCH_POLICY_LINES,
 } from "../src/brain_train/local_review.mjs"
+import {
+  classifyProviderQuota,
+  PROVIDER_QUOTA_CHANNELS,
+  providerQuotaSignatures,
+} from "../src/brain_train/review/runner-table.mjs"
 import { listOpenPrsForBranch, runPrCreate, runPrPoll, runPrRequestReview } from "../src/brain_train/pr-flow.mjs"
 
 const SAMPLES = path.resolve("test/fixtures/runner-signals")
@@ -167,7 +171,7 @@ async function withGitHub(repo, headA, baseSha, fn) {
 case "$1 $2" in
   "--version ") echo "gh version 2";;
   "pr view") cat ${JSON.stringify(pullFile)};;
-  "pr list") cat ${JSON.stringify(listFile)};;
+  "pr list") printf '%s\\n' "$*" >> ${JSON.stringify(path.join(root, "pr-list-args"))}; cat ${JSON.stringify(listFile)};;
   "pr create") echo "https://github.com/o/r/pull/7";;
   "pr comment") printf '%s\\n' "$*" >> ${JSON.stringify(posted)};;
   "api repos/o/r/pulls/7/reviews") cat ${JSON.stringify(reviews)};;
@@ -187,6 +191,7 @@ esac
     posts: () => fs.readFile(posted, "utf8").catch(() => ""),
     // The PRs `gh pr list --state open --head <branch>` reports.
     setOpenPrs: (prs) => fs.writeFile(listFile, JSON.stringify(prs)),
+    prListArgs: () => fs.readFile(path.join(root, "pr-list-args"), "utf8").catch(() => ""),
   }))
 }
 
@@ -719,14 +724,26 @@ async function withBackupReviewer(repo) {
   await fs.writeFile(configPath, `${config}\n[review]\nreviewer_order = ["beta", "gamma"]\n`)
 }
 
-async function quotaEvidence(agent, file, { exitCode = 1, observedAt = new Date().toISOString() } = {}) {
+// The provider's own channel for each executable: Codex reports a terminal
+// failure as a structured `--json` event, the Cursor CLI writes its limit line
+// on stderr and keeps stdout for JSON system and user events. A merged
+// transcript is never a channel, so neither helper builds one.
+async function providerChannel(file, { lines = 0 } = {}) {
+  const text = await sample(file)
+  if (file.startsWith("codex")) return { providerEvents: text }
+  const before = Array.from({ length: lines }, (_, index) => `warn ${index}`).join("\n")
+  return { providerStderr: before ? `${before}\n${text}` : text }
+}
+
+async function quotaEvidence(agent, file, { exitCode = 1, observedAt = new Date().toISOString(), ...rest } = {}) {
   const built = buildReviewerUnavailableEvidence({
     agent,
     executable: file.startsWith("codex") ? "codex" : "agent",
     exitCode,
-    tail: `starting review\n${await sample(file)}`,
+    ...await providerChannel(file, { lines: 1 }),
     source: EVIDENCE_SOURCE_RUNNER_EXIT,
     observedAt,
+    ...rest,
   })
   assert.equal(built.ok, true, JSON.stringify(built))
   return built.evidence
@@ -735,10 +752,12 @@ async function quotaEvidence(agent, file, { exitCode = 1, observedAt = new Date(
 // Both reviewers out of usage, which is what authorizes the fallback.
 async function bothReviewersOutOfUsage(options = {}) {
   return [
-    await quotaEvidence("beta", "codex-usage-limit.txt", { exitCode: 0, ...options }),
+    await quotaEvidence("beta", "codex-usage-limit.txt", options),
     await quotaEvidence("gamma", "cursor-weekly-usage-limit.txt", options),
   ]
 }
+
+const fallbackCurrent = (events, options) => Boolean(localReviewFallbackState(events, options))
 
 describe("reviewer dispatch policy text", () => {
   it("bans every GitHub route and names the two commands that end the job", () => {
@@ -762,13 +781,142 @@ describe("reviewer dispatch policy text", () => {
   })
 })
 
+// Proof of a provider outage comes from the provider, through a channel an
+// agent inside the run cannot write: Codex's terminal `--json` failure events
+// and the Cursor CLI's own stderr. The reviewer probed Cursor CLI
+// 2026.12.01-2cce722 (`agent -p --mode ask --trust --output-format
+// stream-json`): stdout carried only JSON system/init and user events, while
+// the exact `ActionRequiredError` line arrived on stderr with exit 1.
+describe("provider quota proof comes from the provider's own channel", () => {
+  it("accepts the Cursor limit line on provider stderr with a failing exit", async () => {
+    const quota = classifyProviderQuota({
+      executable: "agent",
+      exitCode: 1,
+      ...await providerChannel("cursor-weekly-usage-limit.txt"),
+    })
+    assert.equal(quota.kind, "quota")
+    assert.equal(quota.channel, PROVIDER_QUOTA_CHANNELS.STDERR)
+    assert.match(quota.excerpt, /^ActionRequiredError: Weekly usage limit reached/)
+  })
+
+  it("accepts a terminal Codex failure event with a failing exit", async () => {
+    const quota = classifyProviderQuota({
+      executable: "codex",
+      exitCode: 1,
+      ...await providerChannel("codex-usage-limit.txt"),
+    })
+    assert.equal(quota.kind, "quota")
+    assert.equal(quota.channel, PROVIDER_QUOTA_CHANNELS.EVENTS)
+    assert.match(quota.excerpt, /usage limit/i)
+  })
+
+  it("ignores the runner's stdout, even when it holds the fixture verbatim", async () => {
+    const copied = await sample("cursor-weekly-usage-limit.txt")
+    for (const extra of [
+      { providerStdout: copied },
+      { stdout: copied },
+      { tail: copied },
+      { output: copied },
+    ]) {
+      const quota = classifyProviderQuota({
+        executable: "agent",
+        exitCode: 1,
+        providerStderr: "Error: the review job crashed",
+        ...extra,
+      })
+      assert.equal(quota, null, `stdout must not be a channel: ${JSON.stringify(extra).slice(0, 80)}`)
+    }
+  })
+
+  it("refuses a killed runner, a timed-out dispatch, and a generic crash", async () => {
+    const codex = await providerChannel("codex-usage-limit.txt")
+    const cursor = await providerChannel("cursor-weekly-usage-limit.txt")
+    // A kill reports no exit code. The events it left behind are not proof.
+    assert.equal(classifyProviderQuota({ executable: "codex", exitCode: null, ...codex }), null)
+    assert.equal(classifyProviderQuota({ executable: "agent", exitCode: null, ...cursor }), null)
+    // The loop runner maps a SIGKILLed close to exit 1 and reports timed-out.
+    assert.equal(classifyProviderQuota({ executable: "codex", exitCode: 1, timedOut: true, ...codex }), null)
+    assert.equal(classifyProviderQuota({ executable: "agent", exitCode: 1, timedOut: true, ...cursor }), null)
+    // A clean exit is not an outage either, whatever the channel says.
+    assert.equal(classifyProviderQuota({ executable: "codex", exitCode: 0, ...codex }), null)
+    assert.equal(classifyProviderQuota({ executable: "agent", exitCode: 0, ...cursor }), null)
+    // A generic crash and a network error are failures, not quota errors.
+    for (const text of ["Error: something went wrong", "Error: socket hang up\nfetch failed", "Killed"]) {
+      assert.equal(classifyProviderQuota({ executable: "agent", exitCode: 1, providerStderr: text }), null, text)
+    }
+  })
+
+  it("refuses the fixture wording when an agent item carries it", async () => {
+    const copied = (await sample("codex-usage-limit.txt")).trim()
+    for (const event of [
+      { type: "item.completed", item: { type: "agent_message", text: copied } },
+      { type: "item.completed", item: { type: "command_execution", aggregated_output: copied } },
+      { type: "agent_message_delta", delta: copied },
+      { type: "item.started", item: { type: "reasoning", text: copied } },
+    ]) {
+      assert.equal(classifyProviderQuota({
+        executable: "codex", exitCode: 1, providerEvents: [event],
+      }), null, JSON.stringify(event).slice(0, 80))
+    }
+  })
+
+  it("refuses a Codex error event that the run continued past", async () => {
+    const envelope = JSON.parse((await sample("codex-usage-limit.txt")).trim())
+    for (const trailing of [
+      { type: "turn.completed" },
+      { type: "item.completed", item: { type: "agent_message", text: "done" } },
+      { type: "thread.started" },
+    ]) {
+      assert.equal(classifyProviderQuota({
+        executable: "codex", exitCode: 1, providerEvents: [envelope, trailing],
+      }), null, JSON.stringify(trailing))
+    }
+    // The same envelope as the event that ended the stream is proof.
+    assert.ok(classifyProviderQuota({
+      executable: "codex", exitCode: 1, providerEvents: [{ type: "thread.started" }, envelope],
+    }))
+  })
+
+  it("refuses a wording the named executable never writes", async () => {
+    assert.equal(classifyProviderQuota({
+      executable: "codex", exitCode: 1,
+      providerStderr: await sample("cursor-weekly-usage-limit.txt"),
+      ...await providerChannel("cursor-weekly-usage-limit.txt"),
+    }), null)
+    assert.equal(classifyProviderQuota({
+      executable: "agent", exitCode: 1, ...await providerChannel("codex-usage-limit.txt"),
+      providerStderr: (await sample("codex-usage-limit.txt")).trim(),
+    }), null)
+    assert.equal(classifyProviderQuota({ executable: "claude", exitCode: 1, providerStderr: "Not logged in · Please run /login" }), null)
+  })
+
+  it("quotes a line, not a sentence, and names a sample and a source", async () => {
+    // A quota wording inside a reviewer's prose line is not a terminal error.
+    assert.equal(classifyProviderQuota({
+      executable: "agent", exitCode: 1,
+      providerStderr: "the run said ActionRequiredError: Weekly usage limit reached. so I stopped",
+    }), null)
+    for (const executable of ["codex", "agent", "cursor-agent"]) {
+      const signatures = providerQuotaSignatures(executable)
+      assert.ok(signatures.length > 0, executable)
+      for (const signature of signatures) {
+        assert.ok(Object.values(PROVIDER_QUOTA_CHANNELS).includes(signature.channel), signature.channel)
+        assert.ok(signature.source, "every signature names where its wording came from")
+        await fs.access(path.join(SAMPLES, signature.sample))
+      }
+    }
+    assert.deepEqual(providerQuotaSignatures("gemini"), [])
+  })
+})
+
 describe("reviewer-unavailable evidence", () => {
   it("accepts the captured Codex and Cursor quota errors", async () => {
-    const codex = await quotaEvidence("beta", "codex-usage-limit.txt", { exitCode: 0 })
+    const codex = await quotaEvidence("beta", "codex-usage-limit.txt")
     assert.equal(codex.errorClass, "tool_unavailable")
     assert.equal(codex.kind, "quota")
     assert.equal(codex.signature.sample, "codex-usage-limit.txt")
-    assert.match(codex.excerpt, /usage_limit_exceeded/)
+    assert.match(codex.signature.match, /codex_error_info=usage_limit_exceeded/)
+    assert.match(codex.excerpt, /hit your usage limit/)
 
     const cursor = await quotaEvidence("gamma", "cursor-weekly-usage-limit.txt")
     assert.equal(cursor.executable, "agent")
@@ -780,23 +928,24 @@ describe("reviewer-unavailable evidence", () => {
   })
 
   it("bounds the raw excerpt in characters and strips control bytes", async () => {
-    const long = `${await sample("cursor-weekly-usage-limit.txt")}${"x".repeat(900)}`
+    const long = `${(await sample("cursor-weekly-usage-limit.txt")).trim()}${"x".repeat(900)}`
     const evidence = buildReviewerUnavailableEvidence({
-      agent: "gamma", executable: "agent", exitCode: 1, tail: `noise\n${long}`,
+      agent: "gamma", executable: "agent", exitCode: 1, providerStderr: `noise\n${long}`,
       source: EVIDENCE_SOURCE_RUNNER_EXIT,
     })
-    assert.equal(evidence.ok, true)
-    assert.ok(evidence.evidence.excerpt.length <= 241, String(evidence.evidence.excerpt.length))
+    assert.equal(evidence.ok, true, JSON.stringify(evidence))
+    assert.ok(evidence.evidence.excerpt.length <= EXCERPT_MAX_CHARS + 1, String(evidence.evidence.excerpt.length))
     assert.ok(evidence.evidence.excerpt.endsWith("…"))
-    assert.doesNotMatch(boundedProviderExcerpt("ab"), //)
+    assert.doesNotMatch(evidence.evidence.excerpt, /[ -]/)
   })
 
   for (const [name, input] of [
-    ["a generic non-zero exit", { exitCode: 1, tail: "Error: something went wrong" }],
-    ["a network error", { exitCode: 1, tail: "Error: socket hang up\nfetch failed" }],
-    ["a killed runner", { exitCode: null, tail: "Killed" }],
-    ["a quota line quoted inside a sentence", { exitCode: 1, tail: "the run said ActionRequiredError: Weekly usage limit reached. so I stopped" }],
-    ["a quota line on a clean exit", { exitCode: 0, tail: "ActionRequiredError: Weekly usage limit reached." }],
+    ["a generic non-zero exit", { exitCode: 1, providerStderr: "Error: something went wrong" }],
+    ["a network error", { exitCode: 1, providerStderr: "Error: socket hang up\nfetch failed" }],
+    ["a killed runner", { exitCode: null, providerStderr: "ActionRequiredError: Weekly usage limit reached." }],
+    ["a timed-out dispatch", { exitCode: 1, timedOut: true, providerStderr: "ActionRequiredError: Weekly usage limit reached." }],
+    ["a quota line quoted inside a sentence", { exitCode: 1, providerStderr: "the run said ActionRequiredError: Weekly usage limit reached. so I stopped" }],
+    ["a quota line on a clean exit", { exitCode: 0, providerStderr: "ActionRequiredError: Weekly usage limit reached." }],
   ]) {
     it(`refuses evidence from ${name}`, () => {
       const built = buildReviewerUnavailableEvidence({
@@ -810,7 +959,7 @@ describe("reviewer-unavailable evidence", () => {
   it("refuses a quota wording that the named executable never writes", async () => {
     const built = buildReviewerUnavailableEvidence({
       agent: "beta", executable: "codex", exitCode: 1,
-      tail: await sample("cursor-weekly-usage-limit.txt"), source: EVIDENCE_SOURCE_RUNNER_EXIT,
+      providerStderr: await sample("cursor-weekly-usage-limit.txt"), source: EVIDENCE_SOURCE_RUNNER_EXIT,
     })
     assert.equal(built.ok, false)
   })
@@ -819,7 +968,7 @@ describe("reviewer-unavailable evidence", () => {
     for (const source of ["agent-report", "handoff-summary", "", undefined]) {
       const built = buildReviewerUnavailableEvidence({
         agent: "gamma", executable: "agent", exitCode: 1,
-        tail: await sample("cursor-weekly-usage-limit.txt"), source,
+        providerStderr: await sample("cursor-weekly-usage-limit.txt"), source,
       })
       assert.equal(built.ok, false, source)
       assert.equal(built.reason, "untrusted-source")
@@ -865,8 +1014,8 @@ describe("local-review fallback authorization", () => {
       type: "local-review-fallback", laneId: "a",
       details: { activatedAt: new Date(now).toISOString(), windowMs: FALLBACK_WINDOW_DEFAULT_MS },
     }]
-    assert.equal(isLocalReviewFallbackCurrent(activation, { laneId: "a", now }), true)
-    assert.equal(isLocalReviewFallbackCurrent(activation, { laneId: "a", now: now + FALLBACK_WINDOW_DEFAULT_MS + 1 }), false)
+    assert.equal(fallbackCurrent(activation, { laneId: "a", now }), true)
+    assert.equal(fallbackCurrent(activation, { laneId: "a", now: now + FALLBACK_WINDOW_DEFAULT_MS + 1 }), false)
     assert.equal(localReviewFallbackState(activation, { laneId: "a", now }).expiresInMs, FALLBACK_WINDOW_DEFAULT_MS)
 
     for (const event of [
@@ -876,13 +1025,13 @@ describe("local-review fallback authorization", () => {
       { type: "claim", laneId: "a" },
       { type: "watchdog-repair", laneId: "a" },
     ]) {
-      assert.equal(isLocalReviewFallbackCurrent([...activation, event], { laneId: "a", now }), false, event.type)
+      assert.equal(fallbackCurrent([...activation, event], { laneId: "a", now }), false, event.type)
     }
     // Another unavailable runner is not a successful dispatch.
-    assert.equal(isLocalReviewFallbackCurrent([...activation,
+    assert.equal(fallbackCurrent([...activation,
       { type: "review-attempt", laneId: "a", details: { outcome: "tool_unavailable" } }], { laneId: "a", now }), true)
     // Nothing carries over from an earlier claim.
-    assert.equal(isLocalReviewFallbackCurrent([{ type: "claim", laneId: "a" }, ...activation,
+    assert.equal(fallbackCurrent([{ type: "claim", laneId: "a" }, ...activation,
       { type: "claim", laneId: "a" }], { laneId: "a", now }), false)
   })
 
@@ -914,7 +1063,7 @@ describe("local-review fallback authorization", () => {
       assert.deepEqual(activation[0].details.reviewers, ["beta", "gamma"])
       assert.equal(activation[0].details.windowMs, FALLBACK_WINDOW_DEFAULT_MS)
       assert.ok(activation[0].details.expiresAt > activation[0].details.activatedAt)
-      assert.equal(isLocalReviewFallbackCurrent(events, { laneId: "a" }), true)
+      assert.equal(fallbackCurrent(events, { laneId: "a" }), true)
 
       // One reviewer still has usage: no activation, and no audit entry.
       const partial = await activateLocalReviewFallback(repo, config, {
@@ -948,13 +1097,66 @@ describe("a PR opened outside btrain", () => {
     assert.equal(detectPrOpenedBeforeReview({ lane: { base: "main" }, laneId: "a", openPrs: [{ ...open[0], headRefName: "main" }] }), null)
   })
 
+  // A branch name is case-sensitive in git and on GitHub, and a fork can
+  // carry a branch of the same name. Neither is the lane's own branch.
+  it("matches the lane branch by repository and exact case", () => {
+    const pr = {
+      number: 9, url: "u", state: "OPEN", headRefName: "feat/gate",
+      isCrossRepository: false, headRepositoryOwner: { login: "o" }, headRepository: { name: "r" },
+    }
+    const repo = { owner: "o", name: "r" }
+    const find = (lane, openPrs) => detectPrOpenedBeforeReview({ lane, laneId: "a", events: [], openPrs, repo })
+    assert.ok(find({ branch: "feat/gate" }, [pr]))
+    // The head repository is compared only when the caller knows it; a read
+    // that reports no head repository is the repository `gh` was asked about.
+    assert.ok(detectPrOpenedBeforeReview({
+      lane: { branch: "feat/gate" }, laneId: "a", events: [],
+      openPrs: [{ number: 9, url: "u", state: "OPEN", headRefName: "feat/gate" }],
+    }))
+    assert.equal(find({ branch: "feat/Gate" }, [pr]), null, "another case is another branch")
+    assert.equal(find({ branch: "feat/gate" }, [{ ...pr, headRefName: "Feat/Gate" }]), null)
+    // A fork's branch of the same name is not the lane's branch.
+    assert.equal(find({ branch: "feat/gate" }, [{ ...pr, isCrossRepository: true }]), null)
+    assert.equal(find({ branch: "feat/gate" }, [{
+      ...pr, headRepositoryOwner: { login: "fork-owner" },
+    }]), null)
+    assert.equal(find({ branch: "feat/gate" }, [{ ...pr, headRepository: { name: "other" } }]), null)
+  })
+
+  it("does not audit a linked PR that a current fallback authorized", () => {
+    const now = Date.now()
+    const openPrs = [{ number: 9, url: "u", state: "OPEN", headRefName: "feat/gate" }]
+    const lane = { branch: "feat/gate", prNumber: "9" }
+    const activation = [{
+      type: "local-review-fallback", laneId: "a",
+      details: { activatedAt: new Date(now).toISOString(), windowMs: FALLBACK_WINDOW_DEFAULT_MS },
+    }]
+    assert.equal(detectPrOpenedBeforeReview({ lane, laneId: "a", events: activation, openPrs, now }), null)
+    // An unlinked PR is still a finding, fallback or not.
+    assert.ok(detectPrOpenedBeforeReview({
+      lane: { branch: "feat/gate" }, laneId: "a", events: activation, openPrs, now,
+    }))
+    // Once the fallback expires the linked PR is audited again.
+    const finding = detectPrOpenedBeforeReview({
+      lane, laneId: "a", events: activation, openPrs, now: now + FALLBACK_WINDOW_DEFAULT_MS + 1,
+    })
+    assert.equal(finding.audit, PR_OPENED_BEFORE_REVIEW)
+    assert.equal(finding.mergeClearance, false)
+  })
+
   it("reads the open PRs of the lane branch through gh", async () => {
     await withRepo(async ({ repo, headA, baseSha }) => {
-      await withGitHub(repo, headA, baseSha, async ({ setOpenPrs }) => {
+      await withGitHub(repo, headA, baseSha, async ({ setOpenPrs, prListArgs }) => {
         await setOpenPrs([{ number: 9, url: "u", state: "OPEN", headRefName: "feat/gate" }])
         const list = await listOpenPrsForBranch(repo, "feat/gate")
         assert.equal(list.length, 1)
         assert.equal(list[0].headRefName, "feat/gate")
+        // The read must ask for the head repository too: the detector needs it
+        // to tell the lane's branch from a fork branch of the same name.
+        const args = await prListArgs()
+        for (const field of ["headRefName", "isCrossRepository", "headRepositoryOwner", "headRepository"]) {
+          assert.match(args, new RegExp(field), `gh pr list must request ${field}: ${args}`)
+        }
         assert.deepEqual(await listOpenPrsForBranch(repo, ""), [])
       })
       // No gh on PATH: the read reports nothing instead of failing the command.
@@ -1055,17 +1257,24 @@ describe("pending integration: early PR links, detection, and the fallback", () 
 
         // Age the activation past its window: the authorization is gone.
         const log = path.join(getRepoPaths(repo).eventsDir, "lane-a.jsonl")
-        const aged = (await readLaneEvents(repo, "a")).map((event) => (
+        const write = (events) => fs.writeFile(log, `${events.map((event) => JSON.stringify(event)).join("\n")}\n`)
+        const fresh = await readLaneEvents(repo, "a")
+        const reactivate = (activatedAt) => fresh.map((event) => (
           event.type === "local-review-fallback"
-            ? { ...event, details: { ...event.details, activatedAt: new Date(Date.now() - 31 * 60_000).toISOString() } }
+            ? { ...event, details: { ...event.details, activatedAt } }
             : event
         ))
-        await fs.writeFile(log, `${aged.map((event) => JSON.stringify(event)).join("\n")}\n`)
+        await write(reactivate(new Date(Date.now() - 31 * 60_000).toISOString()))
         await assert.rejects(request(repo), noPeerReview)
 
+        // Start again from valid, unexpired evidence, so what the next
+        // assertion proves is the revocation and not the stale window.
+        await write(reactivate(new Date().toISOString()))
+        await request(repo)
+
         // A reviewer that ran revokes it too, even inside the window.
-        await fs.writeFile(log, `${(await readLaneEvents(repo, "a")).map((event) => JSON.stringify(event)).join("\n")}\n${
-          JSON.stringify({ type: "review-attempt", laneId: "a", details: { outcome: "failed" } })}\n`)
+        await write([...reactivate(new Date().toISOString()),
+          { type: "review-attempt", laneId: "a", details: { outcome: "failed" } }])
         await assert.rejects(request(repo), noPeerReview)
       })
     })

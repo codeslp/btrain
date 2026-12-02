@@ -174,9 +174,16 @@ async function setupRepo() {
 // executable. Each prints a captured provider error, or a generic crash.
 const SIGNAL_SAMPLES = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "fixtures", "runner-signals")
 
-function fakeFailingRunnerSource(output) {
+// Each fake writes on the channel the real CLI uses, because that is the only
+// channel the fallback reads: Codex ends its `--json` event stream with the
+// failure event, the Cursor CLI writes its limit line on stderr. Both also
+// write a transcript on the other channel, so a dispatch that read the merged
+// output would wrongly find proof in text an agent could have written.
+function fakeFailingRunnerSource({ events = "", stderr = "", stdout = "" }) {
   return `#!/usr/bin/env node
-process.stderr.write(${JSON.stringify(output)})
+process.stdout.write(${JSON.stringify(stdout)})
+process.stdout.write(${JSON.stringify(events)})
+process.stderr.write(${JSON.stringify(stderr)})
 process.exit(1)
 `
 }
@@ -194,16 +201,17 @@ async function setupTwoReviewerRepo({ quota = true } = {}) {
   await fs.mkdir(path.join(tmpDir, "src"), { recursive: true })
   await fs.writeFile(path.join(tmpDir, "src", "feature.ts"), "export const feature = true\n", "utf8")
 
-  const codexOut = quota
-    ? await fs.readFile(path.join(SIGNAL_SAMPLES, "codex-usage-limit.txt"), "utf8")
-    : "Error: boom\n"
-  const cursorOut = quota
-    ? await fs.readFile(path.join(SIGNAL_SAMPLES, "cursor-weekly-usage-limit.txt"), "utf8")
-    : "Error: socket hang up\n"
+  const codexEnvelope = await fs.readFile(path.join(SIGNAL_SAMPLES, "codex-usage-limit.txt"), "utf8")
+  const cursorLine = await fs.readFile(path.join(SIGNAL_SAMPLES, "cursor-weekly-usage-limit.txt"), "utf8")
   const codexBin = path.join(tmpDir, "bin", "codex")
   const cursorBin = path.join(tmpDir, "bin", "agent")
-  await writeExecutable(codexBin, fakeFailingRunnerSource(codexOut))
-  await writeExecutable(cursorBin, fakeFailingRunnerSource(cursorOut))
+  await writeExecutable(codexBin, fakeFailingRunnerSource(quota
+    ? { events: codexEnvelope, stderr: "reviewing src/feature.ts\n" }
+    // A crash, with the envelope only where an agent could have written it.
+    : { stderr: "Error: boom\n", stdout: `{"type":"item.completed","item":{"type":"agent_message","text":${JSON.stringify(codexEnvelope.trim())}}}\n` }))
+  await writeExecutable(cursorBin, fakeFailingRunnerSource(quota
+    ? { stderr: cursorLine, stdout: '{"type":"system","subtype":"init"}\n' }
+    : { stderr: "Error: socket hang up\n", stdout: cursorLine }))
   await setRunnerConfig(tmpDir, [
     `"owner" = "notify"`,
     `"reviewer" = "${codexBin} exec"`,
@@ -750,39 +758,52 @@ describe("lane-scope stripping keeps pace with the runner env", () => {
   // Red until the request loop records the audit entries. The fallback must
   // need a real provider quota error from *both* configured reviewers, and a
   // generic crash from both must never authorize it.
-  for (const [name, quota] of [["quota errors", true], ["generic crashes", false]]) {
-    it(`${quota ? "activates" : "refuses"} the local-review fallback after ${name} from both reviewers`, async () => {
-      const { tmpDir } = await setupTwoReviewerRepo({ quota })
-      try {
-        // Both runners fail, so the dispatch itself reports a failure. What is
-        // under test is the audit trail it leaves, not its exit code.
-        const result = await runBtrain(needsReviewArgs(tmpDir), tmpDir, { REVIEWER_ACTION: "noop" })
-        const output = `${result.stdout}\n${result.stderr}`
-        const events = await readLaneEvents(tmpDir, "a")
-        assert.match(output, /dispatch reviewer/, output)
-        const outages = events.filter((event) => event.type === "reviewer-unavailable")
-        const activations = events.filter((event) => event.type === "local-review-fallback")
-        if (!quota) {
-          assert.deepEqual(outages, [], "a crash is not a provider outage")
-          assert.deepEqual(activations, [], "a crash must not authorize the fallback")
-          return
+  //
+  // Both triggers run: the needs-review dispatch (`dispatchNeedsReviewReviewer`)
+  // and `btrain loop` (`runLoop`). A fallback that only one path records would
+  // leave the other able to take a PR step with no evidence at all.
+  const FALLBACK_TRIGGERS = [
+    ["the needs-review dispatch", (tmpDir) => needsReviewArgs(tmpDir)],
+    ["btrain loop", (tmpDir) => ["loop", "--repo", tmpDir, "--lane", "a", "--timeout", "30", "--poll-interval", "0.05"]],
+  ]
+  for (const [trigger, args] of FALLBACK_TRIGGERS) {
+    for (const [name, quota] of [["quota errors", true], ["generic crashes", false]]) {
+      it(`${quota ? "activates" : "refuses"} the local-review fallback after ${name} from both reviewers, through ${trigger}`, async () => {
+        const { tmpDir } = await setupTwoReviewerRepo({ quota })
+        try {
+          if (trigger === "btrain loop") {
+            const handoff = await runBtrain([...needsReviewArgs(tmpDir), "--no-dispatch"], tmpDir)
+            assert.equal(handoff.code, 0, `${handoff.stdout}\n${handoff.stderr}`)
+          }
+          // Both runners fail, so the dispatch itself reports a failure. What is
+          // under test is the audit trail it leaves, not its exit code.
+          const result = await runBtrain(args(tmpDir), tmpDir, { REVIEWER_ACTION: "noop" })
+          const output = `${result.stdout}\n${result.stderr}`
+          const events = await readLaneEvents(tmpDir, "a")
+          const outages = events.filter((event) => event.type === "reviewer-unavailable")
+          const activations = events.filter((event) => event.type === "local-review-fallback")
+          if (!quota) {
+            assert.deepEqual(outages, [], "a crash is not a provider outage")
+            assert.deepEqual(activations, [], "a crash must not authorize the fallback")
+            return
+          }
+          // The loop must try the configured backup after the assigned peer runs
+          // out of usage, and audit both outages.
+          assert.deepEqual(outages.map((event) => event.details.agent).sort(), ["cursor", "reviewer"],
+            `both reviewers must be audited: ${JSON.stringify(outages)}\n${output}`)
+          for (const outage of outages) {
+            assert.equal(outage.details.source, "runner-exit")
+            assert.equal(outage.details.kind, "quota")
+            assert.ok(outage.details.excerpt && outage.details.excerpt.length <= 241)
+            assert.ok(outage.details.signature?.source, "the audit must name the signature source")
+          }
+          assert.equal(activations.length, 1, `expected one activation: ${JSON.stringify(activations)}`)
+          assert.equal(activations[0].details.windowMs, FALLBACK_WINDOW_DEFAULT_MS)
+        } finally {
+          await rmDir(tmpDir)
         }
-        // The loop must try the configured backup after the assigned peer runs
-        // out of usage, and audit both outages.
-        assert.deepEqual(outages.map((event) => event.details.agent).sort(), ["cursor", "reviewer"],
-          `both reviewers must be audited: ${JSON.stringify(outages)}\n${output}`)
-        for (const outage of outages) {
-          assert.equal(outage.details.source, "runner-exit")
-          assert.equal(outage.details.kind, "quota")
-          assert.ok(outage.details.excerpt && outage.details.excerpt.length <= 241)
-          assert.ok(outage.details.signature?.source, "the audit must name the signature source")
-        }
-        assert.equal(activations.length, 1, `expected one activation: ${JSON.stringify(activations)}`)
-        assert.equal(activations[0].details.windowMs, FALLBACK_WINDOW_DEFAULT_MS)
-      } finally {
-        await rmDir(tmpDir)
-      }
-    })
+      })
+    }
   }
 
   it("keeps the npm scripts in step with the helper", async () => {

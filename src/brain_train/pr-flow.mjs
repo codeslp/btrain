@@ -1035,7 +1035,9 @@ export async function listOpenPrsForBranch(repoRoot, branch, prRepo = "") {
   try {
     const list = await ghJson([
       "pr", "list", "--state", "open", "--head", name, ...ghRepoArgs(prRepo),
-      "--json", "number,url,state,headRefName",
+      // The head repository too: a fork can carry a branch of the same name,
+      // and `detectPrOpenedBeforeReview` must not take it for the lane's own.
+      "--json", "number,url,state,headRefName,isCrossRepository,headRepositoryOwner,headRepository",
     ], repoRoot)
     return Array.isArray(list) ? list : []
   } catch {
