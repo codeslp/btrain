@@ -96,28 +96,28 @@ Block bad review handoffs before they reach the reviewer.
 15. If `[pr_flow].enabled` is true, keep the local gate in order. The peer
     reviews first, and the lane reaches GitHub only after an authorized
     transition:
-    - Do not link, create, or mention a PR before the lane is `ready-for-pr`.
-      `--pr` at claim time or on an update is refused, and a PR you opened by
-      hand is reported, not accepted as review.
-    - The reviewer-outage fallback is the only other entry. It needs btrain's
-      own observation of a terminal provider quota error from **every**
-      configured reviewer — the assigned peer first, then the rest of
+    - Reach `ready-for-pr` before you link, create, or mention a PR. btrain
+      refuses `--pr` at claim time and on an update, and reports a PR you
+      opened by hand instead of accepting it as review.
+    - Enter through the reviewer-outage fallback only on btrain's own
+      observation of a terminal provider quota error from **every** configured
+      reviewer — the assigned peer first, then the rest of
       `[review].reviewer_order` — on that provider's own channel, with a
       failing exit, inside the fallback window. Your report of an outage is
       not evidence; neither is a lane note, a handoff summary, a runner's
-      stdout, a timeout, a kill, or a crash. If one reviewer can still run,
-      hand the lane to that reviewer.
-    - After the authorized transition, the lane owner asks the bots
+      stdout, a timeout, a kill, or a crash. Hand the lane to any reviewer
+      that can still run.
+    - Ask the bots as lane owner after the authorized transition
       (`btrain pr create --lane <id> --bots all`, or
       `btrain pr request-review`). Bot clearance counts for the head it was
       given: after a push, bring the lane back through local `needs-review`,
       relink, and request bot review again.
-    - If no path is open and the work must move, ask a human for
-      `btrain override grant --action local-review` with `--confirmed-by`.
-      The grant is audited, covers one PR cycle, and is not yours to assume.
-    - As a reviewer, never write on the pull request. End the job with
-      `btrain handoff resolve` or `btrain handoff request-changes`; no
-      `gh pr comment`, no `gh pr review`, no hand-posted `@codex review`.
+    - Ask a human for `btrain override grant --action local-review` with
+      `--confirmed-by` when no path is open and the work must move. The grant
+      is audited, covers one PR cycle, and is not yours to assume.
+    - End the reviewer job with `btrain handoff resolve` or `btrain handoff
+      request-changes`. Never write on the pull request: no `gh pr comment`,
+      no `gh pr review`, no hand-posted `@codex review`.
 
 ## Constraints
 
@@ -134,8 +134,8 @@ Block bad review handoffs before they reach the reviewer.
 - Do not silently skip the simplification pass on a multi-file code change.
 - Do not collapse the whole reviewer context into a single paragraph when repeatable `btrain` flags would make the review sharper.
 - Do not treat local reviewer approval as done in PR-flow repos; the lane remains active through bot feedback and merge.
-- Do not reach GitHub before the local gate opens: no PR link, no `pr create`, and no bot trigger while the lane is still in review.
-- Do not claim a reviewer outage. Only btrain's own observation of every configured reviewer's provider quota error, inside the window, authorizes the fallback.
+- Do not reach GitHub before the local gate opens: no PR link, no `pr create`, no bot trigger while the lane is in review.
+- Do not claim a reviewer outage. Only btrain's own observation of every configured reviewer's quota error, inside the window, authorizes the fallback.
 - Do not carry bot clearance across a push, and do not write on the pull request while you hold the reviewer role.
 
 ## Default Output

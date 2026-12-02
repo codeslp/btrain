@@ -429,49 +429,45 @@ regression test now holds the corrected behavior in place.
 
 ### Local Peer Review Before GitHub Bots
 
-In PR-flow repos a lane reaches GitHub only through a local peer. The order
-does not change.
+In PR-flow repos a lane reaches GitHub only through a local peer.
 
-1. **The peer reviews first.** `btrain handoff resolve` by the recorded
-   reviewer is the local approval, and it moves the lane to `ready-for-pr`.
-   `btrain pr create` and `btrain pr request-review` refuse to run before
-   that, and a `--pr` link at claim time or on a later update is refused the
-   same way. A PR opened outside btrain does not satisfy the gate either: the
-   lane reports it and still waits for the peer.
+1. **The peer reviews first.** The recorded reviewer's `btrain handoff
+   resolve` is the local approval and moves the lane to `ready-for-pr`.
+   Before that, btrain refuses `btrain pr create`, `btrain pr
+   request-review`, and a `--pr` link at claim time or on an update. btrain
+   reports a PR opened outside the tool; the lane still waits for the peer.
 2. **The fallback needs proof from every configured reviewer.** When no
-   reviewer can run at all, the owner may enter `ready-for-pr` on the
-   evidenced reviewer-outage fallback. btrain must have observed a terminal
-   provider quota error from each configured reviewer itself — the assigned
-   peer first, then every other name in `[review].reviewer_order` — on the
-   channel that provider writes (the Codex CLI's `--json` failure events, the
-   Cursor CLI's standard error), with a failing exit of that same process,
-   inside `[review].local_review_fallback_window` (30 minutes by default).
-   One reviewer out of usage is no outage; the request loop tries the next.
-   An agent's report, a lane note, a handoff summary, the runner's stdout, a
+   reviewer can run, the owner enters `ready-for-pr` on the evidenced
+   reviewer-outage fallback. btrain must observe a terminal provider quota
+   error itself, from the assigned peer and from every other name in
+   `[review].reviewer_order`, on the channel that provider writes (the Codex
+   CLI's `--json` failure events, the Cursor CLI's standard error), with a
+   failing exit of that same process, inside
+   `[review].local_review_fallback_window` (30 minutes by default). One
+   reviewer out of usage is no outage: the request loop tries the next. An
+   agent's report, a lane note, a handoff summary, the runner's stdout, a
    timed-out dispatch, a killed runner, a crash, and a network error are not
-   evidence. Nothing an agent writes can authorize a PR step.
-3. **The author asks the bots.** Only after an authorized lane transition —
-   the peer's approval, or a current fallback — does the lane owner run
-   `btrain pr create` or `btrain pr request-review`. Each gated stage reads
-   the authorization again and audits the stage it allowed, so one activation
-   covers the stage in hand and nothing later.
-4. **Bot clearance belongs to the current head.** Clearance recorded against
-   an earlier commit does not carry forward. After a push, the lane returns
-   through local `needs-review`, relinks the PR, and asks the bots again.
+   evidence.
+3. **The author asks the bots.** After an authorized transition — the peer's
+   approval or a current fallback — the lane owner runs `btrain pr create` or
+   `btrain pr request-review`. Each gated stage re-reads the authorization and
+   audits the stage it allowed, so one activation covers the stage in hand and
+   nothing later.
+4. **Bot clearance belongs to the current head.** After a push, send the lane
+   back through local `needs-review`, relink the PR, and ask the bots again.
    Bot feedback withdraws the local decision, fallback included.
 5. **A human can override, on the record.** `btrain override grant --action
    local-review --lane <id> --requested-by <agent> --confirmed-by <human>
-   --reason "..."` admits one PR cycle without a current peer approval. The
-   grant is audited and consumed while the lane sits in a PR status in that
-   cycle. A new claim, a request for changes, a watchdog repair, or any
-   non-PR status snapshot after the grant retires it, and the next cycle
-   needs fresh human confirmation.
-6. **Reviewers never write on the pull request.** A local reviewer ends the
-   job with `btrain handoff resolve` or `btrain handoff request-changes`.
-   `gh pr comment`, `gh pr review`, and a hand-posted bot trigger such as
-   `@codex review` are all forbidden to the reviewer; the dispatch prompt
-   says so, because a reviewer who comments on the PR turns local review into
-   the GitHub round it is supposed to precede.
+   --reason "..."` admits one PR cycle without a current peer approval. btrain
+   audits the grant and consumes it while the lane sits in a PR status in that
+   cycle. A new claim, a request for changes, a watchdog repair, or any non-PR
+   status snapshot retires it; the next cycle needs fresh human confirmation.
+6. **Reviewers never write on the pull request.** End the reviewer job with
+   `btrain handoff resolve` or `btrain handoff request-changes`. The reviewer
+   role forbids `gh pr comment`, `gh pr review`, and a hand-posted bot trigger
+   such as `@codex review`; the dispatch prompt says so, because a reviewer
+   who comments on the PR turns local review into the GitHub round it
+   precedes.
 
 ### Review Context Fields
 
