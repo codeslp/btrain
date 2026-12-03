@@ -1630,35 +1630,73 @@ async function localBranchIsPrHead(repoRoot, branchName, headRepo, headRefName) 
 }
 
 /**
- * The refusal the lane's reviewer gets from the bot-review request path, or
- * null for anyone else.
+ * The refusal a GitHub-facing `btrain pr` step gets from an agent that is not
+ * the lane's owner, or null.
  *
- * Asking the GitHub bots to review is the owner's step. A reviewer's job ends
- * at one of the two btrain verdicts, and approving does not extend it: the
- * lane keeps naming that agent as its reviewer through `ready-for-pr`,
+ * Every step that speaks for the lane on GitHub is the owner's. A reviewer's
+ * job ends at one of the two btrain verdicts, and approving does not extend
+ * it: the lane keeps naming that agent as its reviewer through `ready-for-pr`,
  * `pr-review`, and `ready-to-merge`, and a dispatched reviewer runs in the
  * owner's repository where `btrain pr` is on its allow-list. So the identity
- * is checked where the request is made, not only in the dispatch prompt and
- * the runner's permissions, and it is checked before anything is posted.
+ * is checked in the command, not only in the dispatch prompt and the runner's
+ * permissions, and it is checked before the step pushes, opens, or posts
+ * anything — a refusal that arrives after `git push` and `gh pr create` has
+ * already published the branch and opened the PR.
  *
- * Identity is the runtime-detected agent, the same source every other role
- * guard reads. An unidentified process is not refused here: it is refused by
- * the local-review gate below, which needs a recorded peer approval no
- * reviewer's own turn can produce.
+ * The acting identity is the runtime-detected agent whenever btrain verified
+ * one, the same source every other role guard reads, and the `--actor` label
+ * only where there is none: the option names the agent a step acts as, and it
+ * is not authority to act as another agent. A label that disagrees with a
+ * verified runtime agent is refused here, because the lane write rejects the
+ * same conflict at the link — after the branch is published and the PR is
+ * open. A caller btrain cannot identify and that names no actor is not refused
+ * here at all: `requestReviewComments` and `runPrCreate` both run the
+ * local-review gate, which needs a recorded peer approval no reviewer's own
+ * turn can produce.
+ *
+ * `ownerOnly` is for the steps that publish. The bot request keeps its
+ * narrower rule — the reviewer by identity — because that is the gate the
+ * reviewer ban has always been.
  */
-function refuseBotRequestFromReviewer(config, lane, laneId = "") {
+function refusePrStepIdentity(config, lane, laneId = "", { command, ownerOnly = false, actor = "" } = {}) {
+  const laneLabel = laneId || "(single)"
+  const laneArg = laneId ? ` --lane ${laneId}` : ""
   const identity = detectCurrentAgent(config)
-  if (identity.status !== "verified") return null
-  const actor = String(identity.agentName || "").trim().toLowerCase()
+  const runtime = identity.status === "verified" ? String(identity.agentName || "").trim() : ""
+  const named = String(actor || "").trim()
+
+  if (runtime && named && named.toLowerCase() !== runtime.toLowerCase()) {
+    return new BtrainError({
+      message: `\`${command}\` was asked to act as ${named}, but the runtime agent is ${runtime}.`,
+      reason: "--actor is a label for the step, not authority to act as another agent. "
+        + "The conflict is refused before any git or GitHub call, so it cannot surface at the lane write with the branch already published.",
+      fix: `Run it as ${named} (BTRAIN_AGENT=${named}), or drop --actor and let ${runtime} run `
+        + `${command}${laneArg} for the lane it owns.`,
+    })
+  }
+
+  const acting = runtime || named
+  const key = acting.toLowerCase()
   const reviewer = String(lane?.reviewer || "").trim().toLowerCase()
   const owner = String(lane?.owner || "").trim().toLowerCase()
-  if (!actor || !reviewer || actor !== reviewer || actor === owner) return null
-  const laneArg = laneId ? ` --lane ${laneId}` : ""
+  if (!key) return null
+
+  if (reviewer && key === reviewer && key !== owner) {
+    return new BtrainError({
+      message: `\`${command}\` is not available to ${acting}, the reviewer of lane ${laneLabel}.`,
+      reason: "A reviewer reviews locally. The GitHub steps belong to the lane owner after local peer review, so the reviewer never speaks for the lane on GitHub.",
+      fix: `End the review with btrain handoff resolve${laneArg} or btrain handoff request-changes${laneArg}. `
+        + `The owner (${lane?.owner || "owner"}) then runs ${command}${laneArg}.`,
+    })
+  }
+
+  if (!ownerOnly || !owner || key === owner) return null
   return new BtrainError({
-    message: `\`btrain pr request-review\` is not available to ${identity.agentName}, the reviewer of lane ${laneId || "(single)"}.`,
-    reason: "A reviewer reviews locally. Bot review is requested by the lane owner after local peer review, so the reviewer never speaks for the lane on GitHub.",
-    fix: `End the review with btrain handoff resolve${laneArg} or btrain handoff request-changes${laneArg}. `
-      + `The owner (${lane?.owner || "owner"}) then runs btrain pr request-review${laneArg}.`,
+    message: `\`${command}\` is not available to ${acting} on lane ${laneLabel}, which ${lane?.owner} owns.`,
+    reason: "The GitHub steps are the lane owner's, and this one publishes a branch and opens a PR. "
+      + "btrain refuses before it pushes, so a mismatched actor cannot leave a published branch or an open PR behind.",
+    fix: `Let ${lane?.owner} run ${command}${laneArg}, or hand the lane over first with `
+      + `btrain handoff update${laneArg} --owner ${acting} --actor "${lane?.owner}".`,
   })
 }
 
@@ -1670,7 +1708,9 @@ async function requestReviewComments(repoRoot, prNumber, botIds, prFlowConfig, c
   if (!lane) throw new Error(`Unknown lane: ${laneId}`)
   // Before the first GitHub read, so a refused request posts nothing and asks
   // nothing.
-  const refusal = refuseBotRequestFromReviewer(await readProjectConfig(repoRoot), lane, laneId)
+  const refusal = refusePrStepIdentity(await readProjectConfig(repoRoot), lane, laneId, {
+    command: "btrain pr request-review",
+  })
   if (refusal) throw refusal
   const target = context.prRepo || ""
   const { headRefOid, headRefName, headRepo, baseRefName, baseRefOid, repo: prRepo } = await fetchAuthoritativePrHead(repoRoot, prNumber, target)
@@ -2040,6 +2080,14 @@ export async function runPrCreate(repoRoot, options = {}) {
   if (!lane) {
     throw new Error(`Unknown lane: ${laneId}`)
   }
+  // Who is running it, before git and GitHub. This step publishes the branch
+  // and opens the PR, so the role check cannot wait for the bot request at the
+  // end of the command — `--bots none` skips that one entirely.
+  const identityRefusal = refusePrStepIdentity(config, lane, laneId, {
+    command: "btrain pr create", ownerOnly: true, actor: options.actor,
+  })
+  if (identityRefusal) throw identityRefusal
+
   if (lane.status !== "ready-for-pr") {
     const laneLabel = laneId || "(single)"
     const reviewerHint = lane.reviewer ? ` --actor "${lane.reviewer}"` : ""

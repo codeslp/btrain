@@ -26,11 +26,15 @@
 \*
 \* The evidenced reviewer-outage fallback (spec 002) adds two booleans per
 \* lane, outage and fallbackAdmitted, which multiplies the reachable space:
-\* the 2026-12-02 runs are 222,172,109 states generated and 17,981,953
-\* distinct, at depth 31 to 32, in 6 to 8 minutes (the reported depth of the
-\* complete search varies with worker interleaving; the state counts do not).
-\* That is past the tla-run-tlc skill's 5-minute default, so a run of this
-\* module needs --timeout 600 or more.
+\* the 2026-12-02 runs are 222,172,109 to 233,613,197 states generated and
+\* 17,981,953 distinct, at depth 31 to 32, in 6 to 14 minutes (the reported
+\* depth of the complete search varies with worker interleaving; the distinct
+\* count does not). Dropping the duplicate `fallbackAdmitted` members from the
+\* UNCHANGED tuples of the actions that assign it (PR #163) raised the
+\* generated count by about 11 million without adding a distinct state: the
+\* restored steps lead where other paths already led. That is past the
+\* tla-run-tlc skill's 5-minute default, so a run of this module needs
+\* --timeout 600 or more.
 \*
 \* Pinned to: specs/014-specula-formal-verification-pilot.md § Normative-source prerequisite
 \* Pinned to: specs/002-multi-lane-handoffs.md § Lock Enforcement
@@ -203,7 +207,7 @@ RequestChanges(l, a) ==
   /\ outage' = [outage EXCEPT ![l] = FALSE]
   /\ fallbackAdmitted' = [fallbackAdmitted EXCEPT ![l] = FALSE]
   /\ UNCHANGED <<owner, reviewer, locked, registry, uncovered, prLinked,
-                 repairCount, repairOwner, decision, priorOwner, fallbackAdmitted>>
+                 repairCount, repairOwner, decision, priorOwner>>
 
 \* spec 002 v1.1.2: peer resolve at needs-review is local approval — the
 \* reviewer advances the lane to nonterminal ready-for-pr; locks retained.
@@ -219,7 +223,7 @@ PeerResolve(l, a) ==
   /\ outage' = [outage EXCEPT ![l] = FALSE]
   /\ fallbackAdmitted' = [fallbackAdmitted EXCEPT ![l] = FALSE]
   /\ UNCHANGED <<owner, reviewer, locked, registry, uncovered, prLinked,
-                 repairCount, repairOwner, decision, priorOwner, fallbackAdmitted>>
+                 repairCount, repairOwner, decision, priorOwner>>
 
 \* spec 002 PR-flow actors: the owner creates or links the PR.
 LinkPr(l, a) ==
@@ -261,7 +265,7 @@ PrFeedback(l) ==
   /\ fallbackAdmitted' = [fallbackAdmitted EXCEPT ![l] = FALSE]
   /\ UNCHANGED <<owner, reviewer, locked, registry, uncovered, prLinked,
                  repairCount, peerApproved, approver, lastActor, repairOwner,
-                 decision, priorOwner, fallbackAdmitted>>
+                 decision, priorOwner>>
 
 PrRepoll(l) ==
   /\ prLinked[l]
@@ -302,7 +306,7 @@ PrTerminal(l) ==
   /\ priorOwner' = [priorOwner EXCEPT ![l] = NoAgent]
   /\ outage' = [outage EXCEPT ![l] = FALSE]
   /\ fallbackAdmitted' = [fallbackAdmitted EXCEPT ![l] = FALSE]
-  /\ UNCHANGED <<owner, reviewer, lastActor, decision, fallbackAdmitted>>
+  /\ UNCHANGED <<owner, reviewer, lastActor, decision>>
 
 \* Terminal resolve outside the review/PR flow: the owner or reviewer
 \* abandons or supersedes the lane. Terminal resolved releases locks. Once a
@@ -326,7 +330,7 @@ AbandonResolve(l, a) ==
   /\ priorOwner' = [priorOwner EXCEPT ![l] = NoAgent]
   /\ outage' = [outage EXCEPT ![l] = FALSE]
   /\ fallbackAdmitted' = [fallbackAdmitted EXCEPT ![l] = FALSE]
-  /\ UNCHANGED <<owner, reviewer, decision, fallbackAdmitted>>
+  /\ UNCHANGED <<owner, reviewer, decision>>
 
 \* spec 006 FR-4/FR-20 with the spec 014 designation: repair-needed enters
 \* only from an active status, for a workflow-integrity failure; locks are
@@ -345,7 +349,7 @@ RepairEnter(l) ==
   /\ outage' = [outage EXCEPT ![l] = FALSE]
   /\ fallbackAdmitted' = [fallbackAdmitted EXCEPT ![l] = FALSE]
   /\ UNCHANGED <<owner, reviewer, locked, registry, uncovered, prLinked,
-                 peerApproved, lastActor, approver, decision, priorOwner, fallbackAdmitted>>
+                 peerApproved, lastActor, approver, decision, priorOwner>>
 
 \* spec 006 FR-15 with the spec 014 designation: the responsible repair
 \* actor (FR-7) clears the repair and same-lane work continues. The other
@@ -362,7 +366,7 @@ RepairClear(l, a) ==
   /\ outage' = [outage EXCEPT ![l] = FALSE]
   /\ fallbackAdmitted' = [fallbackAdmitted EXCEPT ![l] = FALSE]
   /\ UNCHANGED <<owner, reviewer, locked, registry, uncovered, prLinked,
-                 repairCount, peerApproved, approver, priorOwner, fallbackAdmitted>>
+                 repairCount, peerApproved, approver, priorOwner>>
 
 \* spec 006 FR-29 (spec 015 row 15; open questions Q3 decided 2026-09-08):
 \* repair exits to resolved only as a terminal disposition backed by a
@@ -409,7 +413,7 @@ RepairResolve(l, a) ==
   /\ priorOwner' = [priorOwner EXCEPT ![l] = NoAgent]
   /\ outage' = [outage EXCEPT ![l] = FALSE]
   /\ fallbackAdmitted' = [fallbackAdmitted EXCEPT ![l] = FALSE]
-  /\ UNCHANGED <<owner, reviewer, fallbackAdmitted>>
+  /\ UNCHANGED <<owner, reviewer>>
 
 \* spec 014 rescope designation: the owner replaces the lock set during
 \* in-progress or changes-requested. During repair-needed only a guardian
@@ -631,6 +635,19 @@ OutageOnlyWhileAuthorized ==
 \* fallback exists only where no reviewer could run.
 FallbackIsNotPeerApproval ==
   \A l \in Lanes : ~(fallbackAdmitted[l] /\ peerApproved[l])
+
+\* GitHub feedback reaches a fallback-admitted lane. PR #163: PrFeedback
+\* assigned fallbackAdmitted' = FALSE and *also* listed fallbackAdmitted in its
+\* UNCHANGED tuple, which left the action enabled only where the fallback was
+\* already clear -- so the one lane that most needs its authorization withdrawn,
+\* the lane the fallback itself admitted to the PR flow, was the one the bots
+\* could not send work back on. The reduced witness failed immediately after
+\* FallbackResolve and LinkPr. This invariant pins the repair: wherever the
+\* fallback holds a linked lane in the PR flow, the feedback step is available.
+FeedbackEnabledOnFallbackPr ==
+  \A l \in Lanes :
+    (fallbackAdmitted[l] /\ prLinked[l] /\ status[l] \in {"pr-review", "ready-to-merge"})
+      => ENABLED PrFeedback(l)
 
 \* Active lanes require file locks (patchHandoff guard, designated).
 ActiveHasLocks ==

@@ -435,11 +435,46 @@ const FALLBACK_REVOKING_TYPES = new Set([
   "resolve", "request-changes", "review-verdict", "local-review-fallback-revoked",
 ])
 
+// The statuses an outage observation, and the fallback it authorizes, may
+// legitimately stand in: the review they stand in for, and the PR flow they
+// admitted the lane to (LaneLock `OutageOnlyWhileAuthorized`).
+const FALLBACK_LIVE_STATUSES = new Set([...PR_STATUSES, "needs-review"])
+
+/**
+ * Whether `event` withdraws the authorization of the review attempt in hand.
+ * The two folds below — the live fallback and the outage evidence of the
+ * current attempt — ask this one question, because an attempt's authorization
+ * and the observations that produced it always end together.
+ *
+ * Two shapes of entry say so:
+ *
+ * - an event type: a fresh claim, a local change request, a watchdog repair,
+ *   or a reviewer that ran;
+ * - a status snapshot that leaves local review and the PR flow. GitHub
+ *   feedback arrives only in this shape: `btrain pr poll --apply` records an
+ *   `update` event with `details.transitionEvent` "pr-poll" and `after.status`
+ *   "changes-requested", never the handoff `request-changes` event. The bots
+ *   sending the work back ends the cycle the fallback authorized, so the next
+ *   head needs its own authorization — a peer, or a fresh outage with current
+ *   evidence.
+ *
+ * `needs-review` is the review attempt itself, so an ordinary update there
+ * withdraws nothing. The decision and grant folds above are stricter: any
+ * non-PR snapshot retires a peer approval or an override grant, and neither
+ * has a status it lives in.
+ */
+function withdrawsReviewAuthorization(event) {
+  if (WITHDRAWAL_EVENTS.has(event?.type) || FALLBACK_REVOKING_TYPES.has(event?.type)) return true
+  const status = String(event?.after?.status || "")
+  return Boolean(status) && !FALLBACK_LIVE_STATUSES.has(status)
+}
+
 /**
  * The live fallback of a lane, or null. Log order binds it to uninterrupted
  * work, as it does an override grant: a new claim, a change request, a
- * watchdog repair, or a successful local dispatch retires it, and it expires
- * at the end of its window. Nothing carries over from an earlier claim.
+ * watchdog repair, a successful local dispatch, or bot feedback that sends the
+ * work back (`withdrawsReviewAuthorization`) retires it, and it expires at the
+ * end of its window. Nothing carries over from an earlier claim or cycle.
  */
 export function localReviewFallbackState(events, { laneId = "", now = Date.now() } = {}) {
   let active = null
@@ -448,7 +483,7 @@ export function localReviewFallbackState(events, { laneId = "", now = Date.now()
       active = event.details || {}
       continue
     }
-    if (WITHDRAWAL_EVENTS.has(event?.type) || FALLBACK_REVOKING_TYPES.has(event?.type)) {
+    if (withdrawsReviewAuthorization(event)) {
       active = null
       continue
     }
@@ -576,8 +611,9 @@ export function detectPrOpenedBeforeReview({
  * Scoped three ways, because the fallback stands in for *one* review of
  * *this* claim:
  *
- * - a withdrawal (a fresh claim, a change request, a watchdog repair) clears
- *   it: an outage observed before it authorizes nothing;
+ * - a withdrawal (a fresh claim, a change request, a watchdog repair, bot
+ *   feedback that sends the work back) clears it: an outage observed before it
+ *   authorizes nothing;
  * - so does the end of a review attempt — a verdict, or a reviewer whose
  *   provider answered — because the next attempt is a new question;
  * - with `windowMs`, an observation older than the window is dropped. It is
@@ -587,7 +623,7 @@ export function detectPrOpenedBeforeReview({
 export function currentClaimOutageEvidence(events, { laneId = "", now = Date.now(), windowMs = 0 } = {}) {
   const evidence = []
   for (const event of events) {
-    if (WITHDRAWAL_EVENTS.has(event?.type) || FALLBACK_REVOKING_TYPES.has(event?.type)) {
+    if (withdrawsReviewAuthorization(event)) {
       evidence.length = 0
       continue
     }

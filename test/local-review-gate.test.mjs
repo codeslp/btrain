@@ -864,6 +864,72 @@ describe("reviewer dispatch policy text", () => {
     })
   })
 
+  // `btrain pr create` pushes the branch, opens the PR, and links the lane
+  // before it ever asks who is running it: the role was checked only inside the
+  // bot-request step, which runs last and not at all under `--bots none`. So a
+  // reviewer could publish and open the PR for the very lane it was reviewing.
+  // The guard belongs on the command, next to the lane it selected and ahead of
+  // git and GitHub.
+  it("refuses `btrain pr create` from the lane's reviewer before it publishes anything", async () => {
+    await withRepo(async ({ repo, home, headA, baseSha, bare }) => {
+      await handOff(repo, home)
+      await finishPeerReview(repo, home)
+      assert.equal((await laneA(repo)).status, "ready-for-pr")
+      await withGitHub(repo, headA, baseSha, async ({ posts }) => {
+        const unpublished = async (why) => {
+          assert.equal(await git(bare, "branch", "--list", "feat/gate"), "", why)
+          const lane = await laneA(repo)
+          assert.equal(lane.status, "ready-for-pr", why)
+          assert.ok(!String(lane.prNumber || "").trim(), `${why}: linked to PR ${lane.prNumber}`)
+          assert.equal(await posts(), "", why)
+        }
+
+        // The bot flags decide nothing: the refusal is the identity, so it
+        // lands the same way with the step that posts and the one that does
+        // not. Nor does the `--actor` label — naming the owner does not make
+        // the reviewer's process the owner, and that conflict is refused here
+        // instead of at the lane write, which used to reject it only after the
+        // push and `gh pr create` had already published the branch and opened
+        // the PR.
+        for (const bots of ["none", "all"]) {
+          for (const actorArgs of [[], ["--actor", "alpha"]]) {
+            const args = ["pr", "create", "--lane", "a", "--bots", bots, ...actorArgs]
+            const refused = await btrain(args, { cwd: repo, home, agent: "beta", env: REVIEWER_RUNNER_ENV })
+            const output = `${refused.stdout}\n${refused.stderr}`
+            const why = args.join(" ")
+            assert.notEqual(refused.code, 0, output)
+            assert.doesNotMatch(output, /pull\/7/, output)
+            await unpublished(why)
+            assert.match(output, /pr create/, `${why}\n${output}`)
+            assert.match(output, actorArgs.length ? /beta/ : /reviewer/i, `${why}\n${output}`)
+          }
+        }
+
+        // The variant that opened a real PR on PR #163 before failing at the
+        // link: a writer running create for a lane it does not own. The actor
+        // it names disagrees with the lane's owner, and that is caught before
+        // the push rather than after `gh pr create`.
+        const mismatch = await btrain(["pr", "create", "--lane", "a", "--bots", "none", "--actor", "beta"], { cwd: repo, home })
+        const mismatchOutput = `${mismatch.stdout}\n${mismatch.stderr}`
+        assert.notEqual(mismatch.code, 0, mismatchOutput)
+        await unpublished("an actor that is not the lane owner")
+        assert.doesNotMatch(mismatchOutput, /pull\/7/, mismatchOutput)
+
+        // And through the programmatic entry point, where there may be no
+        // runtime agent to detect: the named actor is then all btrain has, and
+        // a non-owner still cannot publish on the lane's behalf.
+        await assert.rejects(runPrCreate(repo, { lane: "a", actor: "beta", bots: "none" }), /btrain pr create/)
+        await unpublished("a programmatic non-owner actor")
+
+        // The owner's own create is untouched, and it is what publishes.
+        const created = await btrain(["pr", "create", "--lane", "a", "--bots", "none"], { cwd: repo, home })
+        assert.equal(created.code, 0, `${created.stdout}\n${created.stderr}`)
+        assert.equal((await laneA(repo)).status, "pr-review")
+        assert.equal(await git(bare, "branch", "--list", "feat/gate"), "feat/gate")
+      })
+    })
+  })
+
   it("keeps the ban in a single-lane repository, with no lane argument", () => {
     const prompt = buildReviewerDispatchPrompt("bth")
     assert.match(prompt, /`btrain handoff resolve`/)
@@ -1784,6 +1850,105 @@ describe("pending integration: early PR links, detection, and the fallback", () 
         assert.ok(event.details.expiresAt > event.details.activatedAt)
       }
       assert.ok(used.some((event) => /creat/i.test(event.details.stage)), JSON.stringify(used.map((event) => event.details.stage)))
+    })
+  })
+
+  // The whole cycle, from the two providers' own quota errors to the head the
+  // bots sent back.
+  //
+  // GitHub feedback ends the cycle the fallback authorized, and btrain records
+  // it as a status snapshot: `btrain pr poll --apply` writes an `update` event
+  // with `details.transitionEvent` "pr-poll" and `after.status`
+  // "changes-requested", never the handoff `request-changes` event. A fold
+  // that reads only event types therefore keeps the old activation and the old
+  // observations, and the owner can commit a fix, return the lane straight to
+  // pr-review, and have the previous cycle's outage authorize the bots on a
+  // head no reviewer ever saw.
+  async function fallbackFromObservedOutage(repo, home) {
+    await withBackupReviewer(repo)
+    await handOff(repo, home)
+    // The lane log carries the evidence, as it does in the live loop: each
+    // reviewer's own runner exit, recorded before the activation reads it.
+    for (const evidence of await bothReviewersOutOfUsage()) {
+      await recordReviewerUnavailable(repo, await readProjectConfig(repo), { laneId: "a", actor: evidence.agent, evidence })
+    }
+    const activation = await activateLocalReviewFallback(repo, await readProjectConfig(repo), {
+      lane: await laneA(repo),
+      laneId: "a",
+      actor: "alpha",
+      evidence: currentClaimOutageEvidence(await readLaneEvents(repo, "a"), { laneId: "a" }),
+    })
+    assert.equal(activation.ok, true, JSON.stringify(activation))
+    const ready = await btrain(["handoff", "update", "--lane", "a", "--status", "ready-for-pr"], { cwd: repo, home })
+    assert.equal(ready.code, 0, `${ready.stdout}\n${ready.stderr}`)
+  }
+
+  it("revokes the fallback and its outage evidence when bot feedback requests changes", async () => {
+    await withRepo(async ({ repo, home, headA, baseSha }) => {
+      await fallbackFromObservedOutage(repo, home)
+      await withGitHub(repo, headA, baseSha, async ({ setReview, setHead, posts }) => {
+        assert.equal((await runPrCreate(repo, { lane: "a", actor: "alpha", bots: "none" })).number, "7")
+        await setReview("CHANGES_REQUESTED")
+        await poll(repo, { apply: true })
+        assert.equal((await laneA(repo)).status, "changes-requested")
+
+        // Nothing of the cycle survives: no activation, and no observation
+        // that could authorize the next one.
+        const events = await readLaneEvents(repo, "a")
+        assert.equal(localReviewFallbackState(events, { laneId: "a" }), null)
+        assert.deepEqual(currentClaimOutageEvidence(events, { laneId: "a" }), [])
+
+        // The fix. The lane legitimately keeps its linked PR and its
+        // `pr-review-feedback` reason, so the owner's direct return to
+        // pr-review (spec 015 row 12) stays allowed — it is the bot request
+        // and the clearance that the withdrawn fallback must now refuse.
+        const headB = await commit(repo, "export const feature = 2\n")
+        await setHead(headB)
+        const returned = await btrain(["handoff", "update", "--lane", "a", "--status", "pr-review"], { cwd: repo, home })
+        assert.equal(returned.code, 0, `${returned.stdout}\n${returned.stderr}`)
+        assert.equal((await laneA(repo)).status, "pr-review")
+
+        await assert.rejects(request(repo), noPeerReview)
+        assert.equal(await posts(), "")
+        await setReview("APPROVED", headB)
+        await assert.rejects(poll(repo, { apply: true }), noPeerReview)
+        assert.equal((await laneA(repo)).status, "pr-review")
+
+        // Fresh local authorization is the only way on.
+        await handOff(repo, home)
+        await finishPeerReview(repo, home)
+        await linkApprovedPr(repo, home)
+        await request(repo)
+        assert.match(await posts(), /@codex review/)
+      })
+    })
+  })
+
+  // The boundary of the same fold: a status snapshot withdraws the fallback
+  // when the lane leaves local review and the PR flow. needs-review *is* the
+  // review the fallback stands in for (LaneLock OutageOnlyWhileAuthorized), so
+  // an ordinary metadata update there keeps both the activation and the
+  // observations it stands on.
+  it("keeps the fallback through a metadata-only update at needs-review", async () => {
+    await withRepo(async ({ repo, home }) => {
+      await withBackupReviewer(repo)
+      await handOff(repo, home)
+      for (const evidence of await bothReviewersOutOfUsage()) {
+        await recordReviewerUnavailable(repo, await readProjectConfig(repo), { laneId: "a", actor: evidence.agent, evidence })
+      }
+      assert.equal((await activateLocalReviewFallback(repo, await readProjectConfig(repo), {
+        lane: await laneA(repo), laneId: "a", actor: "alpha", evidence: await bothReviewersOutOfUsage(),
+      })).ok, true)
+
+      const update = await btrain(["handoff", "update", "--lane", "a", "--next", "waiting on a reviewer"], { cwd: repo, home })
+      assert.equal(update.code, 0, `${update.stdout}\n${update.stderr}`)
+      assert.equal((await laneA(repo)).status, "needs-review")
+
+      const events = await readLaneEvents(repo, "a")
+      assert.ok(localReviewFallbackState(events, { laneId: "a" }), "a needs-review snapshot is not a withdrawal")
+      assert.equal(currentClaimOutageEvidence(events, { laneId: "a" }).length, 2)
+      const ready = await btrain(["handoff", "update", "--lane", "a", "--status", "ready-for-pr"], { cwd: repo, home })
+      assert.equal(ready.code, 0, `${ready.stdout}\n${ready.stderr}`)
     })
   })
 
