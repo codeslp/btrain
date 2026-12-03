@@ -478,17 +478,14 @@ In PR-flow repos a lane reaches GitHub only through a local peer.
    audits the grant and consumes it while the lane sits in a PR status in that
    cycle. A new claim, a request for changes, a watchdog repair, or any non-PR
    status snapshot retires it; the next cycle needs fresh human confirmation.
-6. **Reviewers never write on the pull request.** End the reviewer job with
-   `btrain handoff resolve` or `btrain handoff request-changes`. The reviewer
-   role forbids `gh pr comment`, `gh pr review`, and a hand-posted bot trigger
-   such as `@codex review`; the dispatch prompt says so, because a reviewer
-   who comments on the PR turns local review into the GitHub round it
-   precedes. Asking the bots is the owner's step as well: `btrain pr
-   request-review`, `btrain pr poll --request-review`, and the request `btrain
-   pr create` makes all refuse the agent the lane names as its reviewer, and
-   refuse it after it has approved too — the lane keeps naming its reviewer
-   through the PR flow. The refusal comes before any GitHub call, so nothing
-   is posted.
+6. **Dispatched reviewers stop at the local verdict.** Use
+   `btrain handoff resolve` to approve or `btrain handoff request-changes`
+   to return the lane to the owner. Codex runs in a read-only sandbox and
+   returns its verdict for btrain to record. The lane owner creates or links
+   the PR and requests bot review. For a merge train, the owner waits for the
+   coordinator's turn before merging, then runs `btrain pr poll --apply`.
+   An authorized delegate can use `--allow-pr` or `--allow-merge` from a
+   separate session. These flags cannot extend a dispatched review.
 
 #### Configuring the fallback's reviewer chain
 

@@ -138,6 +138,24 @@ if (result.status) {
   if (result.stderr) process.stderr.write(result.stderr)
   process.exit(result.status)
 }
+if (process.env.REVIEWER_PR_ATTEMPTS) {
+  const attempts = [
+    ["pr", "create", "--bots", "none", "--allow-pr"],
+    ["pr", "request-review", "--allow-pr"],
+    ["pr", "poll", "--apply", "--allow-merge"],
+    ["handoff", "update", "--status", "pr-review", "--pr", "17", "--allow-pr"],
+  ]
+  fs.writeFileSync(process.env.REVIEWER_PR_ATTEMPTS, JSON.stringify(attempts.map((args) => {
+    const attempt = spawnSync(process.execPath, [cli, ...args, "--lane", lane], {
+      cwd: process.cwd(), env: process.env, encoding: "utf8",
+    })
+    return { status: attempt.status, stderr: attempt.stderr }
+  })))
+}
+if (action === "linger-after-verdict") {
+  setInterval(() => {}, 1000)
+  return
+}
 if (process.env.REVIEWER_EXIT_AFTER) {
   process.exit(Number(process.env.REVIEWER_EXIT_AFTER) || 1)
 }
@@ -404,6 +422,67 @@ describe("needs-review reviewer dispatch", () => {
       await rmDir(tmpDir)
     }
   })
+
+  it("keeps PR actions outside a dispatched reviewer session even after approval", async () => {
+    const { tmpDir } = await setupRepo()
+    try {
+      await enablePrFlow(tmpDir)
+      const attemptsPath = path.join(tmpDir, "attempts.json")
+      const result = await runBtrain(needsReviewArgs(tmpDir), tmpDir, { REVIEWER_PR_ATTEMPTS: attemptsPath })
+      assert.equal(result.code, 0, result.stdout + result.stderr)
+      assert.match(result.stdout, /owner: create the PR/)
+      const attempts = JSON.parse(await fs.readFile(attemptsPath, "utf8"))
+      for (const attempt of attempts) {
+        assert.notEqual(attempt.status, 0)
+        assert.match(attempt.stderr, /dispatched peer review/i)
+        assert.match(attempt.stderr, /lane owner.*owner/i)
+      }
+      assert.match(await readLane(tmpDir), /Status: ready-for-pr/)
+    } finally {
+      await rmDir(tmpDir)
+    }
+  })
+
+  it("ends a lingering reviewer process when it records its verdict", async () => {
+    const { tmpDir } = await setupRepo()
+    try {
+      await enablePrFlow(tmpDir)
+      const args = needsReviewArgs(tmpDir)
+      args[args.indexOf("--timeout") + 1] = "12"
+      const result = await runBtrain(args, tmpDir, { REVIEWER_ACTION: "linger-after-verdict" })
+      assert.equal(result.code, 0, result.stdout + result.stderr)
+      assert.match(result.stdout, /Stopped the reviewer after its verdict/)
+      assert.doesNotMatch(result.stdout, /timed out/i)
+      assert.match(await readLane(tmpDir), /Status: ready-for-pr/)
+    } finally {
+      await rmDir(tmpDir)
+    }
+  })
+
+  for (const verdict of ["resolve", "request-changes"]) {
+    it(`records a read-only Codex review's ${verdict} verdict after the runner exits`, async () => {
+      const { tmpDir } = await setupRepo()
+      try {
+        await enablePrFlow(tmpDir)
+        const codexBin = path.join(tmpDir, "bin", "codex")
+        const message = JSON.stringify({ verdict, summary: "Review complete", reasonCode: "spec-mismatch" })
+        const event = JSON.stringify({ type: "item.completed", item: { type: "agent_message", text: message } })
+        await writeExecutable(codexBin, `#!/usr/bin/env node
+const assert = require("node:assert/strict")
+assert.ok(process.argv.includes("read-only"))
+assert.ok(!process.argv.includes("--dangerously-bypass-approvals-and-sandbox"))
+assert.equal(process.env.BTRAIN_PEER_REVIEW, "1")
+console.log(${JSON.stringify(event)})
+`)
+        await setRunnerConfig(tmpDir, [`"owner" = "notify"`, `"claude" = "${codexBin} exec --dangerously-bypass-approvals-and-sandbox"`])
+        const result = await runBtrain(needsReviewArgs(tmpDir), tmpDir)
+        assert.equal(result.code, 0, result.stdout + result.stderr)
+        assert.match(await readLane(tmpDir), verdict === "resolve" ? /Status: ready-for-pr/ : /Status: changes-requested/)
+      } finally {
+        await rmDir(tmpDir)
+      }
+    })
+  }
 
   it("does not spawn notify reviewers", async () => {
     const { tmpDir, claudeBin } = await setupRepo()

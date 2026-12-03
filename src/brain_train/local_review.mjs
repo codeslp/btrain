@@ -1,6 +1,6 @@
 import fs from "node:fs/promises"
 import path from "node:path"
-import { appendWorkflowEvent, consumeOverride, getRepoPaths, listActiveOverrides, patchHandoff } from "./core.mjs"
+import { BtrainError, appendWorkflowEvent, consumeOverride, detectCurrentAgent, getRepoPaths, listActiveOverrides, patchHandoff } from "./core.mjs"
 import { getReviewPolicy, parseDuration, stripTomlComment } from "./review/review-config.mjs"
 import { orderCandidates } from "./review/labs.mjs"
 import { classifyProviderQuota } from "./review/runner-table.mjs"
@@ -173,7 +173,7 @@ export const REVIEWER_DISPATCH_POLICY_LINES = Object.freeze([
   "Review locally only. Do not write anything on the pull request.",
   "Do not run `gh pr comment`, `gh pr review`, or any other command that posts to GitHub.",
   "Do not write `@codex review` or any other bot mention anywhere.",
-  "End this job with `btrain handoff resolve` or `btrain handoff request-changes`. Nothing else ends it.",
+  "End this job with `btrain handoff resolve` or `btrain handoff request-changes`. Stop after recording the verdict, even if the lane shows another action.",
 ])
 
 /**
@@ -188,7 +188,7 @@ export function buildReviewerDispatchPrompt(basePrompt, { laneId = "" } = {}) {
   const lines = REVIEWER_DISPATCH_POLICY_LINES.map((line) => (
     line.startsWith("End this job")
       ? `End this job with \`btrain handoff resolve${laneArg}\` or `
-        + `\`btrain handoff request-changes${laneArg}\`. Nothing else ends it.`
+        + `\`btrain handoff request-changes${laneArg}\`. Stop after recording the verdict, even if the lane shows another action.`
       : line
   ))
   return [base, ...lines].filter(Boolean).join("\n")
@@ -883,8 +883,93 @@ export async function assignBackupReviewer(repoRoot, { laneId = "", reviewer = "
  * The prompt one dispatch receives. A reviewer's turn carries the review
  * policy; a writer's turn is untouched.
  */
-export function dispatchPromptFor(loopPrompt, { laneId = "", status = "" } = {}) {
-  return status === "needs-review" ? buildReviewerDispatchPrompt(loopPrompt, { laneId }) : loopPrompt
+export function dispatchPromptFor(loopPrompt, { laneId = "", status = "", reviewHead, reviewBase } = {}) {
+  if (status !== "needs-review") return loopPrompt
+  const prompt = buildReviewerDispatchPrompt(loopPrompt, { laneId })
+  if (!reviewHead || !reviewBase) return prompt
+  return `${prompt}\nReview the pinned commits with \`git diff ${reviewBase}...${reviewHead}\`.`
+}
+
+export function codexPeerReviewArgs(args, { model, npx, repoRoot, prompt }) {
+  const reasoning = args.find((arg) => /^model_reasoning_effort=(?:"(?:minimal|low|medium|high|xhigh)"|(?:minimal|low|medium|high|xhigh))$/.test(arg))
+  const reviewPrompt = prompt.split("\n").filter((line) => !line.startsWith("End this job")).join("\n")
+  return [
+    ...(npx ? ["@openai/codex"] : []),
+    "exec", "--json", "--sandbox", "read-only", "--ignore-user-config", "--ignore-rules",
+    "--disable", "apps", "--disable", "plugins",
+    "-c", 'approval_policy="never"', "-c", "mcp_servers={}",
+    ...(model && !model.startsWith("-") ? ["--model", model] : []),
+    ...(reasoning ? ["-c", reasoning] : []),
+    "-C", repoRoot,
+    `${reviewPrompt}\nYour shell is read-only. Return exactly one JSON object as your final answer. `
+      + 'Use {"verdict":"resolve","summary":"..."} to approve. '
+      + 'Use {"verdict":"request-changes","summary":"...","reasonCode":"spec-mismatch"} to request changes. '
+      + "btrain records this local verdict after you exit. End your review there.",
+  ]
+}
+
+// Codex cannot write the repository in its read-only sandbox. The parent
+// accepts only the final agent message and routes it through the scoped CLI.
+export function codexPeerVerdictArgs(events) {
+  let message
+  for (const line of events.split("\n")) {
+    try {
+      const event = JSON.parse(line)
+      if (event.type === "item.completed" && event.item?.type === "agent_message") message = event.item.text
+    } catch {
+      // Ignore diagnostics and malformed event lines.
+    }
+  }
+  if (typeof message !== "string") return
+  try {
+    const { verdict, summary, reasonCode } = JSON.parse(message)
+    if (!["resolve", "request-changes"].includes(verdict) || typeof summary !== "string"
+      || !summary.trim() || summary.trim().startsWith("--")) return
+    const args = ["handoff", verdict, "--summary", summary.trim()]
+    if (verdict === "request-changes") {
+      const reason = typeof reasonCode === "string" && /^[a-z][a-z-]*$/.test(reasonCode) ? reasonCode : "spec-mismatch"
+      args.push("--reason-code", reason)
+    }
+    return args
+  } catch {
+    return undefined
+  }
+}
+
+export function requirePrOwner(config, lane, { command, actor, allow, flag }) {
+  const identity = detectCurrentAgent(config)
+  // An explicit runtime pin still names an actor outside the configured roster.
+  const runtime = identity.status === "verified"
+    ? identity.agentName
+    : String(process.env.BTRAIN_AGENT || process.env.BRAIN_TRAIN_AGENT || "").trim()
+  const named = String(actor || "").trim()
+  const acting = runtime || named
+  const owner = String(lane.owner || "").trim()
+  if (runtime && named && runtime.toLowerCase() !== named.toLowerCase()) {
+    throw new BtrainError({
+      message: `\`${command}\` was asked to act as ${named}, but the runtime agent is ${runtime}.`,
+      fix: `Ask the lane owner (${owner || "unassigned"}) to run it with their own identity.`,
+    })
+  }
+  const reviewOnly = process.env.BTRAIN_PEER_REVIEW === "1"
+  if (!reviewOnly && (allow || !owner || !acting || acting.toLowerCase() === owner.toLowerCase())) return
+  throw new BtrainError({
+    message: `\`${command}\` is not available to ${acting || "this session"} on this lane.`,
+    reason: reviewOnly ? "This session is limited to dispatched peer review." : "This step requires the lane owner.",
+    fix: `Ask the lane owner (${owner || "unassigned"}) to run it.`
+      + (reviewOnly ? "" : ` An explicitly authorized delegate can pass ${flag}.`),
+  })
+}
+
+export function validateDispatchedVerdict(current, actor) {
+  if (process.env.BTRAIN_PEER_REVIEW !== "1") return
+  if (current.status !== "needs-review" || current.lastUpdated !== process.env.BTRAIN_PEER_REVIEW_ROUND
+    || String(current.reviewer || "").trim().toLowerCase() !== String(actor || "").trim().toLowerCase()) {
+    throw new BtrainError({
+      message: "The dispatched peer review has ended.",
+      fix: `Ask the lane owner (${current.owner || "unassigned"}) to take the next action.`,
+    })
+  }
 }
 
 // ---------------------------------------------------------------------------

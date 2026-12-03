@@ -21,6 +21,8 @@ const LANE_SCOPE_KEYS = [
   "BTRAIN_LANE_LOCKED",
   "BTRAIN_REPO",
   "BTRAIN_LOOP_ACTIVE",
+  "BTRAIN_PEER_REVIEW",
+  "BTRAIN_PEER_REVIEW_ROUND",
 ]
 
 // Nor the markers of the agent CLI running the suite (CLAUDECODE,

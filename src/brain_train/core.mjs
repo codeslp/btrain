@@ -81,7 +81,8 @@ import { needsReviewGateScope } from "./needs_review_gate.mjs"
 import { collectReviewDoctorFindings } from "./review/doctor.mjs"
 import { formatReviewLine, reviewSummary } from "./review/record.mjs"
 import { checkReviewerLab, orderCandidates, sameLabReviewerRefusal } from "./review/labs.mjs"
-import { advisoryRowId, applyTransition, classifyTransitionEvent, formatAdvisoryWarning, getPrimaryTransition } from "./transitions.mjs"
+import { advisoryRowId, applyTransition, classifyTransitionEvent, formatAdvisoryWarning, getPrimaryTransition, mergeNextAction } from "./transitions.mjs"
+import { codexPeerReviewArgs, codexPeerVerdictArgs, requirePrOwner, validateDispatchedVerdict } from "./local_review.mjs"
 import { collectRuntimeAgentHints } from "./runtime_agent_hints.mjs"
 import { collectSlackDoctorFindings, offerDispatchFailure, offerWorkflowEvent } from "./slack/index.mjs"
 
@@ -464,10 +465,14 @@ const CLAUDE_LOOP_MERGE_ALLOWED_TOOLS = [
 // module evaluates (test/decomposition_inventory.test.mjs pins that set).
 const CLAUDE_REVIEW_DENIED_TOOLS = ["Edit", "Write"]
 const CLAUDE_REVIEW_DENIED_COMMANDS = [
+  "gh pr create",
+  "gh pr update-branch",
   "gh pr comment",
   "gh pr review",
   "gh pr merge",
   "gh api",
+  "rtk gh pr create",
+  "rtk gh pr update-branch",
   "rtk gh pr comment",
   "rtk gh pr review",
   "rtk gh pr merge",
@@ -1452,11 +1457,11 @@ function defaultNextActionForStatus(status, { owner = "", reviewer = "" } = {}) 
         ? `Waiting on ${reviewer} to review the lane.`
         : "Waiting on peer review."
     case "LinkPr":
-      return "Local peer review is approved. Create or link the GitHub PR, then enter the PR review loop."
+      return `${owner || "Lane owner"}: create or link the PR after local peer approval.`
     case "PrRepoll":
       return "Waiting on GitHub PR review feedback from required bots and checks."
     case "PrTerminal":
-      return "PR feedback is clear. Merge the PR, then mark the lane resolved."
+      return mergeNextAction(owner)
     case "RepairClear":
       return owner
         ? `Workflow repair needed before normal work resumes. ${owner} should inspect the lane state and repair it manually.`
@@ -6631,24 +6636,51 @@ async function patchHandoff(repoRoot, options) {
     if (options.head !== undefined && (!owner || resolvedActor !== owner)) {
       throw new BtrainError({ message: "Only the lane owner can set --head." })
     }
-    updates.reviewHead = await resolveGitRevision(repoRoot, `${options.head ?? "HEAD"}^{commit}`) || ""
-    if (options.head !== undefined && !updates.reviewHead) {
+    const checkoutBranch = await getGitBranchName(repoRoot)
+    const recordedBranch = current.headBranch
+    const baseBranch = getPrFlowConfig(config).base
+    const useRecordedBranch = options.head === undefined && recordedBranch
+      && checkoutBranch !== recordedBranch && (recordedBranch !== baseBranch || checkoutBranch === "HEAD")
+    if (options.head === undefined && !useRecordedBranch && checkoutBranch === baseBranch) {
+      const { stdout } = await execFileAsync("git", ["worktree", "list", "--porcelain"], { cwd: repoRoot })
+      if ((stdout.match(/^worktree /gm) || []).length > 1) {
+        throw new BtrainError({
+          message: "The base checkout cannot identify the lane's worktree.",
+          fix: "Run from the lane worktree or pass its commit to --head.",
+        })
+      }
+    }
+    const headBranch = useRecordedBranch ? recordedBranch : checkoutBranch
+    const headRef = options.head ?? (useRecordedBranch ? `refs/heads/${recordedBranch}` : "HEAD")
+    updates.reviewHead = await resolveGitRevision(repoRoot, `${headRef}^{commit}`) || ""
+    if ((options.head !== undefined || useRecordedBranch) && !updates.reviewHead) {
       throw new BtrainError({
-        message: "Could not resolve --head to a local commit.",
-        fix: "Fetch the lane branch if needed and pass its ref or commit SHA to --head.",
+        message: `Could not resolve ${headRef} to a local review commit.`,
+        fix: "Run from the lane worktree or pass its commit to --head.",
       })
     }
-    // Re-read the lane's head branch on every hand-off: the lane may have been
-    // rebased onto, or moved to, another branch since it was claimed. A
-    // detached HEAD names no branch, so it leaves the recorded one alone.
-    const headBranch = await getGitBranchName(repoRoot)
-    if (headBranch && headBranch !== "HEAD") updates.headBranch = headBranch
+    if (headBranch && headBranch !== "HEAD"
+      && (options.head === undefined || updates.reviewHead === await resolveGitRevision(repoRoot, "HEAD"))) {
+      updates.headBranch = headBranch
+    }
     const base = String(options.base ?? current.base ?? "").trim()
     updates.reviewBase = base
       ? await resolveGitRevision(repoRoot, `${base}^{commit}`) || await extractResolvableRef(repoRoot, base) || ""
       : ""
   }
   const checkLocalReview = (current, nextStatus) => {
+    if (getPrFlowConfig(config).enabled && current.status === "ready-to-merge" && nextStatus === "resolved") {
+      requirePrOwner(config, current, {
+        command: "btrain handoff update --status resolved", actor: resolvedActor,
+        allow: options["allow-merge"] === true, flag: "--allow-merge",
+      })
+    }
+    if (getPrFlowConfig(config).enabled && current.status === "ready-for-pr" && nextStatus === "pr-review") {
+      requirePrOwner(config, current, {
+        command: "btrain handoff update --status pr-review", actor: resolvedActor,
+        allow: options["allow-pr"] === true, flag: "--allow-pr",
+      })
+    }
     if (getPrFlowConfig(config).enabled && current.status === "needs-review" &&
         nextStatus === "pr-review" && !options.transitionEvent) {
       throw new BtrainError({
@@ -7302,6 +7334,7 @@ async function requestChangesHandoff(repoRoot, options) {
       : await readCurrentState(repoRoot)
 
   const validateRequestChanges = (source) => {
+    validateDispatchedVerdict(source, resolvedActor)
     if (source.status !== "needs-review") {
       throw new BtrainError({
         message: `Cannot request changes — lane status is \`${source.status || "unknown"}\`, not \`needs-review\`.`,
@@ -7553,6 +7586,14 @@ async function resolveHandoff(repoRoot, options) {
     existingCurrent = await readCurrentState(repoRoot)
   }
 
+  validateDispatchedVerdict(existingCurrent, resolvedActor)
+  if (prFlow.enabled && existingCurrent.status === "ready-to-merge") {
+    requirePrOwner(config, existingCurrent, {
+      command: "resolving the merged PR", actor: resolvedActor,
+      allow: options["allow-merge"] === true, flag: "--allow-merge",
+    })
+  }
+
   const reviewerResolveTarget = prFlow.enabled ? "ready-for-pr" : "resolved"
   // spec 002 Force-release override (spec 015 L9, retired by spec 023 WS3):
   // local approval does not re-acquire coverage suspended by an audited
@@ -7640,6 +7681,7 @@ async function resolveHandoff(repoRoot, options) {
       const latestCurrent = overrideHandoffPath
         ? parseCurrentSection(await readText(overrideHandoffPath))
         : await readCurrentState(repoRoot)
+      validateDispatchedVerdict(latestCurrent, resolvedActor)
       const laneCovered = lockContext?.priorLanePaths
         ? samePathList(lockContext.priorLanePaths, retainedFiles)
         : preReadLaneCovered
@@ -7718,6 +7760,7 @@ async function resolveHandoff(repoRoot, options) {
     const latestCurrent = overrideHandoffPath
       ? parseCurrentSection(await readText(overrideHandoffPath))
       : await readCurrentState(repoRoot)
+    validateDispatchedVerdict(latestCurrent, resolvedActor)
     if (
       latestCurrent.status !== existingCurrent.status
       || latestCurrent.owner !== existingCurrent.owner
@@ -7828,7 +7871,9 @@ function buildLaneGuidance(laneId, current) {
       const reviewer = current.reviewer || "the peer reviewer"
       const owner = current.owner || "the active agent"
       const reviewMode = normalizeReviewMode(current.reviewMode) || "manual"
-      const prLine = current.prNumber
+      const prLine = current.reviewHead && current.reviewBase
+        ? `Review the pinned commits with \`git diff ${current.reviewBase}...${current.reviewHead}\`.`
+        : current.prNumber
         ? `Review the PR — the diff lives there, not in the local working tree: \`gh pr view ${current.prNumber}\` / \`gh pr diff ${current.prNumber}\`.`
         : `No PR linked. If a PR exists for this lane, run \`btrain handoff update --lane ${laneId} --pr <number> --actor "${owner}"\` so the reviewer can find it.`
       const reviewerInstruction =
@@ -7851,7 +7896,7 @@ function buildLaneGuidance(laneId, current) {
         `${prefix}Local peer review is approved; PR creation is next.`,
         lockLine,
         current.prNumber
-          ? `Linked PR: \`gh pr view ${current.prNumber}\`. Move into PR review with \`btrain handoff update --lane ${laneId} --status pr-review --actor "${owner}"\`.`
+          ? `Linked PR: \`gh pr view ${current.prNumber}\`. ${owner}: move into PR review with \`btrain handoff update --lane ${laneId} --status pr-review --actor "${owner}"\`.`
           : `${owner}: create the PR with \`btrain pr create --lane ${laneId} --bots all\`, or link an existing PR with \`btrain handoff update --lane ${laneId} --status pr-review --pr <number> --actor "${owner}"\`.`,
         "Keep the lane locks until the PR is merged or intentionally closed.",
       ].join("\n")
@@ -7871,9 +7916,7 @@ function buildLaneGuidance(laneId, current) {
       return [
         `${prefix}PR review is clear and ready to merge.`,
         lockLine,
-        current.prNumber
-          ? `Merge PR #${current.prNumber}, then run \`btrain pr poll --lane ${laneId} --apply\` so btrain releases locks and resolves the lane.`
-          : "No PR linked; link or merge the PR before resolving.",
+        mergeNextAction(current.owner, current.prNumber, laneId),
       ].join("\n")
     }
     case "ToNeedsReview": {
@@ -8092,7 +8135,7 @@ async function checkHandoff(repoRoot, options = {}) {
       guidance = [
         "Local peer review is approved; PR creation is next.",
         current.prNumber
-          ? `Linked PR: \`gh pr view ${current.prNumber}\`. Move into PR review with \`btrain handoff update --status pr-review --actor "${owner}"\`.`
+          ? `Linked PR: \`gh pr view ${current.prNumber}\`. ${owner}: move into PR review with \`btrain handoff update --status pr-review --actor "${owner}"\`.`
           : `If you are ${owner}: create the PR with \`btrain pr create --bots all\`, or link an existing PR with \`btrain handoff update --status pr-review --pr <number> --actor "${owner}"\`.`,
         "Keep the lane active until the PR is merged or intentionally closed.",
       ].join("\n")
@@ -8112,9 +8155,7 @@ async function checkHandoff(repoRoot, options = {}) {
     case "ready-to-merge": {
       guidance = [
         "PR review is clear and ready to merge.",
-        current.prNumber
-          ? `Merge PR #${current.prNumber}, then run \`btrain pr poll --apply\` so btrain resolves the lane.`
-          : "No PR linked; link or merge the PR before resolving.",
+        mergeNextAction(current.owner, current.prNumber),
       ].join("\n")
       break
     }
@@ -9364,7 +9405,11 @@ function normalizeLoopCliRunner(runnerValue, {
   let args = tokens.slice(1).map((token) => replaceRunnerPlaceholders(token, { repoRoot, prompt, agentName }))
 
   if (isCodexRunnerCommand(command, args)) {
-    if (path.basename(command) === "npx") {
+    if (peerReview) {
+      args = codexPeerReviewArgs(args, {
+        model: getRunnerOptionValue(args, "-m", "--model"), npx: path.basename(command) === "npx", repoRoot, prompt,
+      })
+    } else if (path.basename(command) === "npx") {
       const packageToken = args[0]
       const packageArgs = stripRunnerFlag(
         args.slice(1).filter((token) => token !== "--quiet"),
@@ -9406,6 +9451,13 @@ function normalizeLoopCliRunner(runnerValue, {
       }
     }
   } else if (isClaudeRunnerCommand(command)) {
+    if (peerReview) {
+      const model = getRunnerOptionValue(args, "--model")
+      args = [
+        "--permission-mode", "dontAsk", "--permission-prompts", "none", "--strict-mcp-config", "--setting-sources", "",
+        ...(model && !model.startsWith("-") ? ["--model", model] : []),
+      ]
+    }
     if (!hasRunnerArg(args, "-p", "--print")) {
       args.unshift("-p")
     }
@@ -9444,7 +9496,7 @@ function normalizeLoopCliRunner(runnerValue, {
         ...claudeBashPermissions(...CLAUDE_REVIEW_DENIED_COMMANDS),
       ].join(",")}`)
     }
-    if (!placeholderPrompt) {
+    if (peerReview || !placeholderPrompt) {
       args.push(prompt)
     }
   } else if (path.basename(command) === "cursor-agent"
@@ -9485,6 +9537,7 @@ function normalizeLoopCliRunner(runnerValue, {
     command,
     args,
     displayCommand: formatCommandForDisplay(command, args, repoRoot),
+    peerReview,
     streamMode:
       isClaudeRunnerCommand(command) && hasClaudeStreamJsonOutput(args)
         ? "claude-stream-json"
@@ -9599,12 +9652,17 @@ async function waitForHandoffChange(readState, previousFingerprint, { timeoutMs,
   }
 }
 
-function buildLoopRunnerEnv(agentName, laneId = "", repoRoot = "") {
+function buildLoopRunnerEnv(agentName, laneId = "", repoRoot = "", reviewState) {
   const env = {
     ...process.env,
     BTRAIN_AGENT: agentName,
     BRAIN_TRAIN_AGENT: agentName,
     [BTRAIN_LOOP_ACTIVE_ENV]: "1",
+  }
+
+  if (reviewState) {
+    env.BTRAIN_PEER_REVIEW = "1"
+    env.BTRAIN_PEER_REVIEW_ROUND = reviewState.lastUpdated
   }
 
   if (laneId) {
@@ -9618,7 +9676,8 @@ function buildLoopRunnerEnv(agentName, laneId = "", repoRoot = "") {
   } else {
     delete env.BTRAIN_LANE
     delete env.BTRAIN_LANE_LOCKED
-    delete env.BTRAIN_REPO
+    if (reviewState) env.BTRAIN_REPO = path.resolve(repoRoot)
+    else delete env.BTRAIN_REPO
   }
 
   return env
@@ -9662,8 +9721,12 @@ function destroyLoopRunnerStdio(child) {
 async function executeLoopCliRunnerWithStreaming(
   agentName,
   runner,
-  { repoRoot, laneId = "", timeoutMs, onEvent },
+  { repoRoot, laneId = "", timeoutMs, onEvent, reviewState },
 ) {
+  const reviewConfig = runner.peerReview ? await readProjectConfig(repoRoot) : null
+  const reviewHandoffPath = reviewConfig && (laneId
+    ? getLaneHandoffPath(repoRoot, reviewConfig, laneId)
+    : getConfiguredRepoPaths(repoRoot, reviewConfig).handoffPath)
   const startedAt = formatIsoTimestamp()
   onEvent(`[${startedAt}] dispatch ${agentName}: ${runner.displayCommand}`)
 
@@ -9671,7 +9734,7 @@ async function executeLoopCliRunnerWithStreaming(
     runner.streamMode === "codex-json" ? createCodexStreamObserver(onEvent) : createClaudeStreamObserver(onEvent)
   const child = spawn(runner.command, runner.args, {
     cwd: repoRoot,
-    env: buildLoopRunnerEnv(agentName, laneId, repoRoot),
+    env: buildLoopRunnerEnv(agentName, laneId, repoRoot, runner.peerReview ? reviewState : undefined),
     stdio: ["ignore", "pipe", "pipe"],
     // New process group so timeout can signal descendants, not just this child.
     detached: process.platform !== "win32",
@@ -9718,16 +9781,40 @@ async function executeLoopCliRunnerWithStreaming(
     }, timeoutMs)
   }
 
-  const exitCode = await new Promise((resolve) => {
+  const childClosed = new Promise((resolve) => {
     child.on("close", (code) => resolve(typeof code === "number" ? code : 1))
   })
+  let stoppedAtVerdict = false
+  let reviewStopHandle
+  let reviewPollHandle
+  let exited = false
+  if (reviewHandoffPath) {
+    reviewPollHandle = setInterval(async () => {
+      const current = await readText(reviewHandoffPath).then(parseCurrentSection, () => null)
+      if (exited || timedOut || reviewStopHandle || !current || current.status === "needs-review") return
+      clearInterval(reviewPollHandle)
+      // Give the verdict command time to return its confirmation.
+      reviewStopHandle = setTimeout(() => {
+        if (timedOut) return
+        stoppedAtVerdict = true
+        clearTimeout(timeoutHandle)
+        onEvent("Stopped the reviewer after its verdict.")
+        signalProcessTree(child, "SIGTERM")
+        forceKillHandle = setTimeout(() => {
+          signalProcessTree(child, "SIGKILL")
+          destroyLoopRunnerStdio(child)
+        }, 1000)
+      }, 1000)
+    }, 200)
+  }
 
-  if (timeoutHandle) {
-    clearTimeout(timeoutHandle)
-  }
-  if (forceKillHandle) {
-    clearTimeout(forceKillHandle)
-  }
+  const exitCode = await childClosed
+
+  exited = true
+  clearTimeout(timeoutHandle)
+  clearTimeout(forceKillHandle)
+  clearTimeout(reviewStopHandle)
+  clearInterval(reviewPollHandle)
 
   observer.flush()
   const completedAt = formatIsoTimestamp()
@@ -9773,9 +9860,23 @@ async function executeLoopCliRunnerWithStreaming(
     }
   }
 
+  if (exitCode === 0 && runner.peerReview && runner.streamMode === "codex-json") {
+    const verdictArgs = codexPeerVerdictArgs(stdout)
+    if (verdictArgs) {
+      try {
+        const { stdout } = await execFileAsync(process.execPath, [path.join(CORE_DIR, "cli.mjs"), ...verdictArgs], {
+          cwd: repoRoot, env: buildLoopRunnerEnv(agentName, laneId, repoRoot, reviewState),
+        })
+        onEvent(stdout.trim())
+      } catch (error) {
+        onEvent(`Could not record the Codex peer verdict. ${error.stderr?.trim() || error.message}`)
+      }
+    }
+  }
+
   onEvent(`[${completedAt}] exit ${agentName}: ${exitCode}`)
   return {
-    status: exitCode === 0 ? "completed" : "failed",
+    status: exitCode === 0 || stoppedAtVerdict ? "completed" : "failed",
     exitCode,
     startedAt,
     completedAt,
@@ -9806,6 +9907,7 @@ async function executeLoopCliRunner(
       laneId,
       timeoutMs,
       onEvent,
+      reviewState,
     })
   }
 
@@ -9817,7 +9919,7 @@ async function executeLoopCliRunner(
   try {
     let args = runner.args
     let cwd = repoRoot
-    let env = buildLoopRunnerEnv(agentName, laneId, repoRoot)
+    let env = buildLoopRunnerEnv(agentName, laneId, repoRoot, runner.peerReview ? reviewState : undefined)
     if (runner.reviewReport) {
       preparingReview = true
       const head = reviewState.reviewHead
@@ -10168,7 +10270,7 @@ function classifyNeedsReviewDispatch(result, previousStatus = "needs-review") {
   if (finalStatus && finalStatus !== "needs-review") {
     return { status: "completed", finalStatus }
   }
-  if (result.status === "review-reported") {
+  if (["review-reported", "noop"].includes(result.status)) {
     return { status: "completed", finalStatus }
   }
   if (result.status === "failed" || result.status === "timed-out") {
@@ -10201,6 +10303,10 @@ async function dispatchNeedsReviewReviewer(repoRoot, {
     : getConfiguredRepoPaths(repoRoot, projectConfig).handoffPath
   const current = await readCurrentState(repoRoot, { config: projectConfig, handoffPath, laneId })
   const agentName = current.reviewer || ""
+  if (current.status !== "needs-review") {
+    onEvent(`reviewer dispatch skipped: lane already ${current.status}`)
+    return { status: "completed", reason: "status-changed", finalStatus: current.status }
+  }
   if (!agentName) {
     return { status: "skipped", reason: "no-reviewer" }
   }
@@ -10247,6 +10353,7 @@ async function dispatchNeedsReviewReviewer(repoRoot, {
     repoRoot,
     lane: laneId || undefined,
     maxRounds: 1,
+    dispatchedReview: current,
     timeout,
     pollInterval,
     dryRun: false,
@@ -10311,6 +10418,7 @@ async function runLoop({
   repoRoot,
   lane,
   maxRounds,
+  dispatchedReview,
   timeout,
   pollInterval,
   dryRun = false,
@@ -10393,6 +10501,15 @@ async function runLoop({
   ])
   onEvent(`current handoff: ${formatLoopState(current)}`)
 
+  if (dispatchedReview && (current.status !== "needs-review"
+    || current.reviewer !== dispatchedReview.reviewer || current.lastUpdated !== dispatchedReview.lastUpdated)) {
+    return finish({
+      repoName, repoRoot, status: "noop", stopReason: "The assigned peer review changed before dispatch.",
+      initialCurrent: current, finalCurrent: current, history, roundsCompleted: 0,
+      maxRounds: resolvedMaxRounds, dryRun,
+    })
+  }
+
   if (LOOP_TERMINAL_STATUSES.has(current.status)) {
     onEvent(`loop exit: handoff already ${current.status}`)
     return finish({
@@ -10431,10 +10548,10 @@ async function runLoop({
     const before = current
     const beforeFingerprint = serializeCurrentState(before)
     const roundPrompt = (await import("./local_review.mjs"))
-      .dispatchPromptFor(loopPrompt, { laneId, status: before.status })
+      .dispatchPromptFor(loopPrompt, { ...before, laneId })
     const runner = resolveLoopRunner(agentName, config, repoRoot, {
       prompt: roundPrompt,
-      permissionPhase: getLoopRunnerPermissionPhase(before),
+      permissionPhase: dispatchedReview ? "read" : getLoopRunnerPermissionPhase(before),
       peerReview: before.status === "needs-review",
     })
     const roundStartedAt = Date.now()
@@ -10850,6 +10967,14 @@ async function runLoop({
         })
         current = nextCurrent
       }
+    }
+
+    if (dispatchedReview && current.status !== "needs-review") {
+      return finish({
+        repoName, repoRoot, status: "completed", stopReason: "Peer review ended.",
+        initialCurrent: history[0]?.before || before, finalCurrent: current, history,
+        roundsCompleted: history.length, maxRounds: resolvedMaxRounds, dryRun,
+      })
     }
 
     if (LOOP_TERMINAL_STATUSES.has(current.status)) {

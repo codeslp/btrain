@@ -816,7 +816,7 @@ describe("reviewer dispatch policy text", () => {
       await withGitHub(repo, headA, baseSha, async ({ posts }) => {
         const request = await btrain(["pr", "request-review", "--lane", "a", "--bots", "all"], { cwd: repo, home, agent: "beta" })
         assert.equal(request.code, 1, `${request.stdout}\n${request.stderr}`)
-        assert.match(`${request.stdout}\n${request.stderr}`, /needs a current local peer review|No PR/)
+        assert.match(`${request.stdout}\n${request.stderr}`, /lane owner \(alpha\)/)
         assert.equal(await posts(), "")
       })
     })
@@ -852,7 +852,7 @@ describe("reviewer dispatch policy text", () => {
           const refused = await btrain(args, { cwd: repo, home, agent: "beta", env: REVIEWER_RUNNER_ENV })
           const output = `${refused.stdout}\n${refused.stderr}`
           assert.notEqual(refused.code, 0, output)
-          assert.match(output, /reviewer/i, output)
+          assert.match(output, /lane owner \(alpha\)/i, output)
           assert.equal(await posts(), "", `${args.join(" ")} posted to GitHub\n${output}`)
         }
 
@@ -901,7 +901,7 @@ describe("reviewer dispatch policy text", () => {
             assert.doesNotMatch(output, /pull\/7/, output)
             await unpublished(why)
             assert.match(output, /pr create/, `${why}\n${output}`)
-            assert.match(output, actorArgs.length ? /beta/ : /reviewer/i, `${why}\n${output}`)
+            assert.match(output, /lane owner \(alpha\)/i, `${why}\n${output}`)
           }
         }
 
@@ -921,11 +921,55 @@ describe("reviewer dispatch policy text", () => {
         await assert.rejects(runPrCreate(repo, { lane: "a", actor: "beta", bots: "none" }), /btrain pr create/)
         await unpublished("a programmatic non-owner actor")
 
+        const outsider = await btrain(["pr", "create", "--lane", "a", "--bots", "none"], {
+          cwd: repo, home, agent: "unconfigured-agent",
+        })
+        assert.notEqual(outsider.code, 0, outsider.stdout + outsider.stderr)
+        assert.match(outsider.stderr, /lane owner \(alpha\)/)
+        await unpublished("an unconfigured runtime agent")
+
         // The owner's own create is untouched, and it is what publishes.
         const created = await btrain(["pr", "create", "--lane", "a", "--bots", "none"], { cwd: repo, home })
         assert.equal(created.code, 0, `${created.stdout}\n${created.stderr}`)
         assert.equal((await laneA(repo)).status, "pr-review")
         assert.equal(await git(bare, "branch", "--list", "feat/gate"), "feat/gate")
+      })
+    })
+  })
+
+  it("requires an owner to link and close out a merged PR", async () => {
+    await withRepo(async ({ repo, home, headA, baseSha }) => {
+      await git(repo, "remote", "add", "upstream", "https://github.com/o/r.git")
+      await handOff(repo, home)
+      await finishPeerReview(repo, home)
+      const ready = await btrain(["handoff", "--lane", "a"], { cwd: repo, home })
+      assert.match(ready.stdout, /alpha: create the PR/)
+
+      const link = ["handoff", "update", "--lane", "a", "--status", "pr-review", "--pr", "7"]
+      const refusedLink = await btrain(link, { cwd: repo, home, agent: "beta" })
+      assert.notEqual(refusedLink.code, 0)
+      assert.match(refusedLink.stderr, /lane owner \(alpha\)/)
+      assert.equal((await laneA(repo)).status, "ready-for-pr")
+
+      await linkApprovedPr(repo, home)
+      await withGitHub(repo, headA, baseSha, async ({ setReview, setState }) => {
+        await setReview("APPROVED")
+        const apply = ["pr", "poll", "--lane", "a", "--apply"]
+        const cleared = await btrain(apply, { cwd: repo, home })
+        assert.equal(cleared.code, 0, cleared.stderr)
+        assert.match((await laneA(repo)).nextAction, /alpha:.*wait for the coordinator/)
+        const guidance = await btrain(["handoff", "--lane", "a"], { cwd: repo, home })
+        assert.match(guidance.stdout, /alpha:.*wait for the coordinator/)
+
+        await setState("MERGED")
+        const refusedMerge = await btrain(apply, { cwd: repo, home, agent: "beta" })
+        assert.notEqual(refusedMerge.code, 0)
+        assert.match(refusedMerge.stderr, /lane owner \(alpha\)/)
+        assert.equal((await laneA(repo)).status, "ready-to-merge")
+
+        const merged = await btrain(apply, { cwd: repo, home })
+        assert.equal(merged.code, 0, merged.stderr)
+        assert.equal((await laneA(repo)).status, "resolved")
       })
     })
   })

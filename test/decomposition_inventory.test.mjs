@@ -103,8 +103,8 @@ describe("decomposition inventory, function spans", () => {
     // (`handoff update` checks a hand-run `--pr`, and the loop drives the
     // reviewer-outage policy). The property is the scanner's reading of two
     // large, stable functions, not that they never change.
-    assert.equal(spans.find((f) => f.name === "patchHandoff").lines, 667)
-    assert.equal(spans.find((f) => f.name === "runLoop").lines, 576)
+    assert.equal(spans.find((f) => f.name === "patchHandoff").lines, 694)
+    assert.equal(spans.find((f) => f.name === "runLoop").lines, 594)
     assert.ok(spans.length >= 352, `expected at least the 352 functions the plan measured, got ${spans.length}`)
     const inFunctions = spans.reduce((a, f) => a + f.lines, 0)
     assert.ok(inFunctions > fileLines * 0.8, "most of the file should be inside top-level functions")

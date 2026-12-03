@@ -247,8 +247,11 @@ Handoff/Lane Options:
   --skip-feedback   Skip feedback log checks in \`doctor\` output.
   --bots <list>     PR review bots to request. Defaults to all configured required bots.
   --apply           For \`btrain pr poll\`, update the lane status from the PR classification.
+  --allow-pr        Permit an authorized delegate to create, link, or request review on a PR.
+  --allow-merge     Permit an authorized delegate to record a merged PR with pr poll --apply.
   --final           For \`handoff resolve\`, fully resolve instead of advancing local approval into PR flow.
-  --head <ref>      Pin a local lane commit for needs-review. Defaults to the selected checkout HEAD.
+  --head <ref>      Pin a local lane commit for needs-review.
+                    Pass this when the base checkout cannot identify the lane worktree.
   --no-dispatch     For \`handoff update --status needs-review\`, write the lane but do not spawn the reviewer runner.
 
 Environment:
@@ -266,7 +269,7 @@ Notes:
   - \`loop\` reads the active harness profile from \`[harness].active_profile\` in \`.btrain/project.toml\`; new repos default to the bundled \`default\` profile.
   - Use \`handoff claim|update|request-changes|resolve\` to keep handoff headers consistent.
   - \`loop\` uses \`[agents.runners]\` in \`.btrain/project.toml\` and dispatches \`bth\`; the lane delegation packet is surfaced via \`btrain handoff\`, not embedded in the prompt.
-  - Entering \`needs-review\` starts that same loop dispatch for the peer reviewer when they have a CLI runner. \`notify\` runners are not spawned. Pass \`--no-dispatch\` or set \`BTRAIN_NO_REVIEW_DISPATCH=1\` to keep waiting without spawning.
+  - Entering \`needs-review\` dispatches a local peer review when the reviewer has a CLI runner. \`notify\` runners are not spawned. Pass \`--no-dispatch\` or set \`BTRAIN_NO_REVIEW_DISPATCH=1\` to keep waiting without spawning.
   - \`review run\` automates \`parallel\` and \`hybrid\` modes. \`manual\` mode reports a no-op and does not control reviewer dispatch.
   - \`sync-templates\` only updates the managed blocks in \`AGENTS.md\` and \`CLAUDE.md\`.
   - When \`[lanes]\` is configured in project.toml, agents can work concurrently on separate lanes.
@@ -381,7 +384,8 @@ function parseOptions(args) {
 
   // The lane lock also pins the originating repository: the same lane id in
   // another repo is a different lane, so --repo must not escape the pin.
-  const pinnedRepo = process.env.BTRAIN_LANE_LOCKED === "1" && typeof process.env.BTRAIN_REPO === "string"
+  const pinnedRepo = (process.env.BTRAIN_LANE_LOCKED === "1" || process.env.BTRAIN_PEER_REVIEW === "1")
+    && typeof process.env.BTRAIN_REPO === "string"
     ? process.env.BTRAIN_REPO.trim()
     : ""
   if (pinnedRepo) {
@@ -1507,7 +1511,7 @@ function printHandoffState(result, { threadLines = new Map() } = {}) {
   console.log("")
   console.log("ACT NOW — do not ask permission, do not summarize the next step and stop.")
   console.log("  needs-review (you are reviewer): do the review now, then `btrain handoff resolve --lane <id> --summary \"...\"`.")
-  console.log("  ready-for-pr/pr-review/ready-to-merge: use `btrain pr create|poll|request-review` until the PR is merged and the lane resolves.")
+  console.log("  PR flow: the lane owner creates or links the PR, requests bot review, and records the merge.")
   console.log("  in-progress (you are owner): keep working the task; only flip to needs-review after real completed work + filled reviewer context + `pre-handoff` skill.")
   console.log("  resolved/idle: `btrain handoff claim --lane <id> --task \"...\" --owner \"...\" --reviewer \"...\"` and start immediately.")
   if (result.overrides?.length > 0) {
@@ -1719,6 +1723,31 @@ async function slackDeliveryRepo() {
   return resolveRepoRoot(parseOptions(rest).repo)
 }
 
+// Scoped reviewer sessions can inspect the lane and record one local verdict.
+async function enforcePeerReviewScope(command, rest) {
+  const subcommand = rest[0]?.startsWith("--") ? "" : rest[0] || ""
+  const options = parseOptions(rest)
+  const readOnly = (command === "handoff" && ["", "show-next"].includes(subcommand))
+    || (command === "locks" && !subcommand)
+    || (command === "status" && !options.repair)
+    || (command === "review" && ["code", "context"].includes(subcommand))
+    || (command === "pr" && subcommand === "status")
+  if (readOnly) return
+  const { current } = await checkHandoff(await resolveRepoRoot(options.repo), { laneId: options.lane })
+  const verdict = command === "handoff" && ["resolve", "request-changes"].includes(subcommand)
+  // A verdict must not link a PR or inject next-action instructions.
+  if (verdict && current?.status === "needs-review"
+    && current.lastUpdated === process.env.BTRAIN_PEER_REVIEW_ROUND
+    && !["final", "override-id", "pr", "next", "owner", "allow-pr", "allow-merge"].some((flag) => options[flag] !== undefined)) return
+  if (command === "review" && subcommand === "run" && current?.status === "needs-review"
+    && current.lastUpdated === process.env.BTRAIN_PEER_REVIEW_ROUND) return
+  throw new BtrainError({
+    message: "This command is outside the scope of dispatched peer review.",
+    reason: "A dispatched reviewer can record one local verdict.",
+    fix: `Ask the lane owner (${current?.owner || "unassigned"}) to take the next action.`,
+  })
+}
+
 async function run() {
   const [, , command, ...rest] = process.argv
 
@@ -1726,6 +1755,8 @@ async function run() {
     printHelp()
     return
   }
+
+  if (process.env.BTRAIN_PEER_REVIEW === "1") await enforcePeerReviewScope(command, rest)
 
   // A lane-locked runner is pinned to one lane's work: only lane-scoped
   // workflow commands are permitted. Everything else — registry, roster,
@@ -2057,7 +2088,7 @@ async function run() {
     }
 
     const repoRoot = await resolveRepoRoot(options.repo)
-    await recordLaneActivity(repoRoot, options, "handoff", subcommand)
+    if (process.env.BTRAIN_PEER_REVIEW !== "1") await recordLaneActivity(repoRoot, options, "handoff", subcommand)
 
     if (subcommand === "wait") {
       const config = await readProjectConfig(repoRoot)
@@ -2136,6 +2167,10 @@ async function run() {
         ...options,
         onEvent: (line) => console.log(line),
       })
+      if (process.env.BTRAIN_PEER_REVIEW === "1") {
+        console.log("Peer approval recorded. Review complete.")
+        return
+      }
       const result = await checkHandoff(repoRoot, displayedLane)
       printHandoffState(result)
       const reminderActor = resolveReminderActor(options, result)
@@ -2154,6 +2189,10 @@ async function run() {
         ...options,
         onEvent: (line) => console.log(line),
       })
+      if (process.env.BTRAIN_PEER_REVIEW === "1") {
+        console.log("Changes requested. Review complete.")
+        return
+      }
       const result = await checkHandoff(repoRoot, displayedLane)
       printHandoffState(result)
       return
@@ -2183,7 +2222,7 @@ async function run() {
     // The read command, so it also runs the local-review probe: the lane's
     // head branch against the repository's open PRs. The mutating
     // subcommands above leave it to this one.
-    const result = await checkHandoff(repoRoot, { laneId: options.lane, localReviewGuidance: true })
+    const result = await checkHandoff(repoRoot, { laneId: options.lane, localReviewGuidance: process.env.BTRAIN_PEER_REVIEW !== "1" })
     const sinceHash = typeof options.since === "string" ? options.since.trim() : ""
     if (sinceHash && result.stateHash && sinceHash === result.stateHash) {
       console.log("unchanged")

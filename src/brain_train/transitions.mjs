@@ -371,3 +371,10 @@ export function formatTransitionsMermaid(rows = TRANSITION_ROWS) {
   }
   return `${lines.join("\n")}\n`
 }
+
+export function mergeNextAction(owner, prNumber, laneId) {
+  const laneArg = laneId ? ` --lane ${laneId}` : ""
+  const pr = prNumber ? `PR #${prNumber}` : "the PR"
+  return `${owner || "Lane owner"}: if this repo uses a merge train, wait for the coordinator to give you the turn. `
+    + `When authorized, merge ${pr} and run \`btrain pr poll${laneArg} --apply\` to resolve the lane.`
+}

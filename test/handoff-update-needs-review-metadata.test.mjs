@@ -137,7 +137,7 @@ async function writeFakeCgraph(dir) {
 // separate git worktree. The shared checkout, where btrain runs, stays on
 // main with a clean tree, so `<base>...HEAD` there is empty and the lane
 // enters review with --no-diff, as worktree lanes do today.
-async function withWorktreeLaneInReview(fn, { lanes = true, cgraph = false } = {}) {
+async function withWorktreeLaneInReview(fn, { lanes = true, cgraph = false, claimFromWorktree = false, verifyAmbiguousHead = false } = {}) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "btrain-needs-review-metadata-"))
   const repo = path.join(root, "repo")
   const worktree = path.join(root, "lane-x-worktree")
@@ -167,26 +167,46 @@ async function withWorktreeLaneInReview(fn, { lanes = true, cgraph = false } = {
 
     const lane = lanes ? { lane: "x" } : {}
     await asAgent("alpha", () =>
-      claimHandoff(repo, { ...lane, task: "worktree lane", owner: "alpha", reviewer: "beta", files: "src/a/" }),
+      claimHandoff(claimFromWorktree ? worktree : repo, { ...lane, task: "worktree lane", owner: "alpha", reviewer: "beta", files: "src/a/" }),
     )
-    await asAgent("alpha", () =>
-      patchHandoff(repo, {
-        ...lane,
-        actor: "alpha",
-        status: "needs-review",
-        base: `${baseSha}..${headSha} on branch lane-x-work (worktree ${worktree})`,
-        ...REVIEW_CONTEXT,
-        "no-diff": true,
-        "no-dispatch": true,
-      }),
-    )
-    await fn({ repo, lane, fakeCgraph })
+    const review = {
+      ...lane,
+      actor: "alpha",
+      status: "needs-review",
+      base: `${baseSha}..${headSha} on branch lane-x-work (worktree ${worktree})`,
+      ...REVIEW_CONTEXT,
+      "no-diff": true,
+      "no-dispatch": true,
+    }
+    if (verifyAmbiguousHead) {
+      await assert.rejects(asAgent("alpha", () => patchHandoff(repo, review)), /pass.*--head/is)
+    }
+    // Metadata gate fixtures deliberately start with a pin on main so the
+    // later full-diff check has no diff in the shared checkout.
+    const head = verifyAmbiguousHead ? headSha : baseSha
+    const updated = await asAgent("alpha", () => patchHandoff(
+      repo, claimFromWorktree ? review : { ...review, head },
+    ))
+    await fn({ repo, lane, fakeCgraph, updated, headSha })
   } finally {
     if (previousHome === undefined) delete process.env.BRAIN_TRAIN_HOME
     else process.env.BRAIN_TRAIN_HOME = previousHome
     await fs.rm(root, { recursive: true, force: true })
   }
 }
+
+it("pins the recorded worktree branch when review starts from the main checkout", async () => {
+  await withWorktreeLaneInReview(({ updated, headSha }) => {
+    assert.equal(updated.headBranch, "lane-x-work")
+    assert.equal(updated.reviewHead, headSha)
+  }, { claimFromWorktree: true })
+})
+
+it("requires an explicit head from the base checkout when the lane worktree is unknown", async () => {
+  await withWorktreeLaneInReview(({ updated, headSha }) => {
+    assert.equal(updated.reviewHead, headSha)
+  }, { verifyAmbiguousHead: true })
+})
 
 describe("metadata-only update on a needs-review lane (spec 015 row 19)", () => {
   it("accepts metadata from either lane agent without --no-diff when the diff lives on a worktree branch", async () => {

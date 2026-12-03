@@ -12,7 +12,6 @@ import { promisify } from "node:util"
 import {
   BtrainError,
   checkHandoff,
-  detectCurrentAgent,
   getPrFlowConfig,
   getRepoPaths,
   normalizePrNumber,
@@ -20,8 +19,8 @@ import {
   readProjectConfig,
   resolveHandoff,
 } from "./core.mjs"
-import { applyTransition } from "./transitions.mjs"
-import { enforceLocalReview } from "./local_review.mjs"
+import { applyTransition, mergeNextAction } from "./transitions.mjs"
+import { enforceLocalReview, requirePrOwner } from "./local_review.mjs"
 import {
   appendComments,
   fetchAllComments,
@@ -904,7 +903,7 @@ function findLane(result, laneId) {
   return result.current || null
 }
 
-async function resolveLaneAndPr(repoRoot, options) {
+async function resolveLaneAndPr(repoRoot, options, authorize) {
   const laneId = String(options.lane || "").trim()
   const handoff = await checkHandoff(repoRoot)
   if (handoff.lanes && !laneId) {
@@ -914,6 +913,7 @@ async function resolveLaneAndPr(repoRoot, options) {
   if (!lane) {
     throw new Error(`Unknown lane: ${laneId}`)
   }
+  authorize?.(lane)
   const explicitPr = normalizePrNumber(options.pr)
   const linkedPr = normalizePrNumber(lane.prNumber)
   // A lane-locked runner may only operate on its own lane's PR: polling or
@@ -1629,89 +1629,16 @@ async function localBranchIsPrHead(repoRoot, branchName, headRepo, headRefName) 
   return false
 }
 
-/**
- * The refusal a GitHub-facing `btrain pr` step gets from an agent that is not
- * the lane's owner, or null.
- *
- * Every step that speaks for the lane on GitHub is the owner's. A reviewer's
- * job ends at one of the two btrain verdicts, and approving does not extend
- * it: the lane keeps naming that agent as its reviewer through `ready-for-pr`,
- * `pr-review`, and `ready-to-merge`, and a dispatched reviewer runs in the
- * owner's repository where `btrain pr` is on its allow-list. So the identity
- * is checked in the command, not only in the dispatch prompt and the runner's
- * permissions, and it is checked before the step pushes, opens, or posts
- * anything — a refusal that arrives after `git push` and `gh pr create` has
- * already published the branch and opened the PR.
- *
- * The acting identity is the runtime-detected agent whenever btrain verified
- * one, the same source every other role guard reads, and the `--actor` label
- * only where there is none: the option names the agent a step acts as, and it
- * is not authority to act as another agent. A label that disagrees with a
- * verified runtime agent is refused here, because the lane write rejects the
- * same conflict at the link — after the branch is published and the PR is
- * open. A caller btrain cannot identify and that names no actor is not refused
- * here at all: `requestReviewComments` and `runPrCreate` both run the
- * local-review gate, which needs a recorded peer approval no reviewer's own
- * turn can produce.
- *
- * `ownerOnly` is for the steps that publish. The bot request keeps its
- * narrower rule — the reviewer by identity — because that is the gate the
- * reviewer ban has always been.
- */
-function refusePrStepIdentity(config, lane, laneId = "", { command, ownerOnly = false, actor = "" } = {}) {
-  const laneLabel = laneId || "(single)"
-  const laneArg = laneId ? ` --lane ${laneId}` : ""
-  const identity = detectCurrentAgent(config)
-  const runtime = identity.status === "verified" ? String(identity.agentName || "").trim() : ""
-  const named = String(actor || "").trim()
-
-  if (runtime && named && named.toLowerCase() !== runtime.toLowerCase()) {
-    return new BtrainError({
-      message: `\`${command}\` was asked to act as ${named}, but the runtime agent is ${runtime}.`,
-      reason: "--actor is a label for the step, not authority to act as another agent. "
-        + "The conflict is refused before any git or GitHub call, so it cannot surface at the lane write with the branch already published.",
-      fix: `Run it as ${named} (BTRAIN_AGENT=${named}), or drop --actor and let ${runtime} run `
-        + `${command}${laneArg} for the lane it owns.`,
-    })
-  }
-
-  const acting = runtime || named
-  const key = acting.toLowerCase()
-  const reviewer = String(lane?.reviewer || "").trim().toLowerCase()
-  const owner = String(lane?.owner || "").trim().toLowerCase()
-  if (!key) return null
-
-  if (reviewer && key === reviewer && key !== owner) {
-    return new BtrainError({
-      message: `\`${command}\` is not available to ${acting}, the reviewer of lane ${laneLabel}.`,
-      reason: "A reviewer reviews locally. The GitHub steps belong to the lane owner after local peer review, so the reviewer never speaks for the lane on GitHub.",
-      fix: `End the review with btrain handoff resolve${laneArg} or btrain handoff request-changes${laneArg}. `
-        + `The owner (${lane?.owner || "owner"}) then runs ${command}${laneArg}.`,
-    })
-  }
-
-  if (!ownerOnly || !owner || key === owner) return null
-  return new BtrainError({
-    message: `\`${command}\` is not available to ${acting} on lane ${laneLabel}, which ${lane?.owner} owns.`,
-    reason: "The GitHub steps are the lane owner's, and this one publishes a branch and opens a PR. "
-      + "btrain refuses before it pushes, so a mismatched actor cannot leave a published branch or an open PR behind.",
-    fix: `Let ${lane?.owner} run ${command}${laneArg}, or hand the lane over first with `
-      + `btrain handoff update${laneArg} --owner ${acting} --actor "${lane?.owner}".`,
-  })
-}
-
 // Use the current GitHub revision in each review request.
 async function requestReviewComments(repoRoot, prNumber, botIds, prFlowConfig, context = {}) {
   if (botIds.length === 0) return []
   const laneId = context.laneId || ""
   const lane = findLane(await checkHandoff(repoRoot), laneId)
   if (!lane) throw new Error(`Unknown lane: ${laneId}`)
-  // Before the first GitHub read, so a refused request posts nothing and asks
-  // nothing.
-  const refusal = refusePrStepIdentity(await readProjectConfig(repoRoot), lane, laneId, {
-    command: "btrain pr request-review",
+  requirePrOwner(await readProjectConfig(repoRoot), lane, {
+    command: "btrain pr request-review", actor: context.actor,
+    allow: context.allowPr, flag: "--allow-pr",
   })
-  if (refusal) throw refusal
   const target = context.prRepo || ""
   const { headRefOid, headRefName, headRepo, baseRefName, baseRefOid, repo: prRepo } = await fetchAuthoritativePrHead(repoRoot, prNumber, target)
   if (!FULL_OBJECT_ID_PATTERN.test(headRefOid)) {
@@ -1777,6 +1704,10 @@ export async function applyPrStatusToHandoff(repoRoot, options, status) {
   const prFlowStatuses = new Set(["ready-for-pr", "pr-review", "ready-to-merge", "changes-requested"])
 
   if (status.overall === "merged") {
+    requirePrOwner(await readProjectConfig(repoRoot), lane, {
+      command: "btrain pr poll --apply", actor,
+      allow: options["allow-merge"] === true, flag: "--allow-merge",
+    })
     if (!prFlowStatuses.has(lane.status)) {
       throw new BtrainError({
         message: `Cannot apply merged-PR outcome to lane ${laneId} in \`${lane.status}\`.`,
@@ -1790,6 +1721,7 @@ export async function applyPrStatusToHandoff(repoRoot, options, status) {
       pr: prNumber,
       final: true,
       viaPrOutcome: true,
+      "allow-merge": options["allow-merge"],
       summary: `PR #${prNumber} merged${status.pr.mergedAt ? ` at ${status.pr.mergedAt}` : ""}.`,
     })
     return "resolved"
@@ -1813,6 +1745,7 @@ export async function applyPrStatusToHandoff(repoRoot, options, status) {
       pr: prNumber,
       final: true,
       viaPrOutcome: true,
+      "allow-merge": true,
       summary: `PR #${prNumber} closed without a merge; lane resolved and locks released per spec 002 v1.1.2. Reopen with a fresh claim if the work should continue.`,
     })
     return "resolved"
@@ -1847,7 +1780,7 @@ export async function applyPrStatusToHandoff(repoRoot, options, status) {
       status: "ready-to-merge",
       pr: prNumber,
       transitionEvent: "pr-poll",
-      next: `Required bot feedback is clear on PR #${prNumber}. Merge the PR, then run \`btrain pr poll --lane ${laneId} --apply\` to resolve the lane.`,
+      next: mergeNextAction(lane.owner, prNumber, laneId),
     })
     return "ready-to-merge"
   }
@@ -1858,6 +1791,7 @@ export async function applyPrStatusToHandoff(repoRoot, options, status) {
     status: "pr-review",
     pr: prNumber,
     transitionEvent: "pr-poll",
+    "allow-pr": options["allow-pr"],
     next: `Waiting on required PR reviewers for PR #${prNumber}. Poll with \`btrain pr poll --lane ${laneId} --apply\`.`,
   })
   return "pr-review"
@@ -1866,7 +1800,20 @@ export async function applyPrStatusToHandoff(repoRoot, options, status) {
 export async function runPrPoll(repoRoot, options = {}) {
   const config = await readProjectConfig(repoRoot)
   const prFlowConfig = getPrFlowConfig(config)
-  const { laneId, prNumber, prRepo } = await resolveLaneAndPr(repoRoot, options)
+  const { laneId, prNumber, prRepo } = await resolveLaneAndPr(repoRoot, options, (lane) => {
+    if (options["request-review"]) requirePrOwner(config, lane, {
+      command: "btrain pr poll --request-review", actor: options.actor,
+      allow: options["allow-pr"] === true, flag: "--allow-pr",
+    })
+    if (options.apply && lane.status === "ready-for-pr") requirePrOwner(config, lane, {
+      command: "btrain pr poll --apply", actor: options.actor,
+      allow: options["allow-pr"] === true, flag: "--allow-pr",
+    })
+    if (options.apply && lane.status === "ready-to-merge") requirePrOwner(config, lane, {
+      command: "btrain pr poll --apply", actor: options.actor,
+      allow: options["allow-merge"] === true, flag: "--allow-merge",
+    })
+  })
   const identity = await prRestIdentity(repoRoot, prRepo)
   const rawComments = await fetchAllComments({ ...identity, prNumber, cwd: repoRoot })
   const shaped = shapeComments(rawComments)
@@ -1909,6 +1856,7 @@ export async function runPrPoll(repoRoot, options = {}) {
       laneId,
       prRepo,
       headSha: status.pr.headSha,
+      actor: options.actor, allowPr: options["allow-pr"] === true,
       base: { repo: canonicalRepoIdentity(prRepoIdentityFromUrl(status.pr.url)), ref: status.pr.base, sha: status.pr.baseSha },
     })
     for (const item of posted) {
@@ -1922,9 +1870,14 @@ export async function runPrPoll(repoRoot, options = {}) {
 export async function runPrRequestReview(repoRoot, options = {}) {
   const config = await readProjectConfig(repoRoot)
   const prFlowConfig = getPrFlowConfig(config)
-  const { laneId, prNumber, prRepo } = await resolveLaneAndPr(repoRoot, options)
+  const allowPr = options["allow-pr"] === true
+  const { laneId, prNumber, prRepo } = await resolveLaneAndPr(repoRoot, options, (lane) =>
+    requirePrOwner(config, lane, { command: "btrain pr request-review", actor: options.actor, allow: allowPr, flag: "--allow-pr" }),
+  )
   const botIds = botsOptionToIds(options.bots, prFlowConfig)
-  const posted = await requestReviewComments(repoRoot, prNumber, botIds, prFlowConfig, { laneId, prRepo })
+  const posted = await requestReviewComments(repoRoot, prNumber, botIds, prFlowConfig, {
+    laneId, prRepo, actor: options.actor, allowPr,
+  })
 
   for (const item of posted) {
     console.log(`requested ${item.bot}: ${item.body}`)
@@ -2083,10 +2036,10 @@ export async function runPrCreate(repoRoot, options = {}) {
   // Who is running it, before git and GitHub. This step publishes the branch
   // and opens the PR, so the role check cannot wait for the bot request at the
   // end of the command — `--bots none` skips that one entirely.
-  const identityRefusal = refusePrStepIdentity(config, lane, laneId, {
-    command: "btrain pr create", ownerOnly: true, actor: options.actor,
+  const allowPr = options["allow-pr"] === true
+  requirePrOwner(config, lane, {
+    command: "btrain pr create", actor: options.actor, allow: allowPr, flag: "--allow-pr",
   })
-  if (identityRefusal) throw identityRefusal
 
   if (lane.status !== "ready-for-pr") {
     const laneLabel = laneId || "(single)"
@@ -2098,7 +2051,7 @@ export async function runPrCreate(repoRoot, options = {}) {
     )
   }
 
-  validatePrCreateTransition(lane, options.actor || lane.owner || "btrain")
+  validatePrCreateTransition(lane, lane.owner || options.actor || "btrain")
   const branch = await gitText(["branch", "--show-current"], repoRoot)
   if (!branch || ["main", "master"].includes(branch)) {
     throw new Error("Create a feature branch before running `btrain pr create`.")
@@ -2184,7 +2137,8 @@ export async function runPrCreate(repoRoot, options = {}) {
 
   await patchHandoff(repoRoot, {
     lane: laneId,
-    actor: options.actor || lane.owner || "btrain",
+    actor: options.actor ?? (allowPr ? undefined : lane.owner || "btrain"),
+    "allow-pr": options["allow-pr"],
     status: "pr-review",
     pr: number,
     transitionEvent: "pr-create",
@@ -2197,7 +2151,7 @@ export async function runPrCreate(repoRoot, options = {}) {
 
   const botIds = botsOptionToIds(options.bots, prFlowConfig)
   const posted = await requestReviewComments(repoRoot, number, botIds, prFlowConfig, {
-    laneId, prRepo, headSha, base: ghRepoFlagFor(targetBase.repo) ? targetBase : null,
+    laneId, prRepo, headSha, actor: options.actor, allowPr, base: ghRepoFlagFor(targetBase.repo) ? targetBase : null,
   })
   for (const item of posted) {
     console.log(`requested ${item.bot}: ${item.body}`)
