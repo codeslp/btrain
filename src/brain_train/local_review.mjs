@@ -887,12 +887,20 @@ function runnerExitEvidence({ agent, executable, result }) {
  * report what was observed: whether its process ran at all, which executable
  * it was, and how it exited. A notify-only reviewer never runs, so it can
  * never contribute evidence.
+ *
+ * A backup dispatch is a review, so it is always built as one: the reviewer's
+ * prompt, the reviewer's read-only phase, and `peerReview`. Reading the phase
+ * off the lane's current status would widen it the moment the status moves —
+ * a peer that approves mid-chain turns `needs-review` into `ready-for-pr`,
+ * and the loop's table answers "pr" for that. The phase still comes from the
+ * loop's own table, asked about a lane in review, so one place keeps the
+ * mapping.
  */
 async function dispatchCandidate(candidate, candidateLane, { laneId, runners, onEvent }) {
   const runner = runners.resolve(candidate, {
-    prompt: dispatchPromptFor(runners.loopPrompt, { laneId, status: candidateLane.status }),
-    permissionPhase: runners.permissionPhase(candidateLane),
-    peerReview: candidateLane.status === "needs-review",
+    prompt: buildReviewerDispatchPrompt(runners.loopPrompt, { laneId }),
+    permissionPhase: runners.permissionPhase({ ...candidateLane, status: "needs-review" }),
+    peerReview: true,
   })
   if (runner.type !== "cli") return { ran: false, reason: "no-runner" }
   try {
@@ -942,6 +950,20 @@ export async function driveReviewerOutage(repoRoot, config, {
   const originalReviewer = String(lane.reviewer || "").trim()
   let reassigned = false
 
+  /**
+   * The result to return when `state` shows the review already finished, or
+   * null to carry on with this candidate. A reviewer reviewed, so a standing
+   * fallback is retired here as it is after a backup's own verdict.
+   */
+  const stopForVerdict = async (state, candidate) => {
+    if (serialize(state) === beforeFingerprint || state.status === "needs-review") return null
+    onEvent(`lane left local review while ${agent} was unavailable; ${candidate} was not dispatched`)
+    await revokeLocalReviewFallback(repoRoot, config, {
+      laneId, actor: state.reviewer || actor, reason: "reviewer-ran", state: standingFallback,
+    })
+    return { evidence: true, activated: false, verdict: state, reassigned, originalReviewer }
+  }
+
   for (const candidate of resolveFallbackReviewerChain({ lane, config })) {
     // Only a current observation of this review attempt covers a candidate.
     // An expired one proves nothing about the provider now, so skipping the
@@ -950,13 +972,26 @@ export async function driveReviewerOutage(repoRoot, config, {
     const covered = new Set((await observations()).map((item) => String(item.agent || "").trim().toLowerCase()))
     if (covered.has(candidate)) continue
 
+    // Walking the chain takes time, and the assigned peer can finish the
+    // review inside it — its own runner failing is not the peer giving up.
+    // The live review is checked before the lane is reassigned and again
+    // before a runner is selected, because the reassignment takes time too: a
+    // lane that has left `needs-review` gets no backup at all. Reassigning or
+    // dispatching then would act on another claim's work, and the verdict in
+    // hand is the lane's.
+    const stale = await stopForVerdict(await readLane(), candidate)
+    if (stale) return stale
+
     // A backup can only end a review the lane names it for, so the lane is
     // asked to name it. The ordinary reassignment decides: when it refuses —
     // a same-lab backup with no audited override, a prior author — the need
     // is recorded instead and the dispatch still runs, because its exit is
     // the evidence the fallback needs.
     reassigned = await reassign({ reviewer: candidate, actor }) || reassigned
-    const attempt = await dispatchCandidate(candidate, await readLane(), { laneId, runners, onEvent })
+    const snapshot = await readLane()
+    const raced = await stopForVerdict(snapshot, candidate)
+    if (raced) return raced
+    const attempt = await dispatchCandidate(candidate, snapshot, { laneId, runners, onEvent })
     if (!attempt.ran) {
       onEvent(`the fallback needs an observed exit from ${candidate}: ${attempt.reason}`)
       return { evidence: true, activated: false, reason: attempt.reason, reassigned, originalReviewer }

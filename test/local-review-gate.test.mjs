@@ -12,6 +12,7 @@ import {
   buildReviewerUnavailableEvidence,
   currentClaimOutageEvidence,
   detectPrOpenedBeforeReview,
+  driveReviewerOutage,
   enforceLocalReview,
   evaluateLocalReviewFallback,
   EVIDENCE_SOURCE_RUNNER_EXIT,
@@ -1293,6 +1294,109 @@ describe("local-review fallback authorization", () => {
     }
     // Another lane's outage is never this lane's.
     assert.deepEqual(agents([{ ...fresh, laneId: "b" }], { now, windowMs }), [])
+  })
+
+  // The assigned peer can approve between its own runner's quota failure and
+  // the backup's dispatch: the outage driver walks a chain, and each step
+  // takes time. A backup started after that is reviewing a lane that is no
+  // longer in review, and the loop's permission table would hand it the PR
+  // phase it reads off the new status. Nothing may be prepared or started
+  // once the lane has left `needs-review`, and the peer's verdict stands.
+  it("starts no backup once the assigned peer has finished the review", async () => {
+    await withRepo(async ({ repo, home }) => {
+      await withBackupReviewer(repo)
+      await handOff(repo, home)
+      const config = await readProjectConfig(repo)
+      const lane = await laneA(repo)
+      const prepared = []
+
+      const outage = await driveReviewerOutage(repo, config, {
+        laneId: "a",
+        lane,
+        agent: "beta",
+        executable: "codex",
+        // The real terminal Codex quota envelope on the provider's own channel.
+        result: { status: "failed", exitCode: 1, ...await providerChannel("codex-usage-limit.txt") },
+        runners: {
+          loopPrompt: "bth --lane a",
+          permissionPhase: (state) => (state.status === "needs-review" ? "read" : "pr"),
+          resolve: (candidate, options) => {
+            prepared.push({ candidate, ...options })
+            return { type: "cli", command: "/bin/echo", args: [], displayCommand: "echo" }
+          },
+          execute: async () => ({ status: "completed", exitCode: 0, stdout: "", stderr: "" }),
+        },
+        // The peer's real approval lands here, in the window the driver has
+        // between recording the outage and dispatching the backup.
+        reassign: async () => {
+          await finishPeerReview(repo, home)
+          return false
+        },
+        readLane: () => laneA(repo),
+        serialize: (state) => JSON.stringify(state),
+        beforeFingerprint: JSON.stringify(lane),
+      })
+
+      assert.deepEqual(prepared, [], `no backup runner may be prepared: ${JSON.stringify(prepared)}`)
+      assert.equal(outage.activated, false)
+      assert.equal(outage.verdict?.status, "ready-for-pr", "the peer's own verdict stands")
+      assert.deepEqual((await readLaneEvents(repo, "a")).filter((event) => event.type === "local-review-fallback"), [],
+        "a lane the peer approved needs no fallback")
+      assert.equal((await laneA(repo)).status, "ready-for-pr")
+      // The assigned peer's approval is the lane's, so the PR steps are open.
+      await enforceLocalReview(repo, config, {
+        lane: await laneA(repo), laneId: "a", stage: "Creating a PR", headSha: (await laneA(repo)).reviewHead,
+      })
+    })
+  })
+
+  // A backup reviews, whatever the lane snapshot says, so its runner is built
+  // with the reviewer's own permissions and prompt rather than whatever phase
+  // the lane's status happens to map to.
+  it("builds a backup dispatch with the reviewer's permissions and prompt", async () => {
+    await withRepo(async ({ repo, home }) => {
+      await withBackupReviewer(repo)
+      await handOff(repo, home)
+      const config = await readProjectConfig(repo)
+      const lane = await laneA(repo)
+      const prepared = []
+
+      const outage = await driveReviewerOutage(repo, config, {
+        laneId: "a",
+        lane,
+        agent: "beta",
+        executable: "codex",
+        result: { status: "failed", exitCode: 1, ...await providerChannel("codex-usage-limit.txt") },
+        runners: {
+          loopPrompt: "bth --lane a",
+          // A table that would hand a PR phase to anything but needs-review,
+          // called with whatever snapshot the driver chooses.
+          permissionPhase: (state) => (state.status === "needs-review" ? "read" : "pr"),
+          resolve: (candidate, options) => {
+            prepared.push({ candidate, ...options })
+            // Named for the real executable, because a quota signature is
+            // scoped to the provider whose exit it came from.
+            return { type: "cli", command: "/opt/bin/agent", args: [], displayCommand: "agent" }
+          },
+          execute: async () => ({ status: "failed", exitCode: 1, ...await providerChannel("cursor-weekly-usage-limit.txt") }),
+        },
+        reassign: async () => true,
+        readLane: () => laneA(repo),
+        serialize: (state) => JSON.stringify(state),
+        beforeFingerprint: JSON.stringify(lane),
+      })
+
+      assert.equal(prepared.length, 1, JSON.stringify(prepared))
+      assert.equal(prepared[0].candidate, "gamma")
+      assert.equal(prepared[0].permissionPhase, "read", "a backup gets the reviewer's read-only phase")
+      assert.equal(prepared[0].peerReview, true, "a backup is a peer review")
+      for (const line of REVIEWER_DISPATCH_POLICY_LINES) {
+        const expected = line.startsWith("End this job") ? "btrain handoff resolve --lane a" : line
+        assert.ok(prepared[0].prompt.includes(expected), `the backup prompt must carry: ${expected}\n${prepared[0].prompt}`)
+      }
+      // Both reviewers are out, so this round still ends in the fallback.
+      assert.equal(outage.activated, true, JSON.stringify(outage))
+    })
   })
 
   it("audits the reviewer outage and the activation in the lane event log", async () => {
