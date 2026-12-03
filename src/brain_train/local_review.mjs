@@ -795,20 +795,20 @@ export async function readLocalReviewFallback(repoRoot, { laneId = "", now = Dat
  * no longer says one was standing. The entry names which dispatch ended it.
  */
 export async function revokeLocalReviewFallback(repoRoot, config, { laneId = "", actor = "", reason = "reviewer-ran", state } = {}) {
-  if (state === undefined) state = await readLocalReviewFallback(repoRoot, { laneId })
-  if (!state) return { revoked: false }
+  const standing = state === undefined ? await readLocalReviewFallback(repoRoot, { laneId }) : state
+  if (!standing) return { revoked: false }
   await appendWorkflowEvent(repoRoot, config, {
     type: LOCAL_REVIEW_FALLBACK_REVOKED_EVENT,
     actor,
     laneId,
     details: {
       reason,
-      activatedAt: state.activatedAt,
-      expiresAt: state.expiresAt,
-      reviewers: state.reviewers || [],
+      activatedAt: standing.activatedAt,
+      expiresAt: standing.expiresAt,
+      reviewers: standing.reviewers || [],
     },
   })
-  return { revoked: true, activatedAt: state.activatedAt }
+  return { revoked: true, activatedAt: standing.activatedAt }
 }
 
 /**

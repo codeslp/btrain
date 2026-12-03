@@ -1597,12 +1597,14 @@ function requirePrIdentity(pr, prNumber, prRepo) {
 export async function resolveBranchHeadRepository(repoRoot, branch) {
   const name = String(branch || "").trim()
   if (!name) return ""
+  const config = async (key) => gitText(["config", "--get", key], repoRoot).catch(() => "")
   const symbolic = await gitText(["rev-parse", "--symbolic-full-name", `${name}@{push}`], repoRoot).catch(() => "")
-  const remote = symbolic.startsWith("refs/remotes/")
-    ? symbolic.split("/")[2] || ""
-    : (await gitText(["config", "--get", `branch.${name}.pushRemote`], repoRoot).catch(() => ""))
-      || (await gitText(["config", "--get", "remote.pushDefault"], repoRoot).catch(() => ""))
-      || "origin"
+  let remote = ""
+  if (symbolic.startsWith("refs/remotes/")) {
+    remote = symbolic.split("/")[2] || ""
+  } else {
+    remote = await config(`branch.${name}.pushRemote`) || await config("remote.pushDefault") || "origin"
+  }
   if (!remote) return ""
   const urls = await gitText(["remote", "get-url", "--push", "--all", remote], repoRoot).catch(() => "")
   for (const url of urls.split("\n").map((value) => value.trim()).filter(Boolean)) {
