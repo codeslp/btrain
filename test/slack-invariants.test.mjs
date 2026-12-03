@@ -210,6 +210,40 @@ async function git(args) {
   }
 }
 
+// ---------------------------------------------------------------------------
+// Invariant 8's scope
+//
+// The two pinned line counts are a constraint on *this* workstream: the
+// publisher wires into `core.mjs` at a few small seams, and the pin is how a
+// Slack lane proves it stayed that small. It is not a freeze on `core.mjs`
+// for every other lane, and used as one it fails the next lane to touch
+// `patchHandoff` for an unrelated reason while saying "slack".
+// `test/decomposition_inventory.test.mjs` holds the absolute pins, and the
+// rest of this test — no function added, the assignment JSON unchanged, the
+// stage inventory, the one-entry-point import rule — stays global.
+//
+// So the comparison with the branch point applies when the branch touches the
+// Slack surface: a module under `src/brain_train/slack/`, or a changed line in
+// `core.mjs` that names the publisher.
+const PINNED_FUNCTIONS = ["patchHandoff", "runLoop"]
+const SLACK_MODULE_PREFIX = "src/brain_train/slack/"
+
+export function slackSurfaceTouched({ files = [], coreDiff = "" } = {}) {
+  if (files.some((file) => String(file).startsWith(SLACK_MODULE_PREFIX))) return true
+  return String(coreDiff).split("\n")
+    .filter((line) => /^[+-]/.test(line) && !/^(\+\+\+|---)/.test(line))
+    .some((line) => /slack/i.test(line))
+}
+
+/** The pinned functions whose length differs, as `name: base -> head`. */
+export function pinnedLineDrift(baseSpans, headSpans, names = PINNED_FUNCTIONS) {
+  const lines = (spans, name) => spans.find((span) => span.name === name)?.lines
+  return names
+    .map((name) => ({ name, base: lines(baseSpans, name), head: lines(headSpans, name) }))
+    .filter((row) => row.base !== row.head)
+    .map((row) => `${row.name}: ${row.base} -> ${row.head}`)
+}
+
 describe("spec 024 publisher invariants", () => {
   it("1. with the toggle off or absent, nothing is written under .btrain/slack/ and fetch is never called", async () => {
     for (const toggle of ["absent", "off"]) {
@@ -491,26 +525,30 @@ describe("spec 024 publisher invariants", () => {
     assert.deepEqual(fixture.calls(), [], "flush also skips while the lock is live")
   })
 
-  it("8. core.mjs gains no function, keeps its pinned line counts, and imports only the slack entry point", async (t) => {
+  it("8. core.mjs gains no function, keeps its pinned line counts on a Slack change, and imports only the slack entry point", async (t) => {
     const inventory = await exec("node", [path.join(REPO_ROOT, "scripts/decomposition_inventory.mjs"), "--stages"], { cwd: REPO_ROOT })
       .then(() => 0, (error) => (typeof error.code === "number" ? error.code : 1))
     assert.equal(inventory, 0, "node scripts/decomposition_inventory.mjs --stages exits 0")
 
     const { readFunctionSpans } = await import(new URL("../scripts/decomposition_inventory.mjs", import.meta.url))
     const { spans } = readFunctionSpans(path.join(REPO_ROOT, CORE_RELATIVE))
-    const linesOf = (list, name) => list.find((span) => span.name === name).lines
 
     // `--stages` passes when a new function is also added to the assignment
     // JSON, so compare against the branch point: no function added to
-    // core.mjs, patchHandoff and runLoop the same length, and no change to
-    // the JSON. This guards a branch; on main the branch point is HEAD and
-    // the comparison is empty. test/decomposition_inventory.test.mjs pins
-    // the two lengths themselves.
+    // core.mjs, and no change to the JSON. This guards a branch; on main the
+    // branch point is HEAD and the comparison is empty.
+    //
+    // The two pinned line counts are compared when the branch touches the
+    // Slack surface (see `slackSurfaceTouched` above).
+    // test/decomposition_inventory.test.mjs pins the two lengths themselves.
     const base = (await git(["merge-base", "HEAD", "origin/main"]))?.trim()
     if (!base) {
       t.diagnostic("origin/main is not available; skipped the comparison with the branch point")
     } else {
       const baseCore = await git(["show", `${base}:${CORE_RELATIVE}`])
+      const changedFiles = (await git(["diff", "--name-only", base, "HEAD"]) || "").split("\n").filter(Boolean)
+      const coreDiff = await git(["diff", "--unified=0", base, "HEAD", "--", CORE_RELATIVE]) || ""
+      const touchesSlack = slackSurfaceTouched({ files: changedFiles, coreDiff })
       const scratch = await fs.mkdtemp(path.join(os.tmpdir(), "btrain-core-base-"))
       try {
         await fs.writeFile(path.join(scratch, "core.mjs"), baseCore, "utf8")
@@ -518,8 +556,13 @@ describe("spec 024 publisher invariants", () => {
         const baseNames = new Set(baseSpans.map((span) => span.name))
         const added = spans.map((span) => span.name).filter((name) => !baseNames.has(name))
         assert.deepEqual(added, [], "core.mjs gains no function")
-        for (const name of ["patchHandoff", "runLoop"]) {
-          assert.equal(linesOf(spans, name), linesOf(baseSpans, name), `${name} keeps its line count`)
+
+        const drift = pinnedLineDrift(baseSpans, spans)
+        if (touchesSlack) {
+          assert.deepEqual(drift, [],
+            "a change to the Slack surface must leave patchHandoff and runLoop at their branch-point lengths")
+        } else if (drift.length > 0) {
+          t.diagnostic(`the Slack surface is untouched; ${drift.join(", ")} is this branch's own change`)
         }
       } finally {
         await fs.rm(scratch, { recursive: true, force: true })
@@ -538,6 +581,55 @@ describe("spec 024 publisher invariants", () => {
       if (!file.endsWith(".mjs")) continue
       const source = await fs.readFile(file, "utf8")
       assert.doesNotMatch(source, /from\s+["'][^"']*core\.mjs["']|import\(\s*["'][^"']*core\.mjs["']/, `${path.relative(REPO_ROOT, file)} imports core.mjs`)
+    }
+  })
+
+  // Invariant 8 is scoped, not weakened: a Slack lane that grows a pinned
+  // function still fails. The scope and the comparison are checked on inputs
+  // the test supplies, because the one thing a conditional gate must prove is
+  // that its condition selects the workstream it is for — and that it is the
+  // real span reader doing the comparison, not a recorded number.
+  it("8b. the Slack-scoped pin selects the Slack workstream and still catches a change in it", async () => {
+    const { readFunctionSpans } = await import(new URL("../scripts/decomposition_inventory.mjs", import.meta.url))
+
+    // A Slack module, and a `core.mjs` line that names the publisher, are the
+    // workstream. A core change that names nothing of it is not.
+    assert.equal(slackSurfaceTouched({ files: [`${SLACK_MODULE_PREFIX}render.mjs`] }), true)
+    assert.equal(slackSurfaceTouched({
+      files: [CORE_RELATIVE],
+      coreDiff: "@@ -1 +1 @@\n+import { deliverAfterCommand } from \"./slack/index.mjs\"\n",
+    }), true)
+    assert.equal(slackSurfaceTouched({
+      files: [CORE_RELATIVE, "src/brain_train/local_review.mjs"],
+      coreDiff: "@@ -1 +1 @@\n--- a/src/brain_train/core.mjs\n+++ b/src/brain_train/core.mjs\n+  const standingFallback = null\n",
+    }), false)
+    assert.equal(slackSurfaceTouched({}), false)
+
+    // The comparison itself, through the real span reader: one pinned
+    // function grows by a line and the drift names it.
+    const scratch = await fs.mkdtemp(path.join(os.tmpdir(), "btrain-pin-scope-"))
+    try {
+      const sourceOf = (extra) => [
+        "async function patchHandoff(repoRoot, options) {",
+        "  return options",
+        ...extra,
+        "}",
+        "",
+        "async function runLoop(options) {",
+        "  return options",
+        "}",
+        "",
+      ].join("\n")
+      const basePath = path.join(scratch, "base.mjs")
+      const headPath = path.join(scratch, "head.mjs")
+      await fs.writeFile(basePath, sourceOf([]), "utf8")
+      await fs.writeFile(headPath, sourceOf(["  await deliverLaneCard(repoRoot)"]), "utf8")
+      const baseSpans = readFunctionSpans(basePath).spans
+      const headSpans = readFunctionSpans(headPath).spans
+      assert.deepEqual(pinnedLineDrift(baseSpans, headSpans), ["patchHandoff: 3 -> 4"])
+      assert.deepEqual(pinnedLineDrift(baseSpans, baseSpans), [])
+    } finally {
+      await fs.rm(scratch, { recursive: true, force: true })
     }
   })
 })
