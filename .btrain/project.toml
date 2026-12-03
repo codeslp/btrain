@@ -115,6 +115,16 @@ handoff_path = ".claude/collab/HANDOFF_O.md"
 enabled = true
 advise_on = ["lock_overlap", "drift", "packet_truncated"]
 
+# The reviewers the evidenced reviewer-outage fallback must clear, in order
+# (spec 002, "The evidenced reviewer-outage fallback"). Without this list the
+# chain is derived from the roster, which gives the same two names here; it is
+# written down so a roster change cannot quietly leave the assigned Codex peer
+# as the only reviewer the fallback waits for. The fallback then needs a
+# provider quota error from Codex *and* from the cross-lab Cursor reviewer,
+# observed by btrain on each provider's own channel.
+[review]
+reviewer_order = ["codex-reviewer", "cursor-reviewer"]
+
 # Spec 024 pilot (T028): the Slack lane publisher is on for this repository
 # only. Every feature absent from this table stays on; slack_listen is
 # explicit-only and stays off. Without ~/.btrain/slack.json the publisher

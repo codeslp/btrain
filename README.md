@@ -438,6 +438,10 @@ In PR-flow repos a lane reaches GitHub only through a local peer.
    handoff`, `btrain status`, and `btrain doctor` compare the lane's head
    branch with the repository's open PRs and report one opened outside the
    tool, once per finding in the lane log; the lane still waits for the peer.
+   The comparison follows the branch to where it pushes, so a PR opened from
+   the lane's own fork is found too, while another account's fork of the same
+   repository is not the lane's. A PR that is simply unlinked, whose head is
+   the commit the peer already approved, is not reported.
 2. **The fallback needs proof from every configured reviewer.** When no
    reviewer can run, the owner enters `ready-for-pr` on the evidenced
    reviewer-outage fallback. btrain must observe a terminal provider quota
@@ -446,11 +450,20 @@ In PR-flow repos a lane reaches GitHub only through a local peer.
    CLI's `--json` failure events, the Cursor CLI's standard error), with a
    failing exit of that same process, inside
    `[review].local_review_fallback_window` (30 minutes by default). One
-   reviewer out of usage is no outage: the dispatch assigns and tries the next
-   name, and records the reassignment either way. An agent's report, a lane
-   note, a handoff summary, the runner's stdout, a timed-out dispatch, a
-   killed runner, a crash, and a network error are not evidence. While a
-   fallback stands, `btrain handoff` shows it and when it expires.
+   reviewer out of usage is no outage: the dispatch asks the lane to name the
+   next reviewer through the ordinary `handoff update --reviewer` — with its
+   author-separation, same-lab, and transition guards — and dispatches it. A
+   backup the lane can name reviews as the assigned peer and its verdict ends
+   the round, so a healthy backup means no fallback at all; a backup the
+   reassignment refuses stays unnamed, and the refusal is recorded for the
+   owner. An agent's report, a lane note, a handoff summary, the runner's
+   stdout, a timed-out dispatch, a killed runner, a crash, and a network error
+   are not evidence. Proof expires with the window: the next attempt
+   dispatches every reviewer whose proof has gone stale rather than reusing
+   it. A reviewer that runs again — with a verdict, or with a Cursor review
+   report that exits 0 — retires the fallback on the spot, and the lane log
+   records the retirement. While a fallback stands, `btrain handoff` shows it
+   and when it expires.
 3. **The author asks the bots.** After an authorized transition — the peer's
    approval or a current fallback — the lane owner runs `btrain pr create` or
    `btrain pr request-review`. Each gated stage re-reads the authorization and
@@ -470,7 +483,58 @@ In PR-flow repos a lane reaches GitHub only through a local peer.
    role forbids `gh pr comment`, `gh pr review`, and a hand-posted bot trigger
    such as `@codex review`; the dispatch prompt says so, because a reviewer
    who comments on the PR turns local review into the GitHub round it
-   precedes.
+   precedes. Asking the bots is the owner's step as well: `btrain pr
+   request-review`, `btrain pr poll --request-review`, and the request `btrain
+   pr create` makes all refuse the agent the lane names as its reviewer, and
+   refuse it after it has approved too — the lane keeps naming its reviewer
+   through the PR flow. The refusal comes before any GitHub call, so nothing
+   is posted.
+
+#### Configuring the fallback's reviewer chain
+
+The fallback waits for **every** reviewer in the chain, so the chain decides
+whether one provider's quota error can ever stand for an outage. btrain reads
+`[review].reviewer_order` when it is set; without it the chain is derived from
+the roster (every configured agent with a `cli` runner that could review the
+lane, other-lab first). A repository that configures no backup at all gets a
+refusal, `no-configured-backup`, and the audited human override — never an
+automatic bypass of peer review.
+
+Write the order down. For `ai_sales`, whose `.btrain/project.toml` has no
+`[review]` table and does not yet list the Cursor reviewer, that is three
+additions:
+
+```toml
+[agents]
+active = ["codex", "codex-reviewer", "claude", "claude-reviewer", "cursor-reviewer"]
+
+[agents.runners]
+"cursor-reviewer" = "agent -p --model grok-4.7-high-fast"
+
+[agents.labs]
+# `agent` has no lab in the runner table, and a lab-less reviewer counts as
+# same-lab. Naming the lab makes it a cross-lab reviewer for codex and claude
+# lanes, which is also what lets btrain reassign a lane to it automatically.
+"cursor-reviewer" = "xai"
+
+[review]
+reviewer_order = ["codex-reviewer", "cursor-reviewer"]
+```
+
+Ordinary local review is unaffected by the table: it only governs the
+fallback. There is no switch that disables the local-review gate — the audited
+`local-review` override is the one way past it.
+
+**Evidence is read from the provider's own channel, not from output an agent
+could have written.** The two are easy to confuse because both can arrive on
+stdout: the Codex CLI's `--json` run is a stream of provider-owned events, and
+only its terminal failure event counts; the model's own message text travels
+in that same stream as an agent message, and that never counts, even when it
+quotes the quota wording verbatim. The Cursor CLI reports its limit on
+standard error, and keeps stdout for its own JSON events. A runner's merged
+transcript is never a channel. This is why an agent cannot talk btrain into a
+fallback: it can write the words, but not the provider's event with that
+provider's failing exit.
 
 ### Review Context Fields
 

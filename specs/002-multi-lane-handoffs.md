@@ -146,6 +146,17 @@ authorize a later PR cycle.
 
 The repository, head, and base checks still run.
 
+The request itself is the owner's step. The bot-review request path refuses the
+agent the lane names as its reviewer, by runtime-detected identity, before it
+reads or posts anything on GitHub. Approving does not end that: the lane keeps
+naming the reviewer through `ready-for-pr`, `pr-review`, and `ready-to-merge`,
+and a dispatched reviewer runs in the owner's repository with `btrain pr`
+available to it. The refusal covers `btrain pr request-review`,
+`btrain pr poll --request-review`, and the request `btrain pr create` makes.
+A reviewer's turn ends at `handoff resolve` or `handoff request-changes`; the
+owner asks the bots. This is the same rule the dispatch prompt and the
+reviewer's runner permissions carry, enforced where the request is made.
+
 #### The evidenced reviewer-outage fallback
 
 A second authorization exists for the case where no reviewer can run at all.
@@ -155,10 +166,42 @@ from `needs-review` to `ready-for-pr` as it always does.
 btrain activates it only from its own observations. Each configured reviewer
 must have a terminal provider quota error of its own, observed by btrain from
 that runner's exit, inside the fallback window
-(`[review].local_review_fallback_window`, 30 minutes by default). The chain is
-the assigned peer first, then every other reviewer in
-`[review].reviewer_order`. One reviewer out of usage is not an outage; the
-request loop tries the next one.
+(`[review].local_review_fallback_window`, 30 minutes by default). One reviewer
+out of usage is not an outage; the request loop tries the next one.
+
+The chain is the assigned peer first, then the rest.
+`[review].reviewer_order` decides the rest when it is configured. When it is
+not — the common deployment — the chain is derived from the roster: every
+configured agent with a `cli` runner that could review the lane, other-lab
+first, then same-lab (spec 023 FR-2 order), excluding the owner, prior
+authors, and `notify` runners. Reading an absent order as "the assigned peer
+alone" made that peer's own quota error a repository-wide outage while another
+lab's configured reviewer was able to run, so it is not read that way.
+
+The fallback needs a backup. A chain with only the assigned peer in it is
+refused (`no-configured-backup`): one provider's quota error is that provider
+being out, not every reviewer being out. A repository that configures no
+second reviewer gets the refusal, with the configuration that would give it a
+chain, and the audited human override for the lane in hand.
+
+A backup is tried as a reviewer, not as a fallback step. The lane is asked to
+name it through the ordinary reassignment (`handoff update --reviewer`), with
+all of that command's guards: author separation (spec 005 FR-5), the same-lab
+rule and its audited override (spec 023 FR-3), and the transition gate. A
+backup the lane can name reviews as the assigned peer, and its verdict ends
+the round with no fallback at all. A backup the reassignment refuses stays
+unnamed: the need is recorded (`reviewer-reassignment-needed`, with the
+refusal), the dispatch still runs because its exit is the evidence the
+fallback needs, and the owner may reassign by hand. A dispatch never hands the
+reviewer role to an agent the ordinary command would refuse, and a
+non-assigned actor's resolve never counts as peer approval for this gate.
+
+Observation is scoped to one review attempt of the current claim. An
+observation older than the window is not current evidence, and it does not
+excuse the attempt from observing that reviewer again: the next attempt
+dispatches every reviewer whose proof has expired, so an activation always
+rests on proof of the outage now. A withdrawal, a verdict, and a retired
+fallback each clear the attempt's observations.
 
 The proof reaches btrain on the channel the provider itself writes: the
 runner's own standard error, or its structured event stream, with a failing
@@ -175,6 +218,21 @@ authorized. When the window closes, or any reviewer runs, authorization
 returns to normal peer review and the gate refuses the next stage with its
 usual message. A new claim, a request for changes, a watchdog repair, and bot
 feedback all withdraw it, as they withdraw a peer approval.
+
+A dispatched reviewer whose provider answered retires the fallback at once,
+and the retirement is recorded (`local-review-fallback-revoked`) so the log
+names the dispatch that ended the outage. Every shape of a reviewer that ran
+counts: one that submitted the verdict, a Cursor review report that exits 0
+and leaves the verdict to the peer, and a dispatch that simply exited 0
+without changing the lane. A runner that failed generically neither grants the
+fallback nor retires one.
+
+A backup that ran is the same reviewer the loop would have started directly,
+so it ends the round the same way: its findings are printed, a review-report
+runner ends the round as a review report with the lane still in
+`needs-review`, and any other completed dispatch ends it as a completed
+dispatch. A backup whose provider answered is never reported as a runner
+failure, and never as an outage.
 
 The fallback does not cover a head the peer did not review: that refusal
 stands on its own. It is not a substitute for GitHub bot review either. Bot
