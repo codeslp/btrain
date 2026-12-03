@@ -5614,6 +5614,98 @@ describe("checkLockConflicts", () => {
   })
 })
 
+describe("automatic claims at lane capacity", () => {
+  async function exerciseClaims(run) {
+    const repo = await makeTmpDir()
+    try {
+      await fs.mkdir(path.join(repo, ".btrain"))
+      await fs.writeFile(path.join(repo, ".btrain", "project.toml"), [
+        "[agents]", 'active = ["alpha", "beta"]',
+        "[lanes]", "enabled = true", 'ids = ["a"]',
+      ].join("\n"))
+      const claim = (task, files, args = []) => runBtrain(
+        ["handoff", "claim", "--task", task, "--owner", "alpha", "--files", files, ...args],
+        repo,
+        { BTRAIN_AGENT: "alpha", BTRAIN_DASHBOARD_DISABLED: "1" },
+      )
+      const first = await claim("Existing work", "src/first.mjs", ["--lane", "a"])
+      assert.equal(first.code, 0, first.stderr)
+      await run(repo, claim)
+    } finally {
+      await rmDir(repo)
+    }
+  }
+
+  it("allocates distinct lanes for concurrent work and reuses a resolved overflow lane", async () => {
+    await exerciseClaims(async (repo, claim) => {
+      const results = await Promise.all([claim("Second task", "src/second.mjs"), claim("Third task", "src/third.mjs")])
+      for (const result of results) assert.equal(result.code, 0, result.stderr)
+      assert.deepEqual(results.flatMap(({ stdout }) =>
+        [...stdout.matchAll(/^--- lane ([a-z]+) ---$/gm)].map((match) => match[1])).sort(), ["b", "c"])
+      const config = await readProjectConfig(repo)
+      assert.deepEqual(getLaneConfigs(config).map(({ id }) => id), ["a", "b", "c"])
+      const resolve = await runBtrain(["handoff", "resolve", "--lane", "b", "--summary", "Work completed"], repo, { BTRAIN_AGENT: "alpha" })
+      assert.equal(resolve.code, 0, resolve.stderr)
+      const reused = await claim("Fourth task", "src/fourth.mjs")
+      assert.equal(reused.code, 0, reused.stderr)
+      const lane = await runBtrain(["handoff", "--lane", "b"], repo)
+      assert.match(lane.stdout, /task: Fourth task/)
+      assert.deepEqual(getLaneConfigs(await readProjectConfig(repo)).map(({ id }) => id), ["a", "b", "c"])
+    })
+  })
+
+  it("shares overflow between linked worktrees", async () => {
+    await exerciseClaims(async (repo) => {
+      for (const args of [["init"], ["-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "--allow-empty", "-m", "Base"],
+        ["worktree", "add", "-b", "feature", "linked"]]) {
+        const result = await runGit(args, repo)
+        assert.equal(result.code, 0, result.stderr)
+      }
+      const result = await runBtrain(["handoff", "claim", "--task", "Linked task", "--owner", "alpha", "--files", "src/linked.mjs"],
+        path.join(repo, "linked"), { BTRAIN_AGENT: "alpha", BTRAIN_DASHBOARD_DISABLED: "1" })
+      assert.equal(result.code, 0, result.stderr)
+      const rootView = await runBtrain(["handoff", "--lane", "b"], repo)
+      assert.match(rootView.stdout, /task: Linked task/)
+    })
+  })
+
+  it("skips a non-file entry in the overflow namespace", async () => {
+    await exerciseClaims(async (repo, claim) => {
+      const collab = path.join(repo, ".claude", "collab")
+      await fs.symlink(path.join(repo, "untouched.md"), path.join(collab, "HANDOFF_OVERFLOW_B.md"))
+      const result = await claim("New task", "src/new.mjs")
+      assert.equal(result.code, 0, result.stderr)
+      assert.deepEqual(getLaneConfigs(await readProjectConfig(repo)).map(({ id }) => id), ["a", "c"])
+      await assert.rejects(fs.access(path.join(repo, "untouched.md")), { code: "ENOENT" })
+    })
+  })
+
+  it("matches the same task key across different descriptions", async () => {
+    await exerciseClaims(async (repo, claim) => {
+      const first = await claim("Investigate failed exports", "src/export.mjs", ["--task-key", "issue-24"])
+      assert.equal(first.code, 0, first.stderr)
+      const duplicate = await claim("Fix the export retry", "src/retry.mjs", ["--task-key", "ISSUE-24"])
+      assert.notEqual(duplicate.code, 0)
+      assert.match(duplicate.stderr, /already active in lane b/)
+      assert.deepEqual(getLaneConfigs(await readProjectConfig(repo)).map(({ id }) => id), ["a", "b"])
+    })
+  })
+
+  it("rejects concurrent duplicates and overlapping paths without allocating a lane", async () => {
+    await exerciseClaims(async (repo, claim) => {
+      const results = await Promise.all([claim("Same Task", "src/alpha.mjs"), claim("same   task", "src/beta.mjs")])
+      const accepted = results.filter(({ code }) => code === 0)
+      assert.equal(accepted.length, 1, results.map(({ stderr }) => stderr).join("\n"))
+      const duplicate = results.find(({ code }) => code !== 0)
+      assert.match(duplicate.stderr, /already active in lane b/)
+      const conflict = await claim("Independent title", "src/")
+      assert.notEqual(conflict.code, 0)
+      assert.match(conflict.stderr, /File lock conflict/)
+      assert.deepEqual(getLaneConfigs(await readProjectConfig(repo)).map(({ id }) => id), ["a", "b"])
+    })
+  })
+})
+
 // ──────────────────────────────────────────────
 // Unit tests: findAvailableLane
 // ──────────────────────────────────────────────

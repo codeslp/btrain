@@ -1349,16 +1349,21 @@ function getLaneConfigs(config) {
 
   const configuredIds = getConfiguredLaneSectionIds(lanes)
   const explicitIds = getExplicitLaneIds(lanes)
-  const laneIds = explicitIds.length > 0
-    ? [...new Set([...explicitIds, ...configuredIds])].sort(compareLaneIds)
+  const configuredLaneIds = explicitIds.length > 0
+    ? [...explicitIds, ...configuredIds]
     : configuredIds.length > 0
       ? configuredIds
       : getDerivedLaneIds(config)
 
+  const overflowIds = new Set(config.overflowLaneIds)
+  const laneIds = [...new Set([...configuredLaneIds, ...overflowIds])].sort(compareLaneIds)
   const laneConfigs = []
   for (const id of laneIds) {
     const laneSection = lanes[id]
-    const handoffPath = laneSection?.handoff_path || getDefaultLaneHandoffRelativePath(getStorageMode(config), id)
+    const defaultPath = getDefaultLaneHandoffRelativePath(getStorageMode(config), id)
+    const handoffPath = overflowIds.has(id)
+      ? defaultPath.replace("/HANDOFF_", "/HANDOFF_OVERFLOW_")
+      : laneSection?.handoff_path || defaultPath
     laneConfigs.push({ id, handoffPath })
   }
 
@@ -3674,6 +3679,7 @@ function buildCurrentSection(current) {
     "## Current",
     "",
     `Task: ${merged.task || ""}`,
+    ...(merged.taskKey ? [`Task Key: ${merged.taskKey}`] : []),
     `Active Agent: ${merged.owner || ""}`,
     `Peer Reviewer: ${merged.reviewer || ""}`,
     `Status: ${merged.status || ""}`,
@@ -4295,6 +4301,7 @@ function parseCurrentSection(content) {
   const current = { ...DEFAULT_CURRENT }
   const keyMap = {
     task: "task",
+    "task key": "taskKey",
     owner: "owner",
     "active agent": "owner",
     reviewer: "reviewer",
@@ -6174,6 +6181,7 @@ function pickHashFieldsFromCurrent(current) {
   }
   return {
     task: current.task || "",
+    ...(current.taskKey ? { taskKey: current.taskKey } : {}),
     owner: current.owner || "",
     reviewer: current.reviewer || "",
     status: current.status || "",
@@ -6364,6 +6372,15 @@ async function claimHandoff(repoRoot, options) {
     })
   }
 
+  const taskKeyOption = options["task-key"]
+  const taskKey = typeof taskKeyOption === "string" ? taskKeyOption.trim().toLowerCase() : ""
+  if (taskKeyOption !== undefined && !/^[a-z0-9][a-z0-9._:/#-]{0,199}$/.test(taskKey)) {
+    throw new BtrainError({
+      message: "Invalid --task-key.",
+      fix: "Pass a stable work identifier such as project-24.",
+    })
+  }
+
   const config = await readProjectConfig(repoRoot)
   if (shouldRunClaimUnblockedContext(options) && !isFeatureEnabled(config, "unblocked")) {
     throw new BtrainError({
@@ -6372,166 +6389,242 @@ async function claimHandoff(repoRoot, options) {
       fix: "Drop --unblocked-context, or run `btrain features enable unblocked`.",
     })
   }
-  const configuredAgents = getConfiguredAgentNames(config)
-  const laneConfigs = getLaneConfigs(config)
-  let laneId = options.lane || null
-
-  // If lanes are enabled, auto-select a lane if none specified
-  if (laneConfigs && !laneId) {
-    const laneStates = await readAllLaneStates(repoRoot, config)
-    laneId = findAvailableLane(laneStates)
-    if (!laneId) {
-      throw new BtrainError({
-        message: "No available lanes.",
-        reason: "All lanes are currently in-progress or needs-review.",
-        fix: "Resolve or repurpose an existing lane first with `btrain handoff resolve --lane <id> --summary \"...\"`, then re-claim.",
-        context: "Run `btrain handoff` to see the status of all lanes.",
-      })
-    }
-  }
-
-  // Acquire file locks if lanes enabled and files specified
   const files = options.files ? parseCsvList(options.files) : []
-
-  // Spec 023 T017: the reviewer is resolved before the row 1 gate, from the
-  // FR-2 candidate order (other-lab, then same-lab, then the rest), so a claim
-  // with no reviewer or `any-other` takes the first other-lab candidate. A
-  // valid explicit reviewer is still never replaced (spec 015 FR-9).
-  const reviewerOrder = orderCandidates(config, { owner: options.owner, configuredAgents })
-  const resolvedReviewer = inferPeerReviewer({
-    actor: options.owner,
-    reviewer: options.reviewer,
-    currentReviewer: "",
-    owner: options.owner,
-    currentOwner: "",
-    configuredAgents: [...new Set([...reviewerOrder.otherLab, ...reviewerOrder.sameLab, ...configuredAgents])],
-  })
-
-  if (!resolvedReviewer) {
-    throw new BtrainError({
-      message: `Could not infer a reviewer different from "${options.owner}".`,
-      reason: "The owner and all configured agents resolve to the same identity, so no peer reviewer can be assigned.",
-      fix: `Pass --reviewer <other-agent> explicitly, or add more agents to .btrain/project.toml with \`btrain agents add --repo . --agent <name>\`.`,
-    })
-  }
-
-  // Spec 023 FR-3 (T018, T019): an explicit same-lab or lab-less reviewer
-  // needs a same-lab-review override for the lane while an other-lab agent
-  // with a cli runner is configured. The claim spends the override after its
-  // own checks and immediately before the handoff write; a second claim that
-  // read the same override fails to spend it and never publishes.
-  const reviewerLab = checkReviewerLab(config, { owner: options.owner, reviewer: options.reviewer, configuredAgents })
-  const sameLabOverride = reviewerLab.allowed
-    ? null
-    : (await listActiveOverrides(repoRoot)).find((record) => record.action === "same-lab-review"
-      && (record.laneId || "") === (laneId || "") && record.scope === (laneId ? "lane" : "repo")) || null
-  if (!reviewerLab.allowed && !sameLabOverride) {
-    throw new BtrainError(sameLabReviewerRefusal({ reviewer: options.reviewer, otherLab: reviewerLab.otherLab, laneId: laneId || "" }))
-  }
-  let sameLabOverrideSpent = false
-  const spendSameLabOverride = async (scopeLaneId) => {
-    if (!sameLabOverride || sameLabOverrideSpent) return
-    await consumeOverride(repoRoot, { config, action: "same-lab-review", laneId: scopeLaneId, overrideId: sameLabOverride.id, actor: options.owner })
-    sameLabOverrideSpent = true
-  }
-
-  const validateLaneClaim = (source) => {
-    if (!["idle", "resolved"].includes(source.status)) {
-      throw new BtrainError({
-        message: `Lane ${laneId} is already \`${source.status}\`.`,
-        reason: "You can only claim a lane that is idle or resolved.",
-        fix: source.status === "needs-review"
-          ? `Review and resolve the lane first: btrain handoff resolve --lane ${laneId} --summary "..."`
-          : `Continue or update the existing work: btrain handoff update --lane ${laneId} --status needs-review --actor "${options.owner}"`,
-        context: `Current task: ${source.task || "(none)"}. Owner: ${source.owner || "(unassigned)"}.`,
-      })
-    }
-    applyTransition(source, "handoff claim", {
-      to: "in-progress",
-      actor: options.owner,
-      changes: { owner: options.owner, reviewer: resolvedReviewer, lockedFiles: files },
-      reviewerLabAllowed: true,
-    })
-  }
-  if (laneConfigs && laneId) {
-    const existingLane = await readLaneState(repoRoot, config, laneId)
-    validateLaneClaim(existingLane)
-    if (files.length === 0) {
-      throw new BtrainError({
-        message: `Lane ${laneId} claims require --files.`,
-        reason: "File locks map in-progress work to lanes so concurrent agents don't collide.",
-        fix: `btrain handoff claim --lane ${laneId} --task "${options.task || '...'}" --owner "${options.owner}" --files "src/,docs/"`,
-      })
-    }
-    // Acquisition is deferred to the publish step below so both land in one
-    // registry critical section.
-  }
-
-  // A fresh claim cannot inherit an approval: `claim` withdraws every earlier
-  // peer resolve, override grant, and fallback, so a lane that arrives already
-  // carrying a PR would hold a link nothing authorized. Linking waits for the
-  // peer, as it does on every other path.
-  if (getPrFlowConfig(config).enabled && normalizePrNumber(options.pr)) {
-    const { PR_LINK_REFUSAL_MESSAGE, prLinkRefusalFix } = await import("./local_review.mjs")
-    throw new BtrainError({
-      message: PR_LINK_REFUSAL_MESSAGE,
-      reason: "A claim starts a new review cycle, so it carries no local peer approval to link a PR against.",
-      fix: prLinkRefusalFix(laneId || ""),
-    })
-  }
-
-  const claimedBranch = await getGitBranchName(repoRoot)
-  const updates = {
-    task: options.task,
-    owner: options.owner,
-    reviewer: resolvedReviewer,
-    status: "in-progress",
-    reviewMode: options.mode || "manual",
-    lockedFiles: files,
-    nextAction:
-      options.next || "Work within the locked files, keep the lane in-progress, and hand off for review when ready.",
-    base: options.base || "",
-    // A detached HEAD names no branch, so the lane records none rather than
-    // the literal "HEAD": the probe compares this with a PR's `headRefName`.
-    headBranch: claimedBranch === "HEAD" ? "" : claimedBranch,
-    reviewHead: "",
-    reviewBase: "",
-    prNumber: normalizePrNumber(options.pr),
-    lastUpdated: `${options.owner} ${formatIsoTimestamp()}`,
-    delegationPacket: buildDelegationPacketValue(createEmptyDelegationPacket(), options, {
-      task: options.task,
-      lockedFiles: files,
-    }),
-  }
-
-  if (laneId) {
-    updates._laneId = laneId
-    updates.lane = laneId
-  }
-
-  const cgraphMetadata = await buildClaimCgraphMetadata(repoRoot, config, {
-    laneId: laneId || "",
-    files,
-  })
   const claimReviewContextFields = shouldRunClaimUnblockedContext(options)
     ? buildClaimReviewContextFields(await collectClaimUnblockedContext(repoRoot, {
         task: options.task,
         files,
-        laneId: laneId || "",
+        laneId: options.lane || "",
         owner: options.owner,
         helperPath: options["unblocked-helper"],
       }))
     : {}
 
-  // If lanes enabled, write to lane-specific handoff file
-  if (laneConfigs && laneId) {
-    const handoffPath = getLaneHandoffPath(repoRoot, config, laneId)
-    let result
-    const publishClaim = async () => {
-      const latestLane = await readLaneState(repoRoot, config, laneId)
-      validateLaneClaim(latestLane)
-      await spendSameLabOverride(laneId)
-      result = await updateHandoff(
+  const publishClaim = async (config) => {
+    const configuredAgents = getConfiguredAgentNames(config)
+    const laneConfigs = getLaneConfigs(config)
+    let laneId = options.lane || null
+    let newOverflowLane = false
+    if (laneConfigs) {
+      const laneStates = await readAllLaneStates(repoRoot, config)
+      const normalizeTitle = (task) => String(task).trim().replace(/\s+/g, " ").toLowerCase()
+      const title = normalizeTitle(options.task)
+      const duplicate = laneStates.find((state) => state._laneId !== laneId && isLaneActiveStatus(state.status)
+        && (taskKey && state.taskKey ? state.taskKey === taskKey : normalizeTitle(state.task) === title))
+      if (duplicate) {
+        throw new BtrainError({
+          message: `This task is already active in lane ${duplicate._laneId}.`,
+          fix: `Coordinate with ${duplicate.owner || "the lane owner"} or check btrain handoff --lane ${duplicate._laneId}.`,
+        })
+      }
+      if (!laneId) {
+        const occupied = new Set((await listLocks(repoRoot)).map((lock) => lock.lane))
+        const pendingOverrides = new Set((await listActiveOverrides(repoRoot)).map((override) => override.laneId))
+        laneId = findAvailableLane(laneStates.filter((state) => !occupied.has(state._laneId)
+          && !state.lockedFiles?.length && !(state.status === "resolved" && pendingOverrides.has(state._laneId))))
+        if (!laneId) {
+          const existingIds = new Set(laneConfigs.map(({ id }) => id))
+          const { handoffDir } = getConfiguredRepoPaths(repoRoot, config)
+          const entries = await fs.readdir(handoffDir).catch((error) => {
+            if (error.code === "ENOENT") return []
+            throw error
+          })
+          for (const entry of entries) {
+            const match = /^HANDOFF_OVERFLOW_([A-Z]+)\.md$/i.exec(entry)
+            if (match) existingIds.add(match[1].toLowerCase())
+          }
+          let index = 0
+          while (existingIds.has(buildLaneId(index))) index += 1
+          laneId = buildLaneId(index)
+          newOverflowLane = true
+          config.overflowLaneIds = [...(config.overflowLaneIds || []), laneId]
+        }
+      }
+    }
+
+    // Spec 023 T017: the reviewer is resolved before the row 1 gate, from the
+    // FR-2 candidate order (other-lab, then same-lab, then the rest), so a claim
+    // with no reviewer or `any-other` takes the first other-lab candidate. A
+    // valid explicit reviewer is still never replaced (spec 015 FR-9).
+    const reviewerOrder = orderCandidates(config, { owner: options.owner, configuredAgents })
+    const resolvedReviewer = inferPeerReviewer({
+      actor: options.owner,
+      reviewer: options.reviewer,
+      currentReviewer: "",
+      owner: options.owner,
+      currentOwner: "",
+      configuredAgents: [...new Set([...reviewerOrder.otherLab, ...reviewerOrder.sameLab, ...configuredAgents])],
+    })
+
+    if (!resolvedReviewer) {
+      throw new BtrainError({
+        message: `Could not infer a reviewer different from "${options.owner}".`,
+        reason: "The owner and all configured agents resolve to the same identity, so no peer reviewer can be assigned.",
+        fix: `Pass --reviewer <other-agent> explicitly, or add more agents to .btrain/project.toml with \`btrain agents add --repo . --agent <name>\`.`,
+      })
+    }
+
+    // Spec 023 FR-3 (T018, T019): an explicit same-lab or lab-less reviewer
+    // needs a same-lab-review override for the lane while an other-lab agent
+    // with a cli runner is configured. The claim spends the override after its
+    // own checks and immediately before the handoff write; a second claim that
+    // read the same override fails to spend it and never publishes.
+    const reviewerLab = checkReviewerLab(config, { owner: options.owner, reviewer: options.reviewer, configuredAgents })
+    const sameLabOverride = reviewerLab.allowed
+      ? null
+      : (await listActiveOverrides(repoRoot)).find((record) => record.action === "same-lab-review"
+        && (record.laneId || "") === (laneId || "") && record.scope === (laneId ? "lane" : "repo")) || null
+    if (!reviewerLab.allowed && !sameLabOverride) {
+      throw new BtrainError(sameLabReviewerRefusal({ reviewer: options.reviewer, otherLab: reviewerLab.otherLab, laneId: laneId || "" }))
+    }
+    let sameLabOverrideSpent = false
+    const spendSameLabOverride = async (scopeLaneId) => {
+      if (!sameLabOverride || sameLabOverrideSpent) return
+      await consumeOverride(repoRoot, { config, action: "same-lab-review", laneId: scopeLaneId, overrideId: sameLabOverride.id, actor: options.owner })
+      sameLabOverrideSpent = true
+    }
+
+    const validateLaneClaim = (source) => {
+      if (!["idle", "resolved"].includes(source.status)) {
+        throw new BtrainError({
+          message: `Lane ${laneId} is already \`${source.status}\`.`,
+          reason: "You can only claim a lane that is idle or resolved.",
+          fix: source.status === "needs-review"
+            ? `Review and resolve the lane first: btrain handoff resolve --lane ${laneId} --summary "..."`
+            : `Continue or update the existing work: btrain handoff update --lane ${laneId} --status needs-review --actor "${options.owner}"`,
+          context: `Current task: ${source.task || "(none)"}. Owner: ${source.owner || "(unassigned)"}. Omit --lane to claim different work in another lane.`,
+        })
+      }
+      applyTransition(source, "handoff claim", {
+        to: "in-progress",
+        actor: options.owner,
+        changes: { owner: options.owner, reviewer: resolvedReviewer, lockedFiles: files },
+        reviewerLabAllowed: true,
+      })
+    }
+    if (laneConfigs && laneId) {
+      const existingLane = await readLaneState(repoRoot, config, laneId)
+      validateLaneClaim(existingLane)
+      if (files.length === 0) {
+        throw new BtrainError({
+          message: `Lane ${laneId} claims require --files.`,
+          reason: "File locks map in-progress work to lanes so concurrent agents don't collide.",
+          fix: `btrain handoff claim --lane ${laneId} --task "${options.task || '...'}" --owner "${options.owner}" --files "src/,docs/"`,
+        })
+      }
+      // Acquisition is deferred to the publish step below so both land in one
+      // registry critical section.
+    }
+
+    // A fresh claim cannot inherit an approval: `claim` withdraws every earlier
+    // peer resolve, override grant, and fallback, so a lane that arrives already
+    // carrying a PR would hold a link nothing authorized. Linking waits for the
+    // peer, as it does on every other path.
+    if (getPrFlowConfig(config).enabled && normalizePrNumber(options.pr)) {
+      const { PR_LINK_REFUSAL_MESSAGE, prLinkRefusalFix } = await import("./local_review.mjs")
+      throw new BtrainError({
+        message: PR_LINK_REFUSAL_MESSAGE,
+        reason: "A claim starts a new review cycle, so it carries no local peer approval to link a PR against.",
+        fix: prLinkRefusalFix(laneId || ""),
+      })
+    }
+
+    const claimedBranch = await getGitBranchName(repoRoot)
+    const updates = {
+      task: options.task,
+      taskKey,
+      owner: options.owner,
+      reviewer: resolvedReviewer,
+      status: "in-progress",
+      reviewMode: options.mode || "manual",
+      lockedFiles: files,
+      nextAction:
+        options.next || "Work within the locked files, keep the lane in-progress, and hand off for review when ready.",
+      base: options.base || "",
+      // A detached HEAD names no branch, so the lane records none rather than
+      // the literal "HEAD": the probe compares this with a PR's `headRefName`.
+      headBranch: claimedBranch === "HEAD" ? "" : claimedBranch,
+      reviewHead: "",
+      reviewBase: "",
+      prNumber: normalizePrNumber(options.pr),
+      lastUpdated: `${options.owner} ${formatIsoTimestamp()}`,
+      delegationPacket: buildDelegationPacketValue(createEmptyDelegationPacket(), options, {
+        task: options.task,
+        lockedFiles: files,
+      }),
+    }
+
+    if (laneId) {
+      updates._laneId = laneId
+      updates.lane = laneId
+    }
+
+    const cgraphMetadata = await buildClaimCgraphMetadata(repoRoot, config, {
+      laneId: laneId || "",
+      files,
+    })
+    // If lanes enabled, write to lane-specific handoff file
+    if (laneConfigs && laneId) {
+      const handoffPath = getLaneHandoffPath(repoRoot, config, laneId)
+      let result
+      const publishLane = async ({ priorLanePaths }) => {
+        const latestLane = await readLaneState(repoRoot, config, laneId)
+        validateLaneClaim(latestLane)
+        if (!options.lane && priorLanePaths.length) {
+          throw new BtrainError({
+            message: `Lane ${laneId} gained locks during allocation.`,
+            fix: "Retry the automatic claim. It will skip that lane.",
+          })
+        }
+        if (newOverflowLane) {
+          await ensureDir(path.dirname(handoffPath))
+          await fs.writeFile(handoffPath, renderHandoffTemplate(normalizeRepoName(repoRoot)), { flag: "wx" })
+        }
+        await spendSameLabOverride(laneId)
+        result = await updateHandoff(
+          repoRoot,
+          updates,
+          {
+            actorLabel: options.owner,
+            delegationPacketSectionText: buildDelegationPacketSection(updates.delegationPacket, {
+              task: options.task,
+              lockedFiles: files,
+            }),
+            contextSectionText: buildContextForReviewerSection(claimReviewContextFields),
+            reviewResponseText: buildPendingReviewResponseSection(),
+            config,
+            eventType: "claim",
+            laneId,
+            eventDetails: {
+              task: options.task,
+              lockedFiles: files,
+              ...(sameLabOverride ? { sameLabReviewOverride: sameLabOverride.id } : {}),
+              ...(cgraphMetadata ? { cgraph: cgraphMetadata } : {}),
+            },
+            overrideHandoffPath: handoffPath,
+          },
+        )
+      }
+      await acquireLocks(repoRoot, laneId, options.owner, files, {
+        publishInsideLock: publishLane,
+        isPublished: () => handoffPublished(handoffPath, updates.lastUpdated),
+      })
+      await compactHandoffHistory(repoRoot, { config, laneId, actorLabel: options.owner })
+      return result
+    }
+
+    const existingCurrent = await readCurrentState(repoRoot)
+    const claimTransition = applyTransition(existingCurrent, "handoff claim", {
+      to: "in-progress",
+      actor: options.owner,
+      changes: updates,
+      reviewerLabAllowed: true,
+    })
+    // spec 015 FR-5 advisory stage (spec 016 WS4): L13, a single-handoff claim
+    // over an active handoff, is accepted with a record until enforcement.
+    const claimAdvisory = advisoryRowId(claimTransition.row, existingCurrent, { to: "in-progress" })
+    await spendSameLabOverride("")
+    const result = await updateHandoff(
       repoRoot,
       updates,
       {
@@ -6542,70 +6635,35 @@ async function claimHandoff(repoRoot, options) {
         }),
         contextSectionText: buildContextForReviewerSection(claimReviewContextFields),
         reviewResponseText: buildPendingReviewResponseSection(),
-        config,
         eventType: "claim",
-        laneId,
         eventDetails: {
           task: options.task,
           lockedFiles: files,
+          ...(claimAdvisory ? { "transition-advisory": claimAdvisory } : {}),
           ...(sameLabOverride ? { sameLabReviewOverride: sameLabOverride.id } : {}),
           ...(cgraphMetadata ? { cgraph: cgraphMetadata } : {}),
         },
-        overrideHandoffPath: handoffPath,
       },
-      )
+    )
+    if (claimAdvisory) {
+      options.onEvent?.(formatAdvisoryWarning(claimAdvisory, {
+        event: "handoff claim",
+        from: existingCurrent.status || "idle",
+        to: "in-progress",
+        actor: options.owner,
+        detail: "spec 002 CLI Commands, claim authority: claim requires an idle or resolved handoff",
+      }))
     }
-    await acquireLocks(repoRoot, laneId, options.owner, files, {
-      publishInsideLock: publishClaim,
-      isPublished: () => handoffPublished(handoffPath, updates.lastUpdated),
-    })
-    await compactHandoffHistory(repoRoot, { config, laneId, actorLabel: options.owner })
+    await compactHandoffHistory(repoRoot, { config, actorLabel: options.owner })
     return result
   }
 
-  const existingCurrent = await readCurrentState(repoRoot)
-  const claimTransition = applyTransition(existingCurrent, "handoff claim", {
-    to: "in-progress",
-    actor: options.owner,
-    changes: updates,
-    reviewerLabAllowed: true,
-  })
-  // spec 015 FR-5 advisory stage (spec 016 WS4): L13, a single-handoff claim
-  // over an active handoff, is accepted with a record until enforcement.
-  const claimAdvisory = advisoryRowId(claimTransition.row, existingCurrent, { to: "in-progress" })
-  await spendSameLabOverride("")
-  const result = await updateHandoff(
-    repoRoot,
-    updates,
-    {
-      actorLabel: options.owner,
-      delegationPacketSectionText: buildDelegationPacketSection(updates.delegationPacket, {
-        task: options.task,
-        lockedFiles: files,
-      }),
-      contextSectionText: buildContextForReviewerSection(claimReviewContextFields),
-      reviewResponseText: buildPendingReviewResponseSection(),
-      eventType: "claim",
-      eventDetails: {
-        task: options.task,
-        lockedFiles: files,
-        ...(claimAdvisory ? { "transition-advisory": claimAdvisory } : {}),
-        ...(sameLabOverride ? { sameLabReviewOverride: sameLabOverride.id } : {}),
-        ...(cgraphMetadata ? { cgraph: cgraphMetadata } : {}),
-      },
-    },
-  )
-  if (claimAdvisory) {
-    options.onEvent?.(formatAdvisoryWarning(claimAdvisory, {
-      event: "handoff claim",
-      from: existingCurrent.status || "idle",
-      to: "in-progress",
-      actor: options.owner,
-      detail: "spec 002 CLI Commands, claim authority: claim requires an idle or resolved handoff",
-    }))
-  }
-  await compactHandoffHistory(repoRoot, { config, actorLabel: options.owner })
-  return result
+  if (!getLaneConfigs(config)) return publishClaim(config)
+
+  // Serialize the task check, lane choice, and claim publication across
+  // worktrees. Context providers run before this lock is taken.
+  const claimLock = path.join(getRepoPaths(repoRoot).brainTrainDir, "claims.lock")
+  return withFileLock(claimLock, async () => publishClaim(await readProjectConfig(repoRoot)), { timeoutMs: 60_000 })
 }
 
 async function patchHandoff(repoRoot, options) {
@@ -8452,7 +8510,22 @@ async function readProjectConfig(repoRoot) {
     return null
   }
 
-  return parseProjectToml(await readText(projectTomlPath))
+  const config = parseProjectToml(await readText(projectTomlPath))
+  if (config.lanes && config.lanes.enabled !== false) {
+    const { handoffDir } = getConfiguredRepoPaths(repoRoot, config)
+    const entries = await fs.readdir(handoffDir, { withFileTypes: true }).catch((error) => {
+      if (error.code === "ENOENT") return []
+      throw error
+    })
+    // Keep overflow in the managed hooks' handoff directory without changing
+    // project.toml or adopting arbitrary old handoff files.
+    const overflowLaneIds = entries.flatMap((entry) => {
+      const match = /^HANDOFF_OVERFLOW_([A-Z]+)\.md$/.exec(entry.name)
+      return entry.isFile() && match ? [match[1].toLowerCase()] : []
+    })
+    if (overflowLaneIds.length) config.overflowLaneIds = overflowLaneIds
+  }
+  return config
 }
 
 function normalizeReviewMode(mode) {
