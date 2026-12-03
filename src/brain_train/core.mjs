@@ -10714,7 +10714,7 @@ async function runLoop({
       // left standing is over before anything else reads it. Both shapes of a
       // reviewer that ran pass here: one that submitted the verdict, and a
       // review report that exits 0 and leaves the verdict to the peer.
-      if (standingFallback && dispatchResult.status === "completed") {
+      if (before.status === "needs-review" && dispatchResult.status === "completed") {
         await (await import("./local_review.mjs")).revokeLocalReviewFallback(repoRoot, config, {
           laneId, actor: agentName, reason: "reviewer-ran", state: standingFallback,
         })

@@ -1509,6 +1509,45 @@ describe("local-review fallback authorization", () => {
     })
   })
 
+  it("requires fresh outage observations after a backup returns a report", async () => {
+    await withRepo(async ({ repo, home }) => {
+      await withBackupReviewer(repo)
+      await handOff(repo, home)
+      const config = await readProjectConfig(repo)
+      let lane = await laneA(repo)
+      const tried = []
+      const drive = (agent, executable, result, execute) => driveReviewerOutage(repo, config, {
+        laneId: "a", lane, agent, executable, result,
+        runners: {
+          loopPrompt: "bth --lane a",
+          permissionPhase: () => "read",
+          resolve: (candidate) => {
+            tried.push(candidate)
+            return { type: "cli", command: candidate === "gamma" ? "agent" : "codex", reviewReport: true }
+          },
+          execute,
+        },
+        reassign: async ({ reviewer }) => {
+          lane = { ...lane, reviewer }
+          return true
+        },
+        readLane: async () => lane,
+        serialize: JSON.stringify,
+        beforeFingerprint: JSON.stringify(lane),
+      })
+
+      const first = await drive("beta", "codex",
+        { status: "failed", exitCode: 1, ...await providerChannel("codex-usage-limit.txt") },
+        async () => ({ status: "completed", exitCode: 0 }))
+      assert.equal(first.reviewerRan?.agent, "gamma")
+      const second = await drive("gamma", "agent",
+        { status: "failed", exitCode: 1, ...await providerChannel("cursor-weekly-usage-limit.txt") },
+        async () => ({ status: "completed", exitCode: 0 }))
+      assert.deepEqual(tried, ["gamma", "beta"])
+      assert.equal(second.activated, false)
+    })
+  })
+
   it("audits the reviewer outage and the activation in the lane event log", async () => {
     await withRepo(async ({ repo, home }) => {
       await withBackupReviewer(repo)

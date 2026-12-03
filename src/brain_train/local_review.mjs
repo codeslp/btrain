@@ -208,6 +208,7 @@ export const EVIDENCE_SOURCE_RUNNER_EXIT = "runner-exit"
 export const REVIEWER_UNAVAILABLE_EVENT = "reviewer-unavailable"
 export const LOCAL_REVIEW_FALLBACK_EVENT = "local-review-fallback"
 export const LOCAL_REVIEW_FALLBACK_REVOKED_EVENT = "local-review-fallback-revoked"
+const REVIEWER_OUTAGE_ENDED_EVENT = "reviewer-outage-ended"
 export const FALLBACK_WINDOW_DEFAULT_MS = 30 * 60_000
 export const EXCERPT_MAX_CHARS = 240
 
@@ -432,7 +433,7 @@ export async function activateLocalReviewFallback(repoRoot, config, { lane = {},
 // is the entry the loop writes when a dispatched reviewer's provider answered,
 // so a reader of the log sees the outage end where it ended.
 const FALLBACK_REVOKING_TYPES = new Set([
-  "resolve", "request-changes", "review-verdict", "local-review-fallback-revoked",
+  "resolve", "request-changes", "review-verdict", LOCAL_REVIEW_FALLBACK_REVOKED_EVENT, REVIEWER_OUTAGE_ENDED_EVENT,
 ])
 
 // The statuses an outage observation, and the fallback it authorizes, may
@@ -840,7 +841,15 @@ export async function readLocalReviewFallback(repoRoot, { laneId = "", now = Dat
  */
 export async function revokeLocalReviewFallback(repoRoot, config, { laneId = "", actor = "", reason = "reviewer-ran", state } = {}) {
   const standing = state === undefined ? await readLocalReviewFallback(repoRoot, { laneId }) : state
-  if (!standing) return { revoked: false }
+  if (!standing) {
+    const events = await readLaneEvents(repoRoot, laneId)
+    if (currentClaimOutageEvidence(events, { laneId }).length) {
+      await appendWorkflowEvent(repoRoot, config, {
+        type: REVIEWER_OUTAGE_ENDED_EVENT, actor, laneId, details: { reason },
+      })
+    }
+    return { revoked: false }
+  }
   await appendWorkflowEvent(repoRoot, config, {
     type: LOCAL_REVIEW_FALLBACK_REVOKED_EVENT,
     actor,
