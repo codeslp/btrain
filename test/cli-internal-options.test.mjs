@@ -25,7 +25,10 @@ const INTERNAL_OPTIONS_MODULE = "../src/brain_train/internal_options.mjs"
 // The handoff flags that btrain's own callers (pr-flow) pass to the handoff
 // functions. Any other key they pass must be registered as internal-only, so
 // a flag documented only for another command cannot slip through as a "flag".
-const HANDOFF_FLAGS_PASSED_INTERNALLY = ["lane", "actor", "status", "pr", "next", "summary", "final", "base", "reason-code", "reason-tag"]
+// `reviewer`: local_review.mjs names a backup reviewer through the ordinary
+// reassignment when the assigned peer's provider is out (spec 002, the
+// evidenced reviewer-outage fallback).
+const HANDOFF_FLAGS_PASSED_INTERNALLY = ["lane", "actor", "status", "pr", "next", "summary", "final", "base", "reason-code", "reason-tag", "reviewer", "allow-pr", "allow-merge"]
 
 const PROJECT_TOML = `[project]
 name = "cli-internal-options"
@@ -200,7 +203,10 @@ describe("btrain CLI rejects internal-only transition gate inputs", () => {
 
       await assertRejected(repo, btrain("beta", "handoff", "update", "--lane", "x", "--status", "pr-review", "--pr", "12", "--transitionCompatibility"), "--transitionCompatibility")
 
-      await ok(btrain("beta", "handoff", "update", "--lane", "x", "--status", "pr-review", "--pr", "12"))
+      const denied = await btrain("beta", "handoff", "update", "--lane", "x", "--status", "pr-review", "--pr", "12")
+      assert.notEqual(denied.code, 0)
+      assert.match(denied.stderr, /lane owner \(alpha\)/)
+      await ok(btrain("beta", "handoff", "update", "--lane", "x", "--status", "pr-review", "--pr", "12", "--allow-pr"))
       const event = await lastUpdate(repo)
       assert.equal(event.after.status, "pr-review")
       assert.equal(event.details.transitionEvent, "handoff update --status")

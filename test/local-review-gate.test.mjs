@@ -6,8 +6,38 @@ import path from "node:path"
 import { execFile } from "node:child_process"
 import { promisify } from "node:util"
 import { checkHandoff, getRepoPaths, listActiveOverrides, readProjectConfig } from "../src/brain_train/core.mjs"
-import { enforceLocalReview, readLaneEvents } from "../src/brain_train/local_review.mjs"
-import { runPrCreate, runPrPoll, runPrRequestReview } from "../src/brain_train/pr-flow.mjs"
+import {
+  activateLocalReviewFallback,
+  buildReviewerDispatchPrompt,
+  buildReviewerUnavailableEvidence,
+  currentClaimOutageEvidence,
+  detectPrOpenedBeforeReview,
+  driveReviewerOutage,
+  enforceLocalReview,
+  evaluateLocalReviewFallback,
+  EVIDENCE_SOURCE_RUNNER_EXIT,
+  FALLBACK_REFUSALS,
+  EXCERPT_MAX_CHARS,
+  FALLBACK_WINDOW_DEFAULT_MS,
+  getLocalReviewFallbackWindowMs,
+  LOCAL_REVIEW_FALLBACK_REVOKED_EVENT,
+  localReviewFallbackState,
+  PR_OPENED_BEFORE_REVIEW,
+  readLaneEvents,
+  recordPrOpenedBeforeReview,
+  recordReviewerUnavailable,
+  resolveFallbackReviewerChain,
+  REVIEWER_DISPATCH_POLICY_LINES,
+} from "../src/brain_train/local_review.mjs"
+import {
+  classifyProviderQuota,
+  PROVIDER_QUOTA_CHANNELS,
+  providerQuotaSignatures,
+} from "../src/brain_train/review/runner-table.mjs"
+import { listOpenPrsForBranch, runPrCreate, runPrPoll, runPrRequestReview } from "../src/brain_train/pr-flow.mjs"
+
+const SAMPLES = path.resolve("test/fixtures/runner-signals")
+const sample = (name) => fs.readFile(path.join(SAMPLES, name), "utf8")
 
 const exec = promisify(execFile)
 const CLI_PATH = path.resolve("src/brain_train/cli.mjs")
@@ -20,9 +50,9 @@ function cliEnv(home, agent) {
   return { ...env, BRAIN_TRAIN_HOME: home, BTRAIN_NO_REVIEW_DISPATCH: "1", CI: "true", BTRAIN_AGENT: agent }
 }
 
-async function btrain(args, { cwd, home, agent = "alpha" }) {
+async function btrain(args, { cwd, home, agent = "alpha", env = {} }) {
   try {
-    const result = await exec("node", [CLI_PATH, ...args], { cwd, env: cliEnv(home, agent), maxBuffer: 5 * 1024 * 1024 })
+    const result = await exec("node", [CLI_PATH, ...args], { cwd, env: { ...cliEnv(home, agent), ...env }, maxBuffer: 5 * 1024 * 1024 })
     return { stdout: result.stdout.trim(), stderr: result.stderr.trim(), code: 0 }
   } catch (error) {
     return { stdout: error.stdout?.trim() || "", stderr: error.stderr?.trim() || "", code: typeof error.code === "number" ? error.code : 1 }
@@ -121,8 +151,29 @@ async function finishPeerReview(repo, home) {
 }
 
 
-async function linkPr(repo, home) {
+// The real route: `--pr` on a lane whose peer already approved it.
+async function linkApprovedPr(repo, home) {
   const result = await btrain(["handoff", "update", "--lane", "a", "--status", "pr-review", "--pr", "7"], { cwd: repo, home })
+  assert.equal(result.code, 0, result.stderr)
+}
+
+// A PR number on a lane with no local approval behind it: the state a btrain
+// older than the link gate could leave in a handoff file. It is written
+// straight into the file, because the CLI now refuses to produce it, and what
+// these fixtures cover is how the override fold and the bot gates behave on
+// such a lane — not how it came to exist.
+async function seedLegacyPrLink(repo, lane = "a", prNumber = "7") {
+  const file = path.join(repo, ".claude", "collab", `HANDOFF_${lane.toUpperCase()}.md`)
+  const content = await fs.readFile(file, "utf8")
+  assert.match(content, /^Last Updated: /m)
+  await fs.writeFile(file, /^PR: /m.test(content)
+    ? content.replace(/^PR: .*$/m, `PR: ${prNumber}`)
+    : content.replace(/^Last Updated: /m, `PR: ${prNumber}\nLast Updated: `))
+}
+
+async function linkPr(repo, home) {
+  await seedLegacyPrLink(repo)
+  const result = await btrain(["handoff", "update", "--lane", "a", "--status", "pr-review"], { cwd: repo, home })
   assert.equal(result.code, 0, result.stderr)
 }
 
@@ -132,6 +183,8 @@ async function withGitHub(repo, headA, baseSha, fn) {
   const posted = path.join(root, "posted")
   const reviews = path.join(root, "reviews.json")
   const pullFile = path.join(root, "pull.json")
+  const listFile = path.join(root, "pr-list.json")
+  await fs.writeFile(listFile, "[]")
   const pull = JSON.stringify({
     number: 7, url: "https://github.com/o/r/pull/7", headRefName: "feat/gate",
     headRefOid: headA, baseRefName: "main", baseRefOid: baseSha,
@@ -143,6 +196,7 @@ async function withGitHub(repo, headA, baseSha, fn) {
 case "$1 $2" in
   "--version ") echo "gh version 2";;
   "pr view") cat ${JSON.stringify(pullFile)};;
+  "pr list") printf '%s\\n' "$*" >> ${JSON.stringify(path.join(root, "pr-list-args"))}; cat ${JSON.stringify(listFile)};;
   "pr create") echo "https://github.com/o/r/pull/7";;
   "pr comment") printf '%s\\n' "$*" >> ${JSON.stringify(posted)};;
   "api repos/o/r/pulls/7/reviews") cat ${JSON.stringify(reviews)};;
@@ -151,15 +205,23 @@ case "$1 $2" in
 esac
 `, { mode: 0o755 })
 
-  const setReview = (state) => fs.writeFile(reviews, JSON.stringify(
+  // A bot review is submitted for one commit. `commit` names which, so a test
+  // can show that a review of an older head is not a review of this one.
+  const setReview = (state, commit = headA) => fs.writeFile(reviews, JSON.stringify(
     ["chatgpt-codex-connector[bot]", "unblocked[bot]"].map((login, index) => ({
-      id: index + 1, state, commit_id: headA, user: { login }, submitted_at: "2026-11-20T09:00:00Z",
+      id: index + 1, state, commit_id: commit, user: { login }, submitted_at: "2026-11-20T09:00:00Z",
     })),
   ))
   return withPath(bin, () => fn({
     setReview,
     setState: (state) => fs.writeFile(pullFile, JSON.stringify({ ...JSON.parse(pull), state })),
+    // The PR's head moves when the owner pushes again. The recorded bot
+    // reviews stay on the commit they were submitted for.
+    setHead: (sha) => fs.writeFile(pullFile, JSON.stringify({ ...JSON.parse(pull), headRefOid: sha })),
     posts: () => fs.readFile(posted, "utf8").catch(() => ""),
+    // The PRs `gh pr list --state open --head <branch>` reports.
+    setOpenPrs: (prs) => fs.writeFile(listFile, JSON.stringify(prs)),
+    prListArgs: () => fs.readFile(path.join(root, "pr-list-args"), "utf8").catch(() => ""),
   }))
 }
 
@@ -325,7 +387,7 @@ describe("local peer-review workflow", () => {
       await git(repo, "remote", "add", "upstream", "https://github.com/o/r.git")
       await handOff(repo, home)
       await finishPeerReview(repo, home)
-      await linkPr(repo, home)
+      await linkApprovedPr(repo, home)
       await withGitHub(repo, headA, baseSha, async ({ setReview, posts }) => {
         await setReview("CHANGES_REQUESTED")
         await poll(repo, { apply: true })
@@ -340,7 +402,7 @@ describe("local peer-review workflow", () => {
 
         await handOff(repo, home)
         await finishPeerReview(repo, home)
-        await linkPr(repo, home)
+        await linkApprovedPr(repo, home)
         await request(repo)
         assert.match(await posts(), /@codex review/)
         await poll(repo, { apply: true })
@@ -416,8 +478,10 @@ describe("local peer-review workflow", () => {
             ...(target === "pr-review" ? ["--pr", "7"] : []),
           ], { cwd: repo, home })
           assert.equal((await listActiveOverrides(repo)).length, 0)
-          if (status === "needs-review" && target === "pr-review") {
-            // The status-update guard rejects this route before the gate runs.
+          if (target === "pr-review") {
+            // The link gate rejects this route before the gate runs, from
+            // every source status: a consumed grant is not an approval, and
+            // `--pr` needs one.
             assert.equal(update.code, 1, update.stderr)
             assert.match(update.stderr, /Local peer review must finish before linking a PR\./)
             assert.equal((await laneA(repo)).status, status)
@@ -684,6 +748,1371 @@ describe("local peer-review workflow", () => {
   }
 })
 
+// The two reviewers a fallback must clear: the assigned peer and the
+// configured backup, as `[review].reviewer_order` names them.
+async function withBackupReviewer(repo) {
+  const configPath = path.join(repo, ".btrain", "project.toml")
+  const config = await fs.readFile(configPath, "utf8")
+  await fs.writeFile(configPath, `${config}\n[review]\nreviewer_order = ["beta", "gamma"]\n`)
+}
+
+// The provider's own channel for each executable: Codex reports a terminal
+// failure as a structured `--json` event, the Cursor CLI writes its limit line
+// on stderr and keeps stdout for JSON system and user events. A merged
+// transcript is never a channel, so neither helper builds one.
+async function providerChannel(file, { lines = 0 } = {}) {
+  const text = await sample(file)
+  if (file.startsWith("codex")) return { providerEvents: text }
+  const before = Array.from({ length: lines }, (_, index) => `warn ${index}`).join("\n")
+  return { providerStderr: before ? `${before}\n${text}` : text }
+}
+
+async function quotaEvidence(agent, file, { exitCode = 1, observedAt = new Date().toISOString(), ...rest } = {}) {
+  const built = buildReviewerUnavailableEvidence({
+    agent,
+    executable: file.startsWith("codex") ? "codex" : "agent",
+    exitCode,
+    ...await providerChannel(file, { lines: 1 }),
+    source: EVIDENCE_SOURCE_RUNNER_EXIT,
+    observedAt,
+    ...rest,
+  })
+  assert.equal(built.ok, true, JSON.stringify(built))
+  return built.evidence
+}
+
+// Both reviewers out of usage, which is what authorizes the fallback.
+async function bothReviewersOutOfUsage(options = {}) {
+  return [
+    await quotaEvidence("beta", "codex-usage-limit.txt", options),
+    await quotaEvidence("gamma", "cursor-weekly-usage-limit.txt", options),
+  ]
+}
+
+const fallbackCurrent = (events, options) => Boolean(localReviewFallbackState(events, options))
+
+describe("reviewer dispatch policy text", () => {
+  it("bans every GitHub route and names the two commands that end the job", () => {
+    const prompt = buildReviewerDispatchPrompt("bth", { laneId: "a" })
+    assert.match(prompt, /^bth\n/)
+    assert.match(prompt, /Do not write anything on the pull request/)
+    assert.match(prompt, /gh pr comment/)
+    assert.match(prompt, /gh pr review/)
+    assert.match(prompt, /@codex review/)
+    assert.match(prompt, /btrain handoff resolve --lane a/)
+    assert.match(prompt, /btrain handoff request-changes --lane a/)
+    for (const line of REVIEWER_DISPATCH_POLICY_LINES) {
+      if (!line.startsWith("End this job")) assert.ok(prompt.includes(line), line)
+    }
+  })
+
+  // The prompt forbids it, and the CLI refuses it: a reviewer whose turn is
+  // the local review cannot ask the GitHub bots to review instead. The lane is
+  // `needs-review`, which is not a PR status, so every bot route is closed.
+  it("refuses a bot-review request during the reviewer's own turn", async () => {
+    await withRepo(async ({ repo, home, headA, baseSha }) => {
+      await handOff(repo, home)
+      assert.equal((await laneA(repo)).status, "needs-review")
+      await withGitHub(repo, headA, baseSha, async ({ posts }) => {
+        const request = await btrain(["pr", "request-review", "--lane", "a", "--bots", "all"], { cwd: repo, home, agent: "beta" })
+        assert.equal(request.code, 1, `${request.stdout}\n${request.stderr}`)
+        assert.match(`${request.stdout}\n${request.stderr}`, /lane owner \(alpha\)/)
+        assert.equal(await posts(), "")
+      })
+    })
+  })
+
+  // The same ban after the reviewer's verdict. Approving moves the lane into
+  // the PR flow, which opens every bot route to the *owner* — and a dispatched
+  // reviewer runs in the same repository with `btrain pr` available to it. The
+  // request path is the owner's, so it refuses the lane's reviewer by identity,
+  // through `pr request-review` and through `pr poll --request-review`, and
+  // posts nothing before refusing.
+  const REVIEWER_RUNNER_ENV = {
+    BTRAIN_AGENT: "beta",
+    BTRAIN_LANE: "a",
+    BTRAIN_LANE_LOCKED: "1",
+    BTRAIN_LOOP_ACTIVE: "1",
+  }
+
+  it("refuses a bot-review request from the lane's reviewer after it approved", async () => {
+    await withRepo(async ({ repo, home, headA, baseSha }) => {
+      await handOff(repo, home)
+      await finishPeerReview(repo, home)
+      // A GitHub remote, so the poll resolves the repository from the lane's
+      // own checkout instead of asking `gh` for it.
+      await git(repo, "remote", "add", "upstream", "https://github.com/o/r.git")
+      await linkApprovedPr(repo, home)
+      assert.equal((await laneA(repo)).status, "pr-review")
+      await withGitHub(repo, headA, baseSha, async ({ posts }) => {
+        for (const args of [
+          ["pr", "request-review", "--lane", "a", "--bots", "all"],
+          ["pr", "poll", "--lane", "a", "--request-review", "--bots", "all"],
+        ]) {
+          const refused = await btrain(args, { cwd: repo, home, agent: "beta", env: REVIEWER_RUNNER_ENV })
+          const output = `${refused.stdout}\n${refused.stderr}`
+          assert.notEqual(refused.code, 0, output)
+          assert.match(output, /lane owner \(alpha\)/i, output)
+          assert.equal(await posts(), "", `${args.join(" ")} posted to GitHub\n${output}`)
+        }
+
+        // The owner's own request is untouched.
+        const owner = await btrain(["pr", "request-review", "--lane", "a", "--bots", "all"], { cwd: repo, home })
+        assert.equal(owner.code, 0, `${owner.stdout}\n${owner.stderr}`)
+        assert.match(await posts(), /@codex review/)
+      })
+    })
+  })
+
+  // `btrain pr create` pushes the branch, opens the PR, and links the lane
+  // before it ever asks who is running it: the role was checked only inside the
+  // bot-request step, which runs last and not at all under `--bots none`. So a
+  // reviewer could publish and open the PR for the very lane it was reviewing.
+  // The guard belongs on the command, next to the lane it selected and ahead of
+  // git and GitHub.
+  it("refuses `btrain pr create` from the lane's reviewer before it publishes anything", async () => {
+    await withRepo(async ({ repo, home, headA, baseSha, bare }) => {
+      await handOff(repo, home)
+      await finishPeerReview(repo, home)
+      assert.equal((await laneA(repo)).status, "ready-for-pr")
+      await withGitHub(repo, headA, baseSha, async ({ posts }) => {
+        const unpublished = async (why) => {
+          assert.equal(await git(bare, "branch", "--list", "feat/gate"), "", why)
+          const lane = await laneA(repo)
+          assert.equal(lane.status, "ready-for-pr", why)
+          assert.ok(!String(lane.prNumber || "").trim(), `${why}: linked to PR ${lane.prNumber}`)
+          assert.equal(await posts(), "", why)
+        }
+
+        // The bot flags decide nothing: the refusal is the identity, so it
+        // lands the same way with the step that posts and the one that does
+        // not. Nor does the `--actor` label — naming the owner does not make
+        // the reviewer's process the owner, and that conflict is refused here
+        // instead of at the lane write, which used to reject it only after the
+        // push and `gh pr create` had already published the branch and opened
+        // the PR.
+        for (const bots of ["none", "all"]) {
+          for (const actorArgs of [[], ["--actor", "alpha"]]) {
+            const args = ["pr", "create", "--lane", "a", "--bots", bots, ...actorArgs]
+            const refused = await btrain(args, { cwd: repo, home, agent: "beta", env: REVIEWER_RUNNER_ENV })
+            const output = `${refused.stdout}\n${refused.stderr}`
+            const why = args.join(" ")
+            assert.notEqual(refused.code, 0, output)
+            assert.doesNotMatch(output, /pull\/7/, output)
+            await unpublished(why)
+            assert.match(output, /pr create/, `${why}\n${output}`)
+            assert.match(output, /lane owner \(alpha\)/i, `${why}\n${output}`)
+          }
+        }
+
+        // The variant that opened a real PR on PR #163 before failing at the
+        // link: a writer running create for a lane it does not own. The actor
+        // it names disagrees with the lane's owner, and that is caught before
+        // the push rather than after `gh pr create`.
+        const mismatch = await btrain(["pr", "create", "--lane", "a", "--bots", "none", "--actor", "beta"], { cwd: repo, home })
+        const mismatchOutput = `${mismatch.stdout}\n${mismatch.stderr}`
+        assert.notEqual(mismatch.code, 0, mismatchOutput)
+        await unpublished("an actor that is not the lane owner")
+        assert.doesNotMatch(mismatchOutput, /pull\/7/, mismatchOutput)
+
+        // And through the programmatic entry point, where there may be no
+        // runtime agent to detect: the named actor is then all btrain has, and
+        // a non-owner still cannot publish on the lane's behalf.
+        await assert.rejects(runPrCreate(repo, { lane: "a", actor: "beta", bots: "none" }), /btrain pr create/)
+        await unpublished("a programmatic non-owner actor")
+
+        const outsider = await btrain(["pr", "create", "--lane", "a", "--bots", "none"], {
+          cwd: repo, home, agent: "unconfigured-agent",
+        })
+        assert.notEqual(outsider.code, 0, outsider.stdout + outsider.stderr)
+        assert.match(outsider.stderr, /lane owner \(alpha\)/)
+        await unpublished("an unconfigured runtime agent")
+
+        // The owner's own create is untouched, and it is what publishes.
+        const created = await btrain(["pr", "create", "--lane", "a", "--bots", "none"], { cwd: repo, home })
+        assert.equal(created.code, 0, `${created.stdout}\n${created.stderr}`)
+        assert.equal((await laneA(repo)).status, "pr-review")
+        assert.equal(await git(bare, "branch", "--list", "feat/gate"), "feat/gate")
+      })
+    })
+  })
+
+  it("requires an owner to link and close out a merged PR", async () => {
+    await withRepo(async ({ repo, home, headA, baseSha }) => {
+      await git(repo, "remote", "add", "upstream", "https://github.com/o/r.git")
+      await handOff(repo, home)
+      await finishPeerReview(repo, home)
+      const ready = await btrain(["handoff", "--lane", "a"], { cwd: repo, home })
+      assert.match(ready.stdout, /alpha: create the PR/)
+
+      const link = ["handoff", "update", "--lane", "a", "--status", "pr-review", "--pr", "7"]
+      const refusedLink = await btrain(link, { cwd: repo, home, agent: "beta" })
+      assert.notEqual(refusedLink.code, 0)
+      assert.match(refusedLink.stderr, /lane owner \(alpha\)/)
+      assert.equal((await laneA(repo)).status, "ready-for-pr")
+
+      await linkApprovedPr(repo, home)
+      await withGitHub(repo, headA, baseSha, async ({ setReview, setState }) => {
+        await setReview("APPROVED")
+        const apply = ["pr", "poll", "--lane", "a", "--apply"]
+        const cleared = await btrain(apply, { cwd: repo, home })
+        assert.equal(cleared.code, 0, cleared.stderr)
+        assert.match((await laneA(repo)).nextAction, /alpha:.*wait for the coordinator/)
+        const guidance = await btrain(["handoff", "--lane", "a"], { cwd: repo, home })
+        assert.match(guidance.stdout, /alpha:.*wait for the coordinator/)
+
+        await setState("MERGED")
+        const refusedMerge = await btrain(apply, { cwd: repo, home, agent: "beta" })
+        assert.notEqual(refusedMerge.code, 0)
+        assert.match(refusedMerge.stderr, /lane owner \(alpha\)/)
+        assert.equal((await laneA(repo)).status, "ready-to-merge")
+
+        const merged = await btrain(apply, { cwd: repo, home })
+        assert.equal(merged.code, 0, merged.stderr)
+        assert.equal((await laneA(repo)).status, "resolved")
+      })
+    })
+  })
+
+  it("keeps the ban in a single-lane repository, with no lane argument", () => {
+    const prompt = buildReviewerDispatchPrompt("bth")
+    assert.match(prompt, /`btrain handoff resolve`/)
+    assert.doesNotMatch(prompt, /--lane/)
+  })
+})
+
+// Proof of a provider outage comes from the provider, through a channel an
+// agent inside the run cannot write: Codex's terminal `--json` failure events
+// and the Cursor CLI's own stderr. The reviewer probed Cursor CLI
+// 2026.12.01-2cce722 (`agent -p --mode ask --trust --output-format
+// stream-json`): stdout carried only JSON system/init and user events, while
+// the exact `ActionRequiredError` line arrived on stderr with exit 1.
+describe("provider quota proof comes from the provider's own channel", () => {
+  it("accepts the Cursor limit line on provider stderr with a failing exit", async () => {
+    const quota = classifyProviderQuota({
+      executable: "agent",
+      exitCode: 1,
+      ...await providerChannel("cursor-weekly-usage-limit.txt"),
+    })
+    assert.equal(quota.kind, "quota")
+    assert.equal(quota.channel, PROVIDER_QUOTA_CHANNELS.STDERR)
+    assert.match(quota.excerpt, /^ActionRequiredError: Weekly usage limit reached/)
+  })
+
+  it("accepts a terminal Codex failure event with a failing exit", async () => {
+    const quota = classifyProviderQuota({
+      executable: "codex",
+      exitCode: 1,
+      ...await providerChannel("codex-usage-limit.txt"),
+    })
+    assert.equal(quota.kind, "quota")
+    assert.equal(quota.channel, PROVIDER_QUOTA_CHANNELS.EVENTS)
+    assert.match(quota.excerpt, /usage limit/i)
+  })
+
+  it("ignores the runner's stdout, even when it holds the fixture verbatim", async () => {
+    const copied = await sample("cursor-weekly-usage-limit.txt")
+    for (const extra of [
+      { providerStdout: copied },
+      { stdout: copied },
+      { tail: copied },
+      { output: copied },
+    ]) {
+      const quota = classifyProviderQuota({
+        executable: "agent",
+        exitCode: 1,
+        providerStderr: "Error: the review job crashed",
+        ...extra,
+      })
+      assert.equal(quota, null, `stdout must not be a channel: ${JSON.stringify(extra).slice(0, 80)}`)
+    }
+  })
+
+  it("refuses a killed runner, a timed-out dispatch, and a generic crash", async () => {
+    const codex = await providerChannel("codex-usage-limit.txt")
+    const cursor = await providerChannel("cursor-weekly-usage-limit.txt")
+    // A kill reports no exit code. The events it left behind are not proof.
+    assert.equal(classifyProviderQuota({ executable: "codex", exitCode: null, ...codex }), null)
+    assert.equal(classifyProviderQuota({ executable: "agent", exitCode: null, ...cursor }), null)
+    // The loop runner maps a SIGKILLed close to exit 1 and reports timed-out.
+    assert.equal(classifyProviderQuota({ executable: "codex", exitCode: 1, timedOut: true, ...codex }), null)
+    assert.equal(classifyProviderQuota({ executable: "agent", exitCode: 1, timedOut: true, ...cursor }), null)
+    // A clean exit is not an outage either, whatever the channel says.
+    assert.equal(classifyProviderQuota({ executable: "codex", exitCode: 0, ...codex }), null)
+    assert.equal(classifyProviderQuota({ executable: "agent", exitCode: 0, ...cursor }), null)
+    // A generic crash and a network error are failures, not quota errors.
+    for (const text of ["Error: something went wrong", "Error: socket hang up\nfetch failed", "Killed"]) {
+      assert.equal(classifyProviderQuota({ executable: "agent", exitCode: 1, providerStderr: text }), null, text)
+    }
+  })
+
+  it("refuses the fixture wording when an agent item carries it", async () => {
+    const copied = (await sample("codex-usage-limit.txt")).trim()
+    for (const event of [
+      { type: "item.completed", item: { type: "agent_message", text: copied } },
+      { type: "item.completed", item: { type: "command_execution", aggregated_output: copied } },
+      { type: "agent_message_delta", delta: copied },
+      { type: "item.started", item: { type: "reasoning", text: copied } },
+    ]) {
+      assert.equal(classifyProviderQuota({
+        executable: "codex", exitCode: 1, providerEvents: [event],
+      }), null, JSON.stringify(event).slice(0, 80))
+    }
+  })
+
+  it("refuses a Codex error event that the run continued past", async () => {
+    const envelope = JSON.parse((await sample("codex-usage-limit.txt")).trim())
+    for (const trailing of [
+      { type: "turn.completed" },
+      { type: "item.completed", item: { type: "agent_message", text: "done" } },
+      { type: "thread.started" },
+    ]) {
+      assert.equal(classifyProviderQuota({
+        executable: "codex", exitCode: 1, providerEvents: [envelope, trailing],
+      }), null, JSON.stringify(trailing))
+    }
+    // The same envelope as the event that ended the stream is proof.
+    assert.ok(classifyProviderQuota({
+      executable: "codex", exitCode: 1, providerEvents: [{ type: "thread.started" }, envelope],
+    }))
+  })
+
+  it("refuses a wording the named executable never writes", async () => {
+    assert.equal(classifyProviderQuota({
+      executable: "codex", exitCode: 1,
+      providerStderr: await sample("cursor-weekly-usage-limit.txt"),
+      ...await providerChannel("cursor-weekly-usage-limit.txt"),
+    }), null)
+    assert.equal(classifyProviderQuota({
+      executable: "agent", exitCode: 1, ...await providerChannel("codex-usage-limit.txt"),
+      providerStderr: (await sample("codex-usage-limit.txt")).trim(),
+    }), null)
+    assert.equal(classifyProviderQuota({ executable: "claude", exitCode: 1, providerStderr: "Not logged in · Please run /login" }), null)
+  })
+
+  it("quotes a line, not a sentence, and names a sample and a source", async () => {
+    // A quota wording inside a reviewer's prose line is not a terminal error.
+    assert.equal(classifyProviderQuota({
+      executable: "agent", exitCode: 1,
+      providerStderr: "the run said ActionRequiredError: Weekly usage limit reached. so I stopped",
+    }), null)
+    for (const executable of ["codex", "agent", "cursor-agent"]) {
+      const signatures = providerQuotaSignatures(executable)
+      assert.ok(signatures.length > 0, executable)
+      for (const signature of signatures) {
+        assert.ok(Object.values(PROVIDER_QUOTA_CHANNELS).includes(signature.channel), signature.channel)
+        assert.ok(signature.source, "every signature names where its wording came from")
+        await fs.access(path.join(SAMPLES, signature.sample))
+      }
+    }
+    assert.deepEqual(providerQuotaSignatures("gemini"), [])
+  })
+})
+
+// The installed codex-cli 0.162.1 ends a quota-stopped run with a message and
+// nothing else: the last event of the `--json` stream is `turn.failed`, and
+// its error object carries no `codex_error_info` field. See
+// codex-rs/exec/src/exec_events.rs (ThreadErrorEvent holds only `message`)
+// and codex-rs/exec/src/event_processor_with_jsonl_output.rs
+// (TurnStatus::Failed), both at rust-v0.162.1. Matching the error code alone
+// left the installed CLI unable to prove its own outage, so no run of it
+// could ever authorize the fallback. The message is still read on the
+// provider's own channel, in a terminal event an agent inside the run cannot
+// write.
+describe("a Codex quota error that carries no error code", () => {
+  const terminalEvent = async () => JSON.parse((await sample("codex-turn-failed-usage-limit.txt")).trim())
+
+  it("accepts the terminal turn.failed event the installed CLI writes", async () => {
+    const quota = classifyProviderQuota({
+      executable: "codex",
+      exitCode: 1,
+      ...await providerChannel("codex-turn-failed-usage-limit.txt"),
+    })
+    assert.ok(quota, "the installed CLI must be able to prove its own outage")
+    assert.equal(quota.kind, "quota")
+    assert.equal(quota.channel, PROVIDER_QUOTA_CHANNELS.EVENTS)
+    assert.equal(quota.sample, "codex-turn-failed-usage-limit.txt")
+    assert.match(quota.excerpt, /^You[’']ve hit your usage limit/)
+  })
+
+  it("records it as reviewer-unavailable evidence", async () => {
+    const evidence = await quotaEvidence("beta", "codex-turn-failed-usage-limit.txt")
+    assert.equal(evidence.errorClass, "tool_unavailable")
+    assert.equal(evidence.kind, "quota")
+    assert.equal(evidence.executable, "codex")
+    assert.match(evidence.signature.source, /rust-v0\.162\.1/)
+    assert.match(evidence.excerpt, /hit your usage limit/)
+  })
+
+  it("refuses the same message from an agent item, a continued run, and a non-failing exit", async () => {
+    const event = await terminalEvent()
+    const { message } = event.error
+    for (const [name, events] of [
+      ["an agent message item", [{ type: "item.completed", item: { type: "agent_message", text: message } }]],
+      ["a command transcript", [{ type: "item.completed", item: { type: "command_execution", aggregated_output: JSON.stringify(event) } }]],
+      ["a streamed delta", [{ type: "agent_message_delta", delta: message }]],
+      ["an event the run continued past", [event, { type: "turn.completed" }]],
+    ]) {
+      assert.equal(classifyProviderQuota({ executable: "codex", exitCode: 1, providerEvents: events }), null, name)
+    }
+    for (const [name, extra] of [
+      ["a killed runner", { exitCode: null }],
+      ["a timed-out dispatch", { exitCode: 1, timedOut: true }],
+      ["a clean exit", { exitCode: 0 }],
+      // This shape belongs to codex; the Cursor signatures read stderr only.
+      ["another executable", { executable: "agent", exitCode: 1 }],
+    ]) {
+      assert.equal(classifyProviderQuota({ executable: "codex", providerEvents: [event], ...extra }), null, name)
+    }
+  })
+
+  it("refuses a failed turn whose message is not the quota message", async () => {
+    for (const message of [
+      "stream disconnected before completion",
+      "",
+      "usage limit documentation is at https://chatgpt.com/settings/usage",
+      "the reviewer said You’ve hit your usage limit, so it stopped",
+    ]) {
+      assert.equal(classifyProviderQuota({
+        executable: "codex",
+        exitCode: 1,
+        providerEvents: [{ type: "turn.failed", error: { message } }],
+      }), null, JSON.stringify(message))
+    }
+  })
+
+  it("ships the message pattern only with the captured message it matches", async () => {
+    const message = (await terminalEvent()).error.message
+    const patterned = providerQuotaSignatures("codex").filter((signature) => signature.pattern)
+    assert.equal(patterned.length, 1, "one sourced message signature")
+    assert.match(message, patterned[0].pattern)
+    await fs.access(path.join(SAMPLES, patterned[0].sample))
+  })
+})
+
+describe("reviewer-unavailable evidence", () => {
+  it("accepts the captured Codex and Cursor quota errors", async () => {
+    const codex = await quotaEvidence("beta", "codex-usage-limit.txt")
+    assert.equal(codex.errorClass, "tool_unavailable")
+    assert.equal(codex.kind, "quota")
+    assert.equal(codex.signature.sample, "codex-usage-limit.txt")
+    assert.match(codex.signature.match, /codex_error_info=usage_limit_exceeded/)
+    assert.match(codex.excerpt, /hit your usage limit/)
+
+    const cursor = await quotaEvidence("gamma", "cursor-weekly-usage-limit.txt")
+    assert.equal(cursor.executable, "agent")
+    assert.match(cursor.signature.source, /2026\.12\.01-2cce722/)
+    assert.match(cursor.excerpt, /^ActionRequiredError: Weekly usage limit reached/)
+
+    const forum = await quotaEvidence("gamma", "cursor-usage-limit-forum.txt")
+    assert.match(forum.signature.source, /forum\.cursor\.com/)
+  })
+
+  it("bounds the raw excerpt in characters and strips control bytes", async () => {
+    const long = `${(await sample("cursor-weekly-usage-limit.txt")).trim()}${"x".repeat(900)}`
+    const evidence = buildReviewerUnavailableEvidence({
+      agent: "gamma", executable: "agent", exitCode: 1, providerStderr: `noise\n${long}`,
+      source: EVIDENCE_SOURCE_RUNNER_EXIT,
+    })
+    assert.equal(evidence.ok, true, JSON.stringify(evidence))
+    assert.ok(evidence.evidence.excerpt.length <= EXCERPT_MAX_CHARS + 1, String(evidence.evidence.excerpt.length))
+    assert.ok(evidence.evidence.excerpt.endsWith("…"))
+    assert.doesNotMatch(evidence.evidence.excerpt, /[ -]/)
+  })
+
+  for (const [name, input] of [
+    ["a generic non-zero exit", { exitCode: 1, providerStderr: "Error: something went wrong" }],
+    ["a network error", { exitCode: 1, providerStderr: "Error: socket hang up\nfetch failed" }],
+    ["a killed runner", { exitCode: null, providerStderr: "ActionRequiredError: Weekly usage limit reached." }],
+    ["a timed-out dispatch", { exitCode: 1, timedOut: true, providerStderr: "ActionRequiredError: Weekly usage limit reached." }],
+    ["a quota line quoted inside a sentence", { exitCode: 1, providerStderr: "the run said ActionRequiredError: Weekly usage limit reached. so I stopped" }],
+    ["a quota line on a clean exit", { exitCode: 0, providerStderr: "ActionRequiredError: Weekly usage limit reached." }],
+  ]) {
+    it(`refuses evidence from ${name}`, () => {
+      const built = buildReviewerUnavailableEvidence({
+        agent: "gamma", executable: "agent", source: EVIDENCE_SOURCE_RUNNER_EXIT, ...input,
+      })
+      assert.equal(built.ok, false, JSON.stringify(built))
+      assert.equal(built.reason, "no-quota-signature")
+    })
+  }
+
+  it("refuses a quota wording that the named executable never writes", async () => {
+    const built = buildReviewerUnavailableEvidence({
+      agent: "beta", executable: "codex", exitCode: 1,
+      providerStderr: await sample("cursor-weekly-usage-limit.txt"), source: EVIDENCE_SOURCE_RUNNER_EXIT,
+    })
+    assert.equal(built.ok, false)
+  })
+
+  it("refuses prose an agent wrote, whatever it says", async () => {
+    for (const source of ["agent-report", "handoff-summary", "", undefined]) {
+      const built = buildReviewerUnavailableEvidence({
+        agent: "gamma", executable: "agent", exitCode: 1,
+        providerStderr: await sample("cursor-weekly-usage-limit.txt"), source,
+      })
+      assert.equal(built.ok, false, source)
+      assert.equal(built.reason, "untrusted-source")
+    }
+  })
+})
+
+describe("local-review fallback authorization", () => {
+  it("needs quota evidence from every configured reviewer, assigned peer first", async () => {
+    const chain = resolveFallbackReviewerChain({
+      lane: { owner: "alpha", reviewer: "beta" },
+      config: { review: { reviewer_order: ["gamma", "alpha", "beta"] } },
+    })
+    assert.deepEqual(chain, ["beta", "gamma"])
+
+    const evidence = await bothReviewersOutOfUsage()
+    assert.equal(evaluateLocalReviewFallback({ reviewers: chain, evidence }).ok, true)
+
+    const one = evaluateLocalReviewFallback({ reviewers: chain, evidence: [evidence[0]] })
+    assert.equal(one.ok, false)
+    assert.equal(one.reason, "missing-quota-evidence")
+    assert.deepEqual(one.missing, ["gamma"])
+    assert.equal(evaluateLocalReviewFallback({ reviewers: [], evidence }).ok, false)
+  })
+
+  // A deployment that never wrote `[review].reviewer_order` is the common
+  // one, and it must not turn the assigned peer's lone quota error into an
+  // outage. Without the order, the chain is every configured agent with a cli
+  // runner that could review the lane; with no backup at all, the fallback is
+  // refused rather than granted on one failure.
+  it("derives the chain from the configured reviewers when no order is set", () => {
+    const config = {
+      agents: {
+        active: ["claude", "codex-reviewer", "cursor-reviewer", "claude-reviewer"],
+        runners: {
+          claude: "claude -p", "codex-reviewer": "codex", "cursor-reviewer": "agent -p",
+          "claude-reviewer": "claude -p",
+        },
+        labs: { "cursor-reviewer": "xai" },
+      },
+    }
+    assert.deepEqual(
+      resolveFallbackReviewerChain({ lane: { owner: "claude", reviewer: "codex-reviewer" }, config }),
+      ["codex-reviewer", "cursor-reviewer", "claude-reviewer"],
+    )
+    // An explicit order still decides, and still comes after the peer.
+    assert.deepEqual(
+      resolveFallbackReviewerChain({
+        lane: { owner: "claude", reviewer: "codex-reviewer" },
+        config: { ...config, review: { reviewer_order: ["cursor-reviewer"] } },
+      }),
+      ["codex-reviewer", "cursor-reviewer"],
+    )
+    // A notify runner never runs, so it is no backup in a derived chain.
+    assert.deepEqual(
+      resolveFallbackReviewerChain({
+        lane: { owner: "alpha", reviewer: "beta" },
+        config: { agents: { active: ["alpha", "beta", "gamma"], runners: { alpha: "claude -p", beta: "codex", gamma: "notify" } } },
+      }),
+      ["beta"],
+    )
+  })
+
+  it("refuses the fallback for a deployment with no configured backup", async () => {
+    const evidence = await bothReviewersOutOfUsage()
+    const lone = evaluateLocalReviewFallback({ reviewers: ["beta"], evidence })
+    assert.equal(lone.ok, false, JSON.stringify(lone))
+    assert.equal(lone.reason, FALLBACK_REFUSALS.NO_BACKUP)
+    assert.deepEqual(lone.missing, [])
+    // Two reviewers with proof from both is still the authorized case.
+    assert.equal(evaluateLocalReviewFallback({ reviewers: ["beta", "gamma"], evidence }).ok, true)
+  })
+
+  it("treats an observation older than the window as no evidence", async () => {
+    const stale = await bothReviewersOutOfUsage({ observedAt: new Date(Date.now() - 31 * 60_000).toISOString() })
+    const verdict = evaluateLocalReviewFallback({ reviewers: ["beta", "gamma"], evidence: stale })
+    assert.equal(verdict.ok, false)
+    assert.equal(verdict.reason, "stale-quota-evidence")
+  })
+
+  it("reads the window from [review] and defaults to 30 minutes", () => {
+    assert.equal(getLocalReviewFallbackWindowMs({}), FALLBACK_WINDOW_DEFAULT_MS)
+    assert.equal(getLocalReviewFallbackWindowMs({ review: { local_review_fallback_window: "45m" } }), 45 * 60_000)
+    assert.equal(getLocalReviewFallbackWindowMs({ review: { local_review_fallback_window: '"1h"  # note' } }), 60 * 60_000)
+    assert.equal(getLocalReviewFallbackWindowMs({ review: { local_review_fallback_window: "soon" } }), FALLBACK_WINDOW_DEFAULT_MS)
+  })
+
+  it("expires with the window and is revoked by a reviewer that ran", () => {
+    const now = Date.now()
+    const activation = [{
+      type: "local-review-fallback", laneId: "a",
+      details: { activatedAt: new Date(now).toISOString(), windowMs: FALLBACK_WINDOW_DEFAULT_MS },
+    }]
+    assert.equal(fallbackCurrent(activation, { laneId: "a", now }), true)
+    assert.equal(fallbackCurrent(activation, { laneId: "a", now: now + FALLBACK_WINDOW_DEFAULT_MS + 1 }), false)
+    assert.equal(localReviewFallbackState(activation, { laneId: "a", now }).expiresInMs, FALLBACK_WINDOW_DEFAULT_MS)
+
+    for (const event of [
+      { type: "review-attempt", laneId: "a", details: { outcome: "failed" } },
+      { type: "resolve", laneId: "a", after: { status: "ready-for-pr" } },
+      { type: "request-changes", laneId: "a" },
+      { type: "claim", laneId: "a" },
+      { type: "watchdog-repair", laneId: "a" },
+      // The entry the loop writes when a dispatched reviewer's provider
+      // answered, which names the dispatch that ended the outage.
+      { type: LOCAL_REVIEW_FALLBACK_REVOKED_EVENT, laneId: "a", details: { reason: "reviewer-ran" } },
+    ]) {
+      assert.equal(fallbackCurrent([...activation, event], { laneId: "a", now }), false, event.type)
+    }
+    // Another unavailable runner is not a successful dispatch.
+    assert.equal(fallbackCurrent([...activation,
+      { type: "review-attempt", laneId: "a", details: { outcome: "tool_unavailable" } }], { laneId: "a", now }), true)
+    // Nothing carries over from an earlier claim.
+    assert.equal(fallbackCurrent([{ type: "claim", laneId: "a" }, ...activation,
+      { type: "claim", laneId: "a" }], { laneId: "a", now }), false)
+  })
+
+  // What the driver reads before it decides a candidate is already covered.
+  // Three scopes, because the fallback stands in for one review of one claim:
+  // the current claim, the live review attempt, and the window.
+  it("counts only current observations of the live review attempt", async () => {
+    const now = Date.now()
+    const observation = (agent, at) => ({
+      type: "reviewer-unavailable",
+      laneId: "a",
+      details: {
+        agent, source: EVIDENCE_SOURCE_RUNNER_EXIT, errorClass: "tool_unavailable", kind: "quota",
+        observedAt: new Date(at).toISOString(),
+      },
+    })
+    const windowMs = FALLBACK_WINDOW_DEFAULT_MS
+    const agents = (events, options) => currentClaimOutageEvidence(events, { laneId: "a", ...options })
+      .map((item) => item.agent)
+
+    const fresh = observation("beta", now - 60_000)
+    const stale = observation("gamma", now - windowMs - 60_000)
+    // Without a window, every observation of the claim counts, as before.
+    assert.deepEqual(agents([fresh, stale]), ["beta", "gamma"])
+    // With one, an expired observation is not current evidence and does not
+    // stand in for the observation this attempt still owes.
+    assert.deepEqual(agents([fresh, stale], { now, windowMs }), ["beta"])
+    // A withdrawal clears the claim's observations.
+    assert.deepEqual(agents([fresh, { type: "claim", laneId: "a" }, stale], { now, windowMs: 0 }), ["gamma"])
+    // So does the end of a review attempt: a verdict, or a reviewer whose
+    // provider answered.
+    for (const ended of [
+      { type: "resolve", laneId: "a", after: { status: "ready-for-pr" } },
+      { type: "request-changes", laneId: "a" },
+      { type: LOCAL_REVIEW_FALLBACK_REVOKED_EVENT, laneId: "a", details: { reason: "reviewer-ran" } },
+    ]) {
+      assert.deepEqual(agents([fresh, ended], { now, windowMs }), [], ended.type)
+    }
+    // Another lane's outage is never this lane's.
+    assert.deepEqual(agents([{ ...fresh, laneId: "b" }], { now, windowMs }), [])
+  })
+
+  // The assigned peer can approve between its own runner's quota failure and
+  // the backup's dispatch: the outage driver walks a chain, and each step
+  // takes time. A backup started after that is reviewing a lane that is no
+  // longer in review, and the loop's permission table would hand it the PR
+  // phase it reads off the new status. Nothing may be prepared or started
+  // once the lane has left `needs-review`, and the peer's verdict stands.
+  it("starts no backup once the assigned peer has finished the review", async () => {
+    await withRepo(async ({ repo, home }) => {
+      await withBackupReviewer(repo)
+      await handOff(repo, home)
+      const config = await readProjectConfig(repo)
+      const lane = await laneA(repo)
+      const prepared = []
+
+      const outage = await driveReviewerOutage(repo, config, {
+        laneId: "a",
+        lane,
+        agent: "beta",
+        executable: "codex",
+        // The real terminal Codex quota envelope on the provider's own channel.
+        result: { status: "failed", exitCode: 1, ...await providerChannel("codex-usage-limit.txt") },
+        runners: {
+          loopPrompt: "bth --lane a",
+          permissionPhase: (state) => (state.status === "needs-review" ? "read" : "pr"),
+          resolve: (candidate, options) => {
+            prepared.push({ candidate, ...options })
+            return { type: "cli", command: "/bin/echo", args: [], displayCommand: "echo" }
+          },
+          execute: async () => ({ status: "completed", exitCode: 0, stdout: "", stderr: "" }),
+        },
+        // The peer's real approval lands here, in the window the driver has
+        // between recording the outage and dispatching the backup.
+        reassign: async () => {
+          await finishPeerReview(repo, home)
+          return false
+        },
+        readLane: () => laneA(repo),
+        serialize: (state) => JSON.stringify(state),
+        beforeFingerprint: JSON.stringify(lane),
+      })
+
+      assert.deepEqual(prepared, [], `no backup runner may be prepared: ${JSON.stringify(prepared)}`)
+      assert.equal(outage.activated, false)
+      assert.equal(outage.verdict?.status, "ready-for-pr", "the peer's own verdict stands")
+      assert.deepEqual((await readLaneEvents(repo, "a")).filter((event) => event.type === "local-review-fallback"), [],
+        "a lane the peer approved needs no fallback")
+      assert.equal((await laneA(repo)).status, "ready-for-pr")
+      // The assigned peer's approval is the lane's, so the PR steps are open.
+      await enforceLocalReview(repo, config, {
+        lane: await laneA(repo), laneId: "a", stage: "Creating a PR", headSha: (await laneA(repo)).reviewHead,
+      })
+    })
+  })
+
+  // A backup reviews, whatever the lane snapshot says, so its runner is built
+  // with the reviewer's own permissions and prompt rather than whatever phase
+  // the lane's status happens to map to.
+  it("builds a backup dispatch with the reviewer's permissions and prompt", async () => {
+    await withRepo(async ({ repo, home }) => {
+      await withBackupReviewer(repo)
+      await handOff(repo, home)
+      const config = await readProjectConfig(repo)
+      const lane = await laneA(repo)
+      const prepared = []
+
+      const outage = await driveReviewerOutage(repo, config, {
+        laneId: "a",
+        lane,
+        agent: "beta",
+        executable: "codex",
+        result: { status: "failed", exitCode: 1, ...await providerChannel("codex-usage-limit.txt") },
+        runners: {
+          loopPrompt: "bth --lane a",
+          // A table that would hand a PR phase to anything but needs-review,
+          // called with whatever snapshot the driver chooses.
+          permissionPhase: (state) => (state.status === "needs-review" ? "read" : "pr"),
+          resolve: (candidate, options) => {
+            prepared.push({ candidate, ...options })
+            // Named for the real executable, because a quota signature is
+            // scoped to the provider whose exit it came from.
+            return { type: "cli", command: "/opt/bin/agent", args: [], displayCommand: "agent" }
+          },
+          execute: async () => ({ status: "failed", exitCode: 1, ...await providerChannel("cursor-weekly-usage-limit.txt") }),
+        },
+        reassign: async () => true,
+        readLane: () => laneA(repo),
+        serialize: (state) => JSON.stringify(state),
+        beforeFingerprint: JSON.stringify(lane),
+      })
+
+      assert.equal(prepared.length, 1, JSON.stringify(prepared))
+      assert.equal(prepared[0].candidate, "gamma")
+      assert.equal(prepared[0].permissionPhase, "read", "a backup gets the reviewer's read-only phase")
+      assert.equal(prepared[0].peerReview, true, "a backup is a peer review")
+      for (const line of REVIEWER_DISPATCH_POLICY_LINES) {
+        const expected = line.startsWith("End this job") ? "btrain handoff resolve --lane a" : line
+        assert.ok(prepared[0].prompt.includes(expected), `the backup prompt must carry: ${expected}\n${prepared[0].prompt}`)
+      }
+      // Both reviewers are out, so this round still ends in the fallback.
+      assert.equal(outage.activated, true, JSON.stringify(outage))
+    })
+  })
+
+  it("requires fresh outage observations after a backup returns a report", async () => {
+    await withRepo(async ({ repo, home }) => {
+      await withBackupReviewer(repo)
+      await handOff(repo, home)
+      const config = await readProjectConfig(repo)
+      let lane = await laneA(repo)
+      const tried = []
+      const drive = (agent, executable, result, execute) => driveReviewerOutage(repo, config, {
+        laneId: "a", lane, agent, executable, result,
+        runners: {
+          loopPrompt: "bth --lane a",
+          permissionPhase: () => "read",
+          resolve: (candidate) => {
+            tried.push(candidate)
+            return { type: "cli", command: candidate === "gamma" ? "agent" : "codex", reviewReport: true }
+          },
+          execute,
+        },
+        reassign: async ({ reviewer }) => {
+          lane = { ...lane, reviewer }
+          return true
+        },
+        readLane: async () => lane,
+        serialize: JSON.stringify,
+        beforeFingerprint: JSON.stringify(lane),
+      })
+
+      const first = await drive("beta", "codex",
+        { status: "failed", exitCode: 1, ...await providerChannel("codex-usage-limit.txt") },
+        async () => ({ status: "completed", exitCode: 0 }))
+      assert.equal(first.reviewerRan?.agent, "gamma")
+      const second = await drive("gamma", "agent",
+        { status: "failed", exitCode: 1, ...await providerChannel("cursor-weekly-usage-limit.txt") },
+        async () => ({ status: "completed", exitCode: 0 }))
+      assert.deepEqual(tried, ["gamma", "beta"])
+      assert.equal(second.activated, false)
+    })
+  })
+
+  it("audits the reviewer outage and the activation in the lane event log", async () => {
+    await withRepo(async ({ repo, home }) => {
+      await withBackupReviewer(repo)
+      const config = await readProjectConfig(repo)
+      const evidence = await bothReviewersOutOfUsage()
+      for (const item of evidence) {
+        await recordReviewerUnavailable(repo, config, { laneId: "a", actor: "alpha", evidence: item })
+      }
+      const result = await activateLocalReviewFallback(repo, config, {
+        lane: await laneA(repo), laneId: "a", actor: "alpha", evidence,
+      })
+      assert.equal(result.ok, true, JSON.stringify(result))
+
+      const events = await readLaneEvents(repo, "a")
+      const outages = events.filter((event) => event.type === "reviewer-unavailable")
+      assert.deepEqual(outages.map((event) => event.details.agent), ["beta", "gamma"])
+      for (const outage of outages) {
+        assert.equal(outage.details.errorClass, "tool_unavailable")
+        assert.equal(outage.details.source, "runner-exit")
+        assert.ok(outage.details.signature.source, "the signature names where it came from")
+        assert.ok(outage.details.excerpt.length > 0 && outage.details.excerpt.length <= 241)
+        assert.ok(outage.details.observedAt)
+      }
+      const activation = events.filter((event) => event.type === "local-review-fallback")
+      assert.equal(activation.length, 1)
+      assert.deepEqual(activation[0].details.reviewers, ["beta", "gamma"])
+      assert.equal(activation[0].details.windowMs, FALLBACK_WINDOW_DEFAULT_MS)
+      assert.ok(activation[0].details.expiresAt > activation[0].details.activatedAt)
+      assert.equal(fallbackCurrent(events, { laneId: "a" }), true)
+
+      // One reviewer still has usage: no activation, and no audit entry.
+      const partial = await activateLocalReviewFallback(repo, config, {
+        lane: await laneA(repo), laneId: "a", actor: "alpha", evidence: [evidence[0]],
+      })
+      assert.equal(partial.ok, false)
+      assert.equal((await readLaneEvents(repo, "a")).filter((event) => event.type === "local-review-fallback").length, 1)
+      await assert.rejects(recordReviewerUnavailable(repo, config, {
+        laneId: "a", actor: "alpha", evidence: { agent: "beta", source: "agent-report" },
+      }), /observed runner exit/)
+    })
+  })
+})
+
+describe("a PR opened outside btrain", () => {
+  it("finds an open PR on the lane branch and never clears it for merge", () => {
+    const open = [{ number: 9, url: "https://github.com/o/r/pull/9", state: "OPEN", headRefName: "feat/gate" }]
+    const finding = detectPrOpenedBeforeReview({ lane: { branch: "feat/gate" }, laneId: "a", events: [], openPrs: open })
+    assert.equal(finding.audit, PR_OPENED_BEFORE_REVIEW)
+    assert.equal(finding.prNumber, "9")
+    assert.equal(finding.mergeClearance, false)
+    assert.match(finding.warning, /no merge clearance/)
+    assert.match(finding.warning, /--status needs-review/)
+
+    // Another branch, a closed PR, and the lane's merge target are not findings.
+    assert.equal(detectPrOpenedBeforeReview({ lane: { branch: "feat/other" }, laneId: "a", openPrs: open }), null)
+    assert.equal(detectPrOpenedBeforeReview({
+      lane: { branch: "feat/gate" }, laneId: "a",
+      openPrs: [{ ...open[0], state: "CLOSED" }],
+    }), null)
+    assert.equal(detectPrOpenedBeforeReview({ lane: { base: "main" }, laneId: "a", openPrs: [{ ...open[0], headRefName: "main" }] }), null)
+  })
+
+  // A branch name is case-sensitive in git and on GitHub, and a fork can
+  // carry a branch of the same name. Neither is the lane's own branch.
+  it("matches the lane branch by repository and exact case", () => {
+    const pr = {
+      number: 9, url: "u", state: "OPEN", headRefName: "feat/gate",
+      isCrossRepository: false, headRepositoryOwner: { login: "o" }, headRepository: { name: "r" },
+    }
+    const repo = { owner: "o", name: "r" }
+    const find = (lane, openPrs) => detectPrOpenedBeforeReview({ lane, laneId: "a", events: [], openPrs, repo })
+    assert.ok(find({ branch: "feat/gate" }, [pr]))
+    // The head repository is compared only when the caller knows it; a read
+    // that reports no head repository is the repository `gh` was asked about.
+    assert.ok(detectPrOpenedBeforeReview({
+      lane: { branch: "feat/gate" }, laneId: "a", events: [],
+      openPrs: [{ number: 9, url: "u", state: "OPEN", headRefName: "feat/gate" }],
+    }))
+    assert.equal(find({ branch: "feat/Gate" }, [pr]), null, "another case is another branch")
+    assert.equal(find({ branch: "feat/gate" }, [{ ...pr, headRefName: "Feat/Gate" }]), null)
+    // A fork's branch of the same name is not the lane's branch.
+    assert.equal(find({ branch: "feat/gate" }, [{ ...pr, isCrossRepository: true }]), null)
+    assert.equal(find({ branch: "feat/gate" }, [{
+      ...pr, headRepositoryOwner: { login: "fork-owner" },
+    }]), null)
+    assert.equal(find({ branch: "feat/gate" }, [{ ...pr, headRepository: { name: "other" } }]), null)
+  })
+
+  // A lane that pushes to its own fork opens a cross-repository PR, and that
+  // PR is the lane's. The head repository the lane pushes to is a separate
+  // question from the repository the PR targets, so the caller passes both.
+  it("matches a cross-repository PR whose head is the lane's own push destination", () => {
+    const pr = {
+      number: 9, url: "u", state: "OPEN", headRefName: "feat/gate", isCrossRepository: true,
+      headRepositoryOwner: { login: "fork-owner" }, headRepository: { name: "r" },
+    }
+    const repo = { owner: "o", name: "r", head: { owner: "fork-owner", name: "r" } }
+    const find = (openPrs, extra = {}) => detectPrOpenedBeforeReview({
+      lane: { branch: "feat/gate" }, laneId: "a", events: [], openPrs, repo, ...extra,
+    })
+    const finding = find([pr])
+    assert.ok(finding, "the lane's own fork head is the lane's PR")
+    assert.equal(finding.prNumber, "9")
+    assert.equal(finding.mergeClearance, false)
+
+    // Another fork, the same name in the wrong repository, and a head
+    // repository GitHub did not report are all still rejected.
+    assert.equal(find([{ ...pr, headRepositoryOwner: { login: "someone-else" } }]), null)
+    assert.equal(find([{ ...pr, headRepository: { name: "other" } }]), null)
+    assert.equal(find([{ ...pr, headRepositoryOwner: undefined, headRepository: undefined }]), null)
+    // With no known push destination, a cross-repository PR stays rejected.
+    assert.equal(detectPrOpenedBeforeReview({
+      lane: { branch: "feat/gate" }, laneId: "a", events: [], openPrs: [pr], repo: { owner: "o", name: "r" },
+    }), null)
+  })
+
+  // An open PR that nobody linked, whose head commit is the commit the peer
+  // approved, is not "opened before review": it is reviewed and unlinked.
+  it("does not audit an unlinked PR whose head is the peer-approved commit", () => {
+    const head = "a".repeat(40)
+    const lane = { branch: "feat/gate", owner: "alpha", reviewer: "beta", reviewHead: head }
+    const approved = [{
+      type: "resolve", laneId: "a", actor: "beta",
+      before: { status: "needs-review", owner: "alpha", reviewer: "beta" },
+      after: { status: "ready-for-pr" },
+      details: { localReviewApproved: true },
+    }]
+    const openPrs = [{ number: 9, url: "u", state: "OPEN", headRefName: "feat/gate", headRefOid: head }]
+    assert.equal(detectPrOpenedBeforeReview({ lane, laneId: "a", events: approved, openPrs }), null)
+    // Another commit on the same branch is a finding again, and so is an
+    // approved lane whose PR head GitHub did not report.
+    assert.ok(detectPrOpenedBeforeReview({
+      lane, laneId: "a", events: approved, openPrs: [{ ...openPrs[0], headRefOid: "b".repeat(40) }],
+    }))
+    assert.ok(detectPrOpenedBeforeReview({
+      lane, laneId: "a", events: approved, openPrs: [{ ...openPrs[0], headRefOid: undefined }],
+    }))
+    // With no peer approval the head match alone authorizes nothing.
+    assert.ok(detectPrOpenedBeforeReview({ lane, laneId: "a", events: [], openPrs }))
+  })
+
+  it("does not audit a linked PR that a current fallback authorized", () => {
+    const now = Date.now()
+    const openPrs = [{ number: 9, url: "u", state: "OPEN", headRefName: "feat/gate" }]
+    const lane = { branch: "feat/gate", prNumber: "9" }
+    const activation = [{
+      type: "local-review-fallback", laneId: "a",
+      details: { activatedAt: new Date(now).toISOString(), windowMs: FALLBACK_WINDOW_DEFAULT_MS },
+    }]
+    assert.equal(detectPrOpenedBeforeReview({ lane, laneId: "a", events: activation, openPrs, now }), null)
+    // An unlinked PR is still a finding, fallback or not.
+    assert.ok(detectPrOpenedBeforeReview({
+      lane: { branch: "feat/gate" }, laneId: "a", events: activation, openPrs, now,
+    }))
+    // Once the fallback expires the linked PR is audited again.
+    const finding = detectPrOpenedBeforeReview({
+      lane, laneId: "a", events: activation, openPrs, now: now + FALLBACK_WINDOW_DEFAULT_MS + 1,
+    })
+    assert.equal(finding.audit, PR_OPENED_BEFORE_REVIEW)
+    assert.equal(finding.mergeClearance, false)
+  })
+
+  it("reads the open PRs of the lane branch through gh", async () => {
+    await withRepo(async ({ repo, headA, baseSha }) => {
+      await withGitHub(repo, headA, baseSha, async ({ setOpenPrs, prListArgs }) => {
+        await setOpenPrs([{ number: 9, url: "u", state: "OPEN", headRefName: "feat/gate" }])
+        const list = await listOpenPrsForBranch(repo, "feat/gate")
+        assert.equal(list.length, 1)
+        assert.equal(list[0].headRefName, "feat/gate")
+        // The read must ask for the head repository too: the detector needs it
+        // to tell the lane's branch from a fork branch of the same name.
+        const args = await prListArgs()
+        for (const field of ["headRefName", "isCrossRepository", "headRepositoryOwner", "headRepository"]) {
+          assert.match(args, new RegExp(field), `gh pr list must request ${field}: ${args}`)
+        }
+        assert.deepEqual(await listOpenPrsForBranch(repo, ""), [])
+      })
+      // No gh on PATH: the read reports nothing instead of failing the command.
+      assert.deepEqual(await listOpenPrsForBranch(repo, "feat/gate"), [])
+    })
+  })
+
+  it("records the audit entry with no merge clearance", async () => {
+    await withRepo(async ({ repo }) => {
+      const finding = detectPrOpenedBeforeReview({
+        lane: { branch: "feat/gate" }, laneId: "a", events: [],
+        openPrs: [{ number: 9, url: "u", state: "OPEN", headRefName: "feat/gate" }],
+      })
+      await recordPrOpenedBeforeReview(repo, await readProjectConfig(repo), { laneId: "a", actor: "alpha", finding })
+      const [event] = (await readLaneEvents(repo, "a")).filter((item) => item.type === PR_OPENED_BEFORE_REVIEW)
+      assert.equal(event.details.prNumber, "9")
+      assert.equal(event.details.mergeClearance, false)
+      assert.equal(event.details.peerApproved, false)
+    })
+  })
+})
+
+// These tests describe the behavior the user asked for. The commands that
+// must change live in core.mjs and cli.mjs, which lane d holds, so every test
+// in this block fails until that integration lands. Each one states what it
+// waits for.
+describe("pending integration: early PR links, detection, and the fallback", () => {
+  it("refuses --pr at claim time before local approval", async () => {
+    await withRepo(async ({ repo, home }) => {
+      const result = await btrain(["handoff", "claim", "--lane", "b", "--task", "link first",
+        "--owner", "alpha", "--reviewer", "beta", "--files", "src/b/", "--pr", "7"], { cwd: repo, home })
+      assert.equal(result.code, 1, `claim --pr must be refused: ${result.stdout}\n${result.stderr}`)
+      assert.match(`${result.stdout}\n${result.stderr}`, /Local peer review must finish before linking a PR/)
+    })
+  })
+
+  it("refuses a metadata-only --pr link before local approval and allows it after", async () => {
+    await withRepo(async ({ repo, home }) => {
+      const early = await btrain(["handoff", "update", "--lane", "a", "--pr", "7"], { cwd: repo, home })
+      assert.equal(early.code, 1, `a metadata-only link must be refused: ${early.stdout}\n${early.stderr}`)
+      assert.match(`${early.stdout}\n${early.stderr}`, /Local peer review must finish before linking a PR/)
+      assert.equal((await laneA(repo)).prNumber || "", "")
+
+      await handOff(repo, home)
+      await finishPeerReview(repo, home)
+      const allowed = await btrain(["handoff", "update", "--lane", "a", "--pr", "7"], { cwd: repo, home })
+      assert.equal(allowed.code, 0, allowed.stderr)
+    })
+  })
+
+  for (const command of [["handoff", "--lane", "a"], ["status"], ["doctor"]]) {
+    it(`warns on btrain ${command[0]} about a PR opened before review`, async () => {
+      await withRepo(async ({ repo, home, headA, baseSha }) => {
+        await withGitHub(repo, headA, baseSha, async ({ setOpenPrs }) => {
+          await setOpenPrs([{ number: 9, url: "https://github.com/o/r/pull/9", state: "OPEN", headRefName: "feat/gate" }])
+          const result = await btrain(command, { cwd: repo, home })
+          assert.match(`${result.stdout}\n${result.stderr}`, /pr-opened-before-review|no merge clearance/,
+            `${command.join(" ")} must report the PR: ${result.stdout}\n${result.stderr}`)
+          // An agent runs these commands repeatedly. The warning repeats; the
+          // audit entry does not.
+          const again = await btrain(command, { cwd: repo, home })
+          assert.match(`${again.stdout}\n${again.stderr}`, /pr-opened-before-review|no merge clearance/)
+        })
+        const events = await readLaneEvents(repo, "a")
+        const audited = events.filter((event) => event.type === PR_OPENED_BEFORE_REVIEW)
+        assert.equal(audited.length, 1, `the finding is audited once: ${JSON.stringify(audited)}`)
+      })
+    })
+  }
+
+  // The lane pushes to its own fork, so the PR someone opened by hand is
+  // cross-repository. `gh pr list` is still asked about the PR target; the
+  // head is matched against where this branch pushes.
+  // A PR opened by hand changes nothing in the lane record, so the lane's
+  // state hash does not move and `--since` says "unchanged". The finding is
+  // still new information, and an agent that only ever runs `--since` and the
+  // mutating commands would never see it: those printed the lane without the
+  // probe at all. Every command that displays lane state reports it.
+  it("reports an audit on --since and on each mutating command's output", async () => {
+    await withRepo(async ({ repo, home, headA, baseSha }) => {
+      await handOff(repo, home)
+      const hash = (await checkHandoff(repo, { laneId: "a" })).stateHash
+      assert.ok(hash, "the lane must have a state hash")
+
+      await withGitHub(repo, headA, baseSha, async ({ setOpenPrs }) => {
+        // Before the PR exists, the compact short-circuit is unchanged: two
+        // lines and nothing from the publisher or the probe.
+        const quiet = await btrain(["handoff", "--lane", "a", "--since", hash], { cwd: repo, home })
+        assert.equal(quiet.code, 0, quiet.stderr)
+        const quietLines = quiet.stdout.split("\n").map((line) => line.trim()).filter(Boolean)
+        assert.equal(quietLines[0], "unchanged")
+        assert.equal(quietLines[1], `state hash: ${hash}`)
+        assert.ok(quietLines.length <= 3, `the fast path must stay compact: ${JSON.stringify(quietLines)}`)
+
+        await setOpenPrs([{
+          number: 9, url: "https://github.com/o/r/pull/9", state: "OPEN", headRefName: "feat/gate",
+        }])
+        // The lane record has not moved, so the hash still matches.
+        assert.equal((await checkHandoff(repo, { laneId: "a" })).stateHash, hash)
+
+        const since = await btrain(["handoff", "--lane", "a", "--since", hash], { cwd: repo, home })
+        assert.equal(since.code, 0, since.stderr)
+        assert.match(since.stdout, /^unchanged$/m, "the hash answer is still given")
+        assert.match(since.stdout, /pr-opened-before-review/, `--since suppressed the audit: ${since.stdout}`)
+
+        // Each mutating subcommand prints the lane, so each one reports it.
+        const update = await btrain(["handoff", "update", "--lane", "a", "--next", "keep going"], { cwd: repo, home })
+        assert.equal(update.code, 0, update.stderr)
+        assert.match(update.stdout, /pr-opened-before-review/, `handoff update suppressed the audit: ${update.stdout}`)
+
+        const changes = await btrain([
+          "handoff", "request-changes", "--lane", "a", "--summary", "needs a test", "--reason-code", "spec-mismatch",
+        ], { cwd: repo, home, agent: "beta" })
+        assert.equal(changes.code, 0, changes.stderr)
+        assert.match(changes.stdout, /pr-opened-before-review/, `request-changes suppressed the audit: ${changes.stdout}`)
+
+        await handOff(repo, home)
+        const resolve = await btrain(["handoff", "resolve", "--lane", "a", "--summary", "Peer checks passed"], { cwd: repo, home, agent: "beta" })
+        assert.equal(resolve.code, 0, resolve.stderr)
+        assert.match(resolve.stdout, /pr-opened-before-review/, `handoff resolve suppressed the audit: ${resolve.stdout}`)
+      })
+    })
+  })
+
+  // A live fallback is the other thing a lane carries that its record does
+  // not: `--since` must not hide it either.
+  it("reports an active fallback on --since", async () => {
+    await withRepo(async ({ repo, home }) => {
+      await withBackupReviewer(repo)
+      await handOff(repo, home)
+      const config = await readProjectConfig(repo)
+      const activation = await activateLocalReviewFallback(repo, config, {
+        lane: await laneA(repo), laneId: "a", actor: "alpha", evidence: await bothReviewersOutOfUsage(),
+      })
+      assert.equal(activation.ok, true, JSON.stringify(activation))
+      const hash = (await checkHandoff(repo, { laneId: "a" })).stateHash
+
+      const since = await btrain(["handoff", "--lane", "a", "--since", hash], { cwd: repo, home })
+      assert.equal(since.code, 0, since.stderr)
+      assert.match(since.stdout, /^unchanged$/m)
+      assert.match(since.stdout, /Local-review fallback active/, since.stdout)
+    })
+  })
+
+  it("warns about a PR opened on the lane's own fork", async () => {
+    await withRepo(async ({ repo, home, headA, baseSha }) => {
+      await git(repo, "remote", "add", "upstream", "https://github.com/o/r.git")
+      await git(repo, "remote", "set-url", "--push", "origin", "https://github.com/fork-owner/r.git")
+      await git(repo, "config", "branch.feat/gate.pushRemote", "origin")
+      const forkPr = {
+        number: 9, url: "https://github.com/o/r/pull/9", state: "OPEN", headRefName: "feat/gate",
+        isCrossRepository: true, headRepositoryOwner: { login: "fork-owner" }, headRepository: { name: "r" },
+      }
+      await withGitHub(repo, headA, baseSha, async ({ setOpenPrs, prListArgs }) => {
+        await setOpenPrs([forkPr])
+        const result = await btrain(["handoff", "--lane", "a"], { cwd: repo, home })
+        const output = `${result.stdout}\n${result.stderr}`
+        assert.match(output, /pr-opened-before-review|no merge clearance/, output)
+        assert.match(await prListArgs(), /o\/r/, "the PRs are still listed on the PR target")
+      })
+      const audited = (await readLaneEvents(repo, "a")).filter((event) => event.type === PR_OPENED_BEFORE_REVIEW)
+      assert.equal(audited.length, 1, `the fork PR is audited once: ${JSON.stringify(audited)}`)
+      assert.equal(audited[0].details.prNumber, "9")
+      assert.equal(audited[0].details.mergeClearance, false)
+    })
+  })
+
+  it("ignores a PR opened on an unrelated fork", async () => {
+    await withRepo(async ({ repo, home, headA, baseSha }) => {
+      await git(repo, "remote", "set-url", "--push", "origin", "https://github.com/fork-owner/r.git")
+      await git(repo, "config", "branch.feat/gate.pushRemote", "origin")
+      await withGitHub(repo, headA, baseSha, async ({ setOpenPrs }) => {
+        await setOpenPrs([{
+          number: 11, url: "https://github.com/o/r/pull/11", state: "OPEN", headRefName: "feat/gate",
+          isCrossRepository: true, headRepositoryOwner: { login: "someone-else" }, headRepository: { name: "r" },
+        }])
+        const result = await btrain(["handoff", "--lane", "a"], { cwd: repo, home })
+        const output = `${result.stdout}\n${result.stderr}`
+        assert.doesNotMatch(output, /pr-opened-before-review/, output)
+      })
+      assert.deepEqual((await readLaneEvents(repo, "a")).filter((event) => event.type === PR_OPENED_BEFORE_REVIEW), [])
+    })
+  })
+
+  it("lets a current fallback authorize PR creation and bot requests", async () => {
+    await withRepo(async ({ repo, home, headA, baseSha }) => {
+      await withBackupReviewer(repo)
+      const config = await readProjectConfig(repo)
+      const activation = await activateLocalReviewFallback(repo, config, {
+        lane: await laneA(repo), laneId: "a", actor: "alpha", evidence: await bothReviewersOutOfUsage(),
+      })
+      assert.equal(activation.ok, true, JSON.stringify(activation))
+      const ready = await btrain(["handoff", "update", "--lane", "a", "--status", "ready-for-pr", "--files", "src/a/"], { cwd: repo, home })
+      assert.equal(ready.code, 0, ready.stderr)
+      await withGitHub(repo, headA, baseSha, async () => {
+        const created = await runPrCreate(repo, { lane: "a", actor: "alpha", bots: "all" })
+        assert.equal(created.number, "7")
+        await request(repo)
+        await poll(repo, { apply: false })
+      })
+      // Every step the fallback authorized is audited, with the window it
+      // stood on, so a reader can tell which PR steps ran without a peer.
+      const used = (await readLaneEvents(repo, "a")).filter((event) => event.type === "local-review-fallback-used")
+      assert.ok(used.length >= 2, `expected an audit entry per step: ${JSON.stringify(used)}`)
+      for (const event of used) {
+        assert.ok(event.details.stage, "the entry names the step it authorized")
+        assert.deepEqual(event.details.reviewers, ["beta", "gamma"])
+        assert.ok(event.details.expiresAt > event.details.activatedAt)
+      }
+      assert.ok(used.some((event) => /creat/i.test(event.details.stage)), JSON.stringify(used.map((event) => event.details.stage)))
+    })
+  })
+
+  // The whole cycle, from the two providers' own quota errors to the head the
+  // bots sent back.
+  //
+  // GitHub feedback ends the cycle the fallback authorized, and btrain records
+  // it as a status snapshot: `btrain pr poll --apply` writes an `update` event
+  // with `details.transitionEvent` "pr-poll" and `after.status`
+  // "changes-requested", never the handoff `request-changes` event. A fold
+  // that reads only event types therefore keeps the old activation and the old
+  // observations, and the owner can commit a fix, return the lane straight to
+  // pr-review, and have the previous cycle's outage authorize the bots on a
+  // head no reviewer ever saw.
+  async function fallbackFromObservedOutage(repo, home) {
+    await withBackupReviewer(repo)
+    await handOff(repo, home)
+    // The lane log carries the evidence, as it does in the live loop: each
+    // reviewer's own runner exit, recorded before the activation reads it.
+    for (const evidence of await bothReviewersOutOfUsage()) {
+      await recordReviewerUnavailable(repo, await readProjectConfig(repo), { laneId: "a", actor: evidence.agent, evidence })
+    }
+    const activation = await activateLocalReviewFallback(repo, await readProjectConfig(repo), {
+      lane: await laneA(repo),
+      laneId: "a",
+      actor: "alpha",
+      evidence: currentClaimOutageEvidence(await readLaneEvents(repo, "a"), { laneId: "a" }),
+    })
+    assert.equal(activation.ok, true, JSON.stringify(activation))
+    const ready = await btrain(["handoff", "update", "--lane", "a", "--status", "ready-for-pr"], { cwd: repo, home })
+    assert.equal(ready.code, 0, `${ready.stdout}\n${ready.stderr}`)
+  }
+
+  it("revokes the fallback and its outage evidence when bot feedback requests changes", async () => {
+    await withRepo(async ({ repo, home, headA, baseSha }) => {
+      await fallbackFromObservedOutage(repo, home)
+      await withGitHub(repo, headA, baseSha, async ({ setReview, setHead, posts }) => {
+        assert.equal((await runPrCreate(repo, { lane: "a", actor: "alpha", bots: "none" })).number, "7")
+        await setReview("CHANGES_REQUESTED")
+        await poll(repo, { apply: true })
+        assert.equal((await laneA(repo)).status, "changes-requested")
+
+        // Nothing of the cycle survives: no activation, and no observation
+        // that could authorize the next one.
+        const events = await readLaneEvents(repo, "a")
+        assert.equal(localReviewFallbackState(events, { laneId: "a" }), null)
+        assert.deepEqual(currentClaimOutageEvidence(events, { laneId: "a" }), [])
+
+        // The fix. The lane legitimately keeps its linked PR and its
+        // `pr-review-feedback` reason, so the owner's direct return to
+        // pr-review (spec 015 row 12) stays allowed — it is the bot request
+        // and the clearance that the withdrawn fallback must now refuse.
+        const headB = await commit(repo, "export const feature = 2\n")
+        await setHead(headB)
+        const returned = await btrain(["handoff", "update", "--lane", "a", "--status", "pr-review"], { cwd: repo, home })
+        assert.equal(returned.code, 0, `${returned.stdout}\n${returned.stderr}`)
+        assert.equal((await laneA(repo)).status, "pr-review")
+
+        await assert.rejects(request(repo), noPeerReview)
+        assert.equal(await posts(), "")
+        await setReview("APPROVED", headB)
+        await assert.rejects(poll(repo, { apply: true }), noPeerReview)
+        assert.equal((await laneA(repo)).status, "pr-review")
+
+        // Fresh local authorization is the only way on.
+        await handOff(repo, home)
+        await finishPeerReview(repo, home)
+        await linkApprovedPr(repo, home)
+        await request(repo)
+        assert.match(await posts(), /@codex review/)
+      })
+    })
+  })
+
+  // The boundary of the same fold: a status snapshot withdraws the fallback
+  // when the lane leaves local review and the PR flow. needs-review *is* the
+  // review the fallback stands in for (LaneLock OutageOnlyWhileAuthorized), so
+  // an ordinary metadata update there keeps both the activation and the
+  // observations it stands on.
+  it("keeps the fallback through a metadata-only update at needs-review", async () => {
+    await withRepo(async ({ repo, home }) => {
+      await withBackupReviewer(repo)
+      await handOff(repo, home)
+      for (const evidence of await bothReviewersOutOfUsage()) {
+        await recordReviewerUnavailable(repo, await readProjectConfig(repo), { laneId: "a", actor: evidence.agent, evidence })
+      }
+      assert.equal((await activateLocalReviewFallback(repo, await readProjectConfig(repo), {
+        lane: await laneA(repo), laneId: "a", actor: "alpha", evidence: await bothReviewersOutOfUsage(),
+      })).ok, true)
+
+      const update = await btrain(["handoff", "update", "--lane", "a", "--next", "waiting on a reviewer"], { cwd: repo, home })
+      assert.equal(update.code, 0, `${update.stdout}\n${update.stderr}`)
+      assert.equal((await laneA(repo)).status, "needs-review")
+
+      const events = await readLaneEvents(repo, "a")
+      assert.ok(localReviewFallbackState(events, { laneId: "a" }), "a needs-review snapshot is not a withdrawal")
+      assert.equal(currentClaimOutageEvidence(events, { laneId: "a" }).length, 2)
+      const ready = await btrain(["handoff", "update", "--lane", "a", "--status", "ready-for-pr"], { cwd: repo, home })
+      assert.equal(ready.code, 0, `${ready.stdout}\n${ready.stderr}`)
+    })
+  })
+
+  // The fallback replaces the *local* review. The GitHub bots still clear the
+  // actual remote head, so a head they never reviewed carries no clearance,
+  // fallback or not.
+  it("still needs bot review of the new head while the fallback is active", async () => {
+    await withRepo(async ({ repo, home, headA, baseSha }) => {
+      await withBackupReviewer(repo)
+      assert.equal((await activateLocalReviewFallback(repo, await readProjectConfig(repo), {
+        lane: await laneA(repo), laneId: "a", actor: "alpha", evidence: await bothReviewersOutOfUsage(),
+      })).ok, true)
+      const ready = await btrain(["handoff", "update", "--lane", "a", "--status", "ready-for-pr", "--files", "src/a/"], { cwd: repo, home })
+      assert.equal(ready.code, 0, ready.stderr)
+
+      await withGitHub(repo, headA, baseSha, async ({ setReview, setHead }) => {
+        await runPrCreate(repo, { lane: "a", actor: "alpha", bots: "none" })
+        await setReview("APPROVED")
+        await poll(repo, { apply: true })
+        assert.equal((await laneA(repo)).status, "ready-to-merge")
+
+        // A new head with the same approvals: the bots approved the old
+        // commit, so the new one has no clearance and the lane falls back to
+        // waiting on the bots.
+        const headB = await commit(repo, "export const feature = 2\n")
+        await setHead(headB)
+        const stale = await poll(repo, { apply: true })
+        assert.notEqual(stale.overall, "ready-to-merge")
+        assert.equal((await laneA(repo)).status, "pr-review")
+
+        // The bots review the new head: clearance returns, and the fallback
+        // never had to be renewed for it.
+        await setReview("APPROVED", headB)
+        const fresh = await poll(repo, { apply: true })
+        assert.equal(fresh.overall, "ready-to-merge")
+        assert.equal((await laneA(repo)).status, "ready-to-merge")
+      })
+    })
+  })
+
+  it("stops authorizing PR steps once the fallback expires", async () => {
+    await withRepo(async ({ repo, home, headA, baseSha }) => {
+      await withBackupReviewer(repo)
+      const config = await readProjectConfig(repo)
+      assert.equal((await activateLocalReviewFallback(repo, config, {
+        lane: await laneA(repo), laneId: "a", actor: "alpha", evidence: await bothReviewersOutOfUsage(),
+      })).ok, true)
+      const ready = await btrain(["handoff", "update", "--lane", "a", "--status", "ready-for-pr", "--files", "src/a/"], { cwd: repo, home })
+      assert.equal(ready.code, 0, ready.stderr)
+      await withGitHub(repo, headA, baseSha, async ({ posts }) => {
+        // Inside the window the fallback authorizes creation and the request.
+        await runPrCreate(repo, { lane: "a", actor: "alpha", bots: "none" })
+        await request(repo)
+        assert.match(await posts(), /@codex review/)
+
+        // Age the activation past its window: the authorization is gone.
+        const log = path.join(getRepoPaths(repo).eventsDir, "lane-a.jsonl")
+        const write = (events) => fs.writeFile(log, `${events.map((event) => JSON.stringify(event)).join("\n")}\n`)
+        const fresh = await readLaneEvents(repo, "a")
+        const reactivate = (activatedAt) => fresh.map((event) => (
+          event.type === "local-review-fallback"
+            ? { ...event, details: { ...event.details, activatedAt } }
+            : event
+        ))
+        await write(reactivate(new Date(Date.now() - 31 * 60_000).toISOString()))
+        await assert.rejects(request(repo), noPeerReview)
+
+        // Start again from valid, unexpired evidence, so what the next
+        // assertion proves is the revocation and not the stale window.
+        await write(reactivate(new Date().toISOString()))
+        await request(repo)
+
+        // A reviewer that ran revokes it too, even inside the window.
+        await write([...reactivate(new Date().toISOString()),
+          { type: "review-attempt", laneId: "a", details: { outcome: "failed" } }])
+        await assert.rejects(request(repo), noPeerReview)
+      })
+    })
+  })
+})
+
 async function grantLocalReview(repo, home, lane = "a") {
   const result = await btrain(["override", "grant", "--action", "local-review", "--lane", lane,
     "--requested-by", "alpha", "--confirmed-by", "human", "--reason", "Reviewer unavailable for this cycle"], { cwd: repo, home })
@@ -698,10 +2127,13 @@ async function gate(repo) {
 
 async function setFixtureStatus(repo, home, status) {
   if (status === "needs-review") return handOff(repo, home)
+  // A `pr-review` fixture needs a linked PR, and the link gate now refuses to
+  // produce one without an approval. The lane is seeded with the legacy link
+  // instead, so these fixtures still start where they always did.
+  if (status === "pr-review") await seedLegacyPrLink(repo)
   const result = await btrain(status === "resolved"
     ? ["handoff", "resolve", "--lane", "a", "--final", "--summary", "Abandoned work"]
     : ["handoff", "update", "--lane", "a", "--status", status,
-      ...(["changes-requested", "repair-needed"].includes(status) ? ["--reason-code", status === "repair-needed" ? "state-conflict" : "regression-risk"] : []),
-      ...(status === "pr-review" ? ["--pr", "7"] : [])], { cwd: repo, home })
+      ...(["changes-requested", "repair-needed"].includes(status) ? ["--reason-code", status === "repair-needed" ? "state-conflict" : "regression-risk"] : [])], { cwd: repo, home })
   assert.equal(result.code, 0, result.stderr)
 }

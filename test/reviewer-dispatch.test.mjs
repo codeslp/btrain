@@ -9,6 +9,13 @@ import { promisify } from "node:util"
 import { fileURLToPath } from "node:url"
 import { getTraceBundleDir, listTraceBundles } from "../src/brain_train/harness/trace-bundle.mjs"
 import { withTrackedInit } from "./helpers/legacy-init.mjs"
+import {
+  buildReviewerDispatchPrompt,
+  FALLBACK_WINDOW_DEFAULT_MS,
+  LOCAL_REVIEW_FALLBACK_REVOKED_EVENT,
+  localReviewFallbackState,
+  readLaneEvents,
+} from "../src/brain_train/local_review.mjs"
 
 const exec = promisify(execFile)
 const CLI_PATH = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../src/brain_train/cli.mjs")
@@ -131,6 +138,24 @@ if (result.status) {
   if (result.stderr) process.stderr.write(result.stderr)
   process.exit(result.status)
 }
+if (process.env.REVIEWER_PR_ATTEMPTS) {
+  const attempts = [
+    ["pr", "create", "--bots", "none", "--allow-pr"],
+    ["pr", "request-review", "--allow-pr"],
+    ["pr", "poll", "--apply", "--allow-merge"],
+    ["handoff", "update", "--status", "pr-review", "--pr", "17", "--allow-pr"],
+  ]
+  fs.writeFileSync(process.env.REVIEWER_PR_ATTEMPTS, JSON.stringify(attempts.map((args) => {
+    const attempt = spawnSync(process.execPath, [cli, ...args, "--lane", lane], {
+      cwd: process.cwd(), env: process.env, encoding: "utf8",
+    })
+    return { status: attempt.status, stderr: attempt.stderr }
+  })))
+}
+if (action === "linger-after-verdict") {
+  setInterval(() => {}, 1000)
+  return
+}
 if (process.env.REVIEWER_EXIT_AFTER) {
   process.exit(Number(process.env.REVIEWER_EXIT_AFTER) || 1)
 }
@@ -164,11 +189,144 @@ async function setupRepo() {
   return { tmpDir, claudeBin }
 }
 
-function needsReviewArgs(tmpDir) {
+// A lane with two configured reviewers whose runners are named after the real
+// executables (`codex`, `agent`), because a quota signature is scoped by
+// executable. Each prints a captured provider error, or a generic crash.
+const SIGNAL_SAMPLES = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "fixtures", "runner-signals")
+
+// Each fake writes on the channel the real CLI uses, because that is the only
+// channel the fallback reads: Codex ends its `--json` event stream with the
+// failure event, the Cursor CLI writes its limit line on stderr. Both also
+// write a transcript on the other channel, so a dispatch that read the merged
+// output would wrongly find proof in text an agent could have written.
+function fakeFailingRunnerSource({ events = "", stderr = "", stdout = "" }) {
+  return `#!/usr/bin/env node
+process.stdout.write(${JSON.stringify(stdout)})
+process.stdout.write(${JSON.stringify(events)})
+process.stderr.write(${JSON.stringify(stderr)})
+process.exit(1)
+`
+}
+
+// A reviewer whose provider answers: it reviews and submits the lane's
+// verdict through the ordinary command, under the identity the loop handed it.
+function fakeResolvingRunnerSource() {
+  return `#!/usr/bin/env node
+const { spawnSync } = require("node:child_process")
+const lane = process.env.BTRAIN_LANE || "a"
+const result = spawnSync(process.execPath, [
+  process.env.BTRAIN_CLI, "handoff", "resolve", "--lane", lane, "--summary", "Backup reviewed the lane",
+], { env: process.env, encoding: "utf8" })
+if (result.stdout) process.stdout.write(result.stdout)
+if (result.stderr) process.stderr.write(result.stderr)
+process.exit(result.status || 0)
+`
+}
+
+// A Cursor reviewer whose provider answers: it prints findings and exits 0.
+// The lane's verdict stays with the assigned reviewer (`reviewReport`), so
+// this never writes the handoff.
+function fakeReportingRunnerSource() {
+  return `#!/usr/bin/env node
+process.stdout.write("findings: the change looks consistent\\n")
+process.exit(0)
+`
+}
+
+/**
+ * Move every fallback clock in the lane log back by `minutes`. The log is the
+ * only clock the policy reads, so this is the whole of "half an hour later":
+ * each observation and each activation is that much older than it was.
+ */
+async function ageLaneEvents(tmpDir, minutes, { types = ["reviewer-unavailable", "local-review-fallback"] } = {}) {
+  const logPath = path.join(tmpDir, ".btrain", "events", "lane-a.jsonl")
+  const shift = (value) => new Date(Date.parse(value) - minutes * 60_000).toISOString()
+  const aged = (await fs.readFile(logPath, "utf8")).split("\n").filter(Boolean).map((line) => {
+    const event = JSON.parse(line)
+    if (!types.includes(event.type)) return JSON.stringify(event)
+    const details = event.details || {}
+    if (event.type === "reviewer-unavailable" && details.observedAt) {
+      details.observedAt = shift(details.observedAt)
+    }
+    if (event.type === "local-review-fallback" && details.activatedAt) {
+      details.activatedAt = shift(details.activatedAt)
+      if (details.expiresAt) details.expiresAt = shift(details.expiresAt)
+    }
+    return JSON.stringify(event)
+  })
+  await fs.writeFile(logPath, `${aged.join("\n")}\n`, "utf8")
+}
+
+async function setupTwoReviewerRepo({ quota = true, healthyBackup = false, cursorLab = "", order = true } = {}) {
+  const tmpDir = await makeTmpDir()
+  await exec("git", ["init", tmpDir])
+  await exec("git", ["-C", tmpDir, "config", "user.email", "test@example.com"])
+  await exec("git", ["-C", tmpDir, "config", "user.name", "Test Bot"])
+  await exec("git", ["-C", tmpDir, "config", "commit.gpgsign", "false"])
+  const init = await runBtrain(
+    ["init", tmpDir, "--agent", "owner", "--agent", "reviewer", "--agent", "cursor",
+      ...(healthyBackup ? ["--agent", "backup"] : []), "--core-only"],
+    tmpDir,
+  )
+  assert.equal(init.code, 0, init.stderr)
+  await fs.mkdir(path.join(tmpDir, "src"), { recursive: true })
+  await fs.writeFile(path.join(tmpDir, "src", "feature.ts"), "export const feature = true\n", "utf8")
+  // A real committed range, because the Cursor reviewer reviews an isolated
+  // patch: without one it never reaches its CLI, and a dispatch that never
+  // ran is no evidence about the provider.
+  await exec("git", ["-C", tmpDir, "add", "-A"])
+  await exec("git", ["-C", tmpDir, "commit", "-q", "-m", "base"])
+  const { stdout: baseSha } = await exec("git", ["-C", tmpDir, "rev-parse", "HEAD"])
+  await fs.writeFile(path.join(tmpDir, "src", "feature.ts"), "export const feature = 1\n", "utf8")
+  await exec("git", ["-C", tmpDir, "add", "-A"])
+  await exec("git", ["-C", tmpDir, "commit", "-q", "-m", "change"])
+
+  const codexEnvelope = await fs.readFile(path.join(SIGNAL_SAMPLES, "codex-usage-limit.txt"), "utf8")
+  const cursorLine = await fs.readFile(path.join(SIGNAL_SAMPLES, "cursor-weekly-usage-limit.txt"), "utf8")
+  const codexBin = path.join(tmpDir, "bin", "codex")
+  const cursorBin = path.join(tmpDir, "bin", "agent")
+  await writeExecutable(codexBin, fakeFailingRunnerSource(quota
+    ? { events: codexEnvelope, stderr: "reviewing src/feature.ts\n" }
+    // A crash, with the envelope only where an agent could have written it.
+    : { stderr: "Error: boom\n", stdout: `{"type":"item.completed","item":{"type":"agent_message","text":${JSON.stringify(codexEnvelope.trim())}}}\n` }))
+  await writeExecutable(cursorBin, fakeFailingRunnerSource(quota
+    ? { stderr: cursorLine, stdout: '{"type":"system","subtype":"init"}\n' }
+    : { stderr: "Error: socket hang up\n", stdout: cursorLine }))
+  // The healthy backup runs the same provider executable as the assigned
+  // peer, so it carries a lab and the ordinary reassignment accepts it, but
+  // its provider answers: it reviews and submits a verdict.
+  const backupBin = path.join(tmpDir, "bin", "backup", "codex")
+  if (healthyBackup) await writeExecutable(backupBin, fakeResolvingRunnerSource())
+  await setRunnerConfig(tmpDir, [
+    `"owner" = "notify"`,
+    `"reviewer" = "${codexBin} exec"`,
+    `"cursor" = "${cursorBin} -p"`,
+    ...(healthyBackup ? [`"backup" = "${backupBin} exec"`] : []),
+  ])
+  const tomlPath = path.join(tmpDir, ".btrain", "project.toml")
+  // A lab makes the Cursor reviewer an other-lab candidate, so the ordinary
+  // reassignment can name it — the shape the real rosters have.
+  if (cursorLab) await fs.appendFile(tomlPath, `\n[agents.labs]\ncursor = "${cursorLab}"\n`)
+  // `order = false` is the common deployment that never wrote one.
+  if (order) {
+    await fs.appendFile(tomlPath, `\n[review]\nreviewer_order = ["reviewer", "${healthyBackup ? "backup" : "cursor"}"]\n`)
+  }
+
+  const claim = await runBtrain(
+    ["handoff", "claim", "--repo", tmpDir, "--lane", "a", "--task", "Fallback evidence",
+      "--owner", "owner", "--reviewer", "reviewer", "--files", "src/feature.ts"],
+    tmpDir,
+    { BTRAIN_AGENT: "owner" },
+  )
+  assert.equal(claim.code, 0, claim.stderr)
+  return { tmpDir, baseSha: baseSha.trim(), codexBin, cursorBin }
+}
+
+function needsReviewArgs(tmpDir, { base = "feat/review-dispatch" } = {}) {
   return [
     "handoff", "update", "--repo", tmpDir, "--lane", "a", "--status", "needs-review",
     "--actor", "owner",
-    "--base", "feat/review-dispatch",
+    "--base", base,
     "--no-diff",
     "--preflight",
     "--changed", "src/feature.ts - implement the change",
@@ -264,6 +422,67 @@ describe("needs-review reviewer dispatch", () => {
       await rmDir(tmpDir)
     }
   })
+
+  it("keeps PR actions outside a dispatched reviewer session even after approval", async () => {
+    const { tmpDir } = await setupRepo()
+    try {
+      await enablePrFlow(tmpDir)
+      const attemptsPath = path.join(tmpDir, "attempts.json")
+      const result = await runBtrain(needsReviewArgs(tmpDir), tmpDir, { REVIEWER_PR_ATTEMPTS: attemptsPath })
+      assert.equal(result.code, 0, result.stdout + result.stderr)
+      assert.match(result.stdout, /owner: create the PR/)
+      const attempts = JSON.parse(await fs.readFile(attemptsPath, "utf8"))
+      for (const attempt of attempts) {
+        assert.notEqual(attempt.status, 0)
+        assert.match(attempt.stderr, /dispatched peer review/i)
+        assert.match(attempt.stderr, /lane owner.*owner/i)
+      }
+      assert.match(await readLane(tmpDir), /Status: ready-for-pr/)
+    } finally {
+      await rmDir(tmpDir)
+    }
+  })
+
+  it("ends a lingering reviewer process when it records its verdict", async () => {
+    const { tmpDir } = await setupRepo()
+    try {
+      await enablePrFlow(tmpDir)
+      const args = needsReviewArgs(tmpDir)
+      args[args.indexOf("--timeout") + 1] = "12"
+      const result = await runBtrain(args, tmpDir, { REVIEWER_ACTION: "linger-after-verdict" })
+      assert.equal(result.code, 0, result.stdout + result.stderr)
+      assert.match(result.stdout, /Stopped the reviewer after its verdict/)
+      assert.doesNotMatch(result.stdout, /timed out/i)
+      assert.match(await readLane(tmpDir), /Status: ready-for-pr/)
+    } finally {
+      await rmDir(tmpDir)
+    }
+  })
+
+  for (const verdict of ["resolve", "request-changes"]) {
+    it(`records a read-only Codex review's ${verdict} verdict after the runner exits`, async () => {
+      const { tmpDir } = await setupRepo()
+      try {
+        await enablePrFlow(tmpDir)
+        const codexBin = path.join(tmpDir, "bin", "codex")
+        const message = JSON.stringify({ verdict, summary: "Review complete", reasonCode: "spec-mismatch" })
+        const event = JSON.stringify({ type: "item.completed", item: { type: "agent_message", text: message } })
+        await writeExecutable(codexBin, `#!/usr/bin/env node
+const assert = require("node:assert/strict")
+assert.ok(process.argv.includes("read-only"))
+assert.ok(!process.argv.includes("--dangerously-bypass-approvals-and-sandbox"))
+assert.equal(process.env.BTRAIN_PEER_REVIEW, "1")
+console.log(${JSON.stringify(event)})
+`)
+        await setRunnerConfig(tmpDir, [`"owner" = "notify"`, `"claude" = "${codexBin} exec --dangerously-bypass-approvals-and-sandbox"`])
+        const result = await runBtrain(needsReviewArgs(tmpDir), tmpDir)
+        assert.equal(result.code, 0, result.stdout + result.stderr)
+        assert.match(await readLane(tmpDir), verdict === "resolve" ? /Status: ready-for-pr/ : /Status: changes-requested/)
+      } finally {
+        await rmDir(tmpDir)
+      }
+    })
+  }
 
   it("does not spawn notify reviewers", async () => {
     const { tmpDir, claudeBin } = await setupRepo()
@@ -656,6 +875,342 @@ describe("lane-scope stripping keeps pace with the runner env", () => {
   it("strips BTRAIN_LOOP_ACTIVE so a dispatched run still exercises dispatch", () => {
     const clean = withoutLaneScope({ ...process.env, BTRAIN_LOOP_ACTIVE: "1" })
     assert.equal(clean.BTRAIN_LOOP_ACTIVE, undefined)
+  })
+
+  // The prompt is the only instruction a `-p` reviewer reads that btrain
+  // controls. This asserts on the argv a real spawned reviewer received, not
+  // on the constant: a policy that never reaches the runner is no policy.
+  // Red until core.mjs appends buildReviewerDispatchPrompt's lines.
+  it("hands the spawned reviewer the GitHub ban and the two commands that end the job", async () => {
+    const { tmpDir } = await setupRepo()
+    try {
+      const argvPath = path.join(tmpDir, "argv.json")
+      const result = await runBtrain(needsReviewArgs(tmpDir), tmpDir, {
+        REVIEWER_ARGV_PATH: argvPath,
+        REVIEWER_ACTION: "resolve",
+      })
+      assert.equal(result.code, 0, `${result.stdout}\n${result.stderr}`)
+      const argv = JSON.parse(await fs.readFile(argvPath, "utf8"))
+      // The prompt is the token the loop prompt starts, not every token that
+      // mentions `bth`: the Claude allow-list names `Bash(bth)` too.
+      const prompt = argv.find((token) => String(token).startsWith("bth"))
+      assert.ok(prompt, `expected a prompt in ${JSON.stringify(argv)}`)
+
+      const expected = buildReviewerDispatchPrompt("bth --lane a", { laneId: "a" })
+      for (const line of expected.split("\n").slice(1)) {
+        assert.ok(prompt.includes(line), `the dispatched prompt is missing: ${line}\ngot: ${prompt}`)
+      }
+      for (const banned of ["gh pr comment", "gh pr review", "@codex review"]) {
+        assert.ok(prompt.includes(banned), `the prompt must name ${banned}: ${prompt}`)
+      }
+      assert.ok(prompt.includes("btrain handoff resolve --lane a"), prompt)
+      assert.ok(prompt.includes("btrain handoff request-changes --lane a"), prompt)
+
+      // The policy is in the permissions too, not only in the prose: the
+      // reviewer's own turn denies the writing routes by name.
+      const denied = argv.find((token) => String(token).startsWith("--disallowedTools="))
+      assert.ok(denied, `expected a deny-list in ${JSON.stringify(argv)}`)
+      for (const entry of ["Edit", "Write", "Bash(gh pr comment)", "Bash(gh pr review)", "Bash(btrain pr)"]) {
+        assert.ok(denied.includes(entry), `the reviewer deny-list must name ${entry}: ${denied}`)
+      }
+      const allowed = argv.find((token) => String(token).startsWith("--allowedTools="))
+      assert.ok(allowed.includes("Bash(gh pr view)"), allowed)
+      assert.ok(!allowed.includes("Bash(gh pr comment)"), allowed)
+    } finally {
+      await rmDir(tmpDir)
+    }
+  })
+
+  // Red until the request loop records the audit entries. The fallback must
+  // need a real provider quota error from *both* configured reviewers, and a
+  // generic crash from both must never authorize it.
+  //
+  // Both triggers run: the needs-review dispatch (`dispatchNeedsReviewReviewer`)
+  // and `btrain loop` (`runLoop`). A fallback that only one path records would
+  // leave the other able to take a PR step with no evidence at all.
+  const FALLBACK_TRIGGERS = [
+    ["the needs-review dispatch", (tmpDir, baseSha) => needsReviewArgs(tmpDir, { base: baseSha })],
+    ["btrain loop", (tmpDir) => ["loop", "--repo", tmpDir, "--lane", "a", "--timeout", "30", "--poll-interval", "0.05"]],
+  ]
+  for (const [trigger, args] of FALLBACK_TRIGGERS) {
+    for (const [name, quota] of [["quota errors", true], ["generic crashes", false]]) {
+      it(`${quota ? "activates" : "refuses"} the local-review fallback after ${name} from both reviewers, through ${trigger}`, async () => {
+        const { tmpDir, baseSha } = await setupTwoReviewerRepo({ quota })
+        try {
+          if (trigger === "btrain loop") {
+            const handoff = await runBtrain([...needsReviewArgs(tmpDir, { base: baseSha }), "--no-dispatch"], tmpDir)
+            assert.equal(handoff.code, 0, `${handoff.stdout}\n${handoff.stderr}`)
+          }
+          // Both runners fail, so the dispatch itself reports a failure. What is
+          // under test is the audit trail it leaves, not its exit code.
+          const result = await runBtrain(args(tmpDir, baseSha), tmpDir, { REVIEWER_ACTION: "noop" })
+          const output = `${result.stdout}\n${result.stderr}`
+          const events = await readLaneEvents(tmpDir, "a")
+          const outages = events.filter((event) => event.type === "reviewer-unavailable")
+          const activations = events.filter((event) => event.type === "local-review-fallback")
+          if (!quota) {
+            assert.deepEqual(outages, [], "a crash is not a provider outage")
+            assert.deepEqual(activations, [], "a crash must not authorize the fallback")
+            return
+          }
+          // The loop must try the configured backup after the assigned peer runs
+          // out of usage, and audit both outages.
+          assert.deepEqual(outages.map((event) => event.details.agent).sort(), ["cursor", "reviewer"],
+            `both reviewers must be audited: ${JSON.stringify(outages)}\n${output}`)
+          for (const outage of outages) {
+            assert.equal(outage.details.source, "runner-exit")
+            assert.equal(outage.details.kind, "quota")
+            assert.ok(outage.details.excerpt && outage.details.excerpt.length <= 241)
+            assert.ok(outage.details.signature?.source, "the audit must name the signature source")
+          }
+          assert.equal(activations.length, 1, `expected one activation: ${JSON.stringify(activations)}`)
+          assert.equal(activations[0].details.windowMs, FALLBACK_WINDOW_DEFAULT_MS)
+        } finally {
+          await rmDir(tmpDir)
+        }
+      })
+    }
+  }
+
+  // The fallback stands in for one review attempt. Half an hour later the
+  // observations behind it are no longer current, so the next attempt must
+  // observe every reviewer again instead of reading the expired round's
+  // entries as "already covered".
+  const laneLoop = (tmpDir) => [
+    "loop", "--repo", tmpDir, "--lane", "a", "--max-rounds", "1", "--timeout", "30", "--poll-interval", "0.05",
+  ]
+
+  it("activates the fallback again from fresh observations once the window has closed", async () => {
+    const { tmpDir, baseSha } = await setupTwoReviewerRepo({ quota: true })
+    try {
+      const handoff = await runBtrain([...needsReviewArgs(tmpDir, { base: baseSha }), "--no-dispatch"], tmpDir)
+      assert.equal(handoff.code, 0, `${handoff.stdout}\n${handoff.stderr}`)
+      const first = await runBtrain(laneLoop(tmpDir), tmpDir, { REVIEWER_ACTION: "noop" })
+      const afterFirst = (await readLaneEvents(tmpDir, "a")).filter((event) => event.type === "local-review-fallback")
+      assert.equal(afterFirst.length, 1, `${JSON.stringify(afterFirst)}\n${first.stdout}\n${first.stderr}`)
+
+      await ageLaneEvents(tmpDir, 31)
+      const second = await runBtrain(laneLoop(tmpDir), tmpDir, { REVIEWER_ACTION: "noop" })
+      const events = await readLaneEvents(tmpDir, "a")
+      const activations = events.filter((event) => event.type === "local-review-fallback")
+      assert.equal(activations.length, 2,
+        `the expired round must not block a second activation: ${JSON.stringify(activations)}\n${second.stdout}\n${second.stderr}`)
+
+      const latest = activations.at(-1)
+      const windowStart = Date.parse(latest.details.activatedAt) - FALLBACK_WINDOW_DEFAULT_MS
+      assert.deepEqual([...latest.details.reviewers].sort(), ["cursor", "reviewer"])
+      for (const item of latest.details.evidence) {
+        assert.ok(Date.parse(item.observedAt) > windowStart,
+          `the second activation rests on an expired observation: ${JSON.stringify(item)}`)
+      }
+      // Both reviewers were dispatched again, so both are observed again.
+      const fresh = events.filter((event) => event.type === "reviewer-unavailable"
+        && Date.parse(event.details.observedAt) > windowStart)
+      assert.deepEqual([...new Set(fresh.map((event) => event.details.agent))].sort(), ["cursor", "reviewer"],
+        `${JSON.stringify(fresh)}\n${second.stdout}\n${second.stderr}`)
+    } finally {
+      await rmDir(tmpDir)
+    }
+  })
+
+  // A reviewer that ran ends the outage, so the fallback it stood in for is
+  // retired in the log rather than left to expire. Both shapes of a reviewer
+  // whose provider answered count: a dispatch that submitted the verdict, and
+  // a Cursor review report that exits 0 and leaves the verdict to the peer.
+  for (const [name, reviewer, source] of [
+    ["submits the verdict", "reviewer", fakeResolvingRunnerSource()],
+    ["returns a Cursor review report", "cursor", fakeReportingRunnerSource()],
+  ]) {
+    it(`retires the active fallback when a dispatched reviewer ${name}`, async () => {
+      const { tmpDir, baseSha, codexBin, cursorBin } = await setupTwoReviewerRepo({ quota: true })
+      try {
+        const handoff = await runBtrain([...needsReviewArgs(tmpDir, { base: baseSha }), "--no-dispatch"], tmpDir)
+        assert.equal(handoff.code, 0, `${handoff.stdout}\n${handoff.stderr}`)
+        await runBtrain(laneLoop(tmpDir), tmpDir, { REVIEWER_ACTION: "noop" })
+        assert.equal((await readLaneEvents(tmpDir, "a")).filter((event) => event.type === "local-review-fallback").length, 1)
+
+        // The provider answers again, and the lane names that reviewer. The
+        // Cursor runner carries no lab, so naming it is a same-lab
+        // reassignment and needs the audited override — the same refusal the
+        // automatic backup meets (spec 023 FR-3).
+        await writeExecutable(reviewer === "cursor" ? cursorBin : codexBin, source)
+        if (reviewer === "cursor") {
+          const grant = await runBtrain([
+            "override", "grant", "--repo", tmpDir, "--action", "same-lab-review", "--lane", "a",
+            "--requested-by", "owner", "--confirmed-by", "human", "--reason", "fixture reassignment",
+          ], tmpDir, { BTRAIN_AGENT: "owner" })
+          assert.equal(grant.code, 0, `${grant.stdout}\n${grant.stderr}`)
+        }
+        const reassign = await runBtrain(
+          ["handoff", "update", "--repo", tmpDir, "--lane", "a", "--reviewer", reviewer, "--actor", "owner"],
+          tmpDir,
+          { BTRAIN_AGENT: "owner" },
+        )
+        assert.equal(reassign.code, 0, `${reassign.stdout}\n${reassign.stderr}`)
+
+        const result = await runBtrain(laneLoop(tmpDir), tmpDir, { REVIEWER_ACTION: "noop" })
+        const events = await readLaneEvents(tmpDir, "a")
+        const revoked = events.filter((event) => event.type === LOCAL_REVIEW_FALLBACK_REVOKED_EVENT)
+        assert.equal(revoked.length, 1,
+          `a reviewer that ran must retire the fallback: ${JSON.stringify(revoked)}\n${result.stdout}\n${result.stderr}`)
+        assert.equal(revoked.at(-1).laneId, "a")
+        assert.equal(revoked.at(-1).details.reason, "reviewer-ran")
+        // Nothing authorizes a PR step without a peer any more.
+        assert.equal(localReviewFallbackState(events, { laneId: "a" }), null,
+          `the fallback outlived the reviewer that ran\n${result.stdout}\n${result.stderr}`)
+      } finally {
+        await rmDir(tmpDir)
+      }
+    })
+  }
+
+  // The automatic backup has to be worth having: a healthy reviewer the lane
+  // can name finishes the review, and no fallback is granted at all.
+  it("lets a healthy backup finish the review after the assigned peer runs out of usage", async () => {
+    const { tmpDir, baseSha } = await setupTwoReviewerRepo({ quota: true, healthyBackup: true })
+    try {
+      const handoff = await runBtrain([...needsReviewArgs(tmpDir, { base: baseSha }), "--no-dispatch"], tmpDir)
+      assert.equal(handoff.code, 0, `${handoff.stdout}\n${handoff.stderr}`)
+      const result = await runBtrain(laneLoop(tmpDir), tmpDir, { REVIEWER_ACTION: "noop" })
+      const output = `${result.stdout}\n${result.stderr}`
+
+      const events = await readLaneEvents(tmpDir, "a")
+      assert.deepEqual(events.filter((event) => event.type === "local-review-fallback"), [],
+        `a backup that reviewed needs no fallback: ${output}`)
+      assert.deepEqual(events.filter((event) => event.type === "reviewer-unavailable")
+        .map((event) => event.details.agent), ["reviewer"], output)
+      const lane = await readLane(tmpDir)
+      assert.match(lane, /Status: resolved/, output)
+      // The lane names the backup, so its verdict is the assigned peer's.
+      assert.match(lane, /Peer Reviewer: backup/, lane)
+      const resolve = events.filter((event) => event.type === "resolve")
+      assert.equal(resolve.at(-1).actor, "backup", JSON.stringify(resolve))
+    } finally {
+      await rmDir(tmpDir)
+    }
+  })
+
+  // A Cursor reviewer reviews by returning findings; the lane's verdict stays
+  // with the assigned peer. That is the behavior of a Cursor the loop starts
+  // directly, and a Cursor reached as a backup is the same reviewer, so it
+  // takes the same route: the findings are printed, the round ends as a
+  // review report, the lane stays `needs-review`, and the dispatch is not a
+  // provider outage.
+  it("routes a healthy Cursor backup's review report like an assigned Cursor reviewer", async () => {
+    const { tmpDir, baseSha, cursorBin } = await setupTwoReviewerRepo({ quota: true, cursorLab: "xai" })
+    try {
+      await writeExecutable(cursorBin, fakeReportingRunnerSource())
+      const handoff = await runBtrain([...needsReviewArgs(tmpDir, { base: baseSha }), "--no-dispatch"], tmpDir)
+      assert.equal(handoff.code, 0, `${handoff.stdout}\n${handoff.stderr}`)
+
+      const result = await runBtrain(
+        ["loop", "--repo", tmpDir, "--lane", "a", "--timeout", "20", "--max-rounds", "1"],
+        tmpDir,
+        { REVIEWER_ACTION: "noop" },
+      )
+      const output = `${result.stdout}\n${result.stderr}`
+      assert.equal(result.code, 0, output)
+      assert.match(output, /findings: the change looks consistent/, `the backup's findings must be surfaced\n${output}`)
+      assert.match(output, /returned findings/, output)
+      assert.doesNotMatch(output, /no-quota-signature/, output)
+      assert.doesNotMatch(output, /failed without a provider outage/, output)
+
+      const events = await readLaneEvents(tmpDir, "a")
+      assert.deepEqual(events.filter((event) => event.type === "local-review-fallback"), [],
+        `a reviewer that ran is no outage: ${output}`)
+      assert.deepEqual(events.filter((event) => event.type === "reviewer-unavailable")
+        .map((event) => event.details.agent), ["reviewer"], output)
+      const lane = await readLane(tmpDir)
+      assert.match(lane, /Status: needs-review/, lane)
+      // The lane names the reviewer that reviewed, so its verdict is the
+      // assigned peer's when it submits one.
+      assert.match(lane, /Peer Reviewer: cursor/, lane)
+    } finally {
+      await rmDir(tmpDir)
+    }
+  })
+
+  // The fallback stands, the assigned peer is still out, and the backup — a
+  // backup it stays, because this roster gives Cursor no lab and the
+  // reassignment refuses it — answers with findings and no verdict. A
+  // reviewer ran, so the fallback is over.
+  it("retires a standing fallback when a backup exits 0 without a verdict", async () => {
+    const { tmpDir, baseSha, cursorBin } = await setupTwoReviewerRepo({ quota: true })
+    try {
+      const handoff = await runBtrain([...needsReviewArgs(tmpDir, { base: baseSha }), "--no-dispatch"], tmpDir)
+      assert.equal(handoff.code, 0, `${handoff.stdout}\n${handoff.stderr}`)
+      // Round one: both providers are out, so a fallback stands.
+      await runBtrain(laneLoop(tmpDir), tmpDir, { REVIEWER_ACTION: "noop" })
+      assert.equal((await readLaneEvents(tmpDir, "a")).filter((event) => event.type === "local-review-fallback").length, 1)
+
+      // The observations expire while the activation is still inside its
+      // window, so round two dispatches the backup again with the fallback
+      // standing.
+      await ageLaneEvents(tmpDir, 31, { types: ["reviewer-unavailable"] })
+      await writeExecutable(cursorBin, fakeReportingRunnerSource())
+      const result = await runBtrain(laneLoop(tmpDir), tmpDir, { REVIEWER_ACTION: "noop" })
+      const output = `${result.stdout}\n${result.stderr}`
+      const events = await readLaneEvents(tmpDir, "a")
+      assert.match(output, /findings: the change looks consistent/, output)
+      const revoked = events.filter((event) => event.type === LOCAL_REVIEW_FALLBACK_REVOKED_EVENT)
+      assert.equal(revoked.length, 1,
+        `a backup that ran must retire the fallback: ${JSON.stringify(revoked)}\n${output}`)
+      assert.equal(localReviewFallbackState(events, { laneId: "a" }), null)
+      assert.equal(events.filter((event) => event.type === "local-review-fallback").length, 1,
+        `a reviewer that ran must not be followed by a new activation: ${output}`)
+    } finally {
+      await rmDir(tmpDir)
+    }
+  })
+
+  // The deployment that never wrote `[review].reviewer_order`: the assigned
+  // Codex peer is out of usage and a Cursor reviewer from another lab is
+  // configured and able to run. That is not an outage, and must not authorize
+  // a PR step.
+  it("does not activate the fallback on the assigned peer alone when a backup is configured", async () => {
+    const { tmpDir, baseSha } = await setupTwoReviewerRepo({ quota: true, cursorLab: "xai", order: false })
+    try {
+      const handoff = await runBtrain([...needsReviewArgs(tmpDir, { base: baseSha }), "--no-dispatch"], tmpDir)
+      assert.equal(handoff.code, 0, `${handoff.stdout}\n${handoff.stderr}`)
+      const result = await runBtrain(laneLoop(tmpDir), tmpDir, { REVIEWER_ACTION: "noop" })
+      const output = `${result.stdout}\n${result.stderr}`
+
+      const events = await readLaneEvents(tmpDir, "a")
+      // Both reviewers were tried and both are out, so the fallback is
+      // authorized by proof from both — never by the assigned peer alone.
+      assert.deepEqual(events.filter((event) => event.type === "reviewer-unavailable")
+        .map((event) => event.details.agent).sort(), ["cursor", "reviewer"], output)
+      const activations = events.filter((event) => event.type === "local-review-fallback")
+      assert.equal(activations.length, 1, output)
+      assert.deepEqual([...activations[0].details.reviewers].sort(), ["cursor", "reviewer"], output)
+    } finally {
+      await rmDir(tmpDir)
+    }
+  })
+
+  it("refuses the fallback in a repository that configures no backup reviewer", async () => {
+    const { tmpDir } = await setupRepo()
+    try {
+      // `claude` is the only configured reviewer, and its provider is out.
+      const codexEnvelope = await fs.readFile(path.join(SIGNAL_SAMPLES, "codex-usage-limit.txt"), "utf8")
+      const codexBin = path.join(tmpDir, "bin", "codex")
+      await writeExecutable(codexBin, fakeFailingRunnerSource({
+        events: codexEnvelope, stderr: "reviewing src/feature.ts\n",
+      }))
+      await setRunnerConfig(tmpDir, [`"owner" = "notify"`, `"claude" = "${codexBin} exec"`])
+      const result = await runBtrain([...needsReviewArgs(tmpDir), "--no-dispatch"], tmpDir)
+      assert.equal(result.code, 0, result.stderr)
+      const loop = await runBtrain(laneLoop(tmpDir), tmpDir, { REVIEWER_ACTION: "noop" })
+      const output = `${loop.stdout}\n${loop.stderr}`
+
+      const events = await readLaneEvents(tmpDir, "a")
+      assert.deepEqual(events.filter((event) => event.type === "local-review-fallback"), [],
+        `one provider out is not an outage without a backup: ${output}`)
+      assert.match(output, /no-configured-backup/, output)
+      assert.match(output, /reviewer_order/, output)
+    } finally {
+      await rmDir(tmpDir)
+    }
   })
 
   it("keeps the npm scripts in step with the helper", async () => {

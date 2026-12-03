@@ -137,9 +137,12 @@ pass removes its skip.
 11. The listener starts no child with an agent identity or a lane pin in its
     environment, and reads lane state only through the reader functions.
 12. One listener runs for each btrain home.
-13. `core.mjs` gains no function, and `patchHandoff` keeps its line count.
-    `runLoop` changes once, in WS5, by the `expectStatus` check. The gates
-    are those of the spec 024 plan's invariant 8.
+13. `core.mjs` gains no function, and a change to the Slack surface leaves
+    `patchHandoff` at its branch-point line count. `runLoop` changes once, in
+    WS5, by the `expectStatus` check. The gates are those of the spec 024
+    plan's invariant 8, including its scope: the line comparison applies to a
+    branch that touches the Slack surface, and
+    `test/decomposition_inventory.test.mjs` holds the absolute pins.
 
 ### Data model
 

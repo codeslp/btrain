@@ -58,6 +58,20 @@ async function runBtrain(args, cwd, envOverrides = {}) {
   }
 }
 
+// A PR number on a lane with no local approval behind it. `handoff update
+// --pr` refuses that now, so a fixture that needs to start from a linked lane
+// writes the number into the handoff file as an older btrain would have left
+// it. What such fixtures cover is the transition contract, not how the link
+// was obtained.
+async function seedLegacyPrLink(repoRoot, lane, prNumber, { stateRoot = ".claude/collab" } = {}) {
+  const file = path.join(repoRoot, stateRoot, `HANDOFF_${String(lane).toUpperCase()}.md`)
+  const content = await fs.readFile(file, "utf8")
+  assert.match(content, /^Last Updated: /m)
+  await fs.writeFile(file, /^PR: /m.test(content)
+    ? content.replace(/^PR: .*$/m, `PR: ${prNumber}`)
+    : content.replace(/^Last Updated: /m, `PR: ${prNumber}\nLast Updated: `))
+}
+
 async function runGit(args, cwd, envOverrides = {}) {
   const { execFile } = await import("node:child_process")
   const { promisify } = await import("node:util")
@@ -1702,12 +1716,12 @@ console.log("ready-for-pr owner ran")
   })
 
   it("only exposes Claude merge tools once the lane is ready-to-merge", async () => {
+    await seedLegacyPrLink(tmpDir, "a", "22")
     const updated = await runBtrain(
       [
         "handoff", "update", "--repo", tmpDir,
         "--lane", "a",
         "--status", "ready-to-merge",
-        "--pr", "22",
         "--actor", "TestBot",
       ],
       tmpDir,
@@ -2938,8 +2952,9 @@ describe("spec 016 WS4: designated rows and the remaining advisory legacy rows",
       tmpDir,
     )
     assert.equal(claim.code, 0, claim.stderr)
+    await seedLegacyPrLink(tmpDir, "b", "7")
     const feedback = await runBtrain(
-      ["handoff", "update", "--repo", tmpDir, "--lane", "b", "--status", "changes-requested", "--reason-code", "pr-review-feedback", "--pr", "7", "--actor", "writer"],
+      ["handoff", "update", "--repo", tmpDir, "--lane", "b", "--status", "changes-requested", "--reason-code", "pr-review-feedback", "--actor", "writer"],
       tmpDir,
     )
     assert.equal(feedback.code, 0, feedback.stderr)
@@ -4122,7 +4137,10 @@ emit({
     assert.ok(stdout.includes("Bash(npm test *)"), stdout)
     assert.ok(stdout.includes("Bash(node --test *)"), stdout)
     assert.doesNotMatch(stdout, /Bash\([^)]*:\*\)/)
-    assert.doesNotMatch(stdout, /--allowedTools=.*\bEdit\b/)
+    // Bounded at the flag's own value: a reviewer's turn also carries
+    // `--disallowedTools=Edit,...`, which an unbounded `.*` would run into.
+    assert.doesNotMatch(stdout, /--allowedTools=[^"]*\bEdit\b/)
+    assert.match(stdout, /--disallowedTools=[^"]*\bEdit\b/)
     assert.ok(stdout.includes("agent progress:"), stdout)
     assert.ok(stdout.includes("tool Bash: git status --short"), stdout)
     assert.ok(stdout.includes("tool result: M src/brain_train/core.mjs"), stdout)

@@ -19,8 +19,8 @@ import {
   readProjectConfig,
   resolveHandoff,
 } from "./core.mjs"
-import { applyTransition } from "./transitions.mjs"
-import { enforceLocalReview } from "./local_review.mjs"
+import { applyTransition, mergeNextAction } from "./transitions.mjs"
+import { enforceLocalReview, requirePrOwner } from "./local_review.mjs"
 import {
   appendComments,
   fetchAllComments,
@@ -868,8 +868,8 @@ export function formatPrStatusSummary(status) {
   return lines.join("\n")
 }
 
-async function ghJson(args, cwd) {
-  const { stdout } = await execFileAsync("gh", args, { cwd, maxBuffer: GH_MAX_BUFFER })
+async function ghJson(args, cwd, options = {}) {
+  const { stdout } = await execFileAsync("gh", args, { cwd, maxBuffer: GH_MAX_BUFFER, ...options })
   return JSON.parse(stdout)
 }
 
@@ -903,7 +903,7 @@ function findLane(result, laneId) {
   return result.current || null
 }
 
-async function resolveLaneAndPr(repoRoot, options) {
+async function resolveLaneAndPr(repoRoot, options, authorize) {
   const laneId = String(options.lane || "").trim()
   const handoff = await checkHandoff(repoRoot)
   if (handoff.lanes && !laneId) {
@@ -913,6 +913,7 @@ async function resolveLaneAndPr(repoRoot, options) {
   if (!lane) {
     throw new Error(`Unknown lane: ${laneId}`)
   }
+  authorize?.(lane)
   const explicitPr = normalizePrNumber(options.pr)
   const linkedPr = normalizePrNumber(lane.prNumber)
   // A lane-locked runner may only operate on its own lane's PR: polling or
@@ -1016,6 +1017,38 @@ async function resolveProbePrRepository(repoRoot, prNumber) {
 export async function fetchPrMergeState(repoRoot, prNumber, prRepo = null) {
   const repo = prRepo === null ? await resolveProbePrRepository(repoRoot, prNumber) : prRepo
   return ghJson(["pr", "view", prNumber, ...ghRepoArgs(repo), "--json", "url,mergeable,mergeStateStatus"], repoRoot)
+}
+
+/**
+ * The open PRs whose head branch is `branch`, for the
+ * `pr-opened-before-review` audit (`src/brain_train/local_review.mjs`).
+ *
+ * `gh pr create --head <branch>` opens a PR with no btrain command and no
+ * push, so no gate and no push hook sees it. This read is how `handoff`,
+ * `status`, and `doctor` still find it. It never throws: a repository with no
+ * `gh`, no network, or no GitHub remote reports no finding rather than
+ * blocking the command that asked.
+ */
+export const PR_PROBE_TIMEOUT_MS = 5000
+
+export async function listOpenPrsForBranch(repoRoot, branch, prRepo = "", { timeoutMs = PR_PROBE_TIMEOUT_MS } = {}) {
+  const name = String(branch || "").trim()
+  if (!name) return []
+  if (!(await isGhAvailable())) return []
+  try {
+    const list = await ghJson([
+      "pr", "list", "--state", "open", "--head", name, ...ghRepoArgs(prRepo),
+      // The head repository too: a fork can carry a branch of the same name,
+      // and `detectPrOpenedBeforeReview` must not take it for the lane's own.
+      // The head revision says whether the PR carries the reviewed commit.
+      "--json", "number,url,state,headRefName,headRefOid,isCrossRepository,headRepositoryOwner,headRepository",
+      // A read on the command path of `handoff`, `status`, and `doctor` is
+      // bounded: an unreachable GitHub must not hang the command that asked.
+    ], repoRoot, { timeout: timeoutMs })
+    return Array.isArray(list) ? list : []
+  } catch {
+    return []
+  }
 }
 
 export async function fetchPrReviewStatus(repoRoot, options = {}) {
@@ -1547,6 +1580,40 @@ function requirePrIdentity(pr, prNumber, prRepo) {
 // still refused rather than waved through. When the head repository is known
 // but this branch pushes somewhere else, or nowhere at all, the checkout is
 // not the PR's head and the authoritative head and base gate decides alone.
+/**
+ * The repository the lane's branch pushes to, as a canonical identity, or "".
+ *
+ * A lane that works on a fork opens a cross-repository PR, and that PR is the
+ * lane's: the head repository is a separate question from the repository the
+ * PR targets. This answers it the way a push does, so the audit looks for the
+ * PR where `btrain pr create` would have put it.
+ *
+ * `<branch>@{push}` is the authoritative answer and is used when git can give
+ * it; it needs an upstream as well as a push remote, so the configured push
+ * destination (`branch.<name>.pushRemote`, `remote.pushDefault`, else
+ * `origin`) is the fallback. A remote with no GitHub URL answers "" — unknown,
+ * never "the PR's own repository".
+ */
+export async function resolveBranchHeadRepository(repoRoot, branch) {
+  const name = String(branch || "").trim()
+  if (!name) return ""
+  const config = async (key) => gitText(["config", "--get", key], repoRoot).catch(() => "")
+  const symbolic = await gitText(["rev-parse", "--symbolic-full-name", `${name}@{push}`], repoRoot).catch(() => "")
+  let remote = ""
+  if (symbolic.startsWith("refs/remotes/")) {
+    remote = symbolic.split("/")[2] || ""
+  } else {
+    remote = await config(`branch.${name}.pushRemote`) || await config("remote.pushDefault") || "origin"
+  }
+  if (!remote) return ""
+  const urls = await gitText(["remote", "get-url", "--push", "--all", remote], repoRoot).catch(() => "")
+  for (const url of urls.split("\n").map((value) => value.trim()).filter(Boolean)) {
+    const identity = canonicalRepoIdentity(url)
+    if (identity) return identity
+  }
+  return ""
+}
+
 async function localBranchIsPrHead(repoRoot, branchName, headRepo, headRefName) {
   if (!headRepo) return branchName === headRefName
   for (const destination of ["push", "upstream"]) {
@@ -1568,6 +1635,10 @@ async function requestReviewComments(repoRoot, prNumber, botIds, prFlowConfig, c
   const laneId = context.laneId || ""
   const lane = findLane(await checkHandoff(repoRoot), laneId)
   if (!lane) throw new Error(`Unknown lane: ${laneId}`)
+  requirePrOwner(await readProjectConfig(repoRoot), lane, {
+    command: "btrain pr request-review", actor: context.actor,
+    allow: context.allowPr, flag: "--allow-pr",
+  })
   const target = context.prRepo || ""
   const { headRefOid, headRefName, headRepo, baseRefName, baseRefOid, repo: prRepo } = await fetchAuthoritativePrHead(repoRoot, prNumber, target)
   if (!FULL_OBJECT_ID_PATTERN.test(headRefOid)) {
@@ -1633,6 +1704,10 @@ export async function applyPrStatusToHandoff(repoRoot, options, status) {
   const prFlowStatuses = new Set(["ready-for-pr", "pr-review", "ready-to-merge", "changes-requested"])
 
   if (status.overall === "merged") {
+    requirePrOwner(await readProjectConfig(repoRoot), lane, {
+      command: "btrain pr poll --apply", actor,
+      allow: options["allow-merge"] === true, flag: "--allow-merge",
+    })
     if (!prFlowStatuses.has(lane.status)) {
       throw new BtrainError({
         message: `Cannot apply merged-PR outcome to lane ${laneId} in \`${lane.status}\`.`,
@@ -1646,6 +1721,7 @@ export async function applyPrStatusToHandoff(repoRoot, options, status) {
       pr: prNumber,
       final: true,
       viaPrOutcome: true,
+      "allow-merge": options["allow-merge"],
       summary: `PR #${prNumber} merged${status.pr.mergedAt ? ` at ${status.pr.mergedAt}` : ""}.`,
     })
     return "resolved"
@@ -1669,6 +1745,7 @@ export async function applyPrStatusToHandoff(repoRoot, options, status) {
       pr: prNumber,
       final: true,
       viaPrOutcome: true,
+      "allow-merge": true,
       summary: `PR #${prNumber} closed without a merge; lane resolved and locks released per spec 002 v1.1.2. Reopen with a fresh claim if the work should continue.`,
     })
     return "resolved"
@@ -1703,7 +1780,7 @@ export async function applyPrStatusToHandoff(repoRoot, options, status) {
       status: "ready-to-merge",
       pr: prNumber,
       transitionEvent: "pr-poll",
-      next: `Required bot feedback is clear on PR #${prNumber}. Merge the PR, then run \`btrain pr poll --lane ${laneId} --apply\` to resolve the lane.`,
+      next: mergeNextAction(lane.owner, prNumber, laneId),
     })
     return "ready-to-merge"
   }
@@ -1714,6 +1791,7 @@ export async function applyPrStatusToHandoff(repoRoot, options, status) {
     status: "pr-review",
     pr: prNumber,
     transitionEvent: "pr-poll",
+    "allow-pr": options["allow-pr"],
     next: `Waiting on required PR reviewers for PR #${prNumber}. Poll with \`btrain pr poll --lane ${laneId} --apply\`.`,
   })
   return "pr-review"
@@ -1722,7 +1800,20 @@ export async function applyPrStatusToHandoff(repoRoot, options, status) {
 export async function runPrPoll(repoRoot, options = {}) {
   const config = await readProjectConfig(repoRoot)
   const prFlowConfig = getPrFlowConfig(config)
-  const { laneId, prNumber, prRepo } = await resolveLaneAndPr(repoRoot, options)
+  const { laneId, prNumber, prRepo } = await resolveLaneAndPr(repoRoot, options, (lane) => {
+    if (options["request-review"]) requirePrOwner(config, lane, {
+      command: "btrain pr poll --request-review", actor: options.actor,
+      allow: options["allow-pr"] === true, flag: "--allow-pr",
+    })
+    if (options.apply && lane.status === "ready-for-pr") requirePrOwner(config, lane, {
+      command: "btrain pr poll --apply", actor: options.actor,
+      allow: options["allow-pr"] === true, flag: "--allow-pr",
+    })
+    if (options.apply && lane.status === "ready-to-merge") requirePrOwner(config, lane, {
+      command: "btrain pr poll --apply", actor: options.actor,
+      allow: options["allow-merge"] === true, flag: "--allow-merge",
+    })
+  })
   const identity = await prRestIdentity(repoRoot, prRepo)
   const rawComments = await fetchAllComments({ ...identity, prNumber, cwd: repoRoot })
   const shaped = shapeComments(rawComments)
@@ -1765,6 +1856,7 @@ export async function runPrPoll(repoRoot, options = {}) {
       laneId,
       prRepo,
       headSha: status.pr.headSha,
+      actor: options.actor, allowPr: options["allow-pr"] === true,
       base: { repo: canonicalRepoIdentity(prRepoIdentityFromUrl(status.pr.url)), ref: status.pr.base, sha: status.pr.baseSha },
     })
     for (const item of posted) {
@@ -1778,9 +1870,14 @@ export async function runPrPoll(repoRoot, options = {}) {
 export async function runPrRequestReview(repoRoot, options = {}) {
   const config = await readProjectConfig(repoRoot)
   const prFlowConfig = getPrFlowConfig(config)
-  const { laneId, prNumber, prRepo } = await resolveLaneAndPr(repoRoot, options)
+  const allowPr = options["allow-pr"] === true
+  const { laneId, prNumber, prRepo } = await resolveLaneAndPr(repoRoot, options, (lane) =>
+    requirePrOwner(config, lane, { command: "btrain pr request-review", actor: options.actor, allow: allowPr, flag: "--allow-pr" }),
+  )
   const botIds = botsOptionToIds(options.bots, prFlowConfig)
-  const posted = await requestReviewComments(repoRoot, prNumber, botIds, prFlowConfig, { laneId, prRepo })
+  const posted = await requestReviewComments(repoRoot, prNumber, botIds, prFlowConfig, {
+    laneId, prRepo, actor: options.actor, allowPr,
+  })
 
   for (const item of posted) {
     console.log(`requested ${item.bot}: ${item.body}`)
@@ -1936,6 +2033,14 @@ export async function runPrCreate(repoRoot, options = {}) {
   if (!lane) {
     throw new Error(`Unknown lane: ${laneId}`)
   }
+  // Who is running it, before git and GitHub. This step publishes the branch
+  // and opens the PR, so the role check cannot wait for the bot request at the
+  // end of the command — `--bots none` skips that one entirely.
+  const allowPr = options["allow-pr"] === true
+  requirePrOwner(config, lane, {
+    command: "btrain pr create", actor: options.actor, allow: allowPr, flag: "--allow-pr",
+  })
+
   if (lane.status !== "ready-for-pr") {
     const laneLabel = laneId || "(single)"
     const reviewerHint = lane.reviewer ? ` --actor "${lane.reviewer}"` : ""
@@ -1946,7 +2051,7 @@ export async function runPrCreate(repoRoot, options = {}) {
     )
   }
 
-  validatePrCreateTransition(lane, options.actor || lane.owner || "btrain")
+  validatePrCreateTransition(lane, lane.owner || options.actor || "btrain")
   const branch = await gitText(["branch", "--show-current"], repoRoot)
   if (!branch || ["main", "master"].includes(branch)) {
     throw new Error("Create a feature branch before running `btrain pr create`.")
@@ -2032,7 +2137,8 @@ export async function runPrCreate(repoRoot, options = {}) {
 
   await patchHandoff(repoRoot, {
     lane: laneId,
-    actor: options.actor || lane.owner || "btrain",
+    actor: options.actor ?? (allowPr ? undefined : lane.owner || "btrain"),
+    "allow-pr": options["allow-pr"],
     status: "pr-review",
     pr: number,
     transitionEvent: "pr-create",
@@ -2045,7 +2151,7 @@ export async function runPrCreate(repoRoot, options = {}) {
 
   const botIds = botsOptionToIds(options.bots, prFlowConfig)
   const posted = await requestReviewComments(repoRoot, number, botIds, prFlowConfig, {
-    laneId, prRepo, headSha, base: ghRepoFlagFor(targetBase.repo) ? targetBase : null,
+    laneId, prRepo, headSha, actor: options.actor, allowPr, base: ghRepoFlagFor(targetBase.repo) ? targetBase : null,
   })
   for (const item of posted) {
     console.log(`requested ${item.bot}: ${item.body}`)

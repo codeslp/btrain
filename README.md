@@ -427,6 +427,112 @@ resolves the lane and releases its locks. Closure was previously routed to
 `repair-needed` with the locks retained; the checks below caught that, and a
 regression test now holds the corrected behavior in place.
 
+### Local Peer Review Before GitHub Bots
+
+In PR-flow repos a lane reaches GitHub only through a local peer.
+
+1. **The peer reviews first.** The recorded reviewer's `btrain handoff
+   resolve` is the local approval and moves the lane to `ready-for-pr`.
+   Before that, btrain refuses `btrain pr create`, `btrain pr
+   request-review`, and a `--pr` link at claim time or on an update. `btrain
+   handoff`, `btrain status`, and `btrain doctor` compare the lane's head
+   branch with the repository's open PRs and report one opened outside the
+   tool, once per finding in the lane log; the lane still waits for the peer.
+   The comparison follows the branch to where it pushes, so a PR opened from
+   the lane's own fork is found too, while another account's fork of the same
+   repository is not the lane's. A PR that is simply unlinked, whose head is
+   the commit the peer already approved, is not reported.
+2. **The fallback needs proof from every configured reviewer.** When no
+   reviewer can run, the owner enters `ready-for-pr` on the evidenced
+   reviewer-outage fallback. btrain must observe a terminal provider quota
+   error itself, from the assigned peer and from every other name in
+   `[review].reviewer_order`, on the channel that provider writes (the Codex
+   CLI's `--json` failure events, the Cursor CLI's standard error), with a
+   failing exit of that same process, inside
+   `[review].local_review_fallback_window` (30 minutes by default). One
+   reviewer out of usage is no outage: the dispatch asks the lane to name the
+   next reviewer through the ordinary `handoff update --reviewer` — with its
+   author-separation, same-lab, and transition guards — and dispatches it. A
+   backup the lane can name reviews as the assigned peer and its verdict ends
+   the round, so a healthy backup means no fallback at all; a backup the
+   reassignment refuses stays unnamed, and the refusal is recorded for the
+   owner. An agent's report, a lane note, a handoff summary, the runner's
+   stdout, a timed-out dispatch, a killed runner, a crash, and a network error
+   are not evidence. Proof expires with the window: the next attempt
+   dispatches every reviewer whose proof has gone stale rather than reusing
+   it. A reviewer that runs again — with a verdict, or with a Cursor review
+   report that exits 0 — retires the fallback on the spot, and the lane log
+   records the retirement. While a fallback stands, `btrain handoff` shows it
+   and when it expires.
+3. **The author asks the bots.** After an authorized transition — the peer's
+   approval or a current fallback — the lane owner runs `btrain pr create` or
+   `btrain pr request-review`. Each gated stage re-reads the authorization and
+   audits the stage it allowed, so one activation covers the stage in hand and
+   nothing later.
+4. **Bot clearance belongs to the current head.** After a push, send the lane
+   back through local `needs-review`, relink the PR, and ask the bots again.
+   Bot feedback withdraws the local decision, fallback included.
+5. **A human can override, on the record.** `btrain override grant --action
+   local-review --lane <id> --requested-by <agent> --confirmed-by <human>
+   --reason "..."` admits one PR cycle without a current peer approval. btrain
+   audits the grant and consumes it while the lane sits in a PR status in that
+   cycle. A new claim, a request for changes, a watchdog repair, or any non-PR
+   status snapshot retires it; the next cycle needs fresh human confirmation.
+6. **Dispatched reviewers stop at the local verdict.** Use
+   `btrain handoff resolve` to approve or `btrain handoff request-changes`
+   to return the lane to the owner. Codex runs in a read-only sandbox and
+   returns its verdict for btrain to record. The lane owner creates or links
+   the PR and requests bot review. For a merge train, the owner waits for the
+   coordinator's turn before merging, then runs `btrain pr poll --apply`.
+   An authorized delegate can use `--allow-pr` or `--allow-merge` from a
+   separate session. These flags cannot extend a dispatched review.
+
+#### Configuring the fallback's reviewer chain
+
+The fallback waits for **every** reviewer in the chain, so the chain decides
+whether one provider's quota error can ever stand for an outage. btrain reads
+`[review].reviewer_order` when it is set; without it the chain is derived from
+the roster (every configured agent with a `cli` runner that could review the
+lane, other-lab first). A repository that configures no backup at all gets a
+refusal, `no-configured-backup`, and the audited human override — never an
+automatic bypass of peer review.
+
+Write the order down. For `ai_sales`, whose `.btrain/project.toml` has no
+`[review]` table and does not yet list the Cursor reviewer, that is three
+additions:
+
+```toml
+[agents]
+active = ["codex", "codex-reviewer", "claude", "claude-reviewer", "cursor-reviewer"]
+
+[agents.runners]
+"cursor-reviewer" = "agent -p --model grok-4.7-high-fast"
+
+[agents.labs]
+# `agent` has no lab in the runner table, and a lab-less reviewer counts as
+# same-lab. Naming the lab makes it a cross-lab reviewer for codex and claude
+# lanes, which is also what lets btrain reassign a lane to it automatically.
+"cursor-reviewer" = "xai"
+
+[review]
+reviewer_order = ["codex-reviewer", "cursor-reviewer"]
+```
+
+Ordinary local review is unaffected by the table: it only governs the
+fallback. There is no switch that disables the local-review gate — the audited
+`local-review` override is the one way past it.
+
+**Evidence is read from the provider's own channel, not from output an agent
+could have written.** The two are easy to confuse because both can arrive on
+stdout: the Codex CLI's `--json` run is a stream of provider-owned events, and
+only its terminal failure event counts; the model's own message text travels
+in that same stream as an agent message, and that never counts, even when it
+quotes the quota wording verbatim. The Cursor CLI reports its limit on
+standard error, and keeps stdout for its own JSON events. A runner's merged
+transcript is never a channel. This is why an agent cannot talk btrain into a
+fallback: it can write the words, but not the provider's event with that
+provider's failing exit.
+
 ### Review Context Fields
 
 Every `needs-review` handoff must include:

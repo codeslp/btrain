@@ -217,6 +217,196 @@ export function findRejectedRunnerArgs(executable, args = []) {
   return found
 }
 
+// Terminal provider quota signatures, used to authorize the local-review
+// fallback. Separate from RUNNER_TABLE on purpose:
+//
+//   * RUNNER_TABLE classifies an exit to pick the next reviewer. A wrong label
+//     there costs one attempt. These signatures authorize a review gate, so
+//     they must not match a reviewer that merely *wrote about* a quota error.
+//   * `agent` (Cursor CLI) still has no table entry, so it still has no lab
+//     and no fresh-session flags.
+//
+// Proof of an outage comes from the provider, through a channel the agent
+// inside the run cannot write:
+//
+//   * `provider-stderr` is the runner's own standard error. A probe of Cursor
+//     CLI 2026.12.01-2cce722 (`agent -p --mode ask --trust --output-format
+//     stream-json`) put JSON system/init and user events on stdout and the
+//     `ActionRequiredError` line on stderr with exit 1. The pattern is
+//     anchored at the start of a stderr line, so a quotation inside a
+//     sentence does not match.
+//   * `provider-events` is the runner's structured `--json` event stream, and
+//     only an event that *ends the turn with an error* is read. An agent
+//     message, a reasoning item, and a command's output are item events, so
+//     text an agent wrote is never scanned, whatever it says.
+//
+// The runner's stdout transcript is not a channel, and no merged transcript
+// is ever a channel. Each signature carries the source of its wording, as the
+// table's samples do.
+export const PROVIDER_QUOTA_CHANNELS = Object.freeze({
+  STDERR: "provider-stderr",
+  EVENTS: "provider-events",
+})
+
+const CURSOR_QUOTA_SIGNATURES = Object.freeze([
+  Object.freeze({
+    kind: "quota",
+    channel: PROVIDER_QUOTA_CHANNELS.STDERR,
+    pattern: /^\s*ActionRequiredError: Weekly usage limit reached\b/m,
+    sample: "cursor-weekly-usage-limit.txt",
+    source: "Cursor CLI 2026.12.01-2cce722 stderr with exit 1, captured on this machine 2026-12-02",
+  }),
+  Object.freeze({
+    kind: "quota",
+    channel: PROVIDER_QUOTA_CHANNELS.STDERR,
+    // The CLI writes a curly apostrophe; accept either spelling.
+    pattern: /^\s*Error: You[’']ve hit your usage limit\b/m,
+    sample: "cursor-usage-limit-forum.txt",
+    source: "https://forum.cursor.com/t/cursor-agent-cli-limit-hit/128577",
+  }),
+])
+
+const PROVIDER_QUOTA_SIGNATURES = Object.freeze({
+  codex: Object.freeze([
+    Object.freeze({
+      kind: "quota",
+      channel: PROVIDER_QUOTA_CHANNELS.EVENTS,
+      // The error code of a terminal failure event, matched as a field.
+      errorInfo: "usage_limit_exceeded",
+      sample: "codex-usage-limit.txt",
+      source: "Codex CLI terminal error envelope from its session log, captured on this machine 2026-11-23",
+    }),
+    Object.freeze({
+      kind: "quota",
+      channel: PROVIDER_QUOTA_CHANNELS.EVENTS,
+      // codex-cli 0.162.1 reports a terminal failure as a message and nothing
+      // else, so the installed CLI proves its outage by wording. Anchored at
+      // the start of the error message, never a line inside it. The CLI writes
+      // a curly apostrophe; accept either spelling.
+      pattern: /^\s*You[’']ve hit your usage limit\b/,
+      sample: "codex-turn-failed-usage-limit.txt",
+      source: "codex-rs/exec/src/exec_events.rs (ThreadErrorEvent) and event_processor_with_jsonl_output.rs (TurnStatus::Failed) at rust-v0.162.1 carry a message with no error code; the same shape appears in the captured incident https://github.com/character-ai/larch/issues/3390",
+    }),
+  ]),
+  // The Cursor CLI ships under both names. One signature list, two spellings.
+  agent: CURSOR_QUOTA_SIGNATURES,
+  "cursor-agent": CURSOR_QUOTA_SIGNATURES,
+})
+
+/** The sourced quota signatures of an executable basename, empty when none. */
+export function providerQuotaSignatures(executable) {
+  const key = String(executable || "").trim().toLowerCase()
+  return Object.hasOwn(PROVIDER_QUOTA_SIGNATURES, key) ? PROVIDER_QUOTA_SIGNATURES[key] : []
+}
+
+// The event types that report a failed turn. An item event (`item.started`,
+// `item.completed`, a delta) carries what the agent produced, so it is never
+// one of these: content an agent wrote cannot reach a signature.
+const TERMINAL_ERROR_EVENT_TYPES = new Set(["error", "stream_error", "turn.failed", "thread.error"])
+
+function parseProviderEvents(events) {
+  const list = Array.isArray(events)
+    ? events
+    : String(events ?? "").split("\n").map((line) => {
+      const text = line.trim()
+      if (!text.startsWith("{")) return null
+      try {
+        return JSON.parse(text)
+      } catch {
+        return null
+      }
+    })
+  return list.filter((event) => event && typeof event === "object" && !Array.isArray(event))
+}
+
+// The error object of a terminal failure event, or null. A bare `{"error":{…}}`
+// envelope is the shape the CLI records for a failed turn; a typed event
+// carries the same object under `error`.
+function terminalEventError(event) {
+  const type = String(event.type || "").trim().toLowerCase()
+  const hasErrorObject = event.error && typeof event.error === "object" && !Array.isArray(event.error)
+  if (!hasErrorObject) return null
+  if (type && !TERMINAL_ERROR_EVENT_TYPES.has(type)) return null
+  return event.error
+}
+
+// Only the stream's last event can be the one that ended the turn. An event
+// an agent somehow caused earlier in the run is followed by the rest of the
+// run, so it is not terminal and authorizes nothing. A stream that ends with
+// anything else fails closed: no evidence, and the next reviewer is tried.
+function quotaFromEvents(signature, events) {
+  const parsed = parseProviderEvents(events)
+  const last = parsed[parsed.length - 1]
+  if (!last) return null
+  const error = terminalEventError(last)
+  if (!error) return null
+  if (signature.errorInfo) {
+    const info = String(error.codex_error_info ?? error.code ?? "").trim()
+    if (info !== signature.errorInfo) return null
+    return { match: `codex_error_info=${signature.errorInfo}`, excerpt: String(error.message ?? info) }
+  }
+  // A release that drops the error code still names the outage in the message
+  // of that same terminal event.
+  const message = String(error.message ?? "")
+  if (!signature.pattern.test(message)) return null
+  return { match: String(signature.pattern), excerpt: message }
+}
+
+function quotaFromStderr(signature, providerStderr) {
+  const text = tailText(providerStderr)
+  const found = signature.pattern.exec(text)
+  if (!found) return null
+  const line = text.slice(found.index).split("\n")[0]
+  return { match: String(signature.pattern), excerpt: line.trim() }
+}
+
+/**
+ * The terminal quota error of one runner exit, or null.
+ *
+ * Only an exit of the named executable counts, so a Cursor wording in a Codex
+ * run proves nothing. The exit must be a real, failing exit of that process:
+ * a clean exit, a timed-out dispatch, and a kill (no exit code, or the exit 1
+ * the loop runner reports for a signalled close) are all generic failures,
+ * never proof of an outage.
+ *
+ * `providerStderr` and `providerEvents` are the only inputs read. Any other
+ * property is ignored, so a caller cannot pass a merged transcript or an
+ * agent's stdout as proof.
+ */
+export function classifyProviderQuota({
+  executable = "",
+  exitCode = 0,
+  timedOut = false,
+  providerStderr = "",
+  providerEvents = [],
+} = {}) {
+  const signatures = providerQuotaSignatures(executable)
+  if (signatures.length === 0) return null
+  if (timedOut === true) return null
+  const code = Number(exitCode)
+  const failed = exitCode !== null && exitCode !== "" && typeof exitCode !== "boolean"
+    && Number.isFinite(code) && code !== 0
+  if (!failed) return null
+
+  for (const signature of signatures) {
+    const hit = signature.channel === PROVIDER_QUOTA_CHANNELS.EVENTS
+      ? quotaFromEvents(signature, providerEvents)
+      : quotaFromStderr(signature, providerStderr)
+    if (!hit) continue
+    return {
+      outcome: FAILURE_CLASSES.TOOL_UNAVAILABLE,
+      kind: signature.kind,
+      executable: String(executable).trim().toLowerCase(),
+      channel: signature.channel,
+      match: hit.match,
+      excerpt: hit.excerpt,
+      sample: signature.sample,
+      source: signature.source,
+    }
+  }
+  return null
+}
+
 function tailText(tail) {
   const text = Array.isArray(tail) ? tail.join("\n") : String(tail ?? "")
   return text.split("\n").slice(-SIGNAL_TAIL_LINES).join("\n")

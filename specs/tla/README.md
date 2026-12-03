@@ -159,7 +159,10 @@ Q2 Option B, with the `Doctor` guardian admitted only in `in-progress`,
 | `RepairResolveNeedsDecision` (action property) | spec 006 FR-29 (spec 015 row 15, Q3 Option A): the step repair-needed → resolved requires `decision # "none"` before it, and a `disposed` decision additionally requires `repairCount >= MaxRepair`; this is what makes the `RepairResolve` guard checkable rather than structural |
 | `RepairClearByResponsibleActor` (action property) | spec 006 FR-15: the actor who clears repair-needed is the recorded repair owner |
 | `RepairEnterAssignsLastActor` (action property) | spec 006 FR-7: entering repair assigns the most recent canonical actor |
-| `PrFlowEntryByReviewer` (action property) | spec 002 v1.1.2: entry to `ready-for-pr` happens only from `needs-review` by the assigned reviewer, distinct from the owner; `PrFlowNeedsPeerApproval` now also checks the recorded `approver` |
+| `PrFlowEntryIsAuthorized` (action property, named `PrFlowEntryByReviewer` before 2026-12-02) | spec 002 v1.1.2 with "The evidenced reviewer-outage fallback": entry to `ready-for-pr` happens only from `needs-review`, and only by the assigned reviewer (distinct from the owner) or by the owner while `outage[l]` stands, which records no `approver`; `PrFlowNeedsPeerApproval` reads the `approver` for the peer case and `fallbackAdmitted` for the other |
+| `LinkNeedsLiveAuthorization` (action property) | spec 002 "The evidenced reviewer-outage fallback": the step `ready-for-pr` → `pr-review` reads the authorization again, so an expired fallback links no PR |
+| `OutageOnlyWhileAuthorized` | spec 002 fallback withdrawal: an observed outage exists only on a lane in `needs-review` or the PR flow, and the admission record only in the PR flow; every other step clears both |
+| `FallbackIsNotPeerApproval` | spec 002 fallback: a lane never carries both a peer approval and a fallback admission, because the fallback exists only where no reviewer could run |
 | `TypeOK` | state-space sanity, no prose claim |
 
 ### Verification hygiene
@@ -173,7 +176,7 @@ the budget guard moved from `RepairResolve` to `RepairDispose`, and deleting
 `repairCount[l] >= MaxRepair` there violates the state invariant
 `DispositionAfterEscalation` (by construction; shortest violating trace
 Claim, RepairEnter, RepairDispose at count 1); changing `PeerResolve`'s guard to `IsOwner`
-violates `PrFlowNeedsPeerApproval` and `PrFlowEntryByReviewer`; changing
+violates `PrFlowNeedsPeerApproval` and `PrFlowEntryIsAuthorized`; changing
 `RepairClear`'s guard to `IsLaneAgent` violates
 `RepairClearByResponsibleActor`; assigning `owner[l]` instead of
 `lastActor[l]` in `RepairEnter` violates `RepairEnterAssignsLastActor`; dropping

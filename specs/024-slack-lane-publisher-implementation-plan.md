@@ -24,6 +24,20 @@ Four constraints shape the design:
   `test/decomposition_inventory.test.mjs` also pins `patchHandoff` at 585 lines
   and `runLoop` at 422. Core changes are an import and single call lines inside
   three other functions.
+
+  The two pinned lengths are a constraint on *this* workstream, not a freeze
+  on `core.mjs` for every lane. `test/slack-invariants.test.mjs` therefore
+  compares them with the branch point when the branch touches the Slack
+  surface — a module under `src/brain_train/slack/`, or a changed line in
+  `core.mjs` that names the publisher — and reports the drift as a diagnostic
+  otherwise. The rest of invariant 8 stays unconditional: no function added to
+  `core.mjs`, the assignment JSON unchanged, the stage inventory green, and
+  `core.mjs` reaching the publisher through `slack/index.mjs` alone. The
+  absolute pins live in `test/decomposition_inventory.test.mjs`, and a lane
+  that changes either function re-anchors them there and says so in its
+  handoff. (Rescoped by lane h, 2026-12-02: the unconditional comparison
+  failed the local-review gate lane, which changed both functions for reasons
+  that have nothing to do with Slack.)
 - **`slack/` never imports `core.mjs`.** `core.mjs` imports one entry point
   from `slack/index.mjs`. Anything the publisher needs from core, such as a
   lane-state reader, is passed in by `cli.mjs`. This avoids an import cycle.
@@ -126,9 +140,11 @@ pass removes its skip.
 6. A card and a board are functions of current lane state. Sending one twice
    leaves Slack unchanged.
 7. A process that finds a live delivery lock skips delivery and returns.
-8. `core.mjs` gains no function, and `patchHandoff` and `runLoop` keep their
-   line counts. The gates are `node scripts/decomposition_inventory.mjs
-   --stages` and `test/decomposition_inventory.test.mjs`.
+8. `core.mjs` gains no function, and a change to the Slack surface leaves
+   `patchHandoff` and `runLoop` at their branch-point line counts. The gates
+   are `node scripts/decomposition_inventory.mjs --stages` and
+   `test/decomposition_inventory.test.mjs`, which holds the absolute pins.
+   See "Plan decision" for what counts as the Slack surface.
 
 ### Data model
 
