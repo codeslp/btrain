@@ -8028,15 +8028,16 @@ async function checkHandoff(repoRoot, options = {}) {
     // The local-review policy's own lines, when the caller asked for them.
     // They reach the network, so a lane read stays a read unless a
     // user-facing command opts in (`localReviewGuidance`).
-    const laneReviewGuidance = options.localReviewGuidance
-      ? (await (await import("./local_review.mjs")).buildLocalReviewGuidance(repoRoot, config, {
-          // A scoped call probes the lane it was asked about; an unscoped one
-          // probes every lane it reports.
-          lanes: options.laneId ? laneStates.filter((state) => state._laneId === options.laneId) : laneStates,
-          actor: agentCheck?.agent || "",
-          prFlowEnabled: getPrFlowConfig(config).enabled,
-        })).text
-      : ""
+    const laneReview = options.localReviewGuidance
+      ? await (await import("./local_review.mjs")).buildLocalReviewGuidance(repoRoot, config, {
+        // A scoped call probes the lane it was asked about; an unscoped one
+        // probes every lane it reports.
+        lanes: options.laneId ? laneStates.filter((state) => state._laneId === options.laneId) : laneStates,
+        actor: agentCheck?.agent || "",
+        prFlowEnabled: getPrFlowConfig(config).enabled,
+      })
+      : null
+    const laneReviewGuidance = laneReview?.text || ""
     guidance += laneReviewGuidance
 
     const multiResult = {
@@ -8049,6 +8050,10 @@ async function checkHandoff(repoRoot, options = {}) {
       overrides,
       agentCheck,
       guidance,
+      // The probe's own answer, so a caller can report a finding or a live
+      // fallback without reading the prose. The state hash covers the lane
+      // record alone, and neither of these is in it.
+      localReview: laneReview,
     }
     multiResult.stateHash = computeHandoffStateHash(multiResult)
     return scopeMultiLaneHandoffResult(multiResult, options.laneId, {
@@ -8188,13 +8193,14 @@ async function checkHandoff(repoRoot, options = {}) {
     }
   }
 
-  if (options.localReviewGuidance) {
-    guidance += (await (await import("./local_review.mjs")).buildLocalReviewGuidance(repoRoot, config, {
+  const singleReview = options.localReviewGuidance
+    ? await (await import("./local_review.mjs")).buildLocalReviewGuidance(repoRoot, config, {
       lanes: [current],
       actor: agentCheck?.agent || "",
       prFlowEnabled: getPrFlowConfig(config).enabled,
-    })).text
-  }
+    })
+    : null
+  guidance += singleReview?.text || ""
 
   const singleResult = {
     repoName,
@@ -8204,6 +8210,7 @@ async function checkHandoff(repoRoot, options = {}) {
     overrides,
     agentCheck,
     guidance,
+    localReview: singleReview,
   }
   singleResult.stateHash = computeHandoffStateHash(singleResult)
   return singleResult

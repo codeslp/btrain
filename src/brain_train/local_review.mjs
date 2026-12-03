@@ -740,13 +740,21 @@ async function collectLocalReviewFallbackNotes(repoRoot, lanes = []) {
 /**
  * Everything the local-review policy adds to a `btrain handoff` dump: the
  * live fallback of each probed lane, then the PRs no local review cleared.
+ *
+ * `findings` and `fallbacks` travel with the text so a caller can ask whether
+ * there is anything to report without reading the prose. `btrain handoff
+ * --since` needs exactly that: a PR opened by hand moves no field of the lane
+ * record, so the state hash still matches, and the compact "unchanged" answer
+ * must stay compact for a lane that has nothing to report.
  */
 export async function buildLocalReviewGuidance(repoRoot, config, { lanes = [], actor = "", prFlowEnabled = true } = {}) {
-  const notes = await collectLocalReviewFallbackNotes(repoRoot, lanes)
+  const fallbacks = await collectLocalReviewFallbackNotes(repoRoot, lanes)
   const findings = await collectPrBeforeReviewFindings(repoRoot, config, { lanes, actor, prFlowEnabled })
   return {
     findings,
-    text: (notes.length > 0 ? `\n\nActive local-review fallback:\n${notes.join("\n")}` : "")
+    fallbacks,
+    reportable: findings.length > 0 || fallbacks.length > 0,
+    text: (fallbacks.length > 0 ? `\n\nActive local-review fallback:\n${fallbacks.join("\n")}` : "")
       + formatPrBeforeReviewWarnings(findings),
   }
 }

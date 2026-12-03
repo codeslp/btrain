@@ -1647,6 +1647,77 @@ describe("pending integration: early PR links, detection, and the fallback", () 
   // The lane pushes to its own fork, so the PR someone opened by hand is
   // cross-repository. `gh pr list` is still asked about the PR target; the
   // head is matched against where this branch pushes.
+  // A PR opened by hand changes nothing in the lane record, so the lane's
+  // state hash does not move and `--since` says "unchanged". The finding is
+  // still new information, and an agent that only ever runs `--since` and the
+  // mutating commands would never see it: those printed the lane without the
+  // probe at all. Every command that displays lane state reports it.
+  it("reports an audit on --since and on each mutating command's output", async () => {
+    await withRepo(async ({ repo, home, headA, baseSha }) => {
+      await handOff(repo, home)
+      const hash = (await checkHandoff(repo, { laneId: "a" })).stateHash
+      assert.ok(hash, "the lane must have a state hash")
+
+      await withGitHub(repo, headA, baseSha, async ({ setOpenPrs }) => {
+        // Before the PR exists, the compact short-circuit is unchanged: two
+        // lines and nothing from the publisher or the probe.
+        const quiet = await btrain(["handoff", "--lane", "a", "--since", hash], { cwd: repo, home })
+        assert.equal(quiet.code, 0, quiet.stderr)
+        const quietLines = quiet.stdout.split("\n").map((line) => line.trim()).filter(Boolean)
+        assert.equal(quietLines[0], "unchanged")
+        assert.equal(quietLines[1], `state hash: ${hash}`)
+        assert.ok(quietLines.length <= 3, `the fast path must stay compact: ${JSON.stringify(quietLines)}`)
+
+        await setOpenPrs([{
+          number: 9, url: "https://github.com/o/r/pull/9", state: "OPEN", headRefName: "feat/gate",
+        }])
+        // The lane record has not moved, so the hash still matches.
+        assert.equal((await checkHandoff(repo, { laneId: "a" })).stateHash, hash)
+
+        const since = await btrain(["handoff", "--lane", "a", "--since", hash], { cwd: repo, home })
+        assert.equal(since.code, 0, since.stderr)
+        assert.match(since.stdout, /^unchanged$/m, "the hash answer is still given")
+        assert.match(since.stdout, /pr-opened-before-review/, `--since suppressed the audit: ${since.stdout}`)
+
+        // Each mutating subcommand prints the lane, so each one reports it.
+        const update = await btrain(["handoff", "update", "--lane", "a", "--next", "keep going"], { cwd: repo, home })
+        assert.equal(update.code, 0, update.stderr)
+        assert.match(update.stdout, /pr-opened-before-review/, `handoff update suppressed the audit: ${update.stdout}`)
+
+        const changes = await btrain([
+          "handoff", "request-changes", "--lane", "a", "--summary", "needs a test", "--reason-code", "spec-mismatch",
+        ], { cwd: repo, home, agent: "beta" })
+        assert.equal(changes.code, 0, changes.stderr)
+        assert.match(changes.stdout, /pr-opened-before-review/, `request-changes suppressed the audit: ${changes.stdout}`)
+
+        await handOff(repo, home)
+        const resolve = await btrain(["handoff", "resolve", "--lane", "a", "--summary", "Peer checks passed"], { cwd: repo, home, agent: "beta" })
+        assert.equal(resolve.code, 0, resolve.stderr)
+        assert.match(resolve.stdout, /pr-opened-before-review/, `handoff resolve suppressed the audit: ${resolve.stdout}`)
+      })
+    })
+  })
+
+  // A live fallback is the other thing a lane carries that its record does
+  // not: `--since` must not hide it either.
+  it("reports an active fallback on --since", async () => {
+    await withRepo(async ({ repo, home }) => {
+      await withBackupReviewer(repo)
+      await handOff(repo, home)
+      const config = await readProjectConfig(repo)
+      const activation = await activateLocalReviewFallback(repo, config, {
+        lane: await laneA(repo), laneId: "a", actor: "alpha", evidence: await bothReviewersOutOfUsage(),
+      })
+      assert.equal(activation.ok, true, JSON.stringify(activation))
+      const hash = (await checkHandoff(repo, { laneId: "a" })).stateHash
+
+      const since = await btrain(["handoff", "--lane", "a", "--since", hash], { cwd: repo, home })
+      assert.equal(since.code, 0, since.stderr)
+      assert.match(since.stdout, /^unchanged$/m)
+      assert.match(since.stdout, /Local-review fallback active/, since.stdout)
+    })
+  })
+
   it("warns about a PR opened on the lane's own fork", async () => {
     await withRepo(async ({ repo, home, headA, baseSha }) => {
       await git(repo, "remote", "add", "upstream", "https://github.com/o/r.git")

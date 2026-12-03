@@ -2101,13 +2101,22 @@ async function run() {
       return
     }
 
+    // Every subcommand below prints the lane it just wrote, and that display
+    // is the one an agent reads. So each one runs the local-review probe on
+    // the state it is about to show: an unaudited PR on the lane's branch,
+    // and a live fallback, are facts about the lane that its record does not
+    // carry. `pull-pr`'s lane-lock read and `show-next` stay local reads, and
+    // the `wait` poll loop is left alone: it re-reads on every interval, and
+    // the agent it wakes runs `btrain handoff` next.
+    const displayedLane = { laneId: options.lane, localReviewGuidance: true }
+
     if (subcommand === "claim") {
       await claimHandoff(repoRoot, {
         ...options,
         onEvent: (line) => console.log(line),
       })
       await maybeAutoStartDashboard(repoRoot)
-      const result = await checkHandoff(repoRoot, { laneId: options.lane })
+      const result = await checkHandoff(repoRoot, displayedLane)
       printHandoffState(result)
       return
     }
@@ -2117,7 +2126,7 @@ async function run() {
         ...options,
         onEvent: (line) => console.log(line),
       })
-      const result = await checkHandoff(repoRoot, { laneId: options.lane })
+      const result = await checkHandoff(repoRoot, displayedLane)
       printHandoffState(result)
       return
     }
@@ -2127,7 +2136,7 @@ async function run() {
         ...options,
         onEvent: (line) => console.log(line),
       })
-      const result = await checkHandoff(repoRoot, { laneId: options.lane })
+      const result = await checkHandoff(repoRoot, displayedLane)
       printHandoffState(result)
       const reminderActor = resolveReminderActor(options, result)
       const reminderLines = buildAssignedWorkReminderLines(result, reminderActor)
@@ -2145,7 +2154,7 @@ async function run() {
         ...options,
         onEvent: (line) => console.log(line),
       })
-      const result = await checkHandoff(repoRoot, { laneId: options.lane })
+      const result = await checkHandoff(repoRoot, displayedLane)
       printHandoffState(result)
       return
     }
@@ -2179,6 +2188,14 @@ async function run() {
     if (sinceHash && result.stateHash && sinceHash === result.stateHash) {
       console.log("unchanged")
       console.log(`state hash: ${result.stateHash}`)
+      // The hash covers the lane record, and a PR someone opened by hand
+      // moves none of it, so "unchanged" is the right answer about the record
+      // and the wrong one about the lane. A finding or a live fallback is
+      // printed here; a lane with neither keeps the compact two-line answer,
+      // which is what a polling agent reads.
+      if (result.localReview?.reportable) {
+        console.log(result.localReview.text.trim())
+      }
       return
     }
     // Spec 024 FR-12 (T020): each lane's Slack thread, empty with the publisher off.
