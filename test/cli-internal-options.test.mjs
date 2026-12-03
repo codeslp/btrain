@@ -25,7 +25,10 @@ const INTERNAL_OPTIONS_MODULE = "../src/brain_train/internal_options.mjs"
 // The handoff flags that btrain's own callers (pr-flow) pass to the handoff
 // functions. Any other key they pass must be registered as internal-only, so
 // a flag documented only for another command cannot slip through as a "flag".
-const HANDOFF_FLAGS_PASSED_INTERNALLY = ["lane", "actor", "status", "pr", "next", "summary", "final", "base", "reason-code", "reason-tag"]
+// `reviewer`: local_review.mjs names a backup reviewer through the ordinary
+// reassignment when the assigned peer's provider is out (spec 002, the
+// evidenced reviewer-outage fallback).
+const HANDOFF_FLAGS_PASSED_INTERNALLY = ["lane", "actor", "status", "pr", "next", "summary", "final", "base", "reason-code", "reason-tag", "reviewer"]
 
 const PROJECT_TOML = `[project]
 name = "cli-internal-options"

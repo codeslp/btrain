@@ -12,6 +12,7 @@ import { promisify } from "node:util"
 import {
   BtrainError,
   checkHandoff,
+  detectCurrentAgent,
   getPrFlowConfig,
   getRepoPaths,
   normalizePrNumber,
@@ -1039,7 +1040,8 @@ export async function listOpenPrsForBranch(repoRoot, branch, prRepo = "", { time
       "pr", "list", "--state", "open", "--head", name, ...ghRepoArgs(prRepo),
       // The head repository too: a fork can carry a branch of the same name,
       // and `detectPrOpenedBeforeReview` must not take it for the lane's own.
-      "--json", "number,url,state,headRefName,isCrossRepository,headRepositoryOwner,headRepository",
+      // The head revision says whether the PR carries the reviewed commit.
+      "--json", "number,url,state,headRefName,headRefOid,isCrossRepository,headRepositoryOwner,headRepository",
       // A read on the command path of `handoff`, `status`, and `doctor` is
       // bounded: an unreachable GitHub must not hang the command that asked.
     ], repoRoot, { timeout: timeoutMs })
@@ -1578,6 +1580,38 @@ function requirePrIdentity(pr, prNumber, prRepo) {
 // still refused rather than waved through. When the head repository is known
 // but this branch pushes somewhere else, or nowhere at all, the checkout is
 // not the PR's head and the authoritative head and base gate decides alone.
+/**
+ * The repository the lane's branch pushes to, as a canonical identity, or "".
+ *
+ * A lane that works on a fork opens a cross-repository PR, and that PR is the
+ * lane's: the head repository is a separate question from the repository the
+ * PR targets. This answers it the way a push does, so the audit looks for the
+ * PR where `btrain pr create` would have put it.
+ *
+ * `<branch>@{push}` is the authoritative answer and is used when git can give
+ * it; it needs an upstream as well as a push remote, so the configured push
+ * destination (`branch.<name>.pushRemote`, `remote.pushDefault`, else
+ * `origin`) is the fallback. A remote with no GitHub URL answers "" — unknown,
+ * never "the PR's own repository".
+ */
+export async function resolveBranchHeadRepository(repoRoot, branch) {
+  const name = String(branch || "").trim()
+  if (!name) return ""
+  const symbolic = await gitText(["rev-parse", "--symbolic-full-name", `${name}@{push}`], repoRoot).catch(() => "")
+  const remote = symbolic.startsWith("refs/remotes/")
+    ? symbolic.split("/")[2] || ""
+    : (await gitText(["config", "--get", `branch.${name}.pushRemote`], repoRoot).catch(() => ""))
+      || (await gitText(["config", "--get", "remote.pushDefault"], repoRoot).catch(() => ""))
+      || "origin"
+  if (!remote) return ""
+  const urls = await gitText(["remote", "get-url", "--push", "--all", remote], repoRoot).catch(() => "")
+  for (const url of urls.split("\n").map((value) => value.trim()).filter(Boolean)) {
+    const identity = canonicalRepoIdentity(url)
+    if (identity) return identity
+  }
+  return ""
+}
+
 async function localBranchIsPrHead(repoRoot, branchName, headRepo, headRefName) {
   if (!headRepo) return branchName === headRefName
   for (const destination of ["push", "upstream"]) {
@@ -1593,12 +1627,49 @@ async function localBranchIsPrHead(repoRoot, branchName, headRepo, headRefName) 
   return false
 }
 
+/**
+ * The refusal the lane's reviewer gets from the bot-review request path, or
+ * null for anyone else.
+ *
+ * Asking the GitHub bots to review is the owner's step. A reviewer's job ends
+ * at one of the two btrain verdicts, and approving does not extend it: the
+ * lane keeps naming that agent as its reviewer through `ready-for-pr`,
+ * `pr-review`, and `ready-to-merge`, and a dispatched reviewer runs in the
+ * owner's repository where `btrain pr` is on its allow-list. So the identity
+ * is checked where the request is made, not only in the dispatch prompt and
+ * the runner's permissions, and it is checked before anything is posted.
+ *
+ * Identity is the runtime-detected agent, the same source every other role
+ * guard reads. An unidentified process is not refused here: it is refused by
+ * the local-review gate below, which needs a recorded peer approval no
+ * reviewer's own turn can produce.
+ */
+function refuseBotRequestFromReviewer(config, lane, laneId = "") {
+  const identity = detectCurrentAgent(config)
+  if (identity.status !== "verified") return null
+  const actor = String(identity.agentName || "").trim().toLowerCase()
+  const reviewer = String(lane?.reviewer || "").trim().toLowerCase()
+  const owner = String(lane?.owner || "").trim().toLowerCase()
+  if (!actor || !reviewer || actor !== reviewer || actor === owner) return null
+  const laneArg = laneId ? ` --lane ${laneId}` : ""
+  return new BtrainError({
+    message: `\`btrain pr request-review\` is not available to ${identity.agentName}, the reviewer of lane ${laneId || "(single)"}.`,
+    reason: "A reviewer reviews locally. Bot review is requested by the lane owner after local peer review, so the reviewer never speaks for the lane on GitHub.",
+    fix: `End the review with btrain handoff resolve${laneArg} or btrain handoff request-changes${laneArg}. `
+      + `The owner (${lane?.owner || "owner"}) then runs btrain pr request-review${laneArg}.`,
+  })
+}
+
 // Use the current GitHub revision in each review request.
 async function requestReviewComments(repoRoot, prNumber, botIds, prFlowConfig, context = {}) {
   if (botIds.length === 0) return []
   const laneId = context.laneId || ""
   const lane = findLane(await checkHandoff(repoRoot), laneId)
   if (!lane) throw new Error(`Unknown lane: ${laneId}`)
+  // Before the first GitHub read, so a refused request posts nothing and asks
+  // nothing.
+  const refusal = refuseBotRequestFromReviewer(await readProjectConfig(repoRoot), lane, laneId)
+  if (refusal) throw refusal
   const target = context.prRepo || ""
   const { headRefOid, headRefName, headRepo, baseRefName, baseRefOid, repo: prRepo } = await fetchAuthoritativePrHead(repoRoot, prNumber, target)
   if (!FULL_OBJECT_ID_PATTERN.test(headRefOid)) {

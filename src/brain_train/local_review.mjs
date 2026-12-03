@@ -1,7 +1,8 @@
 import fs from "node:fs/promises"
 import path from "node:path"
-import { appendWorkflowEvent, consumeOverride, getRepoPaths, listActiveOverrides } from "./core.mjs"
+import { appendWorkflowEvent, consumeOverride, getRepoPaths, listActiveOverrides, patchHandoff } from "./core.mjs"
 import { getReviewPolicy, parseDuration, stripTomlComment } from "./review/review-config.mjs"
+import { orderCandidates } from "./review/labs.mjs"
 import { classifyProviderQuota } from "./review/runner-table.mjs"
 
 const PR_STATUSES = new Set(["ready-for-pr", "pr-review", "ready-to-merge"])
@@ -206,6 +207,7 @@ export function buildReviewerDispatchPrompt(basePrompt, { laneId = "" } = {}) {
 export const EVIDENCE_SOURCE_RUNNER_EXIT = "runner-exit"
 export const REVIEWER_UNAVAILABLE_EVENT = "reviewer-unavailable"
 export const LOCAL_REVIEW_FALLBACK_EVENT = "local-review-fallback"
+export const LOCAL_REVIEW_FALLBACK_REVOKED_EVENT = "local-review-fallback-revoked"
 export const FALLBACK_WINDOW_DEFAULT_MS = 30 * 60_000
 export const EXCERPT_MAX_CHARS = 240
 
@@ -281,8 +283,21 @@ export function buildReviewerUnavailableEvidence({
 
 /**
  * The reviewers the fallback must clear, in order: the assigned peer first,
- * then every other configured reviewer from `[review].reviewer_order`. The
- * owner is never its own reviewer.
+ * then the rest.
+ *
+ * `[review].reviewer_order` decides the rest when it is configured. Most
+ * deployments never wrote one, and reading the chain as "the assigned peer
+ * alone" there turned that peer's own quota error into a repository-wide
+ * outage — the fallback then stood on one provider's failure while a
+ * configured reviewer from another lab was sitting there able to run. So
+ * without an order the chain is derived: every configured agent with a `cli`
+ * runner that could review this lane, other-lab first, then same-lab
+ * (spec 023 FR-2 order). A `notify` runner never runs and so is never a
+ * backup; a prior author and the owner are not candidates.
+ *
+ * A name in an explicit order is kept as configured, `notify` included: the
+ * operator named it, and a reviewer that cannot run keeps the fallback shut,
+ * which is the safe direction.
  */
 export function resolveFallbackReviewerChain({ lane = {}, config = {} } = {}) {
   const owner = String(lane.owner || "").trim().toLowerCase()
@@ -292,7 +307,13 @@ export function resolveFallbackReviewerChain({ lane = {}, config = {} } = {}) {
     if (name && name !== owner && !chain.includes(name)) chain.push(name)
   }
   add(lane.reviewer)
-  for (const name of getReviewPolicy(config).reviewerOrder || []) add(name)
+  const configured = getReviewPolicy(config).reviewerOrder || []
+  if (configured.length > 0) {
+    for (const name of configured) add(name)
+    return chain
+  }
+  const candidates = orderCandidates(config, { owner: lane.owner || "" })
+  for (const name of [...candidates.otherLab, ...candidates.sameLab]) add(name)
   return chain
 }
 
@@ -304,9 +325,20 @@ export function getLocalReviewFallbackWindowMs(config = {}) {
 
 export const FALLBACK_REFUSALS = Object.freeze({
   NO_REVIEWERS: "no-configured-reviewers",
+  NO_BACKUP: "no-configured-backup",
   MISSING_EVIDENCE: "missing-quota-evidence",
   STALE_EVIDENCE: "stale-quota-evidence",
 })
+
+/** The fix text for a repository whose roster offers the lane no backup. */
+export function describeMissingBackupReviewer(laneId = "") {
+  const laneArg = laneId ? ` --lane ${laneId}` : ""
+  return "The automatic fallback needs a second reviewer to be out of usage too, and this repository "
+    + "configures none for the lane. Register another reviewer with a cli runner and a lab "
+    + '(`[agents.runners]`, `[agents.labs]`), or name the order explicitly in `[review].reviewer_order`. '
+    + `For this lane now, ask a human: btrain override grant --action local-review${laneArg} `
+    + '--requested-by <agent> --confirmed-by <human> --reason "...".'
+}
 
 /**
  * Whether the observations in hand authorize the fallback right now.
@@ -319,6 +351,11 @@ export const FALLBACK_REFUSALS = Object.freeze({
 export function evaluateLocalReviewFallback({ reviewers = [], evidence = [], now = Date.now(), windowMs = FALLBACK_WINDOW_DEFAULT_MS } = {}) {
   const chain = reviewers.map((name) => String(name || "").trim().toLowerCase()).filter(Boolean)
   if (chain.length === 0) return { ok: false, reason: FALLBACK_REFUSALS.NO_REVIEWERS, missing: [], stale: [] }
+  // The assigned peer alone is not a chain. One provider's quota error is
+  // that provider being out, not every reviewer being out, and a repository
+  // that configures no backup gets the refusal and the audited human
+  // override — never an automatic bypass of peer review.
+  if (chain.length < 2) return { ok: false, reason: FALLBACK_REFUSALS.NO_BACKUP, missing: [], stale: [], reviewers: chain }
 
   const current = new Map()
   const stale = []
@@ -391,8 +428,12 @@ export async function activateLocalReviewFallback(repoRoot, config, { lane = {},
 }
 
 // A dispatch that reached a reviewer, or any verdict, ends the outage: the
-// fallback exists only while no reviewer can run.
-const FALLBACK_REVOKING_TYPES = new Set(["resolve", "request-changes", "review-verdict"])
+// fallback exists only while no reviewer can run. `local-review-fallback-revoked`
+// is the entry the loop writes when a dispatched reviewer's provider answered,
+// so a reader of the log sees the outage end where it ended.
+const FALLBACK_REVOKING_TYPES = new Set([
+  "resolve", "request-changes", "review-verdict", "local-review-fallback-revoked",
+])
 
 /**
  * The live fallback of a lane, or null. Log order binds it to uninterrupted
@@ -439,18 +480,27 @@ function laneWasPeerApproved(events, lane, laneId) {
   return localReviewDecision(events, lane, laneId) === "peer"
 }
 
-// A PR's head is the lane's branch only when it is the same branch of the
-// same repository. Branch names are case-sensitive in git and on GitHub, so
-// they are compared verbatim, and a fork's branch of the same name belongs to
-// another repository. A PR read without the head-repository fields is treated
-// as same-repository: `gh pr list --head <branch>` already scopes the query to
-// the repository that was asked.
+// A PR's head is the lane's branch only when it is the same branch in the
+// repository the lane's branch lives in. Branch names are case-sensitive in
+// git and on GitHub, so they are compared verbatim.
+//
+// A lane that pushes to a fork opens a cross-repository PR, and that PR is
+// the lane's own: `laneRepo.head` is where this branch pushes, resolved from
+// git, and a cross-repository head must match it exactly. Any other fork, and
+// a head repository GitHub did not report, is not this lane's branch — the
+// lane's own head is a thing btrain can name, so an unnameable one is never
+// assumed. A same-repository PR read without the head fields is the
+// repository `gh pr list --head <branch>` was asked about.
 function isLaneHeadPr(pr, laneBranch, laneRepo) {
   if (String(pr?.headRefName || "").trim() !== laneBranch) return false
   if (String(pr?.state || "OPEN").trim().toUpperCase() !== "OPEN") return false
-  if (pr?.isCrossRepository === true) return false
   const owner = String(pr?.headRepositoryOwner?.login || pr?.headRepositoryOwner || "").trim().toLowerCase()
   const name = String(pr?.headRepository?.name || pr?.headRepository || "").trim().toLowerCase()
+  if (pr?.isCrossRepository === true) {
+    const head = laneRepo.head || {}
+    if (!head.owner || !head.name || !owner || !name) return false
+    return owner === head.owner && name === head.name
+  }
   if (laneRepo.owner && owner && owner !== laneRepo.owner) return false
   if (laneRepo.name && name && name !== laneRepo.name) return false
   return true
@@ -481,6 +531,12 @@ export function detectPrOpenedBeforeReview({
   const laneRepo = {
     owner: String(repo.owner || "").trim().toLowerCase(),
     name: String(repo.name || "").trim().toLowerCase(),
+    head: repo.head
+      ? {
+        owner: String(repo.head.owner || "").trim().toLowerCase(),
+        name: String(repo.head.name || "").trim().toLowerCase(),
+      }
+      : null,
   }
   const match = (Array.isArray(openPrs) ? openPrs : []).find((pr) => isLaneHeadPr(pr, laneBranch, laneRepo))
   if (!match) return null
@@ -488,7 +544,15 @@ export function detectPrOpenedBeforeReview({
   const number = String(match.number ?? "").trim()
   const isLinked = Boolean(linked && linked === number)
   const peerApproved = laneWasPeerApproved(events, lane, laneId)
-  if (isLinked && (peerApproved || localReviewFallbackState(events, { laneId, now }))) return null
+  // The PR heads the very commit the peer approved. It was not opened before
+  // review: it is reviewed and not linked, which this audit does not report.
+  // Only the recorded approval and the two revisions decide; a PR read without
+  // a head revision is audited as before.
+  const reviewedHead = String(lane.reviewHead || "").trim().toLowerCase()
+  const prHead = String(match.headRefOid || "").trim().toLowerCase()
+  const headsApprovedCommit = Boolean(peerApproved && reviewedHead && prHead && reviewedHead === prHead)
+  if (peerApproved && (isLinked || headsApprovedCommit)) return null
+  if (isLinked && localReviewFallbackState(events, { laneId, now })) return null
 
   return {
     audit: PR_OPENED_BEFORE_REVIEW,
@@ -506,22 +570,35 @@ export function detectPrOpenedBeforeReview({
 }
 
 /**
- * The reviewer-unavailable observations of the current claim, newest last.
+ * The reviewer-unavailable observations of the live review attempt, newest
+ * last.
  *
- * Scoped to the claim because the fallback stands in for *this* lane's review:
- * an outage observed before the lane was claimed again authorizes nothing.
+ * Scoped three ways, because the fallback stands in for *one* review of
+ * *this* claim:
+ *
+ * - a withdrawal (a fresh claim, a change request, a watchdog repair) clears
+ *   it: an outage observed before it authorizes nothing;
+ * - so does the end of a review attempt — a verdict, or a reviewer whose
+ *   provider answered — because the next attempt is a new question;
+ * - with `windowMs`, an observation older than the window is dropped. It is
+ *   no longer current, so it can neither authorize a fallback nor stand in
+ *   for the observation this attempt still owes.
  */
-export function currentClaimOutageEvidence(events, { laneId = "" } = {}) {
+export function currentClaimOutageEvidence(events, { laneId = "", now = Date.now(), windowMs = 0 } = {}) {
   const evidence = []
   for (const event of events) {
-    if (WITHDRAWAL_EVENTS.has(event?.type)) {
+    if (WITHDRAWAL_EVENTS.has(event?.type) || FALLBACK_REVOKING_TYPES.has(event?.type)) {
       evidence.length = 0
       continue
     }
     if (event?.type === REVIEWER_UNAVAILABLE_EVENT && (event.laneId || "") === (laneId || "")
       && event.details?.source === EVIDENCE_SOURCE_RUNNER_EXIT) evidence.push(event.details)
   }
-  return evidence
+  if (!(windowMs > 0)) return evidence
+  return evidence.filter((item) => {
+    const at = Date.parse(String(item?.observedAt || ""))
+    return !Number.isNaN(at) && at <= now && now - at <= windowMs
+  })
 }
 
 /** One line for `btrain handoff` when a lane runs on the fallback. */
@@ -621,7 +698,16 @@ export async function collectPrBeforeReviewFindings(repoRoot, config, { lanes = 
       linked: Boolean(lane.prNumber),
     }).catch(() => "")
     const rest = prFlow.restIdentityFor(prRepo)
-    const repo = rest ? { owner: rest.owner, name: rest.repo } : {}
+    // Where this branch pushes, which is the fork for a fork-based lane and
+    // the PR target otherwise. Resolved separately from the target so a PR on
+    // the lane's own fork is still the lane's PR.
+    const headRest = prFlow.restIdentityFor(
+      await prFlow.resolveBranchHeadRepository(repoRoot, branch).catch(() => ""),
+    )
+    const repo = {
+      ...(rest ? { owner: rest.owner, name: rest.repo } : {}),
+      ...(headRest ? { head: { owner: headRest.owner, name: headRest.repo } } : {}),
+    }
     const openPrs = await prFlow.listOpenPrsForBranch(repoRoot, branch, prRepo).catch(() => [])
     if (openPrs.length === 0) continue
     const events = await readLaneEvents(repoRoot, laneId).catch(() => [])
@@ -689,6 +775,66 @@ async function fallbackAuthorizes(repoRoot, config, { events, lane, laneId, stag
   return true
 }
 
+/** The live fallback of a lane read from its log, or null. */
+export async function readLocalReviewFallback(repoRoot, { laneId = "", now = Date.now() } = {}) {
+  return localReviewFallbackState(await readLaneEvents(repoRoot, laneId), { laneId, now })
+}
+
+/**
+ * Retire the lane's fallback because a dispatched reviewer's provider
+ * answered, and report whether this call wrote the entry.
+ *
+ * The fallback exists only while no reviewer can run, so a reviewer that ran
+ * ends it at once instead of leaving the window open: a dispatch that
+ * submitted the verdict, and a review report that exits 0 and leaves the
+ * verdict to the peer, are both a reviewer that ran. A runner that failed
+ * generically never reaches here, and never grants the fallback either.
+ *
+ * `state` is the fallback the caller saw *before* the dispatch, because a
+ * verdict submitted during it already retires the fallback and the log then
+ * no longer says one was standing. The entry names which dispatch ended it.
+ */
+export async function revokeLocalReviewFallback(repoRoot, config, { laneId = "", actor = "", reason = "reviewer-ran", state } = {}) {
+  if (state === undefined) state = await readLocalReviewFallback(repoRoot, { laneId })
+  if (!state) return { revoked: false }
+  await appendWorkflowEvent(repoRoot, config, {
+    type: LOCAL_REVIEW_FALLBACK_REVOKED_EVENT,
+    actor,
+    laneId,
+    details: {
+      reason,
+      activatedAt: state.activatedAt,
+      expiresAt: state.expiresAt,
+      reviewers: state.reviewers || [],
+    },
+  })
+  return { revoked: true, activatedAt: state.activatedAt }
+}
+
+/**
+ * Name a backup reviewer on the lane through the ordinary reassignment, so
+ * the backup's verdict is the assigned peer's.
+ *
+ * The orchestrator decides *that* a backup is tried; this is how the lane
+ * learns it, and it is the same `handoff update --reviewer` a person runs. All
+ * of that command's guards apply — author separation (spec 005 FR-5), the
+ * same-lab rule and its audited override (spec 023 FR-3), and the transition
+ * gate — so a backup the policy refuses stays refused and the caller gets the
+ * reason. Nothing here can hand the role to an agent the ordinary command
+ * would not.
+ */
+export async function assignBackupReviewer(repoRoot, { laneId = "", reviewer = "", actor = "" } = {}) {
+  try {
+    // An inline literal with no spread, so the internal-options scan can read
+    // every key this passes (test/cli-internal-options.test.mjs). Both keys
+    // are documented `handoff update` flags, not internal options.
+    await patchHandoff(repoRoot, { lane: laneId || undefined, reviewer, actor })
+    return { ok: true }
+  } catch (error) {
+    return { ok: false, reason: error?.message || String(error) }
+  }
+}
+
 /**
  * The prompt one dispatch receives. A reviewer's turn carries the review
  * policy; a writer's turn is untouched.
@@ -709,10 +855,16 @@ export function dispatchPromptFor(loopPrompt, { laneId = "", status = "" } = {})
 // One reviewer out of usage is not an outage. The driver walks the configured
 // chain and dispatches each candidate, and activates the fallback only once
 // every reviewer has fresh proof in the current claim. A candidate the lane
-// does not name cannot end the review, and an automatic dispatch must not
-// hand the reviewer role to another agent, so `reassign` records that the
-// lane needs it and the owner decides. A candidate the lane *does* name
-// reviews as usual, and its verdict ends the round.
+// can name is named through the ordinary reassignment, so its verdict is the
+// assigned peer's; a candidate the reassignment refuses is still dispatched,
+// because its exit is the evidence the fallback needs.
+//
+// A backup whose provider answered is a reviewer that ran, not an outage and
+// not a runner failure. It is the same reviewer the loop would have started
+// directly, so it leaves by the same door: `reviewerRan` hands the dispatch
+// back to the loop's own result handling — a Cursor review report ends the
+// round as a review report, and any other completed dispatch ends it as a
+// completed dispatch — instead of this module restating either outcome.
 //
 // The loop injects what it already has (`dispatch`, `reassign`, `readLane`,
 // `serialize`), so this stays the policy and the loop stays the mechanism.
@@ -747,6 +899,10 @@ async function dispatchCandidate(candidate, candidateLane, { laneId, runners, on
     return {
       ran: true,
       executable: path.basename(runner.command || ""),
+      // What the loop needs to finish this round as the dispatch it was: the
+      // runner's own report mode and how it is named in a history entry.
+      reviewReport: runner.reviewReport === true,
+      displayCommand: runner.displayCommand || "",
       result: await runners.execute(candidate, runner, { reviewState: candidateLane }),
     }
   } catch (error) {
@@ -772,6 +928,14 @@ export async function driveReviewerOutage(repoRoot, config, {
   if (!first.ok) return { evidence: false, reason: first.reason }
 
   const actor = lane.owner || agent
+  // Read before any backup is dispatched: a backup that reviews submits the
+  // verdict, which retires the fallback on its own, and the entry below is
+  // what names the dispatch that ended it.
+  const standingFallback = await readLocalReviewFallback(repoRoot, { laneId })
+  const windowMs = getLocalReviewFallbackWindowMs(config)
+  const observations = async () => currentClaimOutageEvidence(await readLaneEvents(repoRoot, laneId), {
+    laneId, now: Date.now(), windowMs,
+  })
   await recordReviewerUnavailable(repoRoot, config, { laneId, actor: agent, evidence: first.evidence })
   onEvent(`reviewer unavailable: ${agent} (${first.evidence.kind} on ${first.evidence.channel}): ${first.evidence.excerpt}`)
 
@@ -779,13 +943,18 @@ export async function driveReviewerOutage(repoRoot, config, {
   let reassigned = false
 
   for (const candidate of resolveFallbackReviewerChain({ lane, config })) {
-    const covered = new Set(currentClaimOutageEvidence(await readLaneEvents(repoRoot, laneId), { laneId })
-      .map((item) => String(item.agent || "").trim().toLowerCase()))
+    // Only a current observation of this review attempt covers a candidate.
+    // An expired one proves nothing about the provider now, so skipping the
+    // candidate for it would refuse the fallback for stale evidence it could
+    // have replaced with fresh evidence.
+    const covered = new Set((await observations()).map((item) => String(item.agent || "").trim().toLowerCase()))
     if (covered.has(candidate)) continue
 
-    // A backup can only end a review the lane names it for. The need is
-    // recorded, and the dispatch runs either way: its exit is the evidence
-    // the fallback needs.
+    // A backup can only end a review the lane names it for, so the lane is
+    // asked to name it. The ordinary reassignment decides: when it refuses —
+    // a same-lab backup with no audited override, a prior author — the need
+    // is recorded instead and the dispatch still runs, because its exit is
+    // the evidence the fallback needs.
     reassigned = await reassign({ reviewer: candidate, actor }) || reassigned
     const attempt = await dispatchCandidate(candidate, await readLane(), { laneId, runners, onEvent })
     if (!attempt.ran) {
@@ -799,7 +968,35 @@ export async function driveReviewerOutage(repoRoot, config, {
     const after = await readLane()
     if (serialize(after) !== beforeFingerprint && after.status !== "needs-review") {
       onEvent(`reviewer ${candidate} completed the review after ${agent} was unavailable`)
+      // A reviewer reviewed, so any fallback an earlier attempt left standing
+      // is over: this lane has a peer verdict again.
+      await revokeLocalReviewFallback(repoRoot, config, {
+        laneId, actor: candidate, reason: "reviewer-ran", state: standingFallback,
+      })
       return { evidence: true, activated: false, verdict: after, reassigned: true, originalReviewer }
+    }
+
+    // The backup's provider answered without a verdict: a Cursor review
+    // report, or any dispatch that simply exited 0. A reviewer ran, so the
+    // outage is over and the round is that dispatch's to finish — the loop
+    // hands it to the same handling an assigned reviewer's dispatch gets.
+    if (attempt.result?.status === "completed") {
+      onEvent(`reviewer ${candidate} ran after ${agent} was unavailable; no fallback`)
+      await revokeLocalReviewFallback(repoRoot, config, {
+        laneId, actor: candidate, reason: "reviewer-ran", state: standingFallback,
+      })
+      return {
+        evidence: true,
+        activated: false,
+        reassigned,
+        originalReviewer,
+        reviewerRan: {
+          agent: candidate,
+          reviewReport: attempt.reviewReport === true,
+          displayCommand: attempt.displayCommand,
+          result: attempt.result,
+        },
+      }
     }
 
     const next = runnerExitEvidence({ agent: candidate, executable: attempt.executable, result: attempt.result })
@@ -815,12 +1012,13 @@ export async function driveReviewerOutage(repoRoot, config, {
     lane,
     laneId,
     actor,
-    evidence: currentClaimOutageEvidence(await readLaneEvents(repoRoot, laneId), { laneId }),
+    evidence: await observations(),
   })
   onEvent(activation.ok
     ? `local-review fallback active for ${Math.round(activation.windowMs / 60_000)}m: `
       + `no configured reviewer could run (${(activation.reviewers || []).join(", ")})`
-    : `local-review fallback refused: ${activation.reason}`)
+    : `local-review fallback refused: ${activation.reason}`
+      + (activation.reason === FALLBACK_REFUSALS.NO_BACKUP ? `. ${describeMissingBackupReviewer(laneId)}` : ""))
   return { evidence: true, activated: activation.ok, reason: activation.reason, reassigned, originalReviewer }
 }
 

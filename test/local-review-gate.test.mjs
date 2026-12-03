@@ -10,13 +10,16 @@ import {
   activateLocalReviewFallback,
   buildReviewerDispatchPrompt,
   buildReviewerUnavailableEvidence,
+  currentClaimOutageEvidence,
   detectPrOpenedBeforeReview,
   enforceLocalReview,
   evaluateLocalReviewFallback,
   EVIDENCE_SOURCE_RUNNER_EXIT,
+  FALLBACK_REFUSALS,
   EXCERPT_MAX_CHARS,
   FALLBACK_WINDOW_DEFAULT_MS,
   getLocalReviewFallbackWindowMs,
+  LOCAL_REVIEW_FALLBACK_REVOKED_EVENT,
   localReviewFallbackState,
   PR_OPENED_BEFORE_REVIEW,
   readLaneEvents,
@@ -46,9 +49,9 @@ function cliEnv(home, agent) {
   return { ...env, BRAIN_TRAIN_HOME: home, BTRAIN_NO_REVIEW_DISPATCH: "1", CI: "true", BTRAIN_AGENT: agent }
 }
 
-async function btrain(args, { cwd, home, agent = "alpha" }) {
+async function btrain(args, { cwd, home, agent = "alpha", env = {} }) {
   try {
-    const result = await exec("node", [CLI_PATH, ...args], { cwd, env: cliEnv(home, agent), maxBuffer: 5 * 1024 * 1024 })
+    const result = await exec("node", [CLI_PATH, ...args], { cwd, env: { ...cliEnv(home, agent), ...env }, maxBuffer: 5 * 1024 * 1024 })
     return { stdout: result.stdout.trim(), stderr: result.stderr.trim(), code: 0 }
   } catch (error) {
     return { stdout: error.stdout?.trim() || "", stderr: error.stderr?.trim() || "", code: typeof error.code === "number" ? error.code : 1 }
@@ -818,6 +821,48 @@ describe("reviewer dispatch policy text", () => {
     })
   })
 
+  // The same ban after the reviewer's verdict. Approving moves the lane into
+  // the PR flow, which opens every bot route to the *owner* — and a dispatched
+  // reviewer runs in the same repository with `btrain pr` available to it. The
+  // request path is the owner's, so it refuses the lane's reviewer by identity,
+  // through `pr request-review` and through `pr poll --request-review`, and
+  // posts nothing before refusing.
+  const REVIEWER_RUNNER_ENV = {
+    BTRAIN_AGENT: "beta",
+    BTRAIN_LANE: "a",
+    BTRAIN_LANE_LOCKED: "1",
+    BTRAIN_LOOP_ACTIVE: "1",
+  }
+
+  it("refuses a bot-review request from the lane's reviewer after it approved", async () => {
+    await withRepo(async ({ repo, home, headA, baseSha }) => {
+      await handOff(repo, home)
+      await finishPeerReview(repo, home)
+      // A GitHub remote, so the poll resolves the repository from the lane's
+      // own checkout instead of asking `gh` for it.
+      await git(repo, "remote", "add", "upstream", "https://github.com/o/r.git")
+      await linkApprovedPr(repo, home)
+      assert.equal((await laneA(repo)).status, "pr-review")
+      await withGitHub(repo, headA, baseSha, async ({ posts }) => {
+        for (const args of [
+          ["pr", "request-review", "--lane", "a", "--bots", "all"],
+          ["pr", "poll", "--lane", "a", "--request-review", "--bots", "all"],
+        ]) {
+          const refused = await btrain(args, { cwd: repo, home, agent: "beta", env: REVIEWER_RUNNER_ENV })
+          const output = `${refused.stdout}\n${refused.stderr}`
+          assert.notEqual(refused.code, 0, output)
+          assert.match(output, /reviewer/i, output)
+          assert.equal(await posts(), "", `${args.join(" ")} posted to GitHub\n${output}`)
+        }
+
+        // The owner's own request is untouched.
+        const owner = await btrain(["pr", "request-review", "--lane", "a", "--bots", "all"], { cwd: repo, home })
+        assert.equal(owner.code, 0, `${owner.stdout}\n${owner.stderr}`)
+        assert.match(await posts(), /@codex review/)
+      })
+    })
+  })
+
   it("keeps the ban in a single-lane repository, with no lane argument", () => {
     const prompt = buildReviewerDispatchPrompt("bth")
     assert.match(prompt, /`btrain handoff resolve`/)
@@ -1119,6 +1164,54 @@ describe("local-review fallback authorization", () => {
     assert.equal(evaluateLocalReviewFallback({ reviewers: [], evidence }).ok, false)
   })
 
+  // A deployment that never wrote `[review].reviewer_order` is the common
+  // one, and it must not turn the assigned peer's lone quota error into an
+  // outage. Without the order, the chain is every configured agent with a cli
+  // runner that could review the lane; with no backup at all, the fallback is
+  // refused rather than granted on one failure.
+  it("derives the chain from the configured reviewers when no order is set", () => {
+    const config = {
+      agents: {
+        active: ["claude", "codex-reviewer", "cursor-reviewer", "claude-reviewer"],
+        runners: {
+          claude: "claude -p", "codex-reviewer": "codex", "cursor-reviewer": "agent -p",
+          "claude-reviewer": "claude -p",
+        },
+        labs: { "cursor-reviewer": "xai" },
+      },
+    }
+    assert.deepEqual(
+      resolveFallbackReviewerChain({ lane: { owner: "claude", reviewer: "codex-reviewer" }, config }),
+      ["codex-reviewer", "cursor-reviewer", "claude-reviewer"],
+    )
+    // An explicit order still decides, and still comes after the peer.
+    assert.deepEqual(
+      resolveFallbackReviewerChain({
+        lane: { owner: "claude", reviewer: "codex-reviewer" },
+        config: { ...config, review: { reviewer_order: ["cursor-reviewer"] } },
+      }),
+      ["codex-reviewer", "cursor-reviewer"],
+    )
+    // A notify runner never runs, so it is no backup in a derived chain.
+    assert.deepEqual(
+      resolveFallbackReviewerChain({
+        lane: { owner: "alpha", reviewer: "beta" },
+        config: { agents: { active: ["alpha", "beta", "gamma"], runners: { alpha: "claude -p", beta: "codex", gamma: "notify" } } },
+      }),
+      ["beta"],
+    )
+  })
+
+  it("refuses the fallback for a deployment with no configured backup", async () => {
+    const evidence = await bothReviewersOutOfUsage()
+    const lone = evaluateLocalReviewFallback({ reviewers: ["beta"], evidence })
+    assert.equal(lone.ok, false, JSON.stringify(lone))
+    assert.equal(lone.reason, FALLBACK_REFUSALS.NO_BACKUP)
+    assert.deepEqual(lone.missing, [])
+    // Two reviewers with proof from both is still the authorized case.
+    assert.equal(evaluateLocalReviewFallback({ reviewers: ["beta", "gamma"], evidence }).ok, true)
+  })
+
   it("treats an observation older than the window as no evidence", async () => {
     const stale = await bothReviewersOutOfUsage({ observedAt: new Date(Date.now() - 31 * 60_000).toISOString() })
     const verdict = evaluateLocalReviewFallback({ reviewers: ["beta", "gamma"], evidence: stale })
@@ -1149,6 +1242,9 @@ describe("local-review fallback authorization", () => {
       { type: "request-changes", laneId: "a" },
       { type: "claim", laneId: "a" },
       { type: "watchdog-repair", laneId: "a" },
+      // The entry the loop writes when a dispatched reviewer's provider
+      // answered, which names the dispatch that ended the outage.
+      { type: LOCAL_REVIEW_FALLBACK_REVOKED_EVENT, laneId: "a", details: { reason: "reviewer-ran" } },
     ]) {
       assert.equal(fallbackCurrent([...activation, event], { laneId: "a", now }), false, event.type)
     }
@@ -1158,6 +1254,45 @@ describe("local-review fallback authorization", () => {
     // Nothing carries over from an earlier claim.
     assert.equal(fallbackCurrent([{ type: "claim", laneId: "a" }, ...activation,
       { type: "claim", laneId: "a" }], { laneId: "a", now }), false)
+  })
+
+  // What the driver reads before it decides a candidate is already covered.
+  // Three scopes, because the fallback stands in for one review of one claim:
+  // the current claim, the live review attempt, and the window.
+  it("counts only current observations of the live review attempt", async () => {
+    const now = Date.now()
+    const observation = (agent, at) => ({
+      type: "reviewer-unavailable",
+      laneId: "a",
+      details: {
+        agent, source: EVIDENCE_SOURCE_RUNNER_EXIT, errorClass: "tool_unavailable", kind: "quota",
+        observedAt: new Date(at).toISOString(),
+      },
+    })
+    const windowMs = FALLBACK_WINDOW_DEFAULT_MS
+    const agents = (events, options) => currentClaimOutageEvidence(events, { laneId: "a", ...options })
+      .map((item) => item.agent)
+
+    const fresh = observation("beta", now - 60_000)
+    const stale = observation("gamma", now - windowMs - 60_000)
+    // Without a window, every observation of the claim counts, as before.
+    assert.deepEqual(agents([fresh, stale]), ["beta", "gamma"])
+    // With one, an expired observation is not current evidence and does not
+    // stand in for the observation this attempt still owes.
+    assert.deepEqual(agents([fresh, stale], { now, windowMs }), ["beta"])
+    // A withdrawal clears the claim's observations.
+    assert.deepEqual(agents([fresh, { type: "claim", laneId: "a" }, stale], { now, windowMs: 0 }), ["gamma"])
+    // So does the end of a review attempt: a verdict, or a reviewer whose
+    // provider answered.
+    for (const ended of [
+      { type: "resolve", laneId: "a", after: { status: "ready-for-pr" } },
+      { type: "request-changes", laneId: "a" },
+      { type: LOCAL_REVIEW_FALLBACK_REVOKED_EVENT, laneId: "a", details: { reason: "reviewer-ran" } },
+    ]) {
+      assert.deepEqual(agents([fresh, ended], { now, windowMs }), [], ended.type)
+    }
+    // Another lane's outage is never this lane's.
+    assert.deepEqual(agents([{ ...fresh, laneId: "b" }], { now, windowMs }), [])
   })
 
   it("audits the reviewer outage and the activation in the lane event log", async () => {
@@ -1246,6 +1381,59 @@ describe("a PR opened outside btrain", () => {
       ...pr, headRepositoryOwner: { login: "fork-owner" },
     }]), null)
     assert.equal(find({ branch: "feat/gate" }, [{ ...pr, headRepository: { name: "other" } }]), null)
+  })
+
+  // A lane that pushes to its own fork opens a cross-repository PR, and that
+  // PR is the lane's. The head repository the lane pushes to is a separate
+  // question from the repository the PR targets, so the caller passes both.
+  it("matches a cross-repository PR whose head is the lane's own push destination", () => {
+    const pr = {
+      number: 9, url: "u", state: "OPEN", headRefName: "feat/gate", isCrossRepository: true,
+      headRepositoryOwner: { login: "fork-owner" }, headRepository: { name: "r" },
+    }
+    const repo = { owner: "o", name: "r", head: { owner: "fork-owner", name: "r" } }
+    const find = (openPrs, extra = {}) => detectPrOpenedBeforeReview({
+      lane: { branch: "feat/gate" }, laneId: "a", events: [], openPrs, repo, ...extra,
+    })
+    const finding = find([pr])
+    assert.ok(finding, "the lane's own fork head is the lane's PR")
+    assert.equal(finding.prNumber, "9")
+    assert.equal(finding.mergeClearance, false)
+
+    // Another fork, the same name in the wrong repository, and a head
+    // repository GitHub did not report are all still rejected.
+    assert.equal(find([{ ...pr, headRepositoryOwner: { login: "someone-else" } }]), null)
+    assert.equal(find([{ ...pr, headRepository: { name: "other" } }]), null)
+    assert.equal(find([{ ...pr, headRepositoryOwner: undefined, headRepository: undefined }]), null)
+    // With no known push destination, a cross-repository PR stays rejected.
+    assert.equal(detectPrOpenedBeforeReview({
+      lane: { branch: "feat/gate" }, laneId: "a", events: [], openPrs: [pr], repo: { owner: "o", name: "r" },
+    }), null)
+  })
+
+  // An open PR that nobody linked, whose head commit is the commit the peer
+  // approved, is not "opened before review": it is reviewed and unlinked.
+  it("does not audit an unlinked PR whose head is the peer-approved commit", () => {
+    const head = "a".repeat(40)
+    const lane = { branch: "feat/gate", owner: "alpha", reviewer: "beta", reviewHead: head }
+    const approved = [{
+      type: "resolve", laneId: "a", actor: "beta",
+      before: { status: "needs-review", owner: "alpha", reviewer: "beta" },
+      after: { status: "ready-for-pr" },
+      details: { localReviewApproved: true },
+    }]
+    const openPrs = [{ number: 9, url: "u", state: "OPEN", headRefName: "feat/gate", headRefOid: head }]
+    assert.equal(detectPrOpenedBeforeReview({ lane, laneId: "a", events: approved, openPrs }), null)
+    // Another commit on the same branch is a finding again, and so is an
+    // approved lane whose PR head GitHub did not report.
+    assert.ok(detectPrOpenedBeforeReview({
+      lane, laneId: "a", events: approved, openPrs: [{ ...openPrs[0], headRefOid: "b".repeat(40) }],
+    }))
+    assert.ok(detectPrOpenedBeforeReview({
+      lane, laneId: "a", events: approved, openPrs: [{ ...openPrs[0], headRefOid: undefined }],
+    }))
+    // With no peer approval the head match alone authorizes nothing.
+    assert.ok(detectPrOpenedBeforeReview({ lane, laneId: "a", events: [], openPrs }))
   })
 
   it("does not audit a linked PR that a current fallback authorized", () => {
@@ -1351,6 +1539,49 @@ describe("pending integration: early PR links, detection, and the fallback", () 
       })
     })
   }
+
+  // The lane pushes to its own fork, so the PR someone opened by hand is
+  // cross-repository. `gh pr list` is still asked about the PR target; the
+  // head is matched against where this branch pushes.
+  it("warns about a PR opened on the lane's own fork", async () => {
+    await withRepo(async ({ repo, home, headA, baseSha }) => {
+      await git(repo, "remote", "add", "upstream", "https://github.com/o/r.git")
+      await git(repo, "remote", "set-url", "--push", "origin", "https://github.com/fork-owner/r.git")
+      await git(repo, "config", "branch.feat/gate.pushRemote", "origin")
+      const forkPr = {
+        number: 9, url: "https://github.com/o/r/pull/9", state: "OPEN", headRefName: "feat/gate",
+        isCrossRepository: true, headRepositoryOwner: { login: "fork-owner" }, headRepository: { name: "r" },
+      }
+      await withGitHub(repo, headA, baseSha, async ({ setOpenPrs, prListArgs }) => {
+        await setOpenPrs([forkPr])
+        const result = await btrain(["handoff", "--lane", "a"], { cwd: repo, home })
+        const output = `${result.stdout}\n${result.stderr}`
+        assert.match(output, /pr-opened-before-review|no merge clearance/, output)
+        assert.match(await prListArgs(), /o\/r/, "the PRs are still listed on the PR target")
+      })
+      const audited = (await readLaneEvents(repo, "a")).filter((event) => event.type === PR_OPENED_BEFORE_REVIEW)
+      assert.equal(audited.length, 1, `the fork PR is audited once: ${JSON.stringify(audited)}`)
+      assert.equal(audited[0].details.prNumber, "9")
+      assert.equal(audited[0].details.mergeClearance, false)
+    })
+  })
+
+  it("ignores a PR opened on an unrelated fork", async () => {
+    await withRepo(async ({ repo, home, headA, baseSha }) => {
+      await git(repo, "remote", "set-url", "--push", "origin", "https://github.com/fork-owner/r.git")
+      await git(repo, "config", "branch.feat/gate.pushRemote", "origin")
+      await withGitHub(repo, headA, baseSha, async ({ setOpenPrs }) => {
+        await setOpenPrs([{
+          number: 11, url: "https://github.com/o/r/pull/11", state: "OPEN", headRefName: "feat/gate",
+          isCrossRepository: true, headRepositoryOwner: { login: "someone-else" }, headRepository: { name: "r" },
+        }])
+        const result = await btrain(["handoff", "--lane", "a"], { cwd: repo, home })
+        const output = `${result.stdout}\n${result.stderr}`
+        assert.doesNotMatch(output, /pr-opened-before-review/, output)
+      })
+      assert.deepEqual((await readLaneEvents(repo, "a")).filter((event) => event.type === PR_OPENED_BEFORE_REVIEW), [])
+    })
+  })
 
   it("lets a current fallback authorize PR creation and bot requests", async () => {
     await withRepo(async ({ repo, home, headA, baseSha }) => {

@@ -10544,6 +10544,12 @@ async function runLoop({
       emitLoopTransition(onEvent, before, waitResult.current)
       current = waitResult.current
     } else {
+      // Read before the dispatch: a reviewer that answers may submit the
+      // verdict in the same run, and the verdict retires the fallback, so
+      // afterwards the log no longer says one was standing.
+      const standingFallback = before.status === "needs-review"
+        ? await (await import("./local_review.mjs")).readLocalReviewFallback(repoRoot, { laneId })
+        : null
       let dispatchResult
       try {
         dispatchResult = await executeLoopCliRunner(agentName, runner, {
@@ -10580,21 +10586,26 @@ async function runLoop({
         dispatchResult.stderr,
       )
 
-      if (runner.reviewReport && dispatchResult.status === "completed") {
-        const after = await readLoopState()
-        const stopReason = "Cursor returned findings. The assigned reviewer must submit the handoff verdict separately."
-        onEvent(stopReason)
-        history.push({
-          round, agentName, runnerType: "cli", command: runner.displayCommand,
-          status: "review-reported", exitCode: dispatchResult.exitCode, startedAt: dispatchResult.startedAt,
-          completedAt: dispatchResult.completedAt, before, after,
-        })
-        return finish({
-          repoName, repoRoot, status: "review-reported", stopReason,
-          initialCurrent: history[0]?.before || before, finalCurrent: after, history,
-          roundsCompleted: history.length, maxRounds: resolvedMaxRounds, dryRun,
+      // The reviewer's provider answered, so a fallback an earlier attempt
+      // left standing is over before anything else reads it. Both shapes of a
+      // reviewer that ran pass here: one that submitted the verdict, and a
+      // review report that exits 0 and leaves the verdict to the peer.
+      if (standingFallback && dispatchResult.status === "completed") {
+        await (await import("./local_review.mjs")).revokeLocalReviewFallback(repoRoot, config, {
+          laneId, actor: agentName, reason: "reviewer-ran", state: standingFallback,
         })
       }
+
+      // A review report ends the round: the reviewer returned findings and
+      // the lane's verdict stays with the assigned peer. One descriptor, so a
+      // reviewer the loop started and a reviewer it reached as a backup end
+      // the round the same way, through the block below.
+      let reported = runner.reviewReport && dispatchResult.status === "completed"
+        ? { agentName, command: runner.displayCommand, result: dispatchResult }
+        : null
+      // A backup that ran without a report finishes as an ordinary completed
+      // dispatch, not as the failure its assigned peer's runner returned.
+      let backupRan = false
 
       let transitionHandledAfterTimeout = false
       if (dispatchResult.status !== "completed") {
@@ -10610,19 +10621,33 @@ async function runLoop({
           // The loop owns the mechanism: dispatching a reviewer and reading
           // the lane. local_review.mjs owns the policy.
           //
-          // A dispatch does not reassign the lane. Only a reviewer the lane
-          // actually names can end a review, and the loop must not hand that
-          // role to another agent on its own — nor may it write the lane
-          // record at all (the loop stage cannot reach the handoff writer).
-          // The need is recorded instead, so the owner can reassign through
-          // `btrain handoff update --reviewer <agent>` and the backup then
-          // reviews through the ordinary assigned-peer path.
+          // Only a reviewer the lane actually names can end a review, so a
+          // backup is named through the ordinary assigned-peer reassignment
+          // (`handoff update --reviewer`), with all of its guards: author
+          // separation, the same-lab rule and its audited override, and the
+          // transition gate. The loop decides that a backup is tried;
+          // local_review.mjs runs the reassignment, because the loop stage
+          // does not reach the handoff writer itself.
+          //
+          // A refusal is not an error here: the need is recorded, the
+          // dispatch still runs, and its exit is the evidence the fallback
+          // needs. The owner can then reassign by hand.
           const reassign = async ({ reviewer, actor }) => {
+            const assigned = await local.assignBackupReviewer(repoRoot, { laneId, reviewer, actor })
+            if (assigned.ok) {
+              onEvent(`lane reviewer reassigned to ${reviewer} after ${agentName} was unavailable`)
+              return true
+            }
             await appendWorkflowEvent(repoRoot, config, {
               type: "reviewer-reassignment-needed",
               actor,
               laneId,
-              details: { from: before.reviewer || "", to: reviewer, reason: "reviewer-unavailable" },
+              details: {
+                from: before.reviewer || "",
+                to: reviewer,
+                reason: "reviewer-unavailable",
+                refusal: assigned.reason || "",
+              },
             })
             onEvent(`${reviewer} can only end this review once the lane names it: `
               + `btrain handoff update${laneId ? ` --lane ${laneId}` : ""} --reviewer ${reviewer}`)
@@ -10639,9 +10664,18 @@ async function runLoop({
               loopPrompt: laneId ? `${LOOP_PROMPT} --lane ${laneId}` : LOOP_PROMPT,
               permissionPhase: getLoopRunnerPermissionPhase,
               resolve: (candidate, options) => resolveLoopRunner(candidate, config, repoRoot, options),
-              execute: (candidate, candidateRunner, options) => executeLoopCliRunner(candidate, candidateRunner, {
-                repoRoot, laneId, timeoutMs, onEvent, ...options,
-              }),
+              // A backup's output is printed the way the assigned reviewer's
+              // is: a review that only exists in a dropped stdout is no review.
+              execute: async (candidate, candidateRunner, options) => {
+                const attempt = await executeLoopCliRunner(candidate, candidateRunner, {
+                  repoRoot, laneId, timeoutMs, onEvent, ...options,
+                })
+                emitLoopOutput(onEvent, attempt.streamedStdout
+                  ? `${candidate} stdout (unparsed):` : `${candidate} stdout:`, attempt.stdout)
+                emitLoopOutput(onEvent, attempt.streamedStderr
+                  ? `${candidate} stderr (unparsed):` : `${candidate} stderr:`, attempt.stderr)
+                return attempt
+              },
             },
             reassign,
             readLane: readLoopState,
@@ -10666,12 +10700,25 @@ async function runLoop({
             })
             current = outage.verdict
             transitionHandledAfterTimeout = true
+          } else if (outage.reviewerRan) {
+            // A backup reviewer ran: the round belongs to that dispatch, and
+            // it takes the route its own runner mode calls for.
+            if (outage.reviewerRan.reviewReport) {
+              reported = {
+                agentName: outage.reviewerRan.agent,
+                command: outage.reviewerRan.displayCommand,
+                result: outage.reviewerRan.result,
+              }
+            } else {
+              backupRan = true
+            }
           }
           failedCurrent = await readLoopState()
         }
 
-        if (transitionHandledAfterTimeout) {
-          // The backup reviewer's verdict is the lane's state now.
+        if (transitionHandledAfterTimeout || reported || backupRan) {
+          // The backup reviewer's verdict, report, or completed dispatch is
+          // this round's outcome, handled below.
         } else if (dispatchResult.status === "timed-out" && handoffChanged) {
           onEvent(`runner timed out after the handoff changed; accepting the observed transition`)
           emitLoopTransition(onEvent, before, failedCurrent)
@@ -10719,6 +10766,23 @@ async function runLoop({
             dryRun,
           })
         }
+      }
+
+      if (reported) {
+        const after = await readLoopState()
+        const stopReason = `${reported.agentName} returned findings. `
+          + `The assigned reviewer (${after.reviewer || before.reviewer || "peer"}) must submit the handoff verdict separately.`
+        onEvent(stopReason)
+        history.push({
+          round, agentName: reported.agentName, runnerType: "cli", command: reported.command,
+          status: "review-reported", exitCode: reported.result.exitCode, startedAt: reported.result.startedAt,
+          completedAt: reported.result.completedAt, before, after,
+        })
+        return finish({
+          repoName, repoRoot, status: "review-reported", stopReason,
+          initialCurrent: history[0]?.before || before, finalCurrent: after, history,
+          roundsCompleted: history.length, maxRounds: resolvedMaxRounds, dryRun,
+        })
       }
 
       if (!transitionHandledAfterTimeout) {
