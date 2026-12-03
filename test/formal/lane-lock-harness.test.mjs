@@ -836,6 +836,11 @@ test(
   async () => {
     const { root, repo } = await makeRepo()
     try {
+      // The fallback needs a chain, not one reviewer: spec 002 refuses it when
+      // the roster offers the lane no backup, so the witness names one and the
+      // activation below carries proof from both.
+      const configPath = path.join(repo, ".btrain", "project.toml")
+      await fs.appendFile(configPath, '\n[review]\nreviewer_order = ["beta", "gamma"]\n')
       const config = await readProjectConfig(repo)
       const handOff = async (lane) => {
         await asAgent("alpha", () =>
@@ -861,17 +866,21 @@ test(
 
       // A current evidenced fallback: designated row 21 carries it instead.
       await handOff("y")
-      const quota = buildReviewerUnavailableEvidence({
-        agent: "beta",
-        executable: "codex",
-        exitCode: 1,
-        providerEvents: await fs.readFile(path.join(SIGNAL_FIXTURES, "codex-usage-limit.txt"), "utf8"),
-        source: EVIDENCE_SOURCE_RUNNER_EXIT,
-      })
-      assert.equal(quota.ok, true, JSON.stringify(quota))
+      const envelope = await fs.readFile(path.join(SIGNAL_FIXTURES, "codex-usage-limit.txt"), "utf8")
+      const quotaFor = (agent) => {
+        const quota = buildReviewerUnavailableEvidence({
+          agent,
+          executable: "codex",
+          exitCode: 1,
+          providerEvents: envelope,
+          source: EVIDENCE_SOURCE_RUNNER_EXIT,
+        })
+        assert.equal(quota.ok, true, JSON.stringify(quota))
+        return quota.evidence
+      }
       const laneY = (await readAllLaneStates(repo, config)).find((lane) => lane._laneId === "y")
       const activation = await activateLocalReviewFallback(repo, config, {
-        lane: laneY, laneId: "y", actor: "alpha", evidence: [quota.evidence],
+        lane: laneY, laneId: "y", actor: "alpha", evidence: [quotaFor("beta"), quotaFor("gamma")],
       })
       assert.equal(activation.ok, true, JSON.stringify(activation))
 
