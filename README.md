@@ -32,6 +32,12 @@ Agent follows instructions:
 
 The source of truth is `.claude/collab/HANDOFF_*.md` (one per lane). Never edit these directly — always use the CLI.
 
+Omit `--lane` on `btrain handoff claim` to reuse a clean idle or resolved
+lane. If every lane is occupied, btrain creates a reusable overflow lane in
+shared handoff state. File locks still apply. Use `--task-key` with a ticket
+or work ID to catch duplicate claims when the title changes. Claims without
+a shared task key use the normalized title to detect duplicates.
+
 PR flow is opt-in per repo:
 
 ```toml

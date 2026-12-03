@@ -280,7 +280,7 @@ All `handoff` subcommands accept `--lane <id>`:
 | `btrain status` | Shows per-lane breakdown when lanes enabled |
 | `btrain doctor` | Checks lane files, locks.json validity, stale locks, lock overlaps |
 
-If `--lane` is omitted on `claim`, btrain auto-selects the first idle or resolved lane.
+Omit `--lane` on `claim` to use a clean idle or resolved lane. If none is available, btrain creates an overflow lane in the shared handoff directory. Existing review, repair, and file locks stay in effect. Claims reject an active match by task key or, when a key is absent, by normalized task title.
 
 ### Resolve, update, and claim authority
 

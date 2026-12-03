@@ -194,7 +194,8 @@ Usage:
   btrain hcleanup [--repo <path>] [--keep <n>]                                   Trim handoff history, archive old entries
 
 Handoff/Lane Options:
-  --lane <id>       Target a specific lane (e.g. a, b, c, d). Auto-selects if omitted.
+  --task-key <key>  Identify work across claims, even if its title changes.
+  --lane <id>       Target a specific lane (e.g. a, b, c, d). Omit on claim to reuse a free lane or open an overflow lane.
   --files <list>    Comma-separated list of files/dirs to lock for this lane.
                     Required when a lane is active or claimed.
                     \`handoff update\` and \`handoff resolve\` require --lane when [lanes] is enabled.
@@ -2142,12 +2143,12 @@ async function run() {
     const displayedLane = { laneId: options.lane, localReviewGuidance: true }
 
     if (subcommand === "claim") {
-      await claimHandoff(repoRoot, {
+      const claimed = await claimHandoff(repoRoot, {
         ...options,
         onEvent: (line) => console.log(line),
       })
       await maybeAutoStartDashboard(repoRoot)
-      const result = await checkHandoff(repoRoot, displayedLane)
+      const result = await checkHandoff(repoRoot, { ...displayedLane, laneId: claimed._laneId || options.lane })
       printHandoffState(result)
       return
     }
@@ -3102,7 +3103,7 @@ async function run() {
     console.log("  btrain locks                # see active file locks")
     console.log("  btrain doctor               # check repo health")
     if (laneConfigs) {
-      console.log("  btrain handoff claim --lane <id> --task \"...\" --owner \"...\" --reviewer \"...\" --files \"...\"")
+      console.log("  btrain handoff claim --task \"...\" --owner \"...\" --reviewer \"...\" --files \"...\"")
     } else {
       console.log("  btrain handoff claim --task \"...\" --owner \"...\" --reviewer \"...\"")
     }
