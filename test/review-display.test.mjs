@@ -138,7 +138,7 @@ describe("the display in btrain status and btrain handoff (spec 023 T011)", () =
 
   it("adds no review line for a lane that is not under review", async () => {
     await withReviewLane(async ({ run }) => {
-      const status = await run(["status"])
+      const status = await run(["status", "--all"])
       const otherLines = status.stdout.split("\n").filter((line) => /^\s+lane [b-z]:/.test(line))
       assert.ok(otherLines.length > 0)
       assert.doesNotMatch(status.stdout.split("lane b:")[1] || "", /^\s+review:/m)
