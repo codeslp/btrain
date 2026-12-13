@@ -344,6 +344,45 @@ async function readLane(tmpDir) {
 }
 
 describe("needs-review reviewer dispatch", () => {
+  it("uses the review round budget for automatic dispatch while respecting explicit seconds", async () => {
+    for (const explicit of [false, true]) {
+      const { tmpDir } = await setupRepo()
+      try {
+        const args = needsReviewArgs(tmpDir)
+        if (!explicit) args.splice(args.indexOf("--timeout"), 2)
+        const result = await runBtrain(args, tmpDir, { REVIEWER_ACTION: "resolve" })
+        assert.equal(result.code, 0, result.stderr)
+        assert.match(result.stdout, explicit ? /timeout per round: 30s/ : /timeout per round: 2700s/)
+      } finally {
+        await rmDir(tmpDir)
+      }
+    }
+  })
+
+  it("applies the configured round budget to manual review without extending writer turns", async () => {
+    const { tmpDir } = await setupRepo()
+    try {
+      const file = path.join(tmpDir, ".btrain", "project.toml")
+      const original = await fs.readFile(file, "utf8")
+      const configure = value => fs.writeFile(file, original + '\n[review]\nattempt_max = "' + value + '"\n')
+      await configure("1h15m")
+      const loop = ["loop", "--repo", tmpDir, "--lane", "a", "--max-rounds", "1", "--dry-run"]
+      const writer = await runBtrain(loop, tmpDir)
+      assert.equal(writer.code, 0, writer.stderr)
+      assert.match(writer.stdout, /timeout per round: 600s/)
+      const requested = await runBtrain([...needsReviewArgs(tmpDir), "--no-dispatch"], tmpDir)
+      assert.equal(requested.code, 0, requested.stderr)
+      const reviewer = await runBtrain(loop, tmpDir)
+      assert.equal(reviewer.code, 0, reviewer.stderr)
+      assert.match(reviewer.stdout, /timeout per round: 4500s/)
+      assert.match((await runBtrain([...loop, "--timeout", "8"], tmpDir)).stdout, /timeout per round: 8s/)
+      await configure("bad")
+      assert.match((await runBtrain(loop, tmpDir)).stdout, /timeout per round: 2700s/)
+    } finally {
+      await rmDir(tmpDir)
+    }
+  })
+
   it("rejects invalid dispatch timeout before writing needs-review", async () => {
     const { tmpDir } = await setupRepo()
     try {
