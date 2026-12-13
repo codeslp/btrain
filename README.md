@@ -362,7 +362,7 @@ Pre-flight readiness checks (`btrain-chat status` or `GET /api/btrain/readiness`
 
 ## Lanes and Agents
 
-Lane count = `len(active agents)` x `per_agent`:
+The default starting pool has `len(active agents) × per_agent` lanes. Claims can grow beyond it.
 
 ```
 1 agent,  per_agent=3  -->  lanes a, b, c

@@ -1386,6 +1386,13 @@ function getLaneHandoffPath(repoRoot, config, laneId) {
   }
 
   const lane = laneConfigs.find((l) => l.id === laneId)
+  if (!lane && config.archivedOverflowIds?.includes(laneId)) {
+    throw new BtrainError({
+      message: `Lane ${laneId} is archived.`,
+      reason: "This overflow lane completed and left the live roster.",
+      fix: `Inspect it with btrain handoff --lane ${laneId} or restore it for new work with btrain handoff claim --lane ${laneId} --task "..." --owner "..." --files "...".`,
+    })
+  }
   if (!lane) {
     throw new BtrainError({
       message: `Unknown lane: ${laneId}.`,
@@ -2266,7 +2273,7 @@ const MANAGED_BLOCK_TEMPLATE = [
   "",
   "When `[lanes]` is enabled in `project.toml`, agents work concurrently on separate lanes:",
   "",
-  "- Use `--lane <id>` (e.g. {{laneExamples}}) with `handoff claim|update|resolve`.",
+  "- Omit `--lane` on `handoff claim` to let btrain choose or create a lane. Use the returned `--lane <id>` (e.g. {{laneExamples}}) with `handoff update` and `handoff resolve`.",
   "- Lock files with `--files \"path/\"` when claiming to prevent cross-lane collisions.",
   "- Run `btrain locks` to see active file locks.",
   "- When your lane is done locally, hand it to a peer reviewer while you continue on other work. In PR-flow repos, keep the lane locks through `ready-for-pr`, `pr-review`, and `ready-to-merge` until the PR merges or closes.",

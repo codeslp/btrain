@@ -178,7 +178,7 @@ Usage:
   btrain register <repo-path>                                                    Register an existing repo without bootstrapping it
   btrain sync-templates [--repo <path>] [--dry-run]                              Sync managed AGENTS/CLAUDE blocks from templates
   btrain sync-skills [--repo <path>] [--force] [--skill <name>]                  Sync bundled skills and their helper dependency across registered repos
-  btrain status [--repo <path>] [--lane <id>] [--all] [--json]                  Show work across repos (--all includes archived lanes)
+  btrain status [--repo <path>] [--lane <id>] [--all] [--json]                   Show work across repos (--all includes archived lanes)
   btrain transitions [--format json|mermaid]                                    Print the guarded lane-transition contract
   btrain doctor [--repo <path>] [--repair]                                       Check registry and repo health
   btrain hooks [--repo <path>]                                                   Install the managed pre-commit and pre-push hooks
@@ -609,7 +609,8 @@ function formatRepoStatus(status) {
       lines.push(
         `  lane ${lane._laneId}: ${lane.review?.display || lane.status} — ${lane.task || "(no task)"}${lane.owner ? ` (${lane.owner})` : ""}${lockSuffix}${repurposeSuffix}${reasonSuffix}`,
       )
-      if (laneAgeWarning(lane)) lines.push(`    ${laneAgeWarning(lane)}`)
+      const ageWarning = laneAgeWarning(lane)
+      if (ageWarning) lines.push(`    ${ageWarning}`)
       const reviewLine = formatReviewLine(lane.review)
       if (reviewLine) {
         lines.push(`    ${reviewLine}`)
@@ -1449,7 +1450,8 @@ function printHandoffState(result, { threadLines = new Map() } = {}) {
       console.log(`active agent: ${lane.owner || "(unassigned)"}`)
       console.log(`peer reviewer: ${lane.reviewer || "(unassigned)"}`)
       console.log(`mode: ${lane.reviewMode || "manual"}`)
-      if (laneAgeWarning(lane)) console.log(`attention: ${laneAgeWarning(lane)}`)
+      const ageWarning = laneAgeWarning(lane)
+      if (ageWarning) console.log(`attention: ${ageWarning}`)
       for (const line of buildDelegationPacketSummaryLines(lane.delegationPacket)) {
         console.log(line)
       }

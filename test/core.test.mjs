@@ -5691,6 +5691,25 @@ describe("automatic claims at lane capacity", () => {
     })
   })
 
+  it("distinguishes archived lanes from unknown IDs and explains explicit reuse", async () => {
+    await exerciseClaims(async (repo, claim) => {
+      const env = { BTRAIN_AGENT: "alpha" }
+      assert.equal((await claim("Temporary", "temp.txt")).code, 0)
+      assert.equal((await runBtrain(["handoff", "resolve", "--lane", "b", "--summary", "Done"], repo, env)).code, 0)
+      for (const args of [["handoff", "update", "--status", "in-progress"], ["locks", "release-lane"]]) {
+        const result = await runBtrain([...args, "--lane", "b"], repo, env)
+        assert.notEqual(result.code, 0)
+        assert.match(result.stderr, /Lane b is archived/)
+        assert.match(result.stderr, /handoff claim --lane b/)
+      }
+      const unknown = await runBtrain(["locks", "release-lane", "--lane", "z"], repo, env)
+      assert.match(unknown.stderr, /Unknown lane: z/)
+      const restored = await claim("New task", "new.txt", ["--lane", "b"])
+      assert.equal(restored.code, 0, restored.stderr)
+      assert.match(restored.stdout, /--- lane b ---/)
+    })
+  })
+
   it("summarizes a large configured pool without retiring its lanes or hiding busy work", async () => {
     await exerciseClaims(async (repo) => {
       const configPath = path.join(repo, ".btrain", "project.toml")
