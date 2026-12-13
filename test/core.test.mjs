@@ -5691,6 +5691,70 @@ describe("automatic claims at lane capacity", () => {
     })
   })
 
+  it("does not overwrite a concurrent claim after a stale existence check in init", async () => {
+    await exerciseClaims(async (repo) => {
+      const inject = path.join(repo, "stale-read.mjs")
+      await fs.writeFile(inject, `
+        import fs from "node:fs/promises"
+        const { access, rename } = fs
+        fs.access = async (file, ...args) => {
+          if (String(file).endsWith("/HANDOFF_A.md")) throw Object.assign(new Error(), { code: "ENOENT" })
+          return access(file, ...args)
+        }
+        fs.rename = async (from, to) => {
+          if (to.endsWith("/HANDOFF_A.md")) throw new Error("attempted to replace published claim")
+          return rename(from, to)
+        }
+      `)
+      const init = await runBtrain(["init", repo, "--core-only"], repo, { NODE_OPTIONS: "--import=./stale-read.mjs" })
+      assert.equal(init.code, 0, init.stderr)
+      assert.match((await runBtrain(["handoff", "--lane", "a"], repo)).stdout, /Existing work/)
+    })
+  })
+
+  it("keeps the packet archived on a failed restore before publication", async () => {
+    await exerciseClaims(async (repo, claim) => {
+      const env = { BTRAIN_AGENT: "alpha" }
+      assert.equal((await claim("Original", "old.txt")).code, 0)
+      assert.equal((await runBtrain(["handoff", "resolve", "--lane", "b", "--summary", "Done"], repo, env)).code, 0)
+      await fs.writeFile(path.join(repo, "fail-write.mjs"), `
+        import fs from "node:fs/promises"
+        const { rename } = fs
+        fs.rename = async (from, to) => {
+          if (from.includes(".btrain-write-") && to.endsWith("/HANDOFF_OVERFLOW_B.md")) throw new Error("publication failure")
+          return rename(from, to)
+        }
+      `)
+      const failure = await runBtrain(["handoff", "claim", "--owner", "alpha", "--task", "Retry", "--files", "new.txt"],
+        repo, { ...env, NODE_OPTIONS: "--import=./fail-write.mjs" })
+      assert.match(failure.stderr, /publication failure/)
+      assert.deepEqual((await readProjectConfig(repo)).archivedOverflowIds, ["b"])
+      assert.doesNotMatch((await runBtrain(["locks"], repo)).stdout, /new.txt/)
+      assert.match((await claim("Retry", "new.txt")).stdout, /--- lane b ---/)
+    })
+  })
+
+  it("retries deferred cleanup after a resolved metadata update", async () => {
+    await exerciseClaims(async (repo, claim) => {
+      const env = { BTRAIN_AGENT: "alpha" }
+      const conflict = path.join(repo, ".btrain", "history", "overflow-b.md")
+      assert.equal((await claim("Deferred", "done.txt")).code, 0)
+      await fs.mkdir(conflict, { recursive: true })
+      for (const args of [
+        ["resolve", "--lane", "b", "--summary", "Done"],
+        ["update", "--lane", "b", "--next", "Retained note"],
+        ["resolve", "--lane", "a", "--summary", "Also done"],
+      ]) {
+        const result = await runBtrain(["handoff", ...args], repo, env)
+        assert.equal(result.code, 0, result.stderr)
+      }
+      await fs.rmdir(conflict)
+      assert.equal((await claim("Next task", "next.txt", ["--lane", "a"])).code, 0)
+      assert.deepEqual((await readProjectConfig(repo)).archivedOverflowIds, ["b"])
+      assert.match((await runBtrain(["handoff", "--lane", "b"], repo)).stdout, /Retained note/)
+    })
+  })
+
   it("reserves overflow IDs when adding agents after a burst", async () => {
     await exerciseClaims(async (repo, claim) => {
       assert.equal((await claim("Completed burst", "first.txt")).code, 0)

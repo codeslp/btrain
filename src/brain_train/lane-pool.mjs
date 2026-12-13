@@ -35,9 +35,17 @@ async function completedPacket(repoRoot, config, id, file, io) {
   const packet = io.parseCurrentSection(await fs.readFile(file, "utf8"))
   const events = await io.readWorkflowEvents(repoRoot, config, id)
   const last = io.getLatestStateSnapshotEvent(events)
-  return packet.status === "resolved" && !packet.lockedFiles?.length
-    && last?.type === "resolve" && last.after.status === "resolved" && !last.after.lockedFiles?.length
-    && Boolean(packet.lastUpdated) && last.after.lastUpdated === packet.lastUpdated
+  if (packet.status !== "resolved" || packet.lockedFiles?.length || !packet.lastUpdated
+    || last?.after.lastUpdated !== packet.lastUpdated) return false
+  // Metadata may have changed after completion. Require a real resolve in
+  // this uninterrupted run of resolved, unlocked snapshots.
+  for (let i = events.length - 1; i >= 0; i--) {
+    const { type, after } = events[i]
+    if (!after) continue
+    if (after.status !== "resolved" || after.lockedFiles?.length) return false
+    if (type === "resolve") return true
+  }
+  return false
 }
 
 export async function reusableArchive(repoRoot, config, ids, occupied, pending, io) {

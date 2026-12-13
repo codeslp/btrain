@@ -3414,16 +3414,17 @@ async function initRepo(repoPathInput, options = {}) {
   })
   const instructionTemplate = await loadTemplate("instruction-stub.md")
 
-  if (!projectTomlExists) {
-    const tomlTemplate = await loadTemplate("project.toml")
-    let rendered = localizeProjectToml(renderTemplate(tomlTemplate, templateVars), storageMode)
-    if (featureMap) {
-      rendered = applyFeatureSections(rendered)
-    }
-    await writeText(repoPaths.projectTomlPath, rendered)
-  } else {
-    // Serialize the roster read and config write with allocation and retirement.
-    await withFileLock(path.join(baseRepoPaths.brainTrainDir, "claims.lock"), async () => {
+  // Publish configuration and scaffold it under the same lock used to claim
+  // and retire lanes. No claim may slip between these two operations.
+  const config = await withFileLock(path.join(baseRepoPaths.brainTrainDir, "claims.lock"), async () => {
+    if (!(await pathExists(repoPaths.projectTomlPath))) {
+      const tomlTemplate = await loadTemplate("project.toml")
+      let rendered = localizeProjectToml(renderTemplate(tomlTemplate, templateVars), storageMode)
+      if (featureMap) {
+        rendered = applyFeatureSections(rendered)
+      }
+      await writeText(repoPaths.projectTomlPath, rendered)
+    } else {
       let existingToml = await readText(repoPaths.projectTomlPath)
       const originalToml = existingToml
       const parsedExisting = parseProjectToml(existingToml)
@@ -3461,10 +3462,27 @@ async function initRepo(repoPathInput, options = {}) {
       if (syncedToml !== originalToml) {
         await writeText(repoPaths.projectTomlPath, syncedToml)
       }
-    })
-  }
+    }
 
-  const config = await readProjectConfig(repoRoot)
+    const pool = await readProjectConfig(repoRoot)
+    const lanes = getLaneConfigs(pool, { configuredOnly: true })
+    if (lanes) {
+      const template = await loadTemplate("handoff.md")
+      for (const lane of lanes) {
+        const file = path.resolve(resolveStateRoot(repoRoot), lane.handoffPath)
+        if (await pathExists(file)) continue
+        await ensureDir(path.dirname(file))
+        const packet = renderTemplate(template, { ...templateVars, laneId: lane.id, repoName: `${repoName} (lane ${lane.id})` })
+        await fs.writeFile(file, packet, { flag: "wx" }).catch(error => {
+          if (error.code !== "EEXIST") throw error
+        })
+      }
+      await withFileLock(`${repoPaths.locksPath}.lock`, async () => {
+        if (!(await pathExists(repoPaths.locksPath))) await writeLockRegistry(repoRoot, { version: 1, locks: [] })
+      })
+    }
+    return pool
+  })
   const includeFeedbackGuidance = shouldScaffoldBundledSkills && getFeedbackConfig(config).enabled
   const managedBlock = await getManagedBlockTemplate(repoRoot, { includeFeedbackGuidance: shouldScaffoldBundledSkills })
   const instructionTemplateVars = {
@@ -3502,33 +3520,10 @@ async function initRepo(repoPathInput, options = {}) {
     await ensureSymlink(repoPaths.agentsPath, repoPaths.codexAgentsPath)
   }
 
-  // Only create the single-file handoff if lanes are NOT enabled.
-  // When lanes are enabled, per-lane handoff files are created below instead.
-  const laneConfigs = getLaneConfigs(config, { configuredOnly: true })
   const configuredHandoffPath = getConfiguredRepoPaths(repoRoot, config).handoffPath
-  if (!laneConfigs) {
-    if (!(await pathExists(configuredHandoffPath))) {
-      const handoffTemplate = await loadTemplate("handoff.md")
-      await writeText(configuredHandoffPath, renderTemplate(handoffTemplate, { ...templateVars, laneId: "a" }))
-    }
-  }
-
-  // Initialize lane handoff files if lanes are configured
-  if (laneConfigs) {
-    for (const lane of laneConfigs) {
-      const laneHandoffPath = path.isAbsolute(lane.handoffPath)
-        ? lane.handoffPath
-        : path.resolve(resolveStateRoot(repoRoot), lane.handoffPath)
-      await ensureDir(path.dirname(laneHandoffPath))
-      if (!(await pathExists(laneHandoffPath))) {
-        const handoffTemplate = await loadTemplate("handoff.md")
-        await writeText(laneHandoffPath, renderTemplate(handoffTemplate, { ...templateVars, laneId: lane.id, repoName: `${repoName} (lane ${lane.id})` }))
-      }
-    }
-    // Initialize empty lock registry
-    if (!(await pathExists(repoPaths.locksPath))) {
-      await writeLockRegistry(repoRoot, { version: 1, locks: [] })
-    }
+  if (!isLanesEnabled(config) && !(await pathExists(configuredHandoffPath))) {
+    const handoffTemplate = await loadTemplate("handoff.md")
+    await writeText(configuredHandoffPath, renderTemplate(handoffTemplate, { ...templateVars, laneId: "a" }))
   }
 
   // Scaffold FEEDBACK_LOG.md if feedback tracking is enabled and bundled skills are included.
@@ -6293,12 +6288,13 @@ async function updateHandoff(repoRoot, updates, options = {}) {
   const handoffLockPath = handoffPath + ".lock"
 
   return withFileLock(handoffLockPath, async () => {
-    if (!(await pathExists(handoffPath))) {
+    const source = options.restoreArchive || handoffPath
+    if (!options.restoreArchive && !(await pathExists(handoffPath))) {
       await ensureDir(path.dirname(handoffPath))
       await writeText(handoffPath, renderHandoffTemplate(repoName))
     }
 
-    const existingContent = await readText(handoffPath)
+    const existingContent = await readText(source)
     const existingCurrent = {
       ...parseCurrentSection(existingContent),
       delegationPacket: parseDelegationPacketSection(existingContent),
@@ -6368,7 +6364,15 @@ async function updateHandoff(repoRoot, updates, options = {}) {
       )
     }
 
-    await writeText(handoffPath, nextContent)
+    // Only unarchive at publication. A later event-log failure must leave
+    // the committed packet live, consistent with acquireLocks.
+    if (options.restoreArchive) await moveOverflow(source, handoffPath)
+    try {
+      await writeText(handoffPath, nextContent)
+    } catch (error) {
+      if (options.restoreArchive) await moveOverflow(handoffPath, source)
+      throw error
+    }
 
     if (options.eventType) {
       await appendWorkflowEvent(repoRoot, config, {
@@ -6636,7 +6640,6 @@ async function claimHandoff(repoRoot, options) {
             fix: "Retry the automatic claim. It will skip that lane.",
           })
         }
-        if (restoreArchive) await moveOverflow(restoreArchive, handoffPath)
         if (newOverflowLane) {
           await ensureDir(path.dirname(handoffPath))
           await fs.writeFile(handoffPath, renderHandoffTemplate(normalizeRepoName(repoRoot)), { flag: "wx" })
@@ -6655,6 +6658,7 @@ async function claimHandoff(repoRoot, options) {
             reviewResponseText: buildPendingReviewResponseSection(),
             config,
             eventType: "claim",
+            restoreArchive,
             laneId,
             eventDetails: {
               task: options.task,
