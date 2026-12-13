@@ -6,6 +6,7 @@ import path from "node:path"
 
 const DEFAULT_ENDPOINT = "https://api.typesafe.ai/v1/systemone"
 const DEFAULT_MODEL = "jev-latest"
+const FALLBACK_MODEL = "jev-1.14.0"
 const DEFAULT_TIMEOUT_MS = 2000
 const MIN_TIMEOUT_MS = 100
 const MAX_TIMEOUT_MS = 10000
@@ -152,6 +153,16 @@ function httpFailureReason(status) {
   return "http-error"
 }
 
+// Cleanup must not turn a permanent HTTP or size rejection into a
+// retryable network timeout when the provider leaves the stream open.
+async function cancelBody(stream, reason) {
+  try {
+    await stream?.cancel?.(reason)
+  } catch {
+    // Keep the original failure.
+  }
+}
+
 async function readBoundedResponseBody(response) {
   const reader = response.body?.getReader?.()
   if (!reader) return { invalid: true }
@@ -166,7 +177,7 @@ async function readBoundedResponseBody(response) {
       if (!(value instanceof Uint8Array)) return { invalid: true }
       bytes += value.byteLength
       if (bytes > MAX_RESPONSE_BYTES) {
-        await reader.cancel("response-size-limit")
+        void cancelBody(reader, "response-size-limit")
         return { oversized: true }
       }
       chunks.push(decoder.decode(value, { stream: true }))
@@ -189,6 +200,79 @@ export function createSystemOneClient({
   const normalizedEndpoint = normalizeText(endpoint) || DEFAULT_ENDPOINT
   const normalizedModel = normalizeText(model) || DEFAULT_MODEL
   const boundedTimeout = boundedInteger(timeoutMs, DEFAULT_TIMEOUT_MS, MIN_TIMEOUT_MS, MAX_TIMEOUT_MS)
+
+  async function attempt(requestBody, modelName, budgetMs, startedAt) {
+    const fail = (reason, message, retryable = true) => ({
+      ...failure(reason, message, startedAt), retryable,
+    })
+    const controller = new AbortController()
+    let timeout
+    try {
+      const operation = (async () => {
+        const response = await fetchImpl(normalizedEndpoint, {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            authorization: `Bearer ${normalizedKey}`,
+          },
+          body: requestBody,
+          signal: controller.signal,
+          redirect: "error",
+        })
+        if (!response?.ok) {
+          void cancelBody(response?.body, "http-error")
+          return { response, body: null }
+        }
+        const contentLength = Number.parseInt(response.headers?.get?.("content-length") || "", 10)
+        if (Number.isFinite(contentLength) && contentLength > MAX_RESPONSE_BYTES) {
+          void cancelBody(response.body, "response-size-limit")
+          return { response, oversized: true }
+        }
+        const boundedBody = await readBoundedResponseBody(response)
+        if (boundedBody.oversized) return { response, oversized: true }
+        if (boundedBody.invalid) return { response, invalidBody: true }
+        let body = null
+        try {
+          body = JSON.parse(boundedBody.text)
+        } catch {
+          // The common invalid-response path handles malformed JSON.
+        }
+        return { response, body }
+      })()
+      const deadline = new Promise((_, reject) => {
+        timeout = setTimeout(() => {
+          controller.abort(new DOMException("Timed out", "TimeoutError"))
+          reject(new DOMException("Timed out", "TimeoutError"))
+        }, budgetMs)
+      })
+      const { response, body, oversized, invalidBody } = await Promise.race([operation, deadline])
+      if (!response?.ok) {
+        const status = response?.status
+        const reason = httpFailureReason(status)
+        const retryable = [400, 404, 408, 422].includes(status) || reason === "provider-error"
+        return fail(reason, `System One returned HTTP ${status || "unknown"}.`, retryable)
+      }
+      if (oversized) return fail("invalid-response", "System One response exceeds the size limit.", false)
+      if (invalidBody) return fail("invalid-response", "System One returned an unreadable response body.")
+      if (!validResponse(body)) {
+        return fail("invalid-response", "System One returned an invalid response shape.")
+      }
+      return {
+        ok: true,
+        model: safeMetadataText(body.model, safeMetadataText(modelName, DEFAULT_MODEL)),
+        answers: body.answers,
+        usage: body.usage && typeof body.usage === "object" ? body.usage : {},
+        latencyMs: Math.max(0, Math.round((performance.now() - startedAt) * 10) / 10),
+      }
+    } catch (error) {
+      if (controller.signal.aborted || error?.name === "AbortError" || error?.name === "TimeoutError") {
+        return fail("timeout", `System One exceeded the ${budgetMs} ms attempt timeout.`)
+      }
+      return fail("network-error", "System One could not be reached.")
+    } finally {
+      clearTimeout(timeout)
+    }
+  }
 
   return {
     async decide(request) {
@@ -216,78 +300,17 @@ export function createSystemOneClient({
         return failure("invalid-request", "System One request exceeds the size limit.", startedAt)
       }
 
-      const controller = new AbortController()
-      let timeout
-      try {
-        const operation = (async () => {
-          const response = await fetchImpl(normalizedEndpoint, {
-            method: "POST",
-            headers: {
-              "content-type": "application/json",
-              authorization: `Bearer ${normalizedKey}`,
-            },
-            body: requestBody,
-            signal: controller.signal,
-            redirect: "error",
-          })
-          if (!response?.ok) {
-            try {
-              await response.body?.cancel?.("http-error")
-            } catch {
-              // Preserve the provider HTTP error when body cleanup itself fails.
-            }
-            return { response, body: null }
-          }
-          const contentLength = Number.parseInt(response.headers?.get?.("content-length") || "", 10)
-          if (Number.isFinite(contentLength) && contentLength > MAX_RESPONSE_BYTES) {
-            await response.body?.cancel?.("response-size-limit")
-            return { response, oversized: true }
-          }
-          const boundedBody = await readBoundedResponseBody(response)
-          if (boundedBody.oversized) return { response, oversized: true }
-          if (boundedBody.invalid) return { response, invalidBody: true }
-          let body = null
-          try {
-            body = JSON.parse(boundedBody.text)
-          } catch {
-            // The common invalid-response path handles malformed JSON.
-          }
-          return { response, body }
-        })()
-        const deadline = new Promise((_, reject) => {
-          timeout = setTimeout(() => {
-            controller.abort(new DOMException("Timed out", "TimeoutError"))
-            reject(new DOMException("Timed out", "TimeoutError"))
-          }, boundedTimeout)
-        })
-        const { response, body, oversized, invalidBody } = await Promise.race([operation, deadline])
-        if (!response?.ok) {
-          return failure(
-            httpFailureReason(response?.status),
-            `System One returned HTTP ${response?.status || "unknown"}.`,
-            startedAt,
-          )
-        }
-        if (oversized) return failure("invalid-response", "System One response exceeds the size limit.", startedAt)
-        if (invalidBody) return failure("invalid-response", "System One returned an unreadable response body.", startedAt)
-        if (!validResponse(body)) {
-          return failure("invalid-response", "System One returned an invalid response shape.", startedAt)
-        }
-        return {
-          ok: true,
-          model: safeMetadataText(body.model, safeMetadataText(normalizedModel, DEFAULT_MODEL)),
-          answers: body.answers,
-          usage: body.usage && typeof body.usage === "object" ? body.usage : {},
-          latencyMs: Math.max(0, Math.round((performance.now() - startedAt) * 10) / 10),
-        }
-      } catch (error) {
-        if (controller.signal.aborted || error?.name === "AbortError" || error?.name === "TimeoutError") {
-          return failure("timeout", `System One exceeded the ${boundedTimeout} ms timeout.`, startedAt)
-        }
-        return failure("network-error", "System One could not be reached.", startedAt)
-      } finally {
-        clearTimeout(timeout)
-      }
+      // Both attempts share the caller's deadline. Freeze the serialized
+      // input so a retry can change only the model, never the evidence.
+      const canFallback = normalizedModel === DEFAULT_MODEL
+      const budget = canFallback ? Math.ceil(boundedTimeout * 0.75) : boundedTimeout
+      const { retryable, ...primary } = await attempt(requestBody, normalizedModel, budget, startedAt)
+      if (!canFallback || !retryable) return primary
+      const retryBody = JSON.stringify({ ...JSON.parse(requestBody), model: FALLBACK_MODEL })
+      const remaining = Math.floor(boundedTimeout - (performance.now() - startedAt))
+      if (remaining <= 0 || Buffer.byteLength(retryBody) > MAX_REQUEST_BYTES) return primary
+      const { retryable: _unused, ...fallback } = await attempt(retryBody, FALLBACK_MODEL, remaining, startedAt)
+      return fallback
     },
   }
 }

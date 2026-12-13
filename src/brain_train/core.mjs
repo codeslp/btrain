@@ -79,6 +79,7 @@ import {
   collectClaimUnblockedContext,
 } from "./unblocked/context.mjs"
 import { needsReviewGateScope } from "./needs_review_gate.mjs"
+import { getReviewPolicy } from "./review/review-config.mjs"
 import { collectReviewDoctorFindings } from "./review/doctor.mjs"
 import { formatReviewLine, reviewSummary } from "./review/record.mjs"
 import { checkReviewerLab, orderCandidates, sameLabReviewerRefusal } from "./review/labs.mjs"
@@ -6756,7 +6757,7 @@ async function patchHandoff(repoRoot, options) {
 
   validateHandoffStatus(options.status)
   if (options.status === "needs-review" && options["no-dispatch"] !== true) {
-    normalizePositiveDuration(options.timeout, DEFAULT_LOOP_TIMEOUT_MS, "--timeout")
+    normalizePositiveDuration(options.timeout, getReviewPolicy(config).attemptMaxMs, "--timeout")
     normalizePositiveDuration(options["poll-interval"], DEFAULT_LOOP_POLL_INTERVAL_MS, "--poll-interval")
   }
 
@@ -10599,7 +10600,8 @@ async function runLoop({
 
   const repoName = config?.name || normalizeRepoName(repoRoot)
   const resolvedMaxRounds = normalizePositiveInteger(maxRounds, DEFAULT_LOOP_MAX_ROUNDS, "--max-rounds")
-  const timeoutMs = normalizePositiveDuration(timeout, DEFAULT_LOOP_TIMEOUT_MS, "--timeout")
+  const workTimeoutMs = normalizePositiveDuration(timeout, DEFAULT_LOOP_TIMEOUT_MS, "--timeout")
+  const reviewTimeoutMs = normalizePositiveDuration(timeout, getReviewPolicy(config).attemptMaxMs, "--timeout")
   const pollIntervalMs = normalizePositiveDuration(
     pollInterval,
     DEFAULT_LOOP_POLL_INTERVAL_MS,
@@ -10659,7 +10661,6 @@ async function runLoop({
   emitLoopBlock(onEvent, "loop config:", [
     `harness profile: ${harnessProfile.configuredId}`,
     `max rounds: ${resolvedMaxRounds}`,
-    `timeout per round: ${formatLoopSeconds(timeoutMs)}`,
     `poll interval: ${formatLoopSeconds(pollIntervalMs)}`,
     `dispatch prompt: ${loopPrompt}`,
   ])
@@ -10692,7 +10693,9 @@ async function runLoop({
 
   for (let round = 1; round <= resolvedMaxRounds; round += 1) {
     const agentName = getLoopActorForState(current)
+    const timeoutMs = current.status === "needs-review" ? reviewTimeoutMs : workTimeoutMs
     onEvent(`round ${round}/${resolvedMaxRounds}`)
+    onEvent(`timeout per round: ${formatLoopSeconds(timeoutMs)}`)
     if (!agentName) {
       onEvent(`loop exit: no agent is mapped to handoff status "${current.status}"`)
       return finish({

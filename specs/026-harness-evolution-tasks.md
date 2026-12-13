@@ -1,0 +1,46 @@
+# 026 — Implementation tasks and release checks
+
+[Requirements](026-harness-evolution.md) · [Plan](026-harness-evolution-implementation-plan.md)
+
+Checked items have implementation and targeted tests in this change. Release requires independent review and CI. Work through B1 before B2 and C before D. B and C can proceed independently when file locks permit. Use distinct claims and PRs for changes to authority, capture, evaluation and promotion.
+
+## A · Live defaults
+
+- [x] T01 · FR-1 · Reproduce the 600-second limit with automatic dispatch and a manual retry. Cover explicit seconds, a custom duration, malformed config and the unchanged writer turn in `test/reviewer-dispatch.test.mjs`.
+- [x] T02 · FR-1 · Apply the parsed review policy in `src/brain_train/core.mjs` per round, print the effective budget and preserve failure handling. Verify a timeout cannot approve and a committed verdict survives runner shutdown.
+- [x] T03 · FR-2 · Reproduce failed alias responses with fake transports in `test/system-one.test.mjs`. Cover success, explicit pins, a stalled transport, authentication, rate limits, redirects and two failures.
+- [x] T04 · FR-2 · Implement the bounded live fallback in `src/brain_train/system-one.mjs`. Check alternate model attribution, response cancellation and deterministic PR fallback. Keep replay isolated.
+- [ ] T05 · FR-1–2 · Release only after code review, CLI contracts, full suite, formal advisory disposition and PR gates. Confirm the installed CLI separately from the source checkout. Record any provider smoke test as a separate authorized activity.
+
+## B1 · Recover a review without rerunning the whole suite
+
+- [ ] T06 · FR-3–4 · Reconcile the unfinished [023 tasks](023-cross-lab-review-and-reviewer-fixes-tasks.md) with active code. Connect one request coordinator, attempt record fold and lock to both dispatch paths. Prove simultaneous callers start one reviewer.
+- [ ] T07 · FR-3 · Add versioned check evidence and source validation. Kill the parent after two of three checks. Resume the same request. Only check three reruns. Change the head, policy, worktree inputs, command or toolchain and confirm old evidence cannot satisfy the new requirement.
+- [ ] T08 · FR-4 · Drive pickup, long quiet test activity, silent hangs, operator cancellation, exhausted quota, runner exit and hard deadlines with a fake clock. Verify no deadline reset on attach and no orphan process after confirmed cancellation.
+- [ ] T09 · FR-6 · Exercise a healthy other-lab reviewer, an unavailable provider, an eligible fresh same-lab fallback and no eligible reviewer. Verify the decision trail, author exclusion, round limits and required human authorization. Confirm that a timeout cannot activate the quota fallback.
+
+## B2 · Read-only reviewer decisions
+
+- [ ] T10 · FR-5–6 · Review and amend 002, 015 and 023 before changing verdict authority. Update executable contracts, formal model and pins where behavior changes. Verify the current approval and PR invariants.
+- [ ] T11 · FR-5 · Add a capability-gated result channel in the isolated Cursor runner. Validate a bound approval and a change request. Test a clean prose report, injected patch text, inconsistent findings, duplicate result, wrong reviewer, new revision, cancellation, a reused lane and a failed process. None may grant an unintended transition.
+- [ ] T12 · FR-5 · Roll out in observation mode against independently adjudicated decisions. Require zero unauthorized approvals, report false rejections and demonstrate report-only rollback before allowing explicit opt-in.
+
+## C · Measure task correctness
+
+- [ ] T13 · FR-10 · Add a linked-worktree scenario, an irrelevant twin, two same-name repositories, a seeded review defect, a clean twin and a missing-evidence case to the existing benchmark registry. Freeze inputs and deterministic verifier expectations.
+- [ ] T14 · FR-10 · Run synthetic fixtures without network or hosted models. Prove a successful no-op and a delivered review that misses a defect both fail task scoring. Preserve failed attempts and distinguish a verifier error from a task failure.
+- [ ] T15 · FR-11 · Add a comparison report keyed by task and trace IDs. Golden-test a paired loss, mismatched reviewer tier, quota change, zero successes, repeated checks, fallback call costs, missing trial and a changed verifier.
+
+## D · Local engineering evidence
+
+- [ ] T16 · FR-7 · Add off, record and recall modes, independent destination permissions and isolated state roots. Test ordinary upgrades, unattached operation, separate clones, forks, linked worktrees, disabled reads and a corrupt store.
+- [ ] T17 · FR-8 · Implement nomination, deduplication, independent verification, suspension, replacement and withdrawal. Test contrary evidence, a missing revision, concurrent updates and branch divergence. No unverified or superseded note may appear.
+- [ ] T18 · FR-9 · Filter before ranking and again before dispatch. Verify exact-match abstention, the 150-token cap, one expansion, changed policy and forbidden destinations. Check prompts, caches, diagnostics, traces and dashboards for synthetic cross-project markers.
+- [ ] T19 · FR-7–9 · Demonstrate disable, purge and index rebuild. Verify a stale candidate cannot reappear after rebuilding. Retain an audit record without the withdrawn body.
+
+## E · Experiment and promotion
+
+- [ ] T20 · FR-10–11 · Freeze the corpus, cutoff, source library, profile, model, reviewer tier, rubric, scorer and spend ceiling. Record owner approval separately. Do not schedule live runs from this checklist.
+- [ ] T21 · FR-11 · Run 24 A/B screening trials. Inspect paired regressions and stop conditions before expanding to 144 total. Exclude future knowledge and keep mismatched or incomplete trials visible.
+- [ ] T22 · FR-12 · Require the owner to compare the candidate with the baseline and choose reject, revise or advance to a larger held-out trial. Rehearse rollback and test that an adverse result leaves the baseline selected.
+- [ ] T23 · FR-12 · Require separate human promotion to change any default. For a reusable improvement, review a generic patch and synthetic fixture independently. Confirm a second installation receives no private evidence.

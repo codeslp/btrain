@@ -42,3 +42,13 @@ User-reported feedback. Single source of truth for triage and resolution.
 - **Fix:** `src/brain_train/core.mjs` — branch `codex/fix-preclaim-review-base`
 - **Status:** verified
 - **Notes:** `validateNeedsReviewTransition` in `src/brain_train/core.mjs` compares locked files against the lane's recorded Base plus uncommitted status. When the work commit predates the claim, Base equals HEAD and both sources are empty even though reviewable work exists. The recovery text now directs the owner to retry with the real pre-work `--base`, preserving the evidence check, and retains `--no-diff` only as the deliberate bypass. The regression proves the original rejection and the successful explicit-base retry. Verification: focused regression passes; full `npm test` passes 788 tests with 15 skipped; `git diff --check` passes; code-simplifier passed with one local test-data cleanup and no architecture changes. Linked ticket: https://github.com/codeslp/btrain/issues/1. Related reports: 0. Context tier: targeted. Local evidence: `src/brain_train/core.mjs`, `test/core.test.mjs`, and GitHub issue #1. Unblocked issue search returned one unrelated `ai_sales` issue despite the `btrain` project filter; message search returned no related complaints, so GitHub issue #1 is the authoritative duplicate. Constraint: preserve the deterministic empty-diff rejection and existing override behavior. Context gap: no additional organizational discussion was found. Durable writeback: this log entry and the linked GitHub issue.
+
+## FB-BUG-004: Long peer reviews restart at the ten-minute loop timeout
+- **Reported:** 2026-12-13
+- **Raw feedback:** We keep bumping into review limit timeouts and so the review has to restart. This seems very wasteful. Shouldn't we increase the limit to much higher?
+- **Category:** BUG
+- **Complexity:** low (2 runtime and test files)
+- **Repro test:** `test/reviewer-dispatch.test.mjs`, both round budget cases
+- **Fix:** `src/brain_train/core.mjs` on `codex/026-harness-evolution`
+- **Status:** new
+- **Notes:** Automatic and manual review rounds ignored the attempt limit in spec 023. Both tests failed with 600 seconds before the fix. Spec 026 also covers resuming review after an interruption. Unblocked found no duplicate issue or related message. Its rules query returned no output. See the implementation plan for prior decisions and verification.
