@@ -5734,6 +5734,47 @@ describe("automatic claims at lane capacity", () => {
     })
   })
 
+  for (const reuse of [false, true]) {
+    it(`rejects a late update that loses the packet lock to ${reuse ? "reuse" : "archival"}`, async () => {
+      await exerciseClaims(async (repo, claim) => {
+        const env = { BTRAIN_AGENT: "alpha" }
+        const conflict = path.join(repo, ".btrain", "history", "overflow-b.md")
+        assert.equal((await claim("Original", "done.txt")).code, 0)
+        await fs.mkdir(conflict, { recursive: true })
+        for (const id of ["a", "b"]) {
+          const done = await runBtrain(["handoff", "resolve", "--lane", id, "--summary", "Done"], repo, env)
+          assert.equal(done.code, 0, done.stderr)
+        }
+        await fs.rmdir(conflict)
+        // Run a real claim and deferred sweep after the preflight read, just
+        // before the pending metadata update takes the packet lock.
+        await fs.writeFile(path.join(repo, "race.mjs"), `
+          import fs from "node:fs/promises"
+          import { execFileSync } from "node:child_process"
+          const { mkdir } = fs
+          fs.mkdir = async (file, ...args) => {
+            if (String(file).includes("HANDOFF_OVERFLOW_B.md.lock.pending-")) {
+              fs.mkdir = mkdir
+              const run = (id, task) => execFileSync(process.execPath, [process.argv[1], "handoff", "claim", "--lane", id, "--owner", "alpha",
+                "--task", task, "--files", id + ".txt"], { env: { ...process.env, NODE_OPTIONS: "" } })
+              run("a", "Concurrent")
+              if (${reuse}) run("b", "Replacement")
+            }
+            return mkdir(file, ...args)
+          }
+        `)
+        const late = await runBtrain(["handoff", "update", "--lane", "b", "--next", "Too late"], repo,
+          { ...env, NODE_OPTIONS: "--import=./race.mjs" })
+        assert.notEqual(late.code, 0, late.stdout)
+        assert.match(late.stderr, /overflow lane b/i)
+        const detail = await runBtrain(["handoff", "--lane", "b"], repo)
+        if (!reuse) assert.match(detail.stdout, /archived: yes/)
+        assert.match(detail.stdout, reuse ? /Replacement/ : /Original/)
+        assert.doesNotMatch(detail.stdout, /Too late/)
+      })
+    })
+  }
+
   it("retries deferred cleanup after a resolved metadata update", async () => {
     await exerciseClaims(async (repo, claim) => {
       const env = { BTRAIN_AGENT: "alpha" }

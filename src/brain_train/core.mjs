@@ -6289,7 +6289,14 @@ async function updateHandoff(repoRoot, updates, options = {}) {
 
   return withFileLock(handoffLockPath, async () => {
     const source = options.restoreArchive || handoffPath
+    const overflow = config?.overflowLaneIds?.includes(options.laneId)
+    const staleOverflow = () => new BtrainError({
+      message: `Overflow lane ${options.laneId} moved or changed while this command was waiting.`,
+      fix: `Check btrain handoff --lane ${options.laneId} before retrying.`,
+    })
     if (!options.restoreArchive && !(await pathExists(handoffPath))) {
+      // Only the allocator may create or restore an overflow packet.
+      if (overflow) throw staleOverflow()
       await ensureDir(path.dirname(handoffPath))
       await writeText(handoffPath, renderHandoffTemplate(repoName))
     }
@@ -6298,6 +6305,9 @@ async function updateHandoff(repoRoot, updates, options = {}) {
     const existingCurrent = {
       ...parseCurrentSection(existingContent),
       delegationPacket: parseDelegationPacketSection(existingContent),
+    }
+    if (overflow && options.expectedUpdate !== undefined && existingCurrent.lastUpdated !== options.expectedUpdate) {
+      throw staleOverflow()
     }
     const nextCurrent = {
       ...existingCurrent,
@@ -7125,7 +7135,8 @@ async function patchHandoff(repoRoot, options) {
 
       const updateHandoffArgs = [repoRoot, updates, {
         actorLabel: reassign.responsibleActor || resolvedActor || effectiveOwner,
-        config,
+        config, laneId,
+        expectedUpdate: existingCurrent.lastUpdated,
         overrideHandoffPath: handoffPath,
         delegationPacketSectionText:
           delegationPacketUpdated
@@ -7136,7 +7147,6 @@ async function patchHandoff(repoRoot, options) {
             : undefined,
         contextSectionText,
         eventType: "update",
-        laneId,
         eventDetails: {
           requestedStatus: options.status,
           files: updates.lockedFiles,
