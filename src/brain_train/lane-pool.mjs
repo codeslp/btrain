@@ -67,7 +67,7 @@ export async function moveOverflow(from, to) {
 export async function archiveOverflow(repoRoot, config, ids, onEvent, io) {
   if (!ids.length || !config?.overflowLaneIds?.length) return
   const root = resolveStateRoot(repoRoot)
-  const configured = io.getLaneConfigs({ ...config, overflowLaneIds: [] })
+  const configured = io.getLaneConfigs(config, { configuredOnly: true })
   const reserved = new Set(configured.map(lane => lane.id))
   const paths = new Set(configured.map(lane => path.resolve(root, lane.handoffPath)))
   const { historyDir, locksPath, overridesDir } = io.getRepoPaths(repoRoot)

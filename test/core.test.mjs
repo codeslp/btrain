@@ -5691,6 +5691,32 @@ describe("automatic claims at lane capacity", () => {
     })
   })
 
+  it("reserves overflow IDs when adding agents after a burst", async () => {
+    await exerciseClaims(async (repo, claim) => {
+      assert.equal((await claim("Completed burst", "first.txt")).code, 0)
+      assert.equal((await claim("Still busy", "second.txt")).code, 0)
+      const done = await runBtrain(["handoff", "resolve", "--lane", "b", "--summary", "Retain this result"],
+        repo, { BTRAIN_AGENT: "alpha" })
+      assert.equal(done.code, 0, done.stderr)
+      for (const args of [
+        ["agents", "add", "--repo", repo, "--agent", "gamma", "--lanes-per-agent", "1"],
+        ["init", repo, "--core-only"],
+      ]) {
+        const refresh = await runBtrain(args, repo)
+        assert.equal(refresh.code, 0, refresh.stderr)
+        const config = await readProjectConfig(repo)
+        assert.deepEqual(config.lanes.ids, ["a", "d", "e"])
+        assert.deepEqual(config.archivedOverflowIds, ["b"])
+        assert.deepEqual(config.overflowLaneIds, ["c"])
+        const detail = await runBtrain(["handoff", "--lane", "b"], repo)
+        assert.match(detail.stdout, /archived: yes/)
+        assert.match(detail.stdout, /Retain this result/)
+      }
+      assert.match((await claim("After growth", "more.txt")).stdout, /--- lane d ---/)
+      assert.match((await claim("Restore", "restore.txt", ["--lane", "b"])).stdout, /--- lane b ---/)
+    })
+  })
+
   it("distinguishes archived lanes from unknown IDs and explains explicit reuse", async () => {
     await exerciseClaims(async (repo, claim) => {
       const env = { BTRAIN_AGENT: "alpha" }

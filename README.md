@@ -56,6 +56,7 @@ sets the initial pool. It places no limit on concurrent claims.
   to inspect one. `status --json` returns the full live roster by default.
   Add `--all` to include archives. A new burst can reuse an archived ID.
   Its packet returns to the live roster and the lane event log continues.
+  Adding agents reserves existing overflow IDs, including archived ones.
 
 PR flow is opt-in per repo:
 

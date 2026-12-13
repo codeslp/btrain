@@ -1292,8 +1292,13 @@ function buildLaneId(index) {
   return laneId
 }
 
-function buildLaneIds(count) {
-  return Array.from({ length: count }, (_, index) => buildLaneId(index))
+function buildLaneIds(count, reserved) {
+  const ids = []
+  for (let index = 0; ids.length < count; index++) {
+    const id = buildLaneId(index)
+    if (!reserved.has(id)) ids.push(id)
+  }
+  return ids
 }
 
 function getCollaborationAgentNames(config) {
@@ -1326,7 +1331,10 @@ function getDerivedLaneIds(config) {
   const collaboratorCount = configuredCollaboratorCount > 0
     ? configuredCollaboratorCount
     : DEFAULT_COLLABORATION_AGENT_COUNT
-  return buildLaneIds(collaboratorCount * getLanesPerAgent(config))
+  // Overflow owns its event stream even while archived. A larger configured
+  // pool must never create another packet for one of those IDs.
+  const reserved = new Set([...(config.overflowLaneIds || []), ...(config.archivedOverflowIds || [])])
+  return buildLaneIds(collaboratorCount * getLanesPerAgent(config), reserved)
 }
 
 function getConfiguredLaneSectionIds(lanes) {
@@ -1342,7 +1350,7 @@ function getExplicitLaneIds(lanes) {
     .sort(compareLaneIds)
 }
 
-function getLaneConfigs(config) {
+function getLaneConfigs(config, { configuredOnly = false } = {}) {
   const lanes = config?.lanes
   if (!lanes || lanes.enabled === false) {
     return null
@@ -1356,8 +1364,8 @@ function getLaneConfigs(config) {
       ? configuredIds
       : getDerivedLaneIds(config)
 
-  const overflowIds = new Set(config.overflowLaneIds)
-  const archived = new Set(config.visibleArchivedIds)
+  const overflowIds = new Set(configuredOnly ? [] : config.overflowLaneIds)
+  const archived = new Set(configuredOnly ? [] : config.visibleArchivedIds)
   for (const id of configuredLaneIds) archived.delete(id)
   const laneIds = [...new Set([...configuredLaneIds, ...overflowIds, ...archived])].sort(compareLaneIds)
   const laneConfigs = []
@@ -2224,7 +2232,7 @@ function buildManagedBlockVariables(config, { includeFeedbackGuidance = true } =
     ? ".btrain/collab/FEEDBACK_LOG.md"
     : ".claude/collab/FEEDBACK_LOG.md"
   const collaborators = getCollaborationAgentNames(config)
-  const laneIds = (getLaneConfigs(config) || getDerivedLaneIds(config)).map((lane) => lane.id || lane)
+  const laneIds = (getLaneConfigs(config, { configuredOnly: true }) || getDerivedLaneIds(config)).map((lane) => lane.id || lane)
   const laneExamples = laneIds.slice(0, Math.min(laneIds.length, 6))
   const lanesPerAgent = getLanesPerAgent(config)
   const feedbackEnabled = includeFeedbackGuidance && getFeedbackConfig(config).enabled
@@ -3414,40 +3422,46 @@ async function initRepo(repoPathInput, options = {}) {
     }
     await writeText(repoPaths.projectTomlPath, rendered)
   } else {
-    let existingToml = await readText(repoPaths.projectTomlPath)
-    const originalToml = existingToml
-    const parsedExisting = parseProjectToml(existingToml)
+    // Serialize the roster read and config write with allocation and retirement.
+    await withFileLock(path.join(baseRepoPaths.brainTrainDir, "claims.lock"), async () => {
+      let existingToml = await readText(repoPaths.projectTomlPath)
+      const originalToml = existingToml
+      const parsedExisting = parseProjectToml(existingToml)
 
-    if (requestedAgents.length > 0 || parsedExisting?.agents?.active !== undefined) {
-      const nextAgents = requestedAgents.length > 0
-        ? requestedAgents
-        : getCollaborationAgentNames(parsedExisting)
-      existingToml = syncAgentsSectionInToml(existingToml, nextAgents)
-    }
-    if (templateVars.reviewerDefault && explicitAgents.length === 0) {
-      existingToml = upsertTomlEntryInSection(existingToml, "agents", "reviewer_default", `reviewer_default = "${escapeTomlString(templateVars.reviewerDefault)}"`)
-    }
+      if (requestedAgents.length > 0 || parsedExisting?.agents?.active !== undefined) {
+        const nextAgents = requestedAgents.length > 0
+          ? requestedAgents
+          : getCollaborationAgentNames(parsedExisting)
+        existingToml = syncAgentsSectionInToml(existingToml, nextAgents)
+      }
+      if (templateVars.reviewerDefault && explicitAgents.length === 0) {
+        existingToml = upsertTomlEntryInSection(existingToml, "agents", "reviewer_default", `reviewer_default = "${escapeTomlString(templateVars.reviewerDefault)}"`)
+      }
 
-    const nextConfig = parseProjectToml(existingToml)
-    const nextLanesPerAgent = requestedLanesPerAgent ?? getLanesPerAgent(nextConfig)
-    const desiredLaneIds = getDerivedLaneIds({
-      ...nextConfig,
-      lanes: {
-        ...(nextConfig.lanes || {}),
-        per_agent: nextLanesPerAgent,
-      },
+      const nextConfig = parseProjectToml(existingToml)
+      const nextLanesPerAgent = requestedLanesPerAgent ?? getLanesPerAgent(nextConfig)
+      const pool = await readProjectConfig(repoRoot)
+      const desiredLaneIds = getDerivedLaneIds({
+        ...nextConfig,
+        overflowLaneIds: pool?.overflowLaneIds,
+        archivedOverflowIds: pool?.archivedOverflowIds,
+        lanes: {
+          ...(nextConfig.lanes || {}),
+          per_agent: nextLanesPerAgent,
+        },
+      })
+      let syncedToml = syncLaneConfigInToml(existingToml, desiredLaneIds, {
+        perAgent: nextLanesPerAgent,
+        storage: storageMode,
+      })
+      if (options.featureMap && featureMap) {
+        syncedToml = applyFeatureSections(syncedToml)
+      }
+
+      if (syncedToml !== originalToml) {
+        await writeText(repoPaths.projectTomlPath, syncedToml)
+      }
     })
-    let syncedToml = syncLaneConfigInToml(existingToml, desiredLaneIds, {
-      perAgent: nextLanesPerAgent,
-      storage: storageMode,
-    })
-    if (options.featureMap && featureMap) {
-      syncedToml = applyFeatureSections(syncedToml)
-    }
-
-    if (syncedToml !== originalToml) {
-      await writeText(repoPaths.projectTomlPath, syncedToml)
-    }
   }
 
   const config = await readProjectConfig(repoRoot)
@@ -3490,7 +3504,7 @@ async function initRepo(repoPathInput, options = {}) {
 
   // Only create the single-file handoff if lanes are NOT enabled.
   // When lanes are enabled, per-lane handoff files are created below instead.
-  const laneConfigs = getLaneConfigs(config)
+  const laneConfigs = getLaneConfigs(config, { configuredOnly: true })
   const configuredHandoffPath = getConfiguredRepoPaths(repoRoot, config).handoffPath
   if (!laneConfigs) {
     if (!(await pathExists(configuredHandoffPath))) {
