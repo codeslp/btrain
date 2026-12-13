@@ -10600,13 +10600,9 @@ async function runLoop({
 
   const repoName = config?.name || normalizeRepoName(repoRoot)
   const resolvedMaxRounds = normalizePositiveInteger(maxRounds, DEFAULT_LOOP_MAX_ROUNDS, "--max-rounds")
-  const workTimeoutMs = normalizePositiveDuration(timeout, DEFAULT_LOOP_TIMEOUT_MS, "--timeout")
-  const reviewTimeoutMs = normalizePositiveDuration(timeout, getReviewPolicy(config).attemptMaxMs, "--timeout")
-  const pollIntervalMs = normalizePositiveDuration(
-    pollInterval,
-    DEFAULT_LOOP_POLL_INTERVAL_MS,
-    "--poll-interval",
-  )
+  const timeoutOverrideMs = normalizePositiveDuration(timeout, null, "--timeout")
+  const reviewTimeoutMs = getReviewPolicy(config).attemptMaxMs
+  const pollIntervalMs = normalizePositiveDuration(pollInterval, DEFAULT_LOOP_POLL_INTERVAL_MS, "--poll-interval")
   const history = []
   const laneId = typeof lane === "string" ? lane.trim().toLowerCase() : ""
   const laneConfigs = getLaneConfigs(config)
@@ -10693,7 +10689,9 @@ async function runLoop({
 
   for (let round = 1; round <= resolvedMaxRounds; round += 1) {
     const agentName = getLoopActorForState(current)
-    const timeoutMs = current.status === "needs-review" ? reviewTimeoutMs : workTimeoutMs
+    const timeoutMs = timeoutOverrideMs ?? (current.status === "needs-review"
+      ? reviewTimeoutMs
+      : DEFAULT_LOOP_TIMEOUT_MS)
     onEvent(`round ${round}/${resolvedMaxRounds}`)
     onEvent(`timeout per round: ${formatLoopSeconds(timeoutMs)}`)
     if (!agentName) {
