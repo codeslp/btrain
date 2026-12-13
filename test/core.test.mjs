@@ -2089,13 +2089,16 @@ describe("btrain workflow history", () => {
       ].join("\n")
       await fs.writeFile(handoffPath, replaceCurrentSection(handoffContent, staleCurrentSection), "utf8")
 
-      const handoffResult = await runBtrain(["handoff", "--repo", tmpDir], tmpDir)
+      const brief = await runBtrain(["handoff", "--repo", tmpDir], tmpDir)
+      assert.match(brief.stdout, /1 resolved/)
+      assert.doesNotMatch(brief.stdout, /Stale branch summary/)
+      const handoffResult = await runBtrain(["handoff", "--repo", tmpDir, "--all"], tmpDir)
       assert.equal(handoffResult.code, 0, handoffResult.stderr)
       assert.ok(handoffResult.stdout.includes("task: Fresh workflow state"), handoffResult.stdout)
       assert.ok(handoffResult.stdout.includes("Fresh workflow summary"), handoffResult.stdout)
       assert.ok(!handoffResult.stdout.includes("Stale branch summary"), handoffResult.stdout)
 
-      const statusResult = await runBtrain(["status", "--repo", tmpDir], tmpDir)
+      const statusResult = await runBtrain(["status", "--repo", tmpDir, "--all"], tmpDir)
       assert.equal(statusResult.code, 0, statusResult.stderr)
       assert.ok(statusResult.stdout.includes("lane a: resolved — Fresh workflow state"), statusResult.stdout)
       assert.ok(!statusResult.stdout.includes("2025-01-01T00:00:00.000Z"), statusResult.stdout)
@@ -5654,6 +5657,128 @@ describe("automatic claims at lane capacity", () => {
     })
   })
 
+  it("archives completed overflow, keeps its history readable, and wakes readers on reuse", async () => {
+    await exerciseClaims(async (repo, claim) => {
+      const second = await claim("Old overflow task", "src/second.mjs")
+      assert.equal(second.code, 0, second.stderr)
+      const hash = second.stdout.match(/state hash: (\S+)/)[1]
+      const resolve = await runBtrain(["handoff", "resolve", "--lane", "b", "--summary", "First completion"], repo, { BTRAIN_AGENT: "alpha" })
+      assert.equal(resolve.code, 0, resolve.stderr)
+      assert.match(resolve.stdout, /status: resolved/)
+      const roster = async () => getLaneConfigs(await readProjectConfig(repo)).map(({ id }) => id)
+      assert.deepEqual(await roster(), ["a"])
+      const brief = await runBtrain(["handoff"], repo)
+      assert.match(brief.stdout, /1 archived/)
+      assert.doesNotMatch(brief.stdout, /Old overflow task/)
+      assert.match(brief.stdout, /task: Existing work/)
+      const full = await runBtrain(["handoff", "--all"], repo)
+      assert.match(full.stdout, /Old overflow task/)
+      assert.match(full.stdout, /First completion/)
+      const waited = await runBtrain(["handoff", "wait", "--lane", "b", "--since", hash, "--timeout", "1"], repo)
+      assert.equal(waited.code, 0, waited.stderr)
+      assert.match(waited.stdout, /status: resolved/)
+      const status = await runBtrain(["status", "--repo", repo, "--lane", "b", "--json"], repo)
+      assert.equal(JSON.parse(status.stdout)[0].current.task, "Old overflow task")
+      const { readLaneStates } = await import("../src/brain_train/slack-readers.mjs")
+      assert.equal((await readLaneStates(repo)).find((lane) => lane.laneId === "b").status, "resolved")
+      const reuse = await claim("Replacement task", "src/next.mjs")
+      assert.equal(reuse.code, 0, reuse.stderr)
+      assert.match(reuse.stdout, /--- lane b ---/)
+      assert.deepEqual(await roster(), ["a", "b"])
+      const { readWorkflowEvents } = await import("../src/brain_train/core.mjs")
+      const history = await readWorkflowEvents(repo, await readProjectConfig(repo), "b")
+      assert.deepEqual(history.filter(e => ["claim", "resolve"].includes(e.type)).map(e => e.type), ["claim", "resolve", "claim"])
+    })
+  })
+
+  it("summarizes a large configured pool without retiring its lanes or hiding busy work", async () => {
+    await exerciseClaims(async (repo) => {
+      const configPath = path.join(repo, ".btrain", "project.toml")
+      const ids = Array.from({ length: 26 }, (_, i) => String.fromCharCode(97 + i))
+      await fs.writeFile(configPath, (await fs.readFile(configPath, "utf8")).replace('["a"]', JSON.stringify(ids)))
+      for (const cmd of ["handoff", "status"]) {
+        const args = [cmd, "--repo", repo]
+        const brief = await runBtrain(args, repo)
+        assert.equal(brief.code, 0, brief.stderr)
+        assert.match(brief.stdout, /25 idle/)
+        assert.match(brief.stdout, /Existing work/)
+        assert.doesNotMatch(brief.stdout, /lane z\b/i)
+        const full = await runBtrain([...args, "--all"], repo)
+        assert.match(full.stdout, /lane z\b/i)
+      }
+      assert.deepEqual(getLaneConfigs(await readProjectConfig(repo)).map(({ id }) => id), ids)
+    })
+  })
+
+  it("flags a long quiet review without freeing its lane", async () => {
+    await exerciseClaims(async (repo, claim) => {
+      const config = path.join(repo, ".btrain", "project.toml")
+      await fs.writeFile(config, (await fs.readFile(config, "utf8")).replace('["a"]', '["a","b"]'))
+      const after = { status: "needs-review", task: "Waiting on beta", owner: "alpha",
+        reviewer: "beta", lastUpdated: "alpha 2000-01-01T00:00:00.000Z" }
+      await fs.writeFile(path.join(repo, ".btrain", "events", "lane-b.jsonl"), JSON.stringify({ type: "update", after }))
+      for (const cmd of ["handoff", "status"]) {
+        const view = await runBtrain([cmd, "--repo", repo], repo)
+        assert.match(view.stdout, /Waiting on beta/)
+        assert.match(view.stdout, /No handoff update for [0-9]+d/)
+      }
+      const next = await claim("More work", "new.txt")
+      assert.match(next.stdout, /--- lane c ---/)
+    })
+  })
+
+  it("keeps a resolved overflow with a pending override out of automatic reuse and archival", async () => {
+    await exerciseClaims(async (repo, claim) => {
+      assert.equal((await claim("Protected", "protected.txt")).code, 0)
+      const grant = await runBtrain(["override", "grant", "--action", "force-release", "--lane", "b",
+        "--requested-by", "alpha", "--confirmed-by", "Operator", "--reason", "fixture"], repo, { BTRAIN_AGENT: "alpha" })
+      assert.equal(grant.code, 0, grant.stderr)
+      const resolved = await runBtrain(["handoff", "resolve", "--lane", "b", "--summary", "Done"], repo, { BTRAIN_AGENT: "alpha" })
+      assert.equal(resolved.code, 0, resolved.stderr)
+      const next = await claim("Different task", "next.txt")
+      assert.equal(next.code, 0, next.stderr)
+      assert.match(next.stdout, /--- lane c ---/)
+      assert.match((await runBtrain(["handoff"], repo)).stdout, /task: Protected/)
+      assert.deepEqual(getLaneConfigs(await readProjectConfig(repo)).map(l => l.id), ["a", "b", "c"])
+    })
+  })
+
+  it("skips an unusable archive and keeps allocating without disturbing the directory", async () => {
+    await exerciseClaims(async (repo, claim) => {
+      const archive = path.join(repo, ".btrain", "history", "overflow-b.md")
+      await fs.mkdir(path.dirname(archive), { recursive: true })
+      await fs.writeFile(archive, "unrelated data")
+      const result = await claim("Another task", "next.txt")
+      assert.equal(result.code, 0, result.stderr)
+      assert.match(result.stdout, /--- lane c ---/)
+      assert.equal(await fs.readFile(archive, "utf8"), "unrelated data")
+    })
+  })
+
+  it("drains a burst across worktrees and restores distinct archives on simultaneous claims", async () => {
+    await exerciseClaims(async (repo, claim) => {
+      const env = { BTRAIN_AGENT: "alpha" }
+      const linked = path.join(repo, "linked")
+      for (const args of [["init"], ["-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "--allow-empty", "-m", "Base"],
+        ["worktree", "add", "-b", "feature", "linked"]]) {
+        const result = await runGit(args, repo)
+        assert.equal(result.code, 0, result.stderr)
+      }
+      for (const id of ["b", "c"]) assert.equal((await claim("Task " + id, id + ".txt")).code, 0)
+      const results = await Promise.all(["b", "c"].map(id =>
+        runBtrain(["handoff", "resolve", "--lane", id, "--summary", "Finished " + id], linked, env)))
+      for (const result of results) assert.equal(result.code, 0, result.stderr)
+      assert.deepEqual(getLaneConfigs(await readProjectConfig(repo)).map(l => l.id), ["a"])
+      assert.match((await runBtrain(["handoff", "--lane", "b"], repo)).stdout, /Finished b/)
+      const restored = await Promise.all([
+        claim("Fresh work", "fresh.txt", ["--repo", linked]),
+        claim("Other work", "other.txt"),
+      ])
+      for (const result of restored) assert.equal(result.code, 0, result.stderr)
+      assert.deepEqual(restored.map(r => r.stdout.match(/--- lane (\w+) ---/)[1]).sort(), ["b", "c"])
+    })
+  })
+
   it("shares overflow between linked worktrees", async () => {
     await exerciseClaims(async (repo) => {
       for (const args of [["init"], ["-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "--allow-empty", "-m", "Base"],
@@ -5984,8 +6109,8 @@ describe("multi-lane handoff lifecycle", () => {
     await assert.doesNotReject(fs.access(locksFile), "locks.json should exist")
   })
 
-  it("handoff shows both lanes", async () => {
-    const { stdout } = await runBtrain(["handoff", "--repo", tmpDir], tmpDir)
+  it("handoff --all shows both lanes", async () => {
+    const { stdout } = await runBtrain(["handoff", "--repo", tmpDir, "--all"], tmpDir)
     assert.ok(stdout.includes("lane a"), `Expected lane a output: ${stdout}`)
     assert.ok(stdout.includes("lane b"), `Expected lane b output: ${stdout}`)
   })

@@ -130,7 +130,7 @@ Usage:
   btrain features [list|enable|disable] [<name>[,<name>...]] [--repo <path>]    Show or change per-repo feature toggles ([features] in project.toml)
   btrain agents set --repo <path> --agent <name>... [--lanes-per-agent <n>]     Replace the active agent list and refresh docs/lanes
   btrain agents add --repo <path> --agent <name>... [--lanes-per-agent <n>]     Add agent(s) and scaffold any newly required lanes
-  btrain handoff [--repo <path>] [--lane <id>] [--since <hash>]                 Check whose turn it is and what to do (--since short-circuits when state is unchanged)
+  btrain handoff [--repo <path>] [--lane <id>] [--all] [--since <hash>]         Show work and a lane summary (--all includes idle, resolved and archived lanes)
   btrain handoff wait [--lane <id>] [--since <hash>] [--timeout <sec>]          Wait for a lane state change, then print its new canonical guidance (timeout exits 2)
   btrain handoff show-next [--lane <id>] [--repo <path>]                         Print the full Next Action body, expanding any .btrain/handoff-notes/ pointer
   btrain handoff claim --task <text> --owner <name> [--reviewer <name|any-other>] [--pr <number|url>] [options]
@@ -178,7 +178,7 @@ Usage:
   btrain register <repo-path>                                                    Register an existing repo without bootstrapping it
   btrain sync-templates [--repo <path>] [--dry-run]                              Sync managed AGENTS/CLAUDE blocks from templates
   btrain sync-skills [--repo <path>] [--force] [--skill <name>]                  Sync bundled skills and their helper dependency across registered repos
-  btrain status [--repo <path>]                                                  Show handoff state across repos
+  btrain status [--repo <path>] [--lane <id>] [--all] [--json]                  Show work across repos (--all includes archived lanes)
   btrain transitions [--format json|mermaid]                                    Print the guarded lane-transition contract
   btrain doctor [--repo <path>] [--repair]                                       Check registry and repo health
   btrain hooks [--repo <path>]                                                   Install the managed pre-commit and pre-push hooks
@@ -577,6 +577,12 @@ function buildCgraphSummaryLines(cgraph, indent = "") {
   return lines
 }
 
+function laneAgeWarning(lane) {
+  return lane.staleness?.stale && !["idle", "resolved"].includes(lane.status)
+    ? `No handoff update for ${lane.staleness.ageDays}d. Check with the owner before reassigning.`
+    : ""
+}
+
 function formatRepoStatus(status) {
   const updatedLine = status.staleness
     ? `${status.current.lastUpdated || "(unknown)"} ${status.staleness.label}`
@@ -588,6 +594,7 @@ function formatRepoStatus(status) {
   ]
 
   if (status.lanes) {
+    if (status.laneSummary) lines.push(`  ${status.laneSummary}`)
     for (const lane of status.lanes) {
       const lockSuffix =
         lane.lockState === "active"
@@ -595,13 +602,14 @@ function formatRepoStatus(status) {
           : lane.lockState && lane.lockState !== "clear"
             ? ` [${lane.lockState}]`
             : ""
-      const repurposeSuffix = lane.repurposeReady ? ` [repurpose-ready: ${lane.repurposeReason}]` : ""
+      const repurposeSuffix = lane.archived ? " [archived]" : lane.repurposeReady ? ` [repurpose-ready: ${lane.repurposeReason}]` : ""
       const reasonSuffix = lane.reasonCode ? ` [reason: ${lane.reasonCode}]` : ""
       // Spec 023 T011: the display state (in-review after pickup) is shown
       // here; the stored status stays in the handoff file and the JSON.
       lines.push(
         `  lane ${lane._laneId}: ${lane.review?.display || lane.status} — ${lane.task || "(no task)"}${lane.owner ? ` (${lane.owner})` : ""}${lockSuffix}${repurposeSuffix}${reasonSuffix}`,
       )
+      if (laneAgeWarning(lane)) lines.push(`    ${laneAgeWarning(lane)}`)
       const reviewLine = formatReviewLine(lane.review)
       if (reviewLine) {
         lines.push(`    ${reviewLine}`)
@@ -654,7 +662,9 @@ function formatRepoStatus(status) {
   lines.push(`  updated: ${updatedLine}`)
   lines.push(`  handoffs: ${status.previousHandoffs ?? 0}`)
   lines.push(`  drift: ${status.templateDrift ? (status.templateDrift.any ? "yes" : "no") : "unknown"}`)
-  if (status.repurposeReady && status.repurposeReady.length > 0) {
+  if (status.laneSummary && status.repurposeReady?.length) {
+    lines.push(`  repurpose-ready: ${status.repurposeReady.length}`)
+  } else if (status.repurposeReady && status.repurposeReady.length > 0) {
     lines.push(
       `  repurpose-ready: ${status.repurposeReady
         .map((entry) => (entry.laneId ? `${entry.laneId} (${entry.reason})` : `current handoff (${entry.reason})`))
@@ -1429,15 +1439,17 @@ function printHandoffState(result, { threadLines = new Map() } = {}) {
   }
 
   if (result.lanes) {
-    // Multi-lane output
+    if (result.laneSummary) console.log(result.laneSummary)
     for (const lane of result.lanes) {
       console.log("")
       console.log(`--- lane ${lane._laneId} ---`)
       console.log(`task: ${lane.task || "(none)"}`)
       console.log(`status: ${lane.status}`)
+      if (lane.archived) console.log("archived: yes")
       console.log(`active agent: ${lane.owner || "(unassigned)"}`)
       console.log(`peer reviewer: ${lane.reviewer || "(unassigned)"}`)
       console.log(`mode: ${lane.reviewMode || "manual"}`)
+      if (laneAgeWarning(lane)) console.log(`attention: ${laneAgeWarning(lane)}`)
       for (const line of buildDelegationPacketSummaryLines(lane.delegationPacket)) {
         console.log(line)
       }
@@ -1514,7 +1526,7 @@ function printHandoffState(result, { threadLines = new Map() } = {}) {
   console.log("  needs-review (you are reviewer): do the review now, then `btrain handoff resolve --lane <id> --summary \"...\"`.")
   console.log("  PR flow: the lane owner creates or links the PR, requests bot review, and records the merge.")
   console.log("  in-progress (you are owner): keep working the task; only flip to needs-review after real completed work + filled reviewer context + `pre-handoff` skill.")
-  console.log("  resolved/idle: `btrain handoff claim --lane <id> --task \"...\" --owner \"...\" --reviewer \"...\"` and start immediately.")
+  console.log('  new work: `btrain handoff claim --task "..." --owner "..." --files "..."` picks a free lane or opens one.')
   if (result.overrides?.length > 0) {
     console.log("")
     console.log("active overrides:")
@@ -1554,7 +1566,7 @@ function printHookInstallResult(label, result) {
 }
 
 async function runHandoffShowNext(repoRoot, options) {
-  const result = await checkHandoff(repoRoot)
+  const result = await checkHandoff(repoRoot, { includeArchived: true })
   let nextAction = ""
   let laneLabel = ""
   if (result.lanes) {
@@ -2223,7 +2235,10 @@ async function run() {
     // The read command, so it also runs the local-review probe: the lane's
     // head branch against the repository's open PRs. The mutating
     // subcommands above leave it to this one.
-    const result = await checkHandoff(repoRoot, { laneId: options.lane, localReviewGuidance: process.env.BTRAIN_PEER_REVIEW !== "1" })
+    const result = await checkHandoff(repoRoot, {
+      laneId: options.lane, compact: !options.all, includeArchived: Boolean(options.all && !options.lane),
+      localReviewGuidance: process.env.BTRAIN_PEER_REVIEW !== "1",
+    })
     const sinceHash = typeof options.since === "string" ? options.since.trim() : ""
     if (sinceHash && result.stateHash && sinceHash === result.stateHash) {
       console.log("unchanged")
@@ -2239,7 +2254,10 @@ async function run() {
       return
     }
     // Spec 024 FR-12 (T020): each lane's Slack thread, empty with the publisher off.
-    printHandoffState(result, { threadLines: await threadLines(repoRoot, await readProjectConfig(repoRoot), readLaneStates) })
+    const readThreads = root => readLaneStates(root, {
+      includeArchived: Boolean(options.all && !options.lane), archivedLane: options.lane,
+    })
+    printHandoffState(result, { threadLines: await threadLines(repoRoot, await readProjectConfig(repoRoot), readThreads) })
     return
   }
 
@@ -2696,7 +2714,9 @@ async function run() {
       : lane
         ? await resolveRepoRoot()
         : null
-    const statuses = await getStatus({ repoRoot, lane, probePrs: true })
+    const statuses = await getStatus({
+      repoRoot, lane, probePrs: true, compact: !options.json && !options.all, includeArchived: Boolean(options.all && !lane),
+    })
     if (options.json) {
       console.log(JSON.stringify(statuses, null, 2))
       return

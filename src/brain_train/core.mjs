@@ -7,6 +7,7 @@ import path from "node:path"
 import { setTimeout as delay } from "node:timers/promises"
 import { fileURLToPath } from "node:url"
 import { promisify } from "node:util"
+import { archiveOverflow, discoverArchives, laneOverview, moveOverflow, overflowArchivePath, reusableArchive } from "./lane-pool.mjs"
 import { hasUnsharedGitPointer, resolveStateRoot } from "./worktree.mjs"
 import {
   STORAGE_LOCAL,
@@ -1356,14 +1357,18 @@ function getLaneConfigs(config) {
       : getDerivedLaneIds(config)
 
   const overflowIds = new Set(config.overflowLaneIds)
-  const laneIds = [...new Set([...configuredLaneIds, ...overflowIds])].sort(compareLaneIds)
+  const archived = new Set(config.visibleArchivedIds)
+  for (const id of configuredLaneIds) archived.delete(id)
+  const laneIds = [...new Set([...configuredLaneIds, ...overflowIds, ...archived])].sort(compareLaneIds)
   const laneConfigs = []
   for (const id of laneIds) {
     const laneSection = lanes[id]
     const defaultPath = getDefaultLaneHandoffRelativePath(getStorageMode(config), id)
     const handoffPath = overflowIds.has(id)
       ? defaultPath.replace("/HANDOFF_", "/HANDOFF_OVERFLOW_")
-      : laneSection?.handoff_path || defaultPath
+      : archived.has(id)
+        ? overflowArchivePath(id)
+        : laneSection?.handoff_path || defaultPath
     laneConfigs.push({ id, handoffPath })
   }
 
@@ -1394,8 +1399,7 @@ function getLaneHandoffPath(repoRoot, config, laneId) {
   return path.isAbsolute(configuredPath) ? configuredPath : path.resolve(resolveStateRoot(repoRoot), configuredPath)
 }
 
-async function readLaneState(repoRoot, config, laneId) {
-  const handoffPath = getLaneHandoffPath(repoRoot, config, laneId)
+async function readLaneState(repoRoot, config, laneId, handoffPath = getLaneHandoffPath(repoRoot, config, laneId)) {
   const current = handoffPath
     ? await readCurrentState(repoRoot, { config, handoffPath, laneId })
     : { ...DEFAULT_CURRENT }
@@ -1410,7 +1414,12 @@ async function readAllLaneStates(repoRoot, config) {
 
   const states = []
   for (const lane of laneConfigs) {
-    states.push(await readLaneState(repoRoot, config, lane.id))
+    // The roster already resolved the paths. Avoid rebuilding and sorting
+    // the full list once per lane during a burst or an --all read.
+    const file = path.resolve(resolveStateRoot(repoRoot), lane.handoffPath)
+    const state = await readLaneState(repoRoot, config, lane.id, file)
+    if (lane.handoffPath === overflowArchivePath(lane.id)) state.archived = true
+    states.push(state)
   }
   return states
 }
@@ -4359,8 +4368,13 @@ async function readCurrentState(repoRoot, options = {}) {
     delegationPacket: createEmptyDelegationPacket(),
   }
 
-  if (await pathExists(handoffPath)) {
-    const content = await readText(handoffPath)
+  // A concurrent archive or restore can move the packet during a read.
+  // The event log remains at its original path in both cases.
+  const content = await readText(handoffPath).catch(error => {
+    if (error.code !== "ENOENT") throw error
+    return null
+  })
+  if (content !== null) {
     current = {
       ...parseCurrentSection(content),
       delegationPacket: parseDelegationPacketSection(content),
@@ -5973,20 +5987,20 @@ async function compactLaneHandoffHistory(repoRoot, {
   actorLabel = "btrain",
 } = {}) {
   const safeKeep = Number.isFinite(Number(keep)) ? Math.max(0, Number(keep)) : DEFAULT_HISTORY_KEEP
-  if (!(await pathExists(handoffPath))) {
-    return {
-      laneId,
-      handoffPath,
-      archivePath: getHandoffArchivePath(repoRoot, config, laneId),
-      archivedCount: 0,
-      keptCount: 0,
-      keep: safeKeep,
-    }
-  }
-
   // Compaction rewrites the handoff file, so it takes the same lock as
   // updateHandoff. Every caller runs it after its own locked publish returns.
   return withFileLock(`${handoffPath}.lock`, async () => {
+    // Another claim can retire a completed overflow between publish and compaction.
+    if (!(await pathExists(handoffPath))) {
+      return {
+        laneId,
+        handoffPath,
+        archivePath: getHandoffArchivePath(repoRoot, config, laneId),
+        archivedCount: 0,
+        keptCount: 0,
+        keep: safeKeep,
+      }
+    }
     const content = await readText(handoffPath)
     const entries = extractPreviousHandoffEntries(content)
     const keptEntries = entries.slice(0, safeKeep)
@@ -6359,6 +6373,12 @@ function shouldRunClaimUnblockedContext(options = {}) {
   return String(value).toLowerCase() !== "false"
 }
 
+// Keep the pool independent of core's other workflow and delivery dependencies.
+const lanePoolIO = {
+  getLaneConfigs, getRepoPaths, getLatestStateSnapshotEvent, listActiveOverrides,
+  listLocks, parseCurrentSection, readWorkflowEvents, withFileLock,
+}
+
 async function claimHandoff(repoRoot, options) {
   if (!options.reviewer) {
     options.reviewer = "any-other"
@@ -6405,6 +6425,8 @@ async function claimHandoff(repoRoot, options) {
     const laneConfigs = getLaneConfigs(config)
     let laneId = options.lane || null
     let newOverflowLane = false
+    let restoreArchive = ""
+    let surplus = []
     if (laneConfigs) {
       const laneStates = await readAllLaneStates(repoRoot, config)
       const normalizeTitle = (task) => String(task).trim().replace(/\s+/g, " ").toLowerCase()
@@ -6417,13 +6439,27 @@ async function claimHandoff(repoRoot, options) {
           fix: `Coordinate with ${duplicate.owner || "the lane owner"} or check btrain handoff --lane ${duplicate._laneId}.`,
         })
       }
-      if (!laneId) {
+      const live = new Set(laneConfigs.map(lane => lane.id))
+      const archived = (config.archivedOverflowIds || []).filter(id => !live.has(id)).sort(compareLaneIds)
+      if (!laneId || archived.includes(laneId)) {
         const occupied = new Set((await listLocks(repoRoot)).map((lock) => lock.lane))
         const pendingOverrides = new Set((await listActiveOverrides(repoRoot)).map((override) => override.laneId))
-        laneId = findAvailableLane(laneStates.filter((state) => !occupied.has(state._laneId)
+        laneId ||= findAvailableLane(laneStates.filter((state) => !occupied.has(state._laneId)
           && !state.lockedFiles?.length && !(state.status === "resolved" && pendingOverrides.has(state._laneId))))
+        if (!laneId || archived.includes(laneId)) {
+          const candidates = laneId ? [laneId] : archived
+          const slot = await reusableArchive(repoRoot, config, candidates, occupied, pendingOverrides, lanePoolIO)
+          if (slot) {
+            restoreArchive = slot.file
+            laneId = slot.id
+            config.overflowLaneIds = [...(config.overflowLaneIds || []), laneId]
+          }
+          if (laneId && !restoreArchive) {
+            throw new BtrainError({ message: `Archived lane ${laneId} cannot be reused.`, fix: "Omit --lane to pick another lane." })
+          }
+        }
         if (!laneId) {
-          const existingIds = new Set(laneConfigs.map(({ id }) => id))
+          const existingIds = new Set([...laneConfigs.map(({ id }) => id), ...archived, ...occupied, ...pendingOverrides])
           const { handoffDir } = getConfiguredRepoPaths(repoRoot, config)
           const entries = await fs.readdir(handoffDir).catch((error) => {
             if (error.code === "ENOENT") return []
@@ -6440,6 +6476,9 @@ async function claimHandoff(repoRoot, options) {
           config.overflowLaneIds = [...(config.overflowLaneIds || []), laneId]
         }
       }
+      // Also drain clean leftovers from older installations on the next claim.
+      surplus = laneStates.filter(s => s._laneId !== laneId && s.status === "resolved"
+        && config.overflowLaneIds?.includes(s._laneId)).map(s => s._laneId)
     }
 
     // Spec 023 T017: the reviewer is resolved before the row 1 gate, from the
@@ -6576,6 +6615,7 @@ async function claimHandoff(repoRoot, options) {
             fix: "Retry the automatic claim. It will skip that lane.",
           })
         }
+        if (restoreArchive) await moveOverflow(restoreArchive, handoffPath)
         if (newOverflowLane) {
           await ensureDir(path.dirname(handoffPath))
           await fs.writeFile(handoffPath, renderHandoffTemplate(normalizeRepoName(repoRoot)), { flag: "wx" })
@@ -6610,6 +6650,7 @@ async function claimHandoff(repoRoot, options) {
         isPublished: () => handoffPublished(handoffPath, updates.lastUpdated),
       })
       await compactHandoffHistory(repoRoot, { config, laneId, actorLabel: options.owner })
+      await archiveOverflow(repoRoot, config, surplus, options.onEvent, lanePoolIO)
       return result
     }
 
@@ -7909,6 +7950,12 @@ async function resolveHandoff(repoRoot, options) {
     })
   }
   await compactHandoffHistory(repoRoot, { config, laneId, actorLabel })
+  if (config.overflowLaneIds?.includes(laneId)) {
+    const claimLock = path.join(getRepoPaths(repoRoot).brainTrainDir, "claims.lock")
+    await withFileLock(claimLock, async () => {
+      await archiveOverflow(repoRoot, await readProjectConfig(repoRoot), [laneId], options.onEvent, lanePoolIO)
+    }).catch(error => options.onEvent?.(`warning: deferred overflow cleanup: ${error.message}`))
+  }
   return result
 }
 
@@ -8092,7 +8139,7 @@ function scopeMultiLaneHandoffResult(result, laneId, { repoRoot, config, extraGu
 }
 
 async function checkHandoff(repoRoot, options = {}) {
-  const config = await readProjectConfig(repoRoot)
+  const config = await readProjectConfig(repoRoot, { includeArchived: options.includeArchived, archivedLane: options.laneId })
   const repoPaths = getConfiguredRepoPaths(repoRoot, config)
   const repoName = config?.name || normalizeRepoName(repoRoot)
   const laneConfigs = getLaneConfigs(config)
@@ -8113,7 +8160,8 @@ async function checkHandoff(repoRoot, options = {}) {
       }
     }
     const overrides = await listActiveOverrides(repoRoot)
-    const laneGuidances = laneStates.map((state) => buildLaneGuidance(state._laneId, state))
+    const overview = options.compact && !options.laneId ? laneOverview(laneStates, overrides, config) : null
+    const laneGuidances = (overview?.shown || laneStates).map((state) => buildLaneGuidance(state._laneId, state))
 
     let guidance = laneGuidances.join("\n\n")
 
@@ -8157,6 +8205,7 @@ async function checkHandoff(repoRoot, options = {}) {
       localReview: laneReview,
     }
     multiResult.stateHash = computeHandoffStateHash(multiResult)
+    if (overview) return { ...multiResult, lanes: overview.shown, laneSummary: overview.summary }
     return scopeMultiLaneHandoffResult(multiResult, options.laneId, {
       repoRoot,
       config,
@@ -8504,7 +8553,7 @@ function parseProjectToml(content) {
   return result
 }
 
-async function readProjectConfig(repoRoot) {
+async function readProjectConfig(repoRoot, { includeArchived = false, archivedLane = "" } = {}) {
   const { projectTomlPath } = getRepoPaths(repoRoot)
   if (!(await pathExists(projectTomlPath))) {
     return null
@@ -8524,6 +8573,13 @@ async function readProjectConfig(repoRoot) {
       return entry.isFile() && match ? [match[1].toLowerCase()] : []
     })
     if (overflowLaneIds.length) config.overflowLaneIds = overflowLaneIds
+    const archivedIds = await discoverArchives(getRepoPaths(repoRoot).historyDir, entries)
+    if (archivedIds.length) {
+      config.archivedOverflowIds = archivedIds
+      if (includeArchived || archivedLane) {
+        config.visibleArchivedIds = config.archivedOverflowIds.filter(id => includeArchived || id === String(archivedLane).trim().toLowerCase())
+      }
+    }
   }
   return config
 }
@@ -11798,8 +11854,8 @@ async function listRepos() {
   return getRegisteredRepos({ includeDisabled: true })
 }
 
-async function getRepoStatus(repoRoot, laneId = "", { probePrs = false } = {}) {
-  const config = await readProjectConfig(repoRoot)
+async function getRepoStatus(repoRoot, laneId = "", { probePrs = false, includeArchived = false, compact = false } = {}) {
+  const config = await readProjectConfig(repoRoot, { includeArchived, archivedLane: laneId })
   const repoPaths = getConfiguredRepoPaths(repoRoot, config)
   const currentState = await readCurrentState(repoRoot)
   const repoName = config?.name || normalizeRepoName(repoRoot)
@@ -11883,6 +11939,11 @@ async function getRepoStatus(repoRoot, laneId = "", { probePrs = false } = {}) {
       })
     : []
 
+  if (compact && !laneId && status.lanes) {
+    const overview = laneOverview(status.lanes, overrides, config)
+    status.lanes = overview.shown
+    status.laneSummary = overview.summary
+  }
   return status
 }
 
@@ -12022,7 +12083,7 @@ function buildStartupCommands(handoff, focusLanes) {
     commands.push(`btrain handoff resolve --lane ${primaryLane.laneId} --summary "..." --actor "${reviewer}"`)
   } else if (focusLanes.length === 0) {
     if (Array.isArray(handoff?.lanes) && handoff.lanes.length > 0) {
-      commands.push('btrain handoff claim --lane <id> --task "..." --owner "..." --reviewer "..." --files "..."')
+      commands.push('btrain handoff claim --task "..." --owner "..." --reviewer "..." --files "..."')
     } else {
       commands.push('btrain handoff claim --task "..." --owner "..." --reviewer "..."')
     }
@@ -12093,9 +12154,9 @@ async function getStartupSnapshot(repoRoot) {
   }
 }
 
-async function getStatus({ repoRoot, lane, probePrs = false } = {}) {
+async function getStatus({ repoRoot, lane, ...options } = {}) {
   if (repoRoot) {
-    return [await getRepoStatus(repoRoot, lane, { probePrs })]
+    return [await getRepoStatus(repoRoot, lane, options)]
   }
 
   const repos = await getRegisteredRepos()
@@ -12117,7 +12178,7 @@ async function getStatus({ repoRoot, lane, probePrs = false } = {}) {
       continue
     }
 
-    statuses.push(await getRepoStatus(repo.path, lane, { probePrs }))
+    statuses.push(await getRepoStatus(repo.path, lane, options))
   }
 
   return statuses
