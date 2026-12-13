@@ -16,13 +16,21 @@ description: "Use only when the user explicitly asks to stage, commit, push, and
 
 ## Workflow
 
-- If on main/master/default, create a branch: `git checkout -b "codex/{description}"`
-- Otherwise stay on the current branch.
-- Confirm status, then stage everything: `git status -sb` then `git add -A`.
-- Commit tersely with the description: `git commit -m "{description}"`
-- Run checks if not already. If checks fail due to missing deps/tools, install dependencies and rerun once.
-- Push with tracking: `git push -u origin $(git branch --show-current)`
-- If git push fails due to workflow auth errors, pull from master and retry the push.
-- Open a PR and edit title/body to reflect the description and the deltas: `GH_PROMPT_DISABLED=1 GIT_TERMINAL_PROMPT=0 gh pr create --draft --fill --head $(git branch --show-current)`
-- Write the PR description to a temp file with real newlines (e.g. pr-body.md ... EOF) and run pr-body.md to avoid \\n-escaped markdown.
-- PR description (markdown) must be detailed prose covering the issue, the cause and effect on users, the root cause, the fix, and any tests or checks used to validate.
+1. Inspect `git status -sb` and the staged diff. Keep the current feature branch.
+   From the default branch, create `codex/{description}` unless the repo specifies another convention.
+2. Stage only the requested paths. Keep unrelated staged changes out of the commit.
+   Review the diff, run the project checks and commit the verified changes.
+3. In a btrain repo, follow the lane's local review and PR gates. Use the authorized
+   btrain PR commands when PR flow is enabled. Do not push or open a PR early.
+4. From the repository root, look for a GitHub PR template in `.github/`, the
+   root or `docs/`. Check both single files and `PULL_REQUEST_TEMPLATE/` directories,
+   including lowercase names. Follow the repo's selection rule or ask if ambiguous.
+5. Prepare the body in a temporary file with real newlines. Fill the template or
+   describe the problem, effect, changes, verification and remaining risks.
+6. For a direct GitHub flow, push the current branch with tracking. Stop and
+   report push errors. Check `gh pr view --json number,state,isDraft,url` for
+   the current branch. Distinguish no open PR from a lookup failure.
+7. Update an existing open PR in place with `gh pr edit`, preserving its review
+   state. Only create a new PR when none is open. Use `gh pr create --draft`
+   with the current head branch. Pass `--title` and `--body-file` to either command.
+8. Verify the PR head, title, body and draft state. Return its URL and check results.

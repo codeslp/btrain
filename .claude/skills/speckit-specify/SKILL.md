@@ -26,7 +26,7 @@ The text the user typed after `/speckit.specify` in the triggering message **is*
 
 Given that feature description, do this:
 
-1. **Generate a concise short name** (2-4 words) for the branch:
+1. **Generate a concise short name** (2-4 words) for the feature:
    - Analyze the feature description and extract the most meaningful keywords
    - Create a 2-4 word short name that captures the essence of the feature
    - Use action-noun format when possible (e.g., "add-user-auth", "fix-payment-bug")
@@ -38,39 +38,26 @@ Given that feature description, do this:
      - "Create a dashboard for analytics" → "analytics-dashboard"
      - "Fix payment processing timeout bug" → "fix-payment-timeout"
 
-2. **Check for existing branches before creating new one**:
+2. **Resolve the feature once**. For an update, locate the requested existing spec
+   and preserve its content. For a new spec, use the installed project layout.
 
-   a. First, fetch all remote branches to ensure we have the latest information:
+   - When the resolver is installed, run
+     `bash .specify/scripts/bash/resolve-template.sh spec-template --json`.
+     Stop on failure or empty `TEMPLATE_CONTENT`. Use an explicit
+     `SPECIFY_FEATURE_DIRECTORY` if provided. Otherwise read `feature_numbering`
+     from `.specify/init-options.json` (legacy key `branch_numbering`). For
+     `timestamp`, use `YYYYMMDD-HHMMSS`. Otherwise increment the highest sequential
+     prefix across all feature directories in `specs/` and pad to at least three digits.
+     Create `specs/<prefix>-<short-name>/spec.md` or the explicit directory's
+     `spec.md` from the resolved content. Never overwrite an existing spec.
+     Set `feature_directory` in `.specify/feature.json` to the actual feature directory,
+     preserving unrelated keys. Leave the current branch unchanged.
+   - For older projects without the resolver, run
+     `bash .specify/scripts/bash/create-new-feature.sh --json --short-name "<short-name>" "$ARGUMENTS"`
+     once for a new feature. Read `BRANCH_NAME` and `SPEC_FILE` from its JSON.
 
-      ```bash
-      git fetch --all --prune
-      ```
-
-   b. Find the highest feature number across all sources for the short-name:
-      - Remote branches: `git ls-remote --heads origin | grep -E 'refs/heads/[0-9]+-<short-name>$'`
-      - Local branches: `git branch | grep -E '^[* ]*[0-9]+-<short-name>$'`
-      - Specs directories: Check for directories matching `specs/[0-9]+-<short-name>`
-
-   c. Determine the next available number:
-      - Extract all numbers from all three sources
-      - Find the highest number N
-      - Use N+1 for the new branch number
-
-   d. Run the script `.specify/scripts/bash/create-new-feature.sh --json "$ARGUMENTS"` with the calculated number and short-name:
-      - Pass `--number N+1` and `--short-name "your-short-name"` along with the feature description
-      - Bash example: `.specify/scripts/bash/create-new-feature.sh --json "$ARGUMENTS" --json --number 5 --short-name "user-auth" "Add user authentication"`
-      - PowerShell example: `.specify/scripts/bash/create-new-feature.sh --json "$ARGUMENTS" -Json -Number 5 -ShortName "user-auth" "Add user authentication"`
-
-   **Script rules**:
-   - Check all three sources (remote branches, local branches, specs directories) to find the highest number
-   - Only match branches/directories with the exact short-name pattern
-   - If no existing branches/directories found with this short-name, start with number 1
-   - You must only ever run this script once per feature
-   - The JSON is provided in the terminal as output - always refer to it to get the actual content you're looking for
-   - The JSON output will contain BRANCH_NAME and SPEC_FILE paths
-   - For single quotes in args like "I'm Groot", use escape syntax: e.g 'I'\''m Groot' (or double-quote if possible: "I'm Groot")
-
-3. Load `.specify/templates/spec-template.md` to understand required sections.
+3. Set `SPEC_FILE` to the resolved spec path and `FEATURE_DIR` to its parent. Use the composed template when
+   available. For older projects, use `.specify/templates/spec-template.md`.
 
 4. Follow this execution flow:
 
@@ -194,7 +181,7 @@ Given that feature description, do this:
 
 7. Report completion with branch name, spec file path, checklist results, and readiness for the next phase (`/speckit.clarify` or `/speckit.plan`).
 
-**NOTE:** The script creates and checks out the new branch and initializes the spec file before writing.
+Only the legacy creation script may also create and check out a branch.
 
 ## General Guidelines
 

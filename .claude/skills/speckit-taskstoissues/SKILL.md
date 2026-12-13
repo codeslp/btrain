@@ -5,7 +5,7 @@ description: Convert tasks from tasks.md into GitHub issues. Use after task brea
 compatibility: Requires spec-kit project structure with .specify/ directory
 metadata:
   author: github-spec-kit
-  source: templates/commands/taskstoissues.md
+  source: extensions/github/commands/speckit.github.taskstoissues.md
 ---
 
 # Speckit Taskstoissues Skill
@@ -20,18 +20,18 @@ Consider the user input before proceeding, when it is not empty.
 
 ## Outline
 
-1. Run `.specify/scripts/bash/check-prerequisites.sh --json --require-tasks --include-tasks` from repo root and parse FEATURE_DIR and AVAILABLE_DOCS list. All paths must be absolute. For single quotes in args like "I'm Groot", use escape syntax: e.g 'I'\''m Groot' (or double-quote if possible: "I'm Groot").
-1. From the executed script, extract the path to **tasks**.
-1. Get the Git remote by running:
-
-```bash
-git config --get remote.origin.url
-```
-
-> [!CAUTION]
-> ONLY PROCEED TO NEXT STEPS IF THE REMOTE IS A GITHUB URL
-
-1. For each task in the list, use the GitHub MCP server to create a new issue in the repository that is representative of the Git remote.
-
-> [!CAUTION]
-> UNDER NO CIRCUMSTANCES EVER CREATE ISSUES IN REPOSITORIES THAT DO NOT MATCH THE REMOTE URL
+1. Run `bash .specify/extensions/github/scripts/bash/resolve-tasks.sh --json` when
+   installed. Otherwise run `bash .specify/scripts/bash/check-prerequisites.sh --json --require-tasks --include-tasks`.
+   Read `TASKS` or `FEATURE_DIR/tasks.md`. Stop on resolver errors.
+2. Verify `git remote get-url origin` names the intended GitHub repository.
+   Stop on a missing or mismatched target. Create issues only when authorized.
+3. Extract the task ID and description from each task line. Strip checkbox,
+   parallel and story markers. Match whole IDs with `\bT\d{3,}\b` so that
+   `T100` and `T1000` remain distinct. Flag duplicate task IDs before writing.
+4. List open and closed issues in the verified repository. Follow pagination
+   until each task is accounted for or there are no more pages. Compare IDs
+   within the same feature. Check the issue body for the feature path when
+   titles alone are ambiguous. Stop on a failed lookup or unresolved match.
+5. Skip existing matches. Create only missing issues in dependency order.
+   Use a title such as `T001: Create project structure` and include the feature
+   path and dependencies in the body. Report created and skipped issue URLs.

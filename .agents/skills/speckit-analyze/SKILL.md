@@ -33,7 +33,9 @@ Identify inconsistencies, duplications, ambiguities, and underspecified items ac
 
 ### 1. Initialize Analysis Context
 
-Run `.specify/scripts/bash/check-prerequisites.sh --json --require-tasks --include-tasks` once from repo root and parse JSON for FEATURE_DIR and AVAILABLE_DOCS. Derive absolute paths:
+Run `bash .specify/scripts/bash/check-prerequisites.sh --json --require-tasks --include-tasks`
+from the repo root. Add `--require-spec` when the installed script lists it in
+`--help`. Parse FEATURE_DIR and AVAILABLE_DOCS. Derive absolute paths:
 
 - SPEC = FEATURE_DIR/spec.md
 - PLAN = FEATURE_DIR/plan.md
@@ -81,6 +83,11 @@ Create internal representations (do not include raw artifacts in output):
 - **User story/action inventory**: Discrete user actions with acceptance criteria
 - **Task coverage mapping**: Map each task to one or more requirements or stories (inference by keyword / explicit reference patterns like IDs or key phrases)
 - **Constitution rule set**: Extract principle names and MUST/SHOULD normative statements
+
+For constrained fields, compare allowed values, units, ranges and nullability
+across the spec, data model and contracts. Report the defining location and
+implementing task IDs for each discrepancy. Keep field findings within the
+finding limit and count each requirement only once in the coverage percentage.
 
 ### 4. Detection Passes (Token-Efficient Analysis)
 

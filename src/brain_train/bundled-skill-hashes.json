@@ -119,18 +119,22 @@
       ],
       "speckit-analyze/SKILL.md": [
         "8021ee9522db57abd9c91f3616897da68cd934e569d985724eb26b618e31da1f",
+        "c3a8e30c16acb715f31dc6e3daa0600c3635143c8cb8fb2c9fa29687d7e71e41",
         "e0eccd9440e2e8325d148433a4a73edca1665b2f40eef057c2d93b0662138ebb"
       ],
       "speckit-checklist/SKILL.md": [
+        "356cd941f9e5a285251c690ce191c1984d4687ee62a52282c1e43b332d177192",
         "40a56f8c6d69ac5e30c5a90d5d34464067cb768efd698a4b4116c0dfc4d8206b",
         "5e73e9dc9e9d0e2eea20a956ad14d67454056fb5b1465edf44b8fad5f50ad1ff"
       ],
       "speckit-clarify/SKILL.md": [
         "1bf842d24a25b2857c31282b61685dc00ae92043390f01f39efe4287f68d587c",
-        "84b9541e91d46bb816eb681fa3b5e92a2684c203a5989b2c5cbee3a46574b91c"
+        "84b9541e91d46bb816eb681fa3b5e92a2684c203a5989b2c5cbee3a46574b91c",
+        "bf0ca7e2ac013784f9718865170be1dc48966262ab37a6c74aec5e8ad8224268"
       ],
       "speckit-constitution/SKILL.md": [
         "3af7c584b27ac9b3fc24b1ec863b8d83bdb7cf41d09db2f9ea72b3b9c88e9dfe",
+        "951cdc1bdc1456a3340966e711d5c0a9810c1f586fdbd0aab3becc571542bfbe",
         "a7aa0ed9946a04e6e63929bd63fc737db9e8c9464a38183685aaef9430afd5bc"
       ],
       "speckit-formal/SKILL.md": [
@@ -139,35 +143,42 @@
       ],
       "speckit-implement/SKILL.md": [
         "64902f138bf674e35c3e6dbe578679899e8f8a460fce722cdfc63bf726cec755",
+        "97f1e5fb47d51c121514e1baa31712b6748971092805168fba22c4b3eecdfae3",
         "9be2337fcc5c4ab51d036e539c089f5582eb2b56c79940d1b3d07176798149aa"
       ],
       "speckit-plan/SKILL.md": [
         "189b10431eb9a7fb00b2d2389a7e849a03c3c9186cf26f150b7291bef79e942c",
         "5e5551caab9b2b966aa427af01d92ad6871ae973c752505d1e718abe578726d6",
+        "646dd4996774264dfc4154c341faddca6faa8431c89168bea472c3e7f4f5e7f6",
         "b59fc103ccf5edaaafcfab8f610efc4dbc09f55972a05613a5877391c81da108",
         "e922f66a7b42a4b2ccd919459ddf3ab72776f20a68108ac4adba7b85ae079eb3"
       ],
       "speckit-specify/SKILL.md": [
+        "360a031e381096b101c9e7d3e953fc1dd52819c7ac398fa4ad432c228a571738",
         "92ace49bf91e0c5832f04fe9b96ff57a313052dc669f086a56241424445c9794",
         "acc810a7d50532629dc77a98b1e08a9ddda91cd15819e24c78623d8fdbd5029f"
       ],
       "speckit-tasks/SKILL.md": [
         "0d1f1167f9f4b56aecf7ee574d0a9353be93b7dff9007633edc08f6804fb9f6e",
         "50a65df43c363003d31702c18cef271f146b3caf7b7cc5a186f3048eea9d9071",
+        "646b15ad9f4df4674b2720bce1df216eef4d65b2c7dcfdae706995de20d82e71",
         "742109d158f9c7e8ab3ea27a5c108eebd20005f14952db09030ff79aa447b352"
       ],
       "speckit-taskstoissues/SKILL.md": [
         "998cfde9a23f1f266a1fce5176411acde79fb455431d5c121f0f54b8d2cc36b7",
+        "d2dd41e80eb17de64984bfb4ecd94b54d7ca6235f115fa558dc93de73b84f0d8",
         "dd64049abd212f18bd59a89ec46afd8f5328df758101f5dd1b12f2f3c3325425"
       ],
       "ste-writing/NOTICE": [
         "967049db17ab63a65cac3a07b8f431bb4e21c6f94047a0c990fcd5a4af8d44b7"
       ],
       "ste-writing/SKILL.md": [
+        "4b45b8186031cb0122b8e75b8a7eef4fbf3507bc477dd34474eb345b5d4c4010",
         "bb1bd7be1457efe5182c8b7fe29b364980aa531b4a443816ac942e2d292601cd"
       ],
       "tessl__webapp-testing/LICENSE.txt": [
-        "58d1e17ffe5109a7ae296caafcadfdbe6a7d176f0bc4ab01e12a689b0499d8bd"
+        "58d1e17ffe5109a7ae296caafcadfdbe6a7d176f0bc4ab01e12a689b0499d8bd",
+        "bc6b3af2f331cbc7fb0da1344efb2cbe5877a31498b4d70dbc7000f3405a1362"
       ],
       "tessl__webapp-testing/SKILL.md": [
         "51b7349e77ec63b7744a6f63647e7566a0b4d2e301121cc10e8c2113af6556a2"
@@ -188,6 +199,7 @@
         "4dd13869245e356246a5b770723247bbb80a8f07a181d1d3d873a1734297cdb9"
       ],
       "tessl__yeet/SKILL.md": [
+        "02aeaacd842d111282db8cb475cabf5df7e075da5af1a5c58b0069d19aa5974d",
         "2b4583b296a3a043b9002cd74e3ca5407fce832598dcd428272da08a9839f64b"
       ],
       "tessl__yeet/agents/openai.yaml": [
@@ -337,10 +349,12 @@
       ],
       "speckit-analyze/SKILL.md": [
         "8021ee9522db57abd9c91f3616897da68cd934e569d985724eb26b618e31da1f",
+        "c3a8e30c16acb715f31dc6e3daa0600c3635143c8cb8fb2c9fa29687d7e71e41",
         "d66db34bcc1d383b9ad3b0e9516d877bf0adb1c077166897784a3f128505e9a6",
         "e0eccd9440e2e8325d148433a4a73edca1665b2f40eef057c2d93b0662138ebb"
       ],
       "speckit-checklist/SKILL.md": [
+        "356cd941f9e5a285251c690ce191c1984d4687ee62a52282c1e43b332d177192",
         "40a56f8c6d69ac5e30c5a90d5d34464067cb768efd698a4b4116c0dfc4d8206b",
         "5e73e9dc9e9d0e2eea20a956ad14d67454056fb5b1465edf44b8fad5f50ad1ff",
         "97d2ee3b09da9d79031bfb438b5bc2619d4cff6f123b61e8f86574699873ca6e"
@@ -348,11 +362,13 @@
       "speckit-clarify/SKILL.md": [
         "1bf842d24a25b2857c31282b61685dc00ae92043390f01f39efe4287f68d587c",
         "84b9541e91d46bb816eb681fa3b5e92a2684c203a5989b2c5cbee3a46574b91c",
-        "bb0e1c7b07bb906a5de8a3e0caf5f125ab42a28916c4858879d02dc7e7ce1c47"
+        "bb0e1c7b07bb906a5de8a3e0caf5f125ab42a28916c4858879d02dc7e7ce1c47",
+        "bf0ca7e2ac013784f9718865170be1dc48966262ab37a6c74aec5e8ad8224268"
       ],
       "speckit-constitution/SKILL.md": [
         "648861dc4dd6acebdf7c15bb2bf6277ccade90d4addc44976582bb4f1e9bf30c",
-        "8ec5ba53f899f398aa076d9f9ec2f3d42d5fe7399bd422672e955d92d932589e"
+        "8ec5ba53f899f398aa076d9f9ec2f3d42d5fe7399bd422672e955d92d932589e",
+        "b7cf08451479de72697d7c53cba3b8f8763b28a29ace4b68347d2c26799549e5"
       ],
       "speckit-formal/SKILL.md": [
         "ead1b84f42913e0b210294f4d03790c943719357a7dc0847613d05e496d3e755",
@@ -361,6 +377,7 @@
       "speckit-implement/SKILL.md": [
         "64902f138bf674e35c3e6dbe578679899e8f8a460fce722cdfc63bf726cec755",
         "72abf0c371572f6bf4fef0141fdde9a39b67293bc6e4a43b1fb9602c6e26c765",
+        "97f1e5fb47d51c121514e1baa31712b6748971092805168fba22c4b3eecdfae3",
         "9be2337fcc5c4ab51d036e539c089f5582eb2b56c79940d1b3d07176798149aa",
         "edfbeaa41e6fea1c573a3fce1c42a4d6f2374500adafa21ba7ca83b8108b5e2e"
       ],
@@ -368,9 +385,11 @@
         "55e0092f05bca866589fe8ac92444e74ad57b637a1b7b1c39377d6e4465a53de",
         "b1bd1b2853430a30d8eb60e3b4ba70710efece67dccee672b045164968f95a6c",
         "c681c5312acb0a3077637ff0c06caebf0514418f59354413b73e2c04a9745218",
-        "d3f8c541be27fc5eedba587ad7be7b3733024d62b69e5750fde31754d30e90d1"
+        "d3f8c541be27fc5eedba587ad7be7b3733024d62b69e5750fde31754d30e90d1",
+        "e6d664daf564553a325d5ebcd5ddf5d8597992f2bed62e777d7392d84d71c683"
       ],
       "speckit-specify/SKILL.md": [
+        "360a031e381096b101c9e7d3e953fc1dd52819c7ac398fa4ad432c228a571738",
         "6aefcf31339dd2e4d5391742d3a015cfc3c2ec9122536492dfec606adda85be5",
         "92ace49bf91e0c5832f04fe9b96ff57a313052dc669f086a56241424445c9794",
         "acc810a7d50532629dc77a98b1e08a9ddda91cd15819e24c78623d8fdbd5029f",
@@ -380,17 +399,20 @@
         "0d1f1167f9f4b56aecf7ee574d0a9353be93b7dff9007633edc08f6804fb9f6e",
         "209842e61c0114c602af57cc4c06c46083f6d18d3c80a73dd498844a7526dd06",
         "50a65df43c363003d31702c18cef271f146b3caf7b7cc5a186f3048eea9d9071",
+        "646b15ad9f4df4674b2720bce1df216eef4d65b2c7dcfdae706995de20d82e71",
         "742109d158f9c7e8ab3ea27a5c108eebd20005f14952db09030ff79aa447b352",
         "bc352eb3eac5c48a282e33768b356290b6a43905e098db0e8acf24c4281beda5"
       ],
       "speckit-taskstoissues/SKILL.md": [
         "998cfde9a23f1f266a1fce5176411acde79fb455431d5c121f0f54b8d2cc36b7",
+        "d2dd41e80eb17de64984bfb4ecd94b54d7ca6235f115fa558dc93de73b84f0d8",
         "dd64049abd212f18bd59a89ec46afd8f5328df758101f5dd1b12f2f3c3325425"
       ],
       "ste-writing/NOTICE": [
         "967049db17ab63a65cac3a07b8f431bb4e21c6f94047a0c990fcd5a4af8d44b7"
       ],
       "ste-writing/SKILL.md": [
+        "4b45b8186031cb0122b8e75b8a7eef4fbf3507bc477dd34474eb345b5d4c4010",
         "bb1bd7be1457efe5182c8b7fe29b364980aa531b4a443816ac942e2d292601cd"
       ],
       "ste-writing/scripts/.gitignore": [
@@ -403,7 +425,8 @@
         "97f28cda9f9356331a49c7b0d44907b1c404113b5a9c62556ee54055b3e97637"
       ],
       "tessl__webapp-testing/LICENSE.txt": [
-        "58d1e17ffe5109a7ae296caafcadfdbe6a7d176f0bc4ab01e12a689b0499d8bd"
+        "58d1e17ffe5109a7ae296caafcadfdbe6a7d176f0bc4ab01e12a689b0499d8bd",
+        "bc6b3af2f331cbc7fb0da1344efb2cbe5877a31498b4d70dbc7000f3405a1362"
       ],
       "tessl__webapp-testing/SKILL.md": [
         "51b7349e77ec63b7744a6f63647e7566a0b4d2e301121cc10e8c2113af6556a2",
@@ -425,6 +448,7 @@
         "4dd13869245e356246a5b770723247bbb80a8f07a181d1d3d873a1734297cdb9"
       ],
       "tessl__yeet/SKILL.md": [
+        "02aeaacd842d111282db8cb475cabf5df7e075da5af1a5c58b0069d19aa5974d",
         "2b4583b296a3a043b9002cd74e3ca5407fce832598dcd428272da08a9839f64b"
       ],
       "tessl__yeet/agents/openai.yaml": [
@@ -502,10 +526,12 @@
       "speckit-plan/SKILL.md": [
         "0c9b9e6d73a885547917f14e81ae9308ee5645606bbad3e42b28824040956302",
         "37686bab75aee104d7d428c1025c815f177063d04ed1a5613ab5433f46dbf608",
+        "5944a2470b1313b0677f18fead239e2c551c099439c2d4d7f88d100a346b49a8",
         "f597eb1a3e5ab824bcfe389e265fbeb4b37cb9769639b1643743f17c8d8b4430"
       ],
       "ste-writing/SKILL.md": [
-        "04f4789e7abef26105bf956f53026ddcc75b35888a7fffced1cc7bc9b0e11115"
+        "04f4789e7abef26105bf956f53026ddcc75b35888a7fffced1cc7bc9b0e11115",
+        "4eb561f9ea94b30038a49c39fb6c2d5ebdb489918778cd63ecc1d6a905870b28"
       ]
     },
     ".claude/skills": {
@@ -553,10 +579,12 @@
       "speckit-plan/SKILL.md": [
         "843bff5bca034d5393c4b57bc8f46adceac887601dcda6eed9b1966222c7f043",
         "8e832577efcce5261544a434de62be3e769c201de5625c7c86d1a73b2ddac2b0",
+        "926c93982556a926f5801bed188f3f944f6c16b8e179f94800d3fcdae151e459",
         "94d25de5b520304d870171033fd01a224ee41eb966952c4e55671fcc63da12de"
       ],
       "ste-writing/SKILL.md": [
-        "04f4789e7abef26105bf956f53026ddcc75b35888a7fffced1cc7bc9b0e11115"
+        "04f4789e7abef26105bf956f53026ddcc75b35888a7fffced1cc7bc9b0e11115",
+        "4eb561f9ea94b30038a49c39fb6c2d5ebdb489918778cd63ecc1d6a905870b28"
       ]
     }
   }

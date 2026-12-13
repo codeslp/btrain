@@ -30,24 +30,24 @@ jobs:
       BTRAIN_NO_REVIEW_DISPATCH: "1"
     steps:
       - name: Check out the repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # test/skill-refresh.test.mjs rebuilds the skill hash manifest from
           # git history; a shallow clone would hide a dropped historical hash.
           fetch-depth: 0
 
       - name: Set up Node.js ${{ matrix.node }}
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: ${{ matrix.node }}
 
       - name: Install the pinned ast-grep
         # scripts/decomposition_inventory.mjs runs ast-grep, and three tests in
-        # test/decomposition_inventory.test.mjs fail without it. Spec 020
-        # adopted 0.45.3.
+        # test/decomposition_inventory.test.mjs fail without it. Keep the version
+        # in sync with scripts/ci-container.Dockerfile.
         env:
-          AST_GREP_URL: https://github.com/ast-grep/ast-grep/releases/download/0.45.3/app-x86_64-unknown-linux-gnu.zip
-          AST_GREP_SHA256: f8ac830881339d1edee6b2652f54798c0f4da5a827f2db38a08ee31117783ce8
+          AST_GREP_URL: https://github.com/ast-grep/ast-grep/releases/download/0.51.4/app-x86_64-unknown-linux-gnu.zip
+          AST_GREP_SHA256: d45e3e09868fe7feda84a8d3ea507529c651b5a251e4a39b628a4030180b02e1
         run: |
           curl --fail --location --silent --show-error --retry 3 "$AST_GREP_URL" --output "$RUNNER_TEMP/ast-grep.zip"
           echo "$AST_GREP_SHA256  $RUNNER_TEMP/ast-grep.zip" | sha256sum --check
@@ -107,24 +107,24 @@ jobs:
       BTRAIN_NO_REVIEW_DISPATCH: "1"
     steps:
       - name: Check out the repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # test/skill-refresh.test.mjs rebuilds the skill hash manifest from
           # git history; a shallow clone would hide a dropped historical hash.
           fetch-depth: 0
 
       - name: Set up Node.js ${{ matrix.node }}
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: ${{ matrix.node }}
 
       - name: Install the pinned ast-grep
         # scripts/decomposition_inventory.mjs runs ast-grep, and three tests in
-        # test/decomposition_inventory.test.mjs fail without it. Spec 020
-        # adopted 0.45.3.
+        # test/decomposition_inventory.test.mjs fail without it. Keep the version
+        # in sync with scripts/ci-container.Dockerfile.
         env:
-          AST_GREP_URL: https://github.com/ast-grep/ast-grep/releases/download/0.45.3/app-x86_64-unknown-linux-gnu.zip
-          AST_GREP_SHA256: f8ac830881339d1edee6b2652f54798c0f4da5a827f2db38a08ee31117783ce8
+          AST_GREP_URL: https://github.com/ast-grep/ast-grep/releases/download/0.51.4/app-x86_64-unknown-linux-gnu.zip
+          AST_GREP_SHA256: d45e3e09868fe7feda84a8d3ea507529c651b5a251e4a39b628a4030180b02e1
         run: |
           curl --fail --location --silent --show-error --retry 3 "$AST_GREP_URL" --output "$RUNNER_TEMP/ast-grep.zip"
           echo "$AST_GREP_SHA256  $RUNNER_TEMP/ast-grep.zip" | sha256sum --check
@@ -150,10 +150,10 @@ jobs:
     timeout-minutes: 10
     steps:
       - name: Check out the repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
 

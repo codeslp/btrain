@@ -23,7 +23,10 @@ Consider the user input before proceeding, when it is not empty.
 
 You are updating the project constitution at `.specify/memory/constitution.md`. This file is a TEMPLATE containing placeholder tokens in square brackets (e.g. `[PROJECT_NAME]`, `[PRINCIPLE_1_NAME]`). Your job is to (a) collect/derive concrete values, (b) fill the template precisely, and (c) propagate any amendments across dependent artifacts.
 
-**Note**: If `.specify/memory/constitution.md` does not exist yet, it should have been initialized from `.specify/templates/constitution-template.md` during project setup. If it's missing, copy the template first.
+For a missing constitution, run `bash .specify/scripts/bash/resolve-template.sh constitution-template --json`
+when installed. Initialize from the composed `TEMPLATE_CONTENT`. Stop on resolution
+errors. Only older installations without the resolver should copy
+`.specify/templates/constitution-template.md`. Preserve an existing constitution.
 
 Follow this execution flow:
 

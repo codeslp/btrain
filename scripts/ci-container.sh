@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Run btrain's CI checks inside the Linux image hosted CI uses, on this Mac
 # (OrbStack provides the docker daemon). The image carries Node 22, git 2.55,
-# jq and ast-grep 0.45.3, which is where Linux-only failures show up that
+# jq and ast-grep 0.51.4, which is where Linux-only failures show up that
 # scripts/ci-local.sh cannot reproduce on macOS (init.defaultBranch, git
 # auto-maintenance, case-sensitive paths).
 #

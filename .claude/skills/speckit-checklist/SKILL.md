@@ -42,7 +42,12 @@ Consider the user input before proceeding, when it is not empty.
 
 ## Execution Steps
 
-1. **Setup**: Run `.specify/scripts/bash/check-prerequisites.sh --json` from repo root and parse JSON for FEATURE_DIR and AVAILABLE_DOCS list.
+1. **Setup**: Run `bash .specify/scripts/bash/check-prerequisites.sh --json` from the repo root.
+   Add `--require-spec` if supported. Add `--template checklist-template` if
+   `--help` lists `--template`.
+   Read FEATURE_DIR and AVAILABLE_DOCS. Require `spec.md`. Stop on resolver errors.
+   Reserve `checklists/requirements.md` for specify and clarify. Leave new custom
+   items unchecked. Only reviewers mark requirements quality as satisfied.
    - All file paths must be absolute.
    - For single quotes in args like "I'm Groot", use escape syntax: e.g 'I'\''m Groot' (or double-quote if possible: "I'm Groot").
 
@@ -213,7 +218,7 @@ Consider the user input before proceeding, when it is not empty.
    - ✅ "Are [edge cases/scenarios] addressed in requirements?"
    - ✅ "Does the spec define [missing aspect]?"
 
-6. **Structure Reference**: Generate the checklist following the canonical template in `.specify/templates/checklist-template.md` for title, meta section, category headings, and ID formatting. If template is unavailable, use: H1 title, purpose/created meta lines, `##` category sections containing `- [ ] CHK### <requirement item>` lines with globally incrementing IDs starting at CHK001.
+6. **Structure Reference**: Generate the checklist using the returned `TEMPLATE_CONTENT` (legacy fallback `.specify/templates/checklist-template.md`) for title, meta section, category headings, and ID formatting. If template is unavailable, use: H1 title, purpose/created meta lines, `##` category sections containing `- [ ] CHK### <requirement item>` lines with globally incrementing IDs starting at CHK001.
 
 7. **Report**: Output full path to checklist file, item count, and summarize whether the run created a new file or appended to an existing one. Summarize:
    - Focus areas selected
