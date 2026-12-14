@@ -4,7 +4,6 @@ import os from "node:os"
 import { trackedExec, blob, directory, hash, read, write, relative, valid, git, exec } from "./storage.mjs"
 import { pin, localText, tlc, jarHash, jar } from "./model.mjs"
 import { acquireRequestLock } from "../review/request-lock.mjs"
-import { withFileLock } from "../core.mjs"
 
 const pilot = (root) => path.join(path.dirname(directory(root)), "btrain-formal")
 const DAY = 86400000
@@ -171,20 +170,22 @@ exec(compile(open("probe.py","rb").read(),"probe.py","exec"))`
       maxBuffer: 1024 * 1024,
       killSignal: "SIGKILL",
     }).catch((e) => e)
-    const status = p.killed
-      ? "state_space_exhausted"
-      : p.code === undefined
-        ? "partial"
-        : /PermissionError|INTERNALERROR|^ERROR /m.test(p.stdout + p.stderr)
-          ? "policy_blocked"
-          : /AssertionError/.test(p.stderr)
-            ? "validation_mismatch"
-            : "tool_unavailable"
+    const status = probeStatus(p)
     const observation = c.declaration && status === "partial" ? observations(c, p.stdout) : { status }
     return { ...observation, code: p.signal || p.code || 0, outputHash: hash([p.stdout, p.stderr]) }
   } finally {
     await fs.rm(work, { recursive: true, force: true })
   }
+}
+
+// Exit 78 is reserved for sandbox initialization refusal in the bootstrap.
+export function probeStatus(result) {
+  if (result.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") return "output_limit"
+  if (result.killed) return "timeout"
+  if (result.code === 78) return "policy_blocked"
+  if (result.code === undefined) return "partial"
+  if (/PermissionError|INTERNALERROR|^ERROR /m.test(result.stdout + result.stderr)) return "policy_blocked"
+  return /AssertionError/.test(result.stderr) ? "validation_mismatch" : "tool_unavailable"
 }
 
 export async function verify(root, head, c, options = {}) {
@@ -237,6 +238,7 @@ export async function verify(root, head, c, options = {}) {
     platform: [process.platform, process.arch, process.version],
   }
   const key = hash(inputs)
+  const { withFileLock } = await import("../core.mjs")
   const lock = await acquireRequestLock(path.join(dir, key + ".lock"), {
     serialize: withFileLock,
   })

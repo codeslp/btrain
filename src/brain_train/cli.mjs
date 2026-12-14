@@ -2111,6 +2111,9 @@ async function run() {
     const root = await resolveRepoRoot(options.repo)
     const config = await readProjectConfig(root)
     const scoped = process.env.BTRAIN_LANE_LOCKED === "1" || process.env.BTRAIN_PEER_REVIEW === "1"
+    if (scoped && realpathSync(resolveStateRoot(root)) !== realpathSync(resolveStateRoot(process.env.BTRAIN_REPO || process.cwd()))) {
+      throw Error("Formal command outside repository scope.")
+    }
     // runFormal checks the current owner and status again before authoring.
     const author = process.env.BTRAIN_PEER_REVIEW !== "1" && ["decide", "draft"].includes(rest[0])
     if (scoped && ((!author && rest[0] !== "show") || !options.lane || options.lane !== process.env.BTRAIN_LANE)) {

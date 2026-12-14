@@ -75,7 +75,7 @@ An explicit single-contract check exits zero for a clean candidate. An absent ad
 
 ## Review the evidence
 
-Claim shows a planning hint. Transition to needs-review assesses the committed diff, checks applicable local models and supplies a summary to the peer. Use `btrain formal show --lane a` to inspect the packet and `btrain formal check --lane a --fresh` to recompute it during review. Fresh skips receipt reuse, so implementation observations require a separate explicit probe run. Matching receipts can be reused for up to 24 hours. A stale or missing packet leaves an open question.
+Claim shows a planning hint. Selected checks run inline before dispatch with a 90-second scheduling budget. Setup and cleanup can add time. The checker does not yet adapt to shorter lane budgets. Transition to needs-review assesses the committed diff, checks applicable local models and supplies a summary to the peer. Use `btrain formal show --lane a` to inspect the packet and `btrain formal check --lane a --fresh` to recompute it during review. Fresh skips receipt reuse, so implementation observations require a separate explicit probe run. Matching receipts can be reused for up to 24 hours. A stale or missing packet leaves an open question.
 
 Inspect pin status, TLC bounds, the expected invariant failure in the negative control and separate implementation observations. A model pass can coexist with `validation_mismatch`. Cite `formal <digest-prefix>` from the summary and explain acceptance, deferral or requested changes. The digest records acknowledgement only. Scoped reviewers get summary access for their own lane. Full local output can include private paths and traces. Keep it out of external prompts and PRs.
 

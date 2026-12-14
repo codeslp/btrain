@@ -6,7 +6,15 @@ import os from "node:os"
 import path from "node:path"
 import { classify, assess, footprint } from "../src/brain_train/formal/discovery.mjs"
 import { runFormal, reviewPacket, readPacket } from "../src/brain_train/formal/index.mjs"
-import { verdict, leaseDraft } from "../src/brain_train/formal/model.mjs"
+import { verdict, leaseDraft, jar, jarHash } from "../src/brain_train/formal/model.mjs"
+import { hash } from "../src/brain_train/formal/storage.mjs"
+
+it("reports adapter failures separately from model limits", async () => {
+  const { probeStatus } = await import("../src/brain_train/formal/verify.mjs")
+  assert.equal(probeStatus({ killed: true }), "timeout")
+  assert.equal(probeStatus({ code: 78 }), "policy_blocked")
+  assert.equal(probeStatus({ code: "ENOENT" }), "tool_unavailable")
+})
 
 // Frozen before implementing the scanner. First half must surface.
 // Includes misleading keywords and an unclassified discovery case.
@@ -186,6 +194,11 @@ it("presents one packet to a dispatched or manual reviewer and keeps scoped sess
   const scoped = { BTRAIN_LANE: "a", BTRAIN_LANE_LOCKED: "1", BTRAIN_REPO: root, BTRAIN_PEER_REVIEW: "1" }
   assert.throws(() => run(["formal", "init", "--mode", "off", "--apply"], scoped))
   assert.throws(() => run(["formal", "show", "--lane", "b"], scoped))
+  const other = await fixture(t)
+  assert.throws(
+    () => run(["formal", "show", "--lane", "a", "--repo", other.root], scoped),
+    /refusing --repo|repository scope/,
+  )
   assert.equal(JSON.parse(run(["formal", "show", "--lane", "a", "--json"], scoped)).digest, packet.digest)
 })
 it("requires owner intent before drafting and preserves the staged artifact", async (t) => {
@@ -254,7 +267,10 @@ it("distinguishes positive observations, a stale write and incomplete implementa
 it(
   "stages a lease, detects a real mutant and keeps TLC green for an implementation-only fault",
   {
-    skip: !process.env.TLC_JAR,
+    skip: await fs.readFile(jar()).then(
+      (bytes) => hash(bytes) !== jarHash,
+      () => true,
+    ),
   },
   async (t) => {
     const { root, config, base, commit, cli } = await fixture(t)

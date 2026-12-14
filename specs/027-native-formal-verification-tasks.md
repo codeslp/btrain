@@ -4,7 +4,7 @@
 
 ## Advisory milestone · 2026-12-13
 
-The [adoption guide](../docs/formal-advisory.md) covers the opt-in CLI, claim and review integration, lease draft, TLC controls, explicit implementation probes and pilot import. Unchecked tasks include partially implemented work whose full acceptance criteria remain open. Automatic promotion, general generation, independent discovery benchmarks, exhaustive interruption and disclosure tests and consumer cutover remain outstanding.
+The [adoption guide](../docs/formal-advisory.md) covers the opt-in CLI, claim and review integration, lease draft, TLC controls, explicit implementation probes and pilot import. Unchecked tasks include partially implemented work whose full acceptance criteria remain open. Automatic promotion, general generation, independent discovery benchmarks, distinct cancellation and budget outcomes, exhaustive interruption and disclosure tests and consumer cutover remain outstanding.
 
 Local comparison on four pilot heads showed matching pins, successful bounded checks and the intended mutant violations for ResetOnce, RunRecovery, IngestLedger and DecisionReplay. All four isolated probes exited zero with partial coverage. No hooks changed. A small synthetic repository measured 60 ms cold and 62 ms warm p95 over 100 unrelated assessments. This does not establish production latency or detection accuracy.
 
