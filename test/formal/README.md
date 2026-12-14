@@ -475,6 +475,12 @@ JS
     (row 9). A return from `ready-for-pr` after rewriting a reviewed head
     still restarts the window as in entry 14. No existing event is waived.
 
+    The generated commands model ordinary PR links only. They never
+    request `--allow-pr`. The delegate exception for initial linkage is
+    exercised separately by `test/cli-internal-options.test.mjs` and
+    `test/transitions.test.mjs`. Extend the mirror before generating that
+    flag or the owner-only predicate will report a false divergence.
+
     A single-lane re-review retains the existing reviewer and PR number.
     Neither a manual role flag nor `assignBackupReviewer` may reassign that
     linked lane. Outage evidence and fallback retain their own gates.

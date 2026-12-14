@@ -7252,8 +7252,8 @@ async function patchHandoff(repoRoot, options) {
         fix: `Pass --reviewer <other-agent> explicitly, or add more agents with \`btrain agents add --repo . --agent <name>\`.`,
       })
     }
-
-    if (updates.reviewer !== undefined || !sameAgentIdentity(inferredReviewer, existingCurrent.reviewer)) updates.reviewer = inferredReviewer
+    const samePeer = normalizeAgentName(inferredReviewer).toLowerCase() === normalizeAgentName(existingCurrent.reviewer).toLowerCase()
+    if (updates.reviewer !== undefined || !samePeer) updates.reviewer = inferredReviewer
   }
 
   if (options.status !== undefined && options.next === undefined) {
@@ -8812,10 +8812,6 @@ function getAgentRunnerValue(runnerMap, agentName) {
 
 function normalizeAgentName(value) {
   return typeof value === "string" ? value.trim() : ""
-}
-
-function sameAgentIdentity(left, right) {
-  return normalizeAgentName(left).toLowerCase() === normalizeAgentName(right).toLowerCase()
 }
 
 function isAnyOtherReviewerValue(value) {
