@@ -1125,7 +1125,7 @@ function botsOptionToIds(value, prFlowConfig) {
     .filter(Boolean)
 }
 
-function buildReviewRequestBody(bot, { laneId = "", headSha = "" } = {}) {
+export function buildReviewRequestBody(bot, { laneId = "", headSha = "" } = {}) {
   const attrs = [`bot=${bot.id}`]
   if (laneId) attrs.push(`lane=${laneId}`)
   if (headSha) attrs.push(`head=${headSha}`)
@@ -1888,7 +1888,7 @@ export async function runPrRequestReview(repoRoot, options = {}) {
   return posted
 }
 
-function buildPrBody(lane) {
+export function buildPrBody(lane) {
   const packet = lane.delegationPacket || {}
   const lines = [
     "## Summary",

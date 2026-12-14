@@ -1,3 +1,4 @@
+import { migrate } from "./migration.mjs"
 import { machineDraft } from "./machine.mjs"
 import { readWorkflowEvents, withFileLock } from "../core.mjs"
 import fs from "node:fs/promises"
@@ -63,11 +64,13 @@ async function evaluate(root, p, options) {
       try {
         const impacts = assessment.findings.filter((f) => f.id === c.id).flatMap((f) => f.paths || [])
         const unmapped = impacts.filter((file) => !footprint(c, [file]).length)
+        const uncertain = unmapped.length > 0 || assessment.findings.some((f) => f.kind === "unknown")
         result = await verify(root, assessment.head, c, {
           ...options,
           deadline: until,
-          uncertain: unmapped.length > 0 || assessment.findings.some((f) => f.kind === "unknown"),
+          uncertain,
         })
+        if (uncertain) result.uncertain = true
       } catch {
         result = issue("Could not verify all required inputs")
       }
@@ -176,6 +179,16 @@ export async function readPacket(root, config, id, lane) {
   )
     return { status: "stale" }
   if (!(await currentReceipts(root, body))) return { status: "stale" }
+  for (const check of body.checks || []) {
+    if (!check.key) continue
+    const contract = p.contracts?.find((item) => item.id === check.id)
+    if (!contract) return { status: "stale" }
+    const inputs = await verify(root, body.head, contract, {
+      inspectOnly: true,
+      uncertain: check.uncertain,
+    }).catch(() => null)
+    if (inputs?.key !== check.key) return { status: "stale" }
+  }
   if (lane.reviewHead && body.head && lane.reviewHead !== body.head) return { status: "stale" }
   if (lane.headBranch && lane.reviewHead) {
     const currentHead = await revision(root, "refs/heads/" + lane.headBranch).catch(() => "")
@@ -183,33 +196,65 @@ export async function readPacket(root, config, id, lane) {
   }
   return current
 }
+const outcomes = new Set([
+  "preview",
+  "review",
+  "candidate",
+  "pass",
+  "partial",
+  "observed",
+  "invalid_input",
+  "stale",
+  "stale_model",
+  "counterexample",
+  "insensitive",
+  "validation_mismatch",
+  "not_applicable",
+  "pending",
+  "cancelled",
+  "output_limit",
+  "budget_exhausted",
+  "timeout",
+  "state_space_exhausted",
+  "policy_blocked",
+  "tool_unavailable",
+  "probe_failed",
+  "unverified",
+  "not_declared",
+  "unknown",
+])
+const publicStatus = (value) => (outcomes.has(value) ? value : "unverified")
+const publicCount = (value) => (/^[0-9,]{1,24}$/.test(String(value)) ? String(value) : "?")
 export function summary(packet, id) {
   if (!packet) return ""
-  const parts = ["Formal advisory: " + packet.status]
-  if (packet.head) parts.push("head " + packet.head.slice(0, 12))
-  if (packet.digest) parts.push("evidence " + packet.digest.slice(0, 16))
+  const parts = ["Formal advisory: " + publicStatus(packet.status)]
+  if (/^[0-9a-f]{40,64}$/.test(packet.head)) parts.push("head " + packet.head.slice(0, 12))
+  const shortDigest = /^[0-9a-f]{64}$/.test(packet.digest) ? packet.digest.slice(0, 16) : "pending"
+  if (shortDigest !== "pending") parts.push("evidence " + packet.digest.slice(0, 16))
   for (const c of (packet.checks || []).slice(0, 4)) {
     const phases = c.phases || {}
     parts.push(
       "Contract " +
         (packet.checks.indexOf(c) + 1) +
         ": " +
-        c.status +
+        publicStatus(c.status) +
         ", TLC " +
-        (phases.model?.status || "unverified") +
+        publicStatus(phases.model?.status) +
         " (" +
-        (phases.model?.distinct || "?") +
+        publicCount(phases.model?.distinct) +
         " states, depth " +
-        (phases.model?.depth ?? "?") +
+        publicCount(phases.model?.depth) +
         "), pin " +
-        (c.pin || "unknown") +
+        publicStatus(c.pin || "unknown") +
         ", controls " +
         (Object.entries(phases)
           .filter(([name]) => name.startsWith("control"))
-          .map(([, phase]) => phase.status)
+          .map(([, phase]) => publicStatus(phase.status))
           .join("/") || "unknown") +
         ", implementation " +
-        (phases.implementation?.status || (c.status === "candidate" ? "not_declared" : "unverified")) +
+        publicStatus(
+          phases.implementation?.status || (c.status === "candidate" ? "not_declared" : "unverified"),
+        ) +
         (Object.values(phases).some((x) => x.reused) ? " (reused)" : ""),
     )
   }
@@ -221,7 +266,7 @@ export function summary(packet, id) {
       "Inspect btrain formal show" +
         (id ? " --lane " + id : "") +
         ". Check bounds and missing observations. Include formal " +
-        (packet.digest?.slice(0, 16) || "pending") +
+        shortDigest +
         " followed immediately by accept, defer <reason> or request changes in the review summary.",
     )
   }
@@ -265,7 +310,7 @@ export async function recordDisposition(root, config, id, lane, details) {
 export async function runFormal(request) {
   const { root, command, options } = request
   if (
-    (["init", "import", "promote"].includes(command) && options.apply === true) ||
+    (["init", "import", "promote", "migrate"].includes(command) && options.apply === true) ||
     ["draft", "decide"].includes(command)
   ) {
     const lock = path.join(directory(root), "author.lock")
@@ -278,12 +323,19 @@ export async function runFormal(request) {
 async function executeFormal({ root, config, command, options, lane, actor }) {
   const dir = directory(root)
   const file = path.join(dir, "policy.json")
-  const p = command === "init" && options.mode === "off" ? null : await policy(root, config)
+  const p =
+    command === "migrate" || (command === "init" && options.mode === "off")
+      ? null
+      : await policy(root, config)
   const enabled = getEffectiveFeatureMap(config).formal
   const mode = p ? "advisory" : "off"
   const head = options.head || lane?.reviewHead || "HEAD"
   const base = options.base || lane?.reviewBase
   const id = options.contract
+  if (command === "migrate") {
+    if (!enabled && options.rollback !== true) throw Error("Enable the formal feature first")
+    return migrate(root, options)
+  }
   if (command === "doctor") {
     const hook = path.join(path.dirname(dir), "hooks", "post-commit")
     const postCommit = await fs.lstat(hook).then(
@@ -383,7 +435,16 @@ async function executeFormal({ root, config, command, options, lane, actor }) {
         signal: options.signal,
         "budget-ms": options["budget-ms"],
       })
-    return evaluate(root, p, { ...options, base, head })
+    return evaluate(root, p, {
+      base,
+      head,
+      contract: id,
+      fresh: options.fresh === true,
+      signal: options.signal,
+      deadline: typeof options.deadline === "number" ? options.deadline : undefined,
+      "budget-ms": options["budget-ms"],
+      "probe-sha": options["probe-sha"],
+    })
   }
   if (!["draft", "decide"].includes(command) || !valid(id))
     throw Error("Expected formal command and valid contract identifier")

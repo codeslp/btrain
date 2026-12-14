@@ -11,6 +11,17 @@ Use this skill to run the full TLA+ gate over every `.tla` under `specs/tla/` an
 
 Single-command answer to "does the formal surface of the spec pass right now, and if not, where?" — suitable for CI exit codes and reviewer review-packets. Pre-handoff uses `tla-pin-sync --check` only (spec 002 §5.3).
 
+## Native advisory evidence
+
+When the repository opts into native advisory checks, use `btrain formal doctor` in an
+unscoped session to inspect the policy and tools. Use `btrain formal assess --lane <id>
+--base <base> --head HEAD` for the committed change. The needs-review transition runs
+selected native checks automatically. Read `btrain formal show --lane <id>` before the
+verdict. Verify the source, bounds, control witness and implementation observations.
+Cite `formal <digest-prefix> accept`, `formal <digest-prefix> request changes` or
+`formal <digest-prefix> defer <reason>`. Keep raw traces private. Leave pilot migration,
+adapter execution and promotion to the authorized operator. Retain stricter existing gates.
+
 ## Workflow
 
 1. Run `tla-pin-sync` across all `.tla` under `specs/tla/`. If any pin is stale, stop and return the stale list. Do not proceed to TLC — a stale pin means the `.tla` may be checking a spec that no longer matches its current prose, and a passing verdict would be misleading.

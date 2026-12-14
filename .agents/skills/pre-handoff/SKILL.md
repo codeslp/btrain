@@ -25,7 +25,15 @@ Block bad review handoffs before they reach the reviewer.
      `--why` and record `_skipped`, timeouts, or missing authentication with `--gap`.
    - Block when the tier requires context but there is neither a receipt nor an explicit
      skip/gap. Provider availability itself remains a soft gate.
-5. **Formal-impact gate** — classify the lane before you run verification:
+5. **Native advisory evidence** — inspect the planning hint in `btrain handoff --lane <id>`.
+   When enabled, confirm the rule on the final commit with `btrain formal decide` if the
+   inputs changed. The transition to needs-review assesses the committed diff and checks
+   applicable contracts once before dispatch. Use `btrain formal show --lane <id>` to inspect
+   the resulting packet. Keep private paths and traces local. Record missing observations
+   as gaps. The independent reviewer cites the current digest and disposition.
+   Preserve all existing project checks below.
+
+   **Formal-impact gate** — classify the lane before you run verification:
    - `none`: the diff does not change modeled prose, TLA+ artifacts, the formal
      harness, or a modeled runtime entry point. Record the reason in `--preflight`.
    - `validation`: the diff changes the formal harness, the pin tool, or a modeled
