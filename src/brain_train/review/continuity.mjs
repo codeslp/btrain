@@ -8,6 +8,7 @@ import { authorLabs, resolveAgentLab, tierOf } from "./labs.mjs"
 import { runReviewRequest } from "./request.mjs"
 
 const exec = promisify(execFile)
+const identity = name => String(name || "").trim().toLowerCase()
 export const digest = value => createHash("sha256").update(JSON.stringify(value)).digest("hex")
 
 export function reviewRound(value = process.env.BTRAIN_PEER_REVIEW_ROUND) {
@@ -45,7 +46,7 @@ export async function verifyAttempt({ repoRoot, config, lane, laneId, events, ac
   const binding = attempts.findLast(e => e.type === "review-request")?.details
   if (process.env.BTRAIN_PEER_REVIEW !== "1" || !round.id || active?.id !== round.id || attempt?.attemptId !== round.id
     || lane.status !== "needs-review" || lane.lastUpdated !== round.updated
-    || active.reviewer !== actor || lane.reviewer !== actor
+    || identity(active.reviewer) !== identity(actor) || identity(lane.reviewer) !== identity(actor)
     || active.requestId !== binding?.requestId || !(Date.parse(attempt.deadline) > Date.now())
     || binding.key !== bindingFor(repoRoot, config, lane, events, laneId).key) {
     throw new Error("This review attempt ended or its inputs changed. Recheck the lane before continuing.")
@@ -80,7 +81,7 @@ export async function runAssignedReview({
       if (activeAttempt(foldReviewRecord(history))?.id !== event.details.attemptId) return
     } else {
       if (latest.status !== "needs-review" || latest.lastUpdated !== lane.lastUpdated
-        || latest.reviewer !== agentName || !await lock.stillHeld()
+        || identity(latest.reviewer) !== identity(agentName) || !await lock.stillHeld()
         || bindingFor(repoRoot, config, latest, history, laneId).key !== binding.key) {
         throw new Error("The assigned peer review changed before dispatch.")
       }

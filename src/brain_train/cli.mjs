@@ -51,7 +51,8 @@ import {
 } from "./core.mjs"
 import { activityKindFor, recordReviewActivity } from "./review/activity.mjs"
 import { reviewRound, verifyAttempt } from "./review/continuity.mjs"
-import { formatReviewLine } from "./review/record.mjs"
+import { activeAttempt, foldReviewRecord, formatReviewLine } from "./review/record.mjs"
+import { requestLockPath, reconcileStopped } from "./review/request-lock.mjs"
 import { runSlackCommand, SLACK_SUBCOMMANDS } from "./slack/cli.mjs"
 import { buildSlackReaders, readLaneStates } from "./slack-readers.mjs"
 import { deliverAfterCommand, threadLines } from "./slack/index.mjs"
@@ -156,6 +157,8 @@ Usage:
   btrain review run [--repo <path>] [--mode <manual|parallel|hybrid>] [--base <ref>]   Run the configured review workflow
   btrain review status [--repo <path>]                                           Show review mode and latest review artifact
   btrain review check --lane <id> [--fresh] -- npm test | node --test [files]     Verify or resume a dispatched review check
+  btrain review reconcile --lane <id> --attempt <id> --confirmed-stopped --reason <text>
+                                                                                Owner records a verified stopped review without approving
   btrain review code --lane <id> [--repo <path>] [--base <ref>] [--head <ref>] [--format json|summary]
                                                                                 Run deterministic code-review rules (hardcoded-secret, cors-wildcard, unprotected-route, env-var-required, new-dependency) against the lane diff. Exit 2 if any hard violation. Per-line "// btrain-allow: <rule-id>" suppresses.
   btrain review context --lane <id> [--repo <path>] [--effort low|medium|high] [--limit <n>] [--format json|summary]
@@ -2273,7 +2276,7 @@ async function run() {
       const actor = result.agentCheck.agentName
       const attempt = await verifyAttempt({ repoRoot, config, laneId, lane: result.current, actor, events })
       for (const { state, argv } of pendingChecks(events, attempt, actor)) {
-        console.log(`Previous check (${state}): btrain review check -- ${argv.join(" ")}`)
+        console.log(`Previous check (${state}): btrain review check${laneId ? " --lane " + laneId : ""} -- ${argv.join(" ")}`)
       }
     }
     return
@@ -2511,19 +2514,46 @@ async function run() {
   }
 
   if (command === "review") {
-    const subcommand = ["run", "status", "code", "context", "check"].includes(rest[0]) ? rest[0] : null
+    const subcommand = ["run", "status", "code", "context", "check", "reconcile"].includes(rest[0]) ? rest[0] : null
     if (!subcommand) {
       throw new BtrainError({
         message: "`btrain review` requires a subcommand.",
         reason: "No subcommand was provided.",
         fix: "btrain review run --repo . --mode parallel",
-        context: "Available subcommands: run, status, code, context, check.",
+        context: "Available subcommands: run, status, code, context, check, reconcile.",
       })
     }
 
     const delimiter = subcommand === "check" ? rest.indexOf("--") : -1
     const options = parseOptions(rest.slice(1, delimiter < 0 ? undefined : delimiter))
     const repoRoot = await resolveRepoRoot(options.repo)
+    if (subcommand === "reconcile") {
+      if (process.env.BTRAIN_LANE_LOCKED === "1" || process.env.BTRAIN_LOOP_ACTIVE === "1"
+        || options["confirmed-stopped"] !== true || typeof options.reason !== "string" || !options.reason.trim()) {
+        throw new Error("The lane owner must verify both processes stopped and supply --confirmed-stopped and --reason.")
+      }
+      const laneId = options.lane || ""
+      const config = await readProjectConfig(repoRoot)
+      if (getLaneConfigs(config) && !laneId) throw new Error("Specify the review lane.")
+      const { handoffPath } = await checkHandoff(repoRoot, { laneId })
+      const file = requestLockPath(path.join(resolveStateRoot(repoRoot), ".btrain", "reviews"), laneId)
+      await withFileLock(file + ".reconcile", () => withFileLock(handoffPath + ".lock", async () => {
+        const { current, agentCheck } = await checkHandoff(repoRoot, { laneId })
+        if (agentCheck.status !== "verified" || agentCheck.agentName !== current.owner || current.status !== "needs-review") {
+          throw new Error("Only the verified owner of a lane in needs-review may reconcile a stopped attempt.")
+        }
+        const events = await readWorkflowEvents(repoRoot, config, laneId)
+        const attempt = activeAttempt(foldReviewRecord(events))
+        const nonce = events.findLast(e => e.type === "review-attempt")?.details?.nonce
+        if (!nonce || !attempt || attempt.id !== options.attempt) throw new Error("No matching open review attempt.")
+        await reconcileStopped(file, nonce, () => appendWorkflowEvent(repoRoot, config, {
+          type: "review-attempt-ended", laneId, actor: current.owner,
+          details: { attemptId: attempt.id, outcome: "failed", detail: "operator-confirmed-stop", reason: options.reason },
+        }))
+      }))
+      console.log("Stopped attempt recorded. Review remains pending.")
+      return
+    }
     await recordLaneActivity(repoRoot, options, "review", subcommand)
 
     if (subcommand === "check") {

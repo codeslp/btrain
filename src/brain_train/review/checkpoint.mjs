@@ -54,12 +54,13 @@ async function executable(name) {
 async function tree(cwd, home) {
   const git = async args => (await exec("git", args, { cwd, maxBuffer: 16 * 1024 * 1024 })).stdout
   const head = (await git(["rev-parse", "--verify", "HEAD"])).trim()
-  const files = await git(["ls-files", "-z", "--cached", "--others", "--exclude=.btrain/",
-    "--exclude=.claude/collab/", "--exclude=.claude/worktrees/"])
+  const excluded = [".btrain/", ".claude/collab/", ".claude/worktrees/", ".zvec-grep/",
+    "agentchattr/.venv/", "agentchattr/data/", "agentchattr/uploads/", "data/agentchattr_log.jsonl", "data/claude_queue.jsonl"]
+  const files = await git(["ls-files", "-z", "--cached", "--others", ...excluded.map(entry => "--exclude=/" + entry)])
   const inputs = createHash("sha256")
   let size = 0
   for (const file of files.split("\0").filter(Boolean).sort()) {
-    if (file.startsWith(".claude/collab/") || file.includes("\ufffd")) return null
+    if (file.startsWith(".claude/collab/HANDOFF") || file.startsWith(".claude/worktrees/") || file.includes("\ufffd")) return null
     const absolute = path.join(cwd, file)
     if (home.startsWith(cwd + path.sep) && absolute.startsWith(home + path.sep)) continue
     const info = await fs.lstat(absolute)
@@ -68,8 +69,13 @@ async function tree(cwd, home) {
       const target = await fs.realpath(absolute)
       const targetInfo = await fs.stat(target)
       size += targetInfo.size
-      if (!target.startsWith(cwd + path.sep) || !targetInfo.isFile() || size > 256 * 1024 * 1024) return null
-      value = [target, hash(await fs.readFile(target))]
+      if (!target.startsWith(cwd + path.sep) || size > 256 * 1024 * 1024) return null
+      if (targetInfo.isFile()) value = [target, hash(await fs.readFile(target))]
+      else if (targetInfo.isDirectory() && target === path.join(cwd, "node_modules")) {
+        // A dependency can link back to the dependency root. Its contents
+        // are already in the scan, so fingerprint the link without recursion.
+        value = [target, await fs.readlink(absolute)]
+      } else return null
     } else {
       size += info.size
       if (!info.isFile() || size > 256 * 1024 * 1024) return null
@@ -139,10 +145,23 @@ export async function runCheck({ repoRoot, home, argv, actor, fresh, transaction
   const directory = path.join(home, "review-evidence")
   const checkId = digest([cwd, argv])
   const env = { ...process.env }
+  let command = argv
   delete env.BTRAIN_PEER_REVIEW_ROUND
   delete env.NODE_TEST_CONTEXT
   env.BTRAIN_REPO = cwd
-  const readSource = head => fingerprint({ cwd, home, binary, env, argv, head })
+  // Match this project's npm test environment for individual Node files.
+  // Only use the preloader shipped with this CLI, never an arbitrary import.
+  if (argv[0] === "node") {
+    const preload = "test/helpers/git-test-env.mjs"
+    const shipped = await fs.readFile(new URL("../../../" + preload, import.meta.url)).catch(() => null)
+    const local = await fs.readFile(path.join(cwd, preload)).catch(() => null)
+    if (shipped && local?.equals(shipped)) {
+      command = ["node", "--import", "./" + preload, ...argv.slice(1)]
+      for (const key of ["BTRAIN_AGENT", "BRAIN_TRAIN_AGENT", "BTRAIN_LANE", "BTRAIN_LANE_LOCKED",
+        "BTRAIN_REPO", "BTRAIN_LOOP_ACTIVE", "BTRAIN_PEER_REVIEW"]) delete env[key]
+    }
+  }
+  const readSource = head => fingerprint({ cwd, home, binary, env, argv: command, head })
   const { head } = await transaction(({ lane }) => ({ head: lane.reviewHead }))
   const source = await readSource(head)
   const runId = randomUUID()
@@ -161,7 +180,7 @@ export async function runCheck({ repoRoot, home, argv, actor, fresh, transaction
     console.log("Reused verified check: " + argv.join(" "))
     return 0
   }
-  const result = await execute(binary, argv.slice(1), cwd, env, start.deadline)
+  const result = await execute(binary, command.slice(1), cwd, env, start.deadline)
   const finishedAt = new Date().toISOString()
   const stable = source && digest(source) === digest(await readSource(head))
   const receipt = JSON.stringify({
@@ -169,11 +188,17 @@ export async function runCheck({ repoRoot, home, argv, actor, fresh, transaction
   })
   const evidence = hash(receipt)
   await fs.mkdir(directory, { recursive: true, mode: 0o700 })
-  await fs.writeFile(path.join(directory, evidence + ".json"), receipt, { flag: "wx", mode: 0o600 })
   await transaction(async ({ events, append, attempt }) => {
     const latest = events.findLast(e => e.type === "review-check-started" && e.details?.checkId === checkId)
     if (attempt.attemptId !== start.attemptId || latest?.details?.runId !== runId) throw new Error("Check was superseded.")
-    await append("review-check-finished", { runId, checkId, finishedAt, code: result.code, evidence })
+    const file = path.join(directory, evidence + ".json")
+    await fs.writeFile(file, receipt, { flag: "wx", mode: 0o600 })
+    try {
+      await append("review-check-finished", { runId, checkId, finishedAt, code: result.code, evidence })
+    } catch (error) {
+      await fs.rm(file, { force: true })
+      throw error
+    }
   })
   console.log((stable && result.code === 0 ? "Saved verified check: " : "Check not reusable: ") + argv.join(" "))
   return result.code

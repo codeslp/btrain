@@ -41,6 +41,29 @@ function abandoned(owner) {
     && owner.worker > 1 && exited(-owner.worker)
 }
 
+export function requestLockPath(reviewsDir, laneId) {
+  return path.join(reviewsDir, laneId ? "lane-" + encodeURIComponent(laneId) + ".lock" : "repo.lock")
+}
+
+// The caller serializes against acquisition, then holds the handoff lock.
+// Persist the end *before* unlinking. Neither a missing lock nor its age
+// alone is evidence of a stopped worker.
+export async function reconcileStopped(lockPath, nonce, endAttempt) {
+  const owner = await fs.readFile(lockPath, "utf8").then(JSON.parse).catch(error => {
+    if (error.code !== "ENOENT") throw error
+    return null
+  })
+  if (owner) {
+    if (owner.nonce !== nonce) throw new Error("The review lock belongs to a different attempt.")
+    if (owner.host === host && (!exited(owner.pid)
+      || (Number.isSafeInteger(owner.worker) && !exited(-owner.worker)))) {
+      throw new Error("The dispatcher or its reviewer group is still running.")
+    }
+  }
+  await endAttempt()
+  if (owner && await readNonce(lockPath) === nonce) await fs.unlink(lockPath)
+}
+
 async function createLock(lockPath, owner) {
   await fs.mkdir(path.dirname(lockPath), { recursive: true })
   const handle = await fs.open(lockPath, "wx")

@@ -42,8 +42,7 @@
 // notify runner (never a candidate: the caller leaves it out of `candidates`).
 
 import { randomUUID } from "node:crypto"
-import path from "node:path"
-import { acquireRequestLock } from "./request-lock.mjs"
+import { acquireRequestLock, requestLockPath } from "./request-lock.mjs"
 import { activeAttempt, attemptsForCurrentRequest, foldReviewRecord } from "./record.mjs"
 import { getReviewPolicy } from "./review-config.mjs"
 import { classifyExit } from "./runner-table.mjs"
@@ -55,22 +54,26 @@ export const DEFAULT_POLL_INTERVAL_MS = 5_000
 export async function withReviewDispatch({
   reviewsDir, laneId, readLane, readEvents, matches, observe, dispatch, serialize,
 }) {
-  const file = laneId ? `lane-${encodeURIComponent(laneId)}.lock` : "repo.lock"
-  const lockPath = path.join(reviewsDir, file)
+  const lockPath = requestLockPath(reviewsDir, laneId)
   const lock = await acquireRequestLock(lockPath, { recoverStale: false, serialize })
   const wait = `btrain handoff wait${laneId ? ` --lane ${laneId}` : ""}`
   const watching = `Review already in progress. Follow with ${wait}.`
+  const uncertain = attempt => `Review ownership uncertain. Verify the dispatcher and worker stopped before running btrain review reconcile${laneId ? " --lane " + laneId : ""} --attempt ${attempt?.id || "<id>"} --confirmed-stopped --reason "<evidence>".`
   if (!lock.acquired) {
     const reason = lock.reason === "uncertain"
-      ? `Review ownership uncertain. Verify the dispatcher and reviewer have stopped before clearing ${lockPath}.`
+      ? uncertain(activeAttempt(foldReviewRecord(await readEvents())))
       : watching
     return observe(await readLane(), reason)
   }
   try {
-    const attempt = activeAttempt(foldReviewRecord(await readEvents()))
+    const events = await readEvents()
+    const attempt = activeAttempt(foldReviewRecord(events))
     const latest = await readLane()
     if (latest.status !== "needs-review" || !matches(latest)) {
       return observe(latest, "The assigned peer review changed before dispatch.")
+    }
+    if (attempt && !lock.recoveredNonce && events.findLast(e => e.type === "review-attempt")?.details?.nonce) {
+      return observe(latest, uncertain(attempt))
     }
     if ((attempt && !lock.recoveredNonce) || !await lock.stillHeld()) return observe(latest, watching)
     return await dispatch(lock)

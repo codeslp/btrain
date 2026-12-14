@@ -10087,7 +10087,7 @@ async function executeLoopCliRunner(
   runner,
   { repoRoot, laneId = "", timeoutMs, onEvent, reviewState, reviewLock },
 ) {
-  if (reviewLock && !reviewState.attemptId && agentName === reviewState.reviewer) {
+  if (reviewLock && !reviewState.attemptId && agentName.toLowerCase() === reviewState.reviewer.toLowerCase()) {
     const config = await readProjectConfig(repoRoot)
     const handoffPath = getLaneHandoffPath(repoRoot, config, laneId) || getConfiguredRepoPaths(repoRoot, config).handoffPath
     return runAssignedReview({
