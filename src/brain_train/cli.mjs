@@ -149,7 +149,7 @@ Usage:
   btrain dashboard stop [--repo <path>]                                         Stop the repo HUD started by btrain
   btrain formal doctor|init [--mode advisory|off] [--apply] [--json]             Inspect or opt into clone-local advisory checks
   btrain formal scan|assess|check|show [--lane <id>] [--base <ref>] [--head <ref>] [--contract <id>] [--json]
-  btrain formal decide|draft --lane <id> --contract <id>                        Confirm a written rule or stage a model
+  btrain formal decide|draft --lane <id> --contract <id> --head <sha>           Reconfirm on the final review commit
   btrain formal import --from manifest|local-pilot [--contract <id>] [--head <sha>] [--apply]  Stage a candidate
   btrain harness list [--repo <path>]                                            List bundled and repo-local harness profiles
   btrain harness inspect [--repo <path>] [--profile <name>]                      Inspect one harness profile (defaults to active)

@@ -92,9 +92,10 @@ export async function policy(root, config) {
   let dir
   try {
     dir = directory(root)
-  } catch (e) {
-    if (e.code === "ENOENT") return null
-    throw e
+  } catch {
+    // A submodule or bare worktree may have no eligible policy location.
+    // Explicit init still reports the storage error to the operator.
+    return null
   }
   const value = await read(path.join(dir, "policy.json"))
   return value?.mode === "advisory" && value.schemaVersion === 1 ? value : null

@@ -33,6 +33,16 @@ btrain formal draft --lane a --contract Lease --template lease --head HEAD
 
 The private draft JSON includes the source hash, model, TLC configuration, intended example, mutation and checker output. Its sibling `.tla` and `.cfg` files contain the proposed inputs. This template models one takeover and late acknowledgement. It makes no progress or fairness claim. Inspect the scope, assumptions and mutant witness. Other scenarios get a writer brief when the template is omitted. No remote authoring service runs. Alternatives to `model` are `covered`, `defer` and `ordinary` with `--reason` and `--revisit`. Decisions attach to matching IDs for the same lane, owner, task and commit. They never suppress checks.
 
+**Reconfirm after committing the implementation.** A planning decision is valid only on its original commit. Before requesting review, run assess on the final diff and repeat decide using the exact finding ID and final SHA. For example, if the assessment reports an `objective` finding, use the following commands.
+
+```sh
+final=$(git rev-parse HEAD)
+btrain formal assess --lane a --base main --head "$final"
+btrain formal decide --lane a --contract objective --action model --source rules.md --heading Ownership --head "$final"
+```
+
+The review packet attaches the decision only to that matching finding. Repeat for applicable contract or risk IDs after any further commits.
+
 ## Bind a reviewed candidate
 
 Review the generated files and add them under normal file locks. For example, commit `specs/tla/Lease.tla`, `specs/tla/Lease.cfg` and this `specs/tla/contracts.json` alongside the implementation.
@@ -75,7 +85,7 @@ An explicit single-contract check exits zero for a clean candidate. An absent ad
 
 ## Review the evidence
 
-Claim shows a planning hint. Selected checks run inline before dispatch with a 90-second scheduling budget. Setup and cleanup can add time. The checker does not yet adapt to shorter lane budgets. Transition to needs-review assesses the committed diff, checks applicable local models and supplies a summary to the peer. Use `btrain formal show --lane a` to inspect the packet and `btrain formal check --lane a --fresh` to recompute it during review. Fresh skips receipt reuse, so implementation observations require a separate explicit probe run. Matching receipts can be reused for up to 24 hours. A stale or missing packet leaves an open question.
+Claim shows a planning hint. Selected checks run inline before dispatch with a 90-second scheduling budget. Setup and cleanup can add time. The checker does not yet adapt to shorter lane budgets. Transition to needs-review assesses the committed diff, checks applicable local models and supplies a summary to the peer. Use `btrain formal show --lane a` to inspect the packet during review. An unscoped operator can recompute it with `btrain formal check --lane a --fresh`. Fresh skips receipt reuse, so implementation observations require a separate explicit probe run. Matching receipts can be reused for up to 24 hours. A stale or missing packet leaves an open question.
 
 Inspect pin status, TLC bounds, the expected invariant failure in the negative control and separate implementation observations. A model pass can coexist with `validation_mismatch`. Cite `formal <digest-prefix>` from the summary and explain acceptance, deferral or requested changes. The digest records acknowledgement only. Scoped reviewers get phase statuses and search depth for their own lane. Ask an unscoped operator to confirm bounds and invariant details when only a summary is visible. Full local output can include private paths and traces. Keep it out of external prompts and PRs.
 

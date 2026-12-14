@@ -9,6 +9,13 @@ import { runFormal, reviewPacket, readPacket } from "../src/brain_train/formal/i
 import { verdict, leaseDraft, jar, jarHash } from "../src/brain_train/formal/model.mjs"
 import { hash } from "../src/brain_train/formal/storage.mjs"
 
+it("leaves pointer checkouts silent without regular private storage", async (t) => {
+  const { root, config } = await fixture(t)
+  await fs.rename(path.join(root, ".git"), path.join(root, "git-data"))
+  await fs.writeFile(path.join(root, ".git"), "gitdir: git-data\n")
+  assert.equal(await readPacket(root, config, "a", { status: "needs-review" }), null)
+})
+
 it("reports adapter failures separately from model limits", async () => {
   const { probeStatus } = await import("../src/brain_train/formal/verify.mjs")
   assert.equal(probeStatus({ killed: true }), "timeout")
@@ -164,6 +171,9 @@ it("presents one packet to a dispatched or manual reviewer and keeps scoped sess
     "writer_pending",
   )
   const head = await commit("worker.js", "function retryLeaseWrite() {}")
+  const finalDecision = [...decide, "--head", head]
+  finalDecision[5] = "objective"
+  assert.equal(JSON.parse(run(finalDecision, writer)).sha, head)
   run([
     "handoff",
     "update",
@@ -191,6 +201,7 @@ it("presents one packet to a dispatched or manual reviewer and keeps scoped sess
   ])
   const packet = JSON.parse(run(["formal", "show", "--lane", "a", "--json"]))
   assert.equal(packet.head, head)
+  assert.equal(packet.findings.find((f) => f.id === "objective").decision.sha, head)
   assert.match(run(["handoff", "--lane", "a"]), new RegExp(packet.digest.slice(0, 16)))
   const scoped = { BTRAIN_LANE: "a", BTRAIN_LANE_LOCKED: "1", BTRAIN_REPO: root, BTRAIN_PEER_REVIEW: "1" }
   assert.throws(() => run(["formal", "init", "--mode", "off", "--apply"], scoped))
