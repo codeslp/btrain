@@ -1,7 +1,7 @@
 import os from "node:os"
 import fs from "node:fs/promises"
 import path from "node:path"
-import { trackedExec, hash, blob, secure, valid } from "./storage.mjs"
+import { exec, trackedExec, hash, blob, secure, valid } from "./storage.mjs"
 
 export const jarHash = "936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88"
 export const jar = () => process.env.TLC_JAR || path.join(os.homedir(), ".btrain/formal/tla2tools.jar")
@@ -53,11 +53,77 @@ export function verdict(out, code) {
   }
   return { status: "invalid_input" }
 }
+export function allowedBundle({ model, cfg, controls = [] }) {
+  // Reject I/O modules at import and again on each concrete mutant. The
+  // sandbox remains mandatory regardless of this conservative token check.
+  return ![model, cfg, ...controls.flatMap((c) => c.replace)].some((text) =>
+    /\b(?:Json\w*|IOUtils|CSV\w*|Serialize|Deserialize|ReadFile|WriteFile|TLCSerialize|TLCDeserialize)\b/i.test(
+      text,
+    ),
+  )
+}
+
+async function isolate(cwd, args) {
+  if (process.platform === "darwin") {
+    const java = await fs.realpath((await exec("/usr/bin/which", ["java"])).stdout.trim())
+    const home = path.dirname(path.dirname(java))
+    const quote = JSON.stringify
+    const profile = `(version 1)(deny default)
+      (allow process-exec (literal ${quote(java)})) (allow file-read* (subpath "/private/preboot") (subpath "/System/Volumes/Preboot") (subpath "/private/var/db/dyld") (literal "/") (subpath "/private/var/db/os_eligibility"))
+      (allow sysctl-read file-read-metadata file-map-executable)
+      (allow file-read* (subpath "/System") (subpath "/usr") (subpath "/Library/Apple")
+        (subpath "/private/var/db/dyld") (subpath "/opt/homebrew/Cellar") (subpath "/opt/homebrew/opt")
+        (literal "/private/etc/localtime") (literal "/dev/random") (literal "/dev/urandom")
+        (subpath ${quote(home)}))
+      (allow file-read* file-write* (literal "/dev/null") (subpath ${quote(cwd)}))`
+    return ["/usr/bin/sandbox-exec", ["-p", profile, java, ...args]]
+  }
+  if (process.platform === "linux") {
+    // No checkout, user home, host tmp, network, or inherited host root.
+    await fs.access("/usr/bin/bwrap")
+    const mounts = []
+    for (const dir of [
+      "/usr",
+      "/lib",
+      "/lib64",
+      "/etc/alternatives",
+      "/etc/java-17-openjdk",
+      "/etc/java-21-openjdk",
+    ]) {
+      if (await fs.stat(dir).catch(() => null)) mounts.push("--ro-bind", dir, dir)
+    }
+    return [
+      "/usr/bin/bwrap",
+      [
+        "--unshare-all",
+        "--die-with-parent",
+        "--new-session",
+        ...mounts,
+        "--proc",
+        "/proc",
+        "--dev",
+        "/dev",
+        "--tmpfs",
+        "/tmp",
+        "--bind",
+        cwd,
+        cwd,
+        "--chdir",
+        cwd,
+        "/usr/bin/java",
+        ...args,
+      ],
+    ]
+  }
+  throw Error("No TLC sandbox")
+}
+
 export async function tlc(bundle, timeout = 45000, lock) {
+  if (!allowedBundle(bundle)) return { status: "policy_blocked" }
   const { name, model, cfg } = bundle
   if (!valid(name) || !cfg.includes("SPECIFICATION") || !cfg.includes("INVARIANT"))
     return { status: "invalid_input" }
-  const cwd = await fs.mkdtemp(path.join(os.tmpdir(), "bt-tlc-"))
+  const cwd = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "bt-tlc-")))
   try {
     const bytes = await fs.readFile(jar())
     if (hash(bytes) !== jarHash) return { status: "policy_blocked" }
@@ -66,12 +132,47 @@ export async function tlc(bundle, timeout = 45000, lock) {
     await fs.writeFile(path.join(cwd, name + ".cfg"), cfg)
     // Only the built-in template and explicitly trusted, local snapshots
     // reach this process. Never load project files on the JVM classpath.
+    // TLC exports a fingerprint set via Java RMI even in single-worker mode.
+    // Supply an unbound socket that never accepts connections. This keeps all
+    // network operations denied without changing the model or the pinned jar.
+    await fs.writeFile(
+      path.join(cwd, "Offline.java"),
+      `
+import java.io.*;
+import java.net.*;
+import java.rmi.server.RMISocketFactory;
+class Offline {
+  public static void main(String[] args) throws Exception {
+    RMISocketFactory.setSocketFactory(new RMISocketFactory() {
+      public Socket createSocket(String host, int port) throws IOException {
+        throw new SocketException("Offline model checker");
+      }
+      public ServerSocket createServerSocket(int port) throws IOException {
+        return new ServerSocket() {
+          public int getLocalPort() { return 1; }
+          public synchronized Socket accept() throws IOException {
+            while (!isClosed()) {
+              try { wait(); } catch (InterruptedException e) { throw new InterruptedIOException(); }
+            }
+            throw new SocketException("Closed");
+          }
+          public synchronized void close() throws IOException { super.close(); notifyAll(); }
+        };
+      }
+    });
+    tlc2.TLC.main(args);
+  }
+}`,
+    )
     const args = [
       "-Xmx384m",
+      "-XX:-UsePerfData",
+      "-Djava.io.tmpdir=" + cwd,
+      "-Duser.home=" + cwd,
       "-XX:+UseParallelGC",
       "-cp",
       "tools.jar",
-      "tlc2.TLC",
+      "Offline.java",
       "-workers",
       "1",
       "-config",
@@ -79,7 +180,9 @@ export async function tlc(bundle, timeout = 45000, lock) {
       name + ".tla",
     ]
     const env = { HOME: cwd, PATH: process.env.PATH, LC_ALL: "C" }
-    const p = await trackedExec(lock, "java", args, {
+    const sandbox = await isolate(cwd, args).catch(() => null)
+    if (!sandbox) return { status: "policy_blocked" }
+    const p = await trackedExec(lock, sandbox[0], sandbox[1], {
       cwd,
       env,
       timeout,
@@ -89,6 +192,7 @@ export async function tlc(bundle, timeout = 45000, lock) {
     if (p.killed || p.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") return { status: "state_space_exhausted" }
     if (p.code === "ENOENT") return { status: "tool_unavailable" }
     const output = (p.stdout || "") + (p.stderr || "")
+    if (/^(sandbox-exec|bwrap):/m.test(output)) return { status: "policy_blocked" }
     return { ...verdict(output, p.code ?? 0), outputHash: hash(output), trace: output.slice(-16000) }
   } catch {
     return { status: "tool_unavailable" }

@@ -9,6 +9,15 @@ import { runFormal, reviewPacket, readPacket } from "../src/brain_train/formal/i
 import { verdict, leaseDraft, jar, jarHash } from "../src/brain_train/formal/model.mjs"
 import { hash } from "../src/brain_train/formal/storage.mjs"
 
+it("rejects IO operators in models, configuration and mutations before execution", async () => {
+  const { allowedBundle } = await import("../src/brain_train/formal/model.mjs")
+  const bundle = leaseDraft()
+  assert.ok(allowedBundle(bundle))
+  assert.equal(allowedBundle({ ...bundle, model: bundle.model + "\nEXTENDS Json" }), false)
+  assert.equal(allowedBundle({ ...bundle, cfg: "JsonSerialize" }), false)
+  assert.equal(allowedBundle({ ...bundle, controls: [{ replace: ["x", "JsonDeserialize"] }] }), false)
+})
+
 it("leaves pointer checkouts silent without regular private storage", async (t) => {
   const { root, config } = await fixture(t)
   await fs.rename(path.join(root, ".git"), path.join(root, "git-data"))

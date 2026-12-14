@@ -2,7 +2,7 @@ import fs from "node:fs/promises"
 import path from "node:path"
 import { blob, directory, read, write, hash, valid, policy, revision, relative, exec } from "./storage.mjs"
 import { assess, classify, contracts } from "./discovery.mjs"
-import { jar, jarHash, leaseDraft, pin, tlc } from "./model.mjs"
+import { allowedBundle, jar, jarHash, leaseDraft, pin, tlc } from "./model.mjs"
 import { adapterPath, importPilot, verify } from "./verify.mjs"
 import { getEffectiveFeatureMap } from "../repo_mode.mjs"
 
@@ -255,6 +255,7 @@ export async function runFormal({ root, config, command, options, lane, actor })
         throw Error("Review the model and specify its full commit SHA with --head before staging")
     } else if (options.from === "local-pilot") candidate = await importPilot(root, options["pilot-runtime"])
     else throw Error("Use --from local-pilot or manifest")
+    if (!allowedBundle(candidate.bundle)) throw Error("I/O operators are not supported in formal models")
     const previous = p.contracts?.find((c) => c.id === candidate.id)
     if (previous && hash(previous) !== hash(candidate)) throw Error("Existing candidate differs. Review manually.")
     if (options.apply === true && !previous)

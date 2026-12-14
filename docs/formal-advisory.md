@@ -6,7 +6,7 @@ This guide covers native consumer checks. The existing [LaneLock workflow](../.g
 
 ## Try it locally
 
-Run from an initialized btrain checkout with the formal feature enabled. The existing skill setting alone leaves this workflow off. Use a trusted Java installation and set `TLC_JAR` to the pinned tla2tools.jar or put it in `~/.btrain/formal/tla2tools.jar`. Doctor reports Java and the jar digest check separately. Nothing is downloaded.
+Run from an initialized btrain checkout with the formal feature enabled. The existing skill setting alone leaves this workflow off. Use a trusted JDK 17 or 21 installation and set `TLC_JAR` to the pinned tla2tools.jar or put it in `~/.btrain/formal/tla2tools.jar`. Doctor reports Java and the jar digest check separately. Nothing is downloaded. Native TLC runs require macOS sandbox-exec or Linux Bubblewrap with permitted user namespaces and a system JDK at `/usr/bin/java`. The checker uses a private working directory, a pinned jar and an offline Java launcher. It rejects I/O modules and never falls back to an unsandboxed run. Doctor checks the toolchain only. Use check to verify isolation is available.
 
 ```sh
 btrain formal doctor
