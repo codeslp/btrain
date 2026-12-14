@@ -23,7 +23,10 @@ const PRIMARY_STATUSES_BY_ACTION = Object.freeze({
 // `enforced` is the spec 015 FR-5 retirement record of a legacy row: null
 // while the whole row is in its advisory window, "$all" once the row is
 // retired, or the list of source statuses whose slice is retired while the
-// rest of the row stays advisory. A retired match is rejected by
+// rest of the row stays advisory. The fourth form, "$update-actor", retires
+// only the L4 slices matched by unauthorizedUpdate. legacyRowEnforced leaves
+// it unmatched so advisoryRowId still records other L4 writes.
+// A retired match is rejected by
 // applyTransition instead of being accepted with a record.
 function row(id, action, event, from, to, actor, guard, locks, owner, state, kind = "contract", enforced = null) {
   const primary = Object.freeze([...(PRIMARY_STATUSES_BY_ACTION[action] || [])])
@@ -275,7 +278,9 @@ function enforcedRejection(row, state, event, input) {
   const fixes = {
     L3: "Have the lane owner request peer review.",
     L4: "Ask the owner to update the lane. The repair owner, system or audited override can clear a repair.",
-    L10: "Reassign only before PR linkage. Only the owner may transfer ownership. Choose a distinct reviewer who has not authored this claim. Clear any repair first through the repair owner, system or audited override.",
+    L10: from === "resolved"
+      ? "A resolved lane cannot be reassigned. Start a new claim with btrain handoff claim."
+      : "Reassign only before PR linkage. Only the owner may transfer ownership. Choose a distinct reviewer who has not authored this claim. Clear any repair first through the repair owner, system or audited override.",
     L5: "Complete peer review and link the PR from ready-for-pr before polling.",
     L9: "A force-release suspended this lane's coverage. Have the owner resync it first (`btrain handoff update --lane <id> --files \"<the lane's locked files>\"`), then approve again.",
     L14: "This lane is already resolved. Use btrain handoff update for notes or btrain handoff claim for new work.",

@@ -167,7 +167,7 @@ describe("handoff update on a resolved lane (spec 015 row 19)", () => {
             asAgent("alpha", () => patchHandoff(repo, { lane: "x", actor: "alpha", "no-dispatch": true, ...label, ...change })),
             (error) => change.files
               ? error instanceof BtrainError && /Cannot set status to `resolved`/.test(error.message)
-              : error.name === "TransitionRejection" && error.rowId === "L10",
+              : error.name === "TransitionRejection" && error.rowId === "L10" && /btrain handoff claim/.test(error.message),
             `update ${JSON.stringify({ ...label, ...change })} on a resolved lane`,
           )
         }

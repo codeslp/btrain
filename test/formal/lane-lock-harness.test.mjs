@@ -52,7 +52,7 @@ import {
 const SIGNAL_FIXTURES = path.resolve(
   path.dirname(new URL(import.meta.url).pathname), "..", "fixtures", "runner-signals",
 )
-import { TransitionRejection } from "../../src/brain_train/transitions.mjs"
+import { applyTransition, TransitionRejection } from "../../src/brain_train/transitions.mjs"
 import { LaneLockModel } from "./lane-lock-model.mjs"
 
 const ENABLED = process.env.BTRAIN_FORMAL === "1"
@@ -1251,6 +1251,55 @@ for (const { name, modes = ["contract", "implementation"], steps, x } of [
       assert.deepEqual({ status: real.status, reasonCode: real.reasonCode, registry: real.registry }, x)
     })
   }
+}
+
+// Ledger entry 16. PR ownership and local approval are checked before row
+// selection, so also exercise both L4 link guards directly.
+test("lane authority checks the actor on initial PR linkage and feedback return", { skip: !ENABLED }, () => {
+  for (const status of ["ready-for-pr", "changes-requested"]) {
+    const link = (actor) => applyTransition({ status, owner: "alpha" }, "handoff update --status", {
+      actor, to: "pr-review", prFlowEnabled: true, prLinked: true, prFlowChangesRequested: status === "changes-requested",
+    })
+    assert.throws(() => link("gamma"), { rowId: "L4" })
+    assert.doesNotThrow(() => link("alpha"))
+  }
+})
+
+for (const mode of ["contract", "implementation"]) {
+  test(`lane authority rejects unauthorized writes without changing the lane (${mode} mode)`, { skip: !ENABLED }, async () => {
+    const update = (status, actorSel = "third") => ({ t: "update", lane: "x", status, actorSel })
+    const cases = [
+      [{ t: "claim", lane: "x", owner: "alpha", reviewer: "beta", files: ["src/a/"] }],
+      [{ t: "reassign", lane: "x", actorSel: "reviewer", owner: "gamma" }, /L10/],
+      [update("needs-review"), /L3/],
+      [update("repair-needed", "owner")],
+      [update("in-progress"), /L4/],
+      [update("in-progress", "owner")],
+      [xInReview],
+      [{ t: "requestChanges", lane: "x", actorSel: "reviewer" }],
+      [update("needs-review"), /L3/],
+      [update("in-progress"), /L4/],
+      [xInReview],
+      [{ t: "resolve", lane: "x", actorSel: "reviewer", final: false }],
+      [update("pr-review"), /requires the lane owner/],
+      [update("pr-review", "owner")],
+      [{ t: "prOutcome", lane: "x", actorSel: "owner", outcome: "feedback" }],
+      [update("pr-review"), /Local peer review must finish/],
+    ]
+    const { designatedTally, candidateTally, trace } = await executeSequence(mode, cases.map(([cmd]) => cmd))
+    assert.equal(designatedTally.size, 0)
+    assert.equal(candidateTally.size, 0)
+    assert.equal(trace.length, cases.length)
+    for (const [index, step] of trace.entries()) {
+      const [, rejection] = cases[index]
+      assert.equal(step.modelOk, !rejection, `step ${index}: ${step.modelReason}`)
+      assert.equal(step.realOk, step.modelOk, `step ${index}: ${step.realError}`)
+      if (rejection) {
+        assert.match(step.realError, rejection)
+        assert.deepEqual(step.realState.x, trace[index - 1].realState.x)
+      }
+    }
+  })
 }
 
 // Regression witness for ledger entry 14 (spec 023 WS3, L9 retired): the

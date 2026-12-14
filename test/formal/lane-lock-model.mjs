@@ -426,7 +426,7 @@ export class LaneLockModel {
       }
       if (status === "in-progress" && s.status === "changes-requested" && actor !== s.owner)
         return this.#reject("in-progress-requires-owner")
-      if (status === "in-progress" && s.status === "repair-needed" && actor !== (s.repairOwner || s.owner))
+      if (status === "in-progress" && s.status === "repair-needed" && actor !== s.repairOwner)
         return this.#reject("repair-clear-requires-repair-owner")
       if (status === "pr-review" && actor !== s.owner &&
           (s.status === "ready-for-pr" || (s.status === "changes-requested" && (s.prNumber || pr) && s.prFeedbackEntered)))
@@ -523,7 +523,7 @@ export class LaneLockModel {
       }
       if (s.status === "repair-needed") {
         // spec 006 FR-15: the responsible repair actor clears the repair.
-        const responsible = s.repairOwner || s.owner
+        const responsible = s.repairOwner
         if (actor !== responsible) return this.#reject("repair-clear-requires-repair-owner")
       } else if (actor !== s.owner) {
         return this.#reject("in-progress-requires-owner")
