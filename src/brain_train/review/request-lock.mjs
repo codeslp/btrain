@@ -51,7 +51,8 @@ async function createLock(lockPath, nonce, now) {
  *
  * Returns `{ acquired: false, reason }` when a live lock is held by another
  * process (`live`), or when a stale lock could not be removed or another
- * process took it first (`contended`). Otherwise returns a holder:
+ * process took it first (`contended`). Callers without runner reconciliation
+ * can disable stale takeover (`uncertain`). Otherwise returns a holder:
  *
  *   { acquired: true, nonce, stillHeld(), touch(), release() }
  *
@@ -62,6 +63,7 @@ async function createLock(lockPath, nonce, now) {
 export async function acquireRequestLock(lockPath, {
   staleMs = REQUEST_LOCK_STALE_MS,
   heartbeatMs = REQUEST_LOCK_HEARTBEAT_MS,
+  recoverStale = true,
   now = Date.now,
 } = {}) {
   const nonce = randomUUID()
@@ -79,6 +81,9 @@ export async function acquireRequestLock(lockPath, {
     if (stat && now() - stat.mtimeMs < staleMs) {
       return { acquired: false, reason: "live" }
     }
+    // A detached child can outlive its dispatcher. Never unlink a possibly
+    // live generation, even if stat raced a release and found no file.
+    if (!recoverStale) return { acquired: false, reason: stat ? "uncertain" : "contended" }
     try {
       await fs.rm(lockPath, { force: true })
       await createLock(lockPath, nonce, now())

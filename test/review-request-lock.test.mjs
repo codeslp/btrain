@@ -6,6 +6,7 @@ import fs from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
 import { acquireRequestLock, REQUEST_LOCK_HEARTBEAT_MS, REQUEST_LOCK_STALE_MS } from "../src/brain_train/review/request-lock.mjs"
+import { withReviewDispatch } from "../src/brain_train/review/request.mjs"
 
 const roots = []
 after(async () => {
@@ -25,6 +26,54 @@ async function age(file, ms) {
   const date = new Date(Date.now() - ms)
   await fs.utimes(file, date, date)
 }
+
+describe("live review dispatch", () => {
+  async function fixture() {
+    return {
+      reviewsDir: path.dirname(await lockPath()),
+      laneId: "a",
+      readLane: async () => ({ status: "needs-review", reviewHead: "current" }),
+      readEvents: async () => [],
+      matches: lane => lane.reviewHead === "current",
+      observe: (_lane, reason) => reason,
+      dispatch: async () => assert.fail("unexpected reviewer"),
+    }
+  }
+
+  it("keeps separate lanes independent and releases after runner errors", async () => {
+    const args = await fixture()
+    const launch = async () => "launched"
+    await assert.rejects(withReviewDispatch({
+      ...args,
+      dispatch: async () => {
+        assert.match(await withReviewDispatch(args), /already in progress/)
+        assert.equal(await withReviewDispatch({ ...args, laneId: "b", dispatch: launch }), "launched")
+        throw new Error("runner unavailable")
+      },
+    }), /runner unavailable/)
+    assert.equal(await withReviewDispatch({ ...args, dispatch: launch }), "launched")
+  })
+
+  it("does not steal a stale lock while a detached reviewer could still be running", async () => {
+    const args = await fixture()
+    const file = path.join(args.reviewsDir, "lane-a.lock")
+    const holder = await acquireRequestLock(file, { heartbeatMs: 0 })
+    await age(file, 120_000)
+    assert.match(await withReviewDispatch(args), /ownership uncertain/)
+    assert.equal(await holder.stillHeld(), true)
+    await holder.release()
+  })
+
+  it("checks the lane snapshot and a recorded attempt, ignoring attempts before the last claim", async () => {
+    const args = await fixture()
+    assert.match(await withReviewDispatch({ ...args, matches: () => false }), /changed before dispatch/)
+    const events = [{ type: "review-attempt", details: { attemptId: "peer" } }]
+    args.readEvents = async () => events
+    assert.match(await withReviewDispatch(args), /already in progress/)
+    events.push({ type: "claim" })
+    assert.equal(await withReviewDispatch({ ...args, dispatch: async () => "launched" }), "launched")
+  })
+})
 
 describe("acquireRequestLock", () => {
   it("uses the plan's bounds: 60 s liveness and a 15 s heartbeat", () => {

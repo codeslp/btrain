@@ -95,7 +95,11 @@ const fs = require("node:fs")
 const { spawnSync } = require("node:child_process")
 const action = process.env.REVIEWER_ACTION || "resolve"
 if (process.env.REVIEWER_SPAWN_MARK) {
-  fs.writeFileSync(process.env.REVIEWER_SPAWN_MARK, "spawned\\n")
+  fs.appendFileSync(process.env.REVIEWER_SPAWN_MARK, "spawned\\n")
+}
+if (process.env.REVIEWER_WAIT_FOR) {
+  const wait = new Int32Array(new SharedArrayBuffer(4))
+  while (!fs.existsSync(process.env.REVIEWER_WAIT_FOR)) Atomics.wait(wait, 0, 0, 25)
 }
 if (process.env.REVIEWER_ENV_PATH) {
   fs.writeFileSync(process.env.REVIEWER_ENV_PATH, JSON.stringify(process.env), "utf8")
@@ -344,6 +348,43 @@ async function readLane(tmpDir) {
 }
 
 describe("needs-review reviewer dispatch", () => {
+  it("observes automatic review from a linked worktree without starting a second reviewer", async () => {
+    const { tmpDir } = await setupRepo()
+    const linked = path.join(tmpDir, "linked")
+    const mark = path.join(tmpDir, "starts")
+    const release = path.join(tmpDir, "release")
+    let automatic
+    try {
+      await exec("git", ["-C", tmpDir, "commit", "--allow-empty", "-qm", "base"])
+      await exec("git", ["-C", tmpDir, "worktree", "add", "--detach", linked])
+      automatic = runBtrain([...needsReviewArgs(tmpDir, { base: "HEAD" }), "--head", "HEAD"], tmpDir, {
+        REVIEWER_SPAWN_MARK: mark, REVIEWER_WAIT_FOR: release,
+      })
+      const deadline = Date.now() + 15_000
+      while (Date.now() < deadline && !(await fs.stat(mark).catch(() => null))) {
+        const ended = await Promise.race([automatic, new Promise(resolve => setTimeout(resolve, 25))])
+        if (ended) assert.fail(ended.stderr + ended.stdout)
+      }
+      assert.equal(await fs.readFile(mark, "utf8"), "spawned\n")
+      const loop = ["loop", "--lane", "a", "--max-rounds", "1"]
+      const retry = await runBtrain(loop, linked, { REVIEWER_SPAWN_MARK: mark, REVIEWER_ACTION: "fail" })
+      assert.equal(await fs.readFile(mark, "utf8"), "spawned\n", retry.stdout + retry.stderr)
+      assert.equal(retry.code, 0, retry.stderr)
+      assert.match(retry.stdout, /review already in progress.*btrain handoff wait --lane a/i)
+      assert.match((await runBtrain(["handoff", "--lane", "a"], tmpDir)).stdout, /status: needs-review/)
+      const preview = await runBtrain([...loop, "--dry-run"], tmpDir)
+      assert.match(preview.stdout, /dry-run round 1/)
+      await fs.writeFile(release, "")
+      const verdict = await automatic
+      assert.equal(verdict.code, 0, verdict.stderr)
+      assert.match(verdict.stdout, /status: resolved/)
+    } finally {
+      await fs.writeFile(release, "")
+      await automatic
+      await rmDir(tmpDir)
+    }
+  })
+
   it("uses the review round budget for automatic dispatch while respecting explicit seconds", async () => {
     for (const explicit of [false, true]) {
       const { tmpDir } = await setupRepo()
@@ -751,6 +792,9 @@ console.log("APPROVED")
       const content = await readLane(tmpDir)
       assert.match(content, /Status: needs-review/)
       assert.doesNotMatch(content, /Status: resolved/)
+      const retry = await runBtrain(["loop", "--lane", "a", "--max-rounds", "1", "--timeout", "10"], tmpDir)
+      assert.equal(retry.code, 0, retry.stderr)
+      assert.match(retry.stdout, /final handoff: resolved/)
     } finally {
       await rmDir(tmpDir)
     }

@@ -2,7 +2,7 @@
 
 [Requirements](026-harness-evolution.md) · [Plan](026-harness-evolution-implementation-plan.md)
 
-Checked items have implementation and targeted tests in this change. Release requires independent review and CI. Work through B1 before B2 and C before D. B and C can proceed independently when file locks permit. Use distinct claims and PRs for changes to authority, capture, evaluation and promotion.
+Checked items have implementation and targeted tests. Release requires independent review and CI. Work through B1 before B2 and C before D. B and C can proceed independently when file locks permit. Use distinct claims and PRs for changes to authority, capture, evaluation and promotion.
 
 ## A · Live defaults
 
@@ -10,11 +10,15 @@ Checked items have implementation and targeted tests in this change. Release req
 - [x] T02 · FR-1 · Apply the parsed review policy in `src/brain_train/core.mjs` per round, print the effective budget and preserve failure handling. Verify a timeout cannot approve and a committed verdict survives runner shutdown.
 - [x] T03 · FR-2 · Reproduce failed alias responses with fake transports in `test/system-one.test.mjs`. Cover success, explicit pins, a stalled transport, authentication, rate limits, redirects and two failures.
 - [x] T04 · FR-2 · Implement the bounded live fallback in `src/brain_train/system-one.mjs`. Check alternate model attribution, response cancellation and deterministic PR fallback. Keep replay isolated.
-- [ ] T05 · FR-1–2 · Release only after code review, CLI contracts, full suite, formal advisory disposition and PR gates. Confirm the installed CLI separately from the source checkout. Record any provider smoke test as a separate authorized activity.
+- [x] T05 · FR-1–2 · Release only after code review, CLI contracts, full suite, formal advisory disposition and PR gates. Confirm the installed CLI separately from the source checkout. Record any provider smoke test as a separate authorized activity.
+
+[PR 167](https://github.com/codeslp/btrain/pull/167) merged as `d290b5b`. The shared npm installation matched that revision for the CLI, loop, review configuration, lane pool, Jev client and `bth`. Seven installed-package tests passed for automatic and manual time budgets, overflow archival and Jev with a simulated transport. No hosted inference ran for this check.
 
 ## B1 · Recover a review without rerunning the whole suite
 
 - [ ] T06 · FR-3–4 · Reconcile the unfinished [023 tasks](023-cross-lab-review-and-reviewer-fixes-tasks.md) with active code. Connect one request coordinator, attempt record fold and lock to both dispatch paths. Prove simultaneous callers start one reviewer.
+  - [x] T06a · Guard automatic and manual CLI review in the shared loop, including backup dispatch. Read the current claim's attempt history and recheck the handoff after acquiring the lane lock. A concurrent caller detaches with a wait command. Verify one physical launch across linked worktrees, independent lanes and retry after timeout.
+  - [ ] T06b · Finish 023 T020 and T023–T027 before switching reviewer selection and verdict handling to `runReviewRequest`. Bind new attempt events to the claim and revision. Reconcile orphaned workers before automatic stale takeover. For now a stale lock blocks relaunch until an operator verifies that both processes stopped and clears the indicated review lock. An observer never approves a review or resets the running attempt.
 - [ ] T07 · FR-3 · Add versioned check evidence and source validation. Kill the parent after two of three checks. Resume the same request. Only check three reruns. Change the head, policy, worktree inputs, command or toolchain and confirm old evidence cannot satisfy the new requirement.
 - [ ] T08 · FR-4 · Drive pickup, long quiet test activity, silent hangs, operator cancellation, exhausted quota, runner exit and hard deadlines with a fake clock. Verify no deadline reset on attach and no orphan process after confirmed cancellation.
 - [ ] T09 · FR-6 · Exercise a healthy other-lab reviewer, an unavailable provider, an eligible fresh same-lab fallback and no eligible reviewer. Verify the decision trail, author exclusion, round limits and required human authorization. Confirm that a timeout cannot activate the quota fallback.

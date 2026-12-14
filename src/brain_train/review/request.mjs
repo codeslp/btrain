@@ -42,11 +42,42 @@
 // notify runner (never a candidate: the caller leaves it out of `candidates`).
 
 import { randomUUID } from "node:crypto"
+import path from "node:path"
+import { acquireRequestLock } from "./request-lock.mjs"
 import { activeAttempt, attemptsForCurrentRequest, foldReviewRecord } from "./record.mjs"
 import { getReviewPolicy } from "./review-config.mjs"
 import { classifyExit } from "./runner-table.mjs"
 
 export const DEFAULT_POLL_INTERVAL_MS = 5_000
+
+// The live loop still owns reviewer selection and the verdict. Keep the
+// lock through outage handling too, without holding the handoff write lock.
+export async function withReviewDispatch({
+  reviewsDir, laneId, readLane, readEvents, matches, observe, dispatch,
+}) {
+  const file = laneId ? `lane-${encodeURIComponent(laneId)}.lock` : "repo.lock"
+  const lockPath = path.join(reviewsDir, file)
+  const lock = await acquireRequestLock(lockPath, { recoverStale: false })
+  const wait = `btrain handoff wait${laneId ? ` --lane ${laneId}` : ""}`
+  const watching = `Review already in progress. Follow with ${wait}.`
+  if (!lock.acquired) {
+    const reason = lock.reason === "uncertain"
+      ? `Review ownership uncertain. Verify the dispatcher and reviewer have stopped before clearing ${lockPath}.`
+      : watching
+    return observe(await readLane(), reason)
+  }
+  try {
+    const attempt = activeAttempt(foldReviewRecord(await readEvents()))
+    const latest = await readLane()
+    if (latest.status !== "needs-review" || !matches(latest)) {
+      return observe(latest, "The assigned peer review changed before dispatch.")
+    }
+    if (attempt || !await lock.stillHeld()) return observe(latest, watching)
+    return await dispatch(lock)
+  } finally {
+    await lock.release()
+  }
+}
 
 export const FALLBACK_REASONS = Object.freeze({
   NEXT_OTHER_LAB: "next-other-lab",
