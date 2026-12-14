@@ -5866,6 +5866,23 @@ async function resolveReassignInputs(repoRoot, config, { laneId = "", existingCu
     distinctReviewer: reassigning ? (!!nextOwnerKey && !!nextReviewerKey && nextOwnerKey !== nextReviewerKey) : undefined,
     responsibleActor,
     authorHistory: [...new Set([...authorHistory, nextOwnerKey].filter(Boolean))].sort(),
+    // The caller builds the event before taking the registry mutex. Refuse
+    // publication if any role input changed, including a new author after
+    // an ownership transfer back to the original owner. Do not spend the
+    // prepared override or publish a stale author list on that path.
+    assertCurrent: async (latest) => {
+      if (!reassigning) return
+      const history = authorHistorySinceClaim(await readWorkflowEvents(repoRoot, config, laneId), latest)
+      const changed = ["owner", "reviewer", "prNumber", "status", "lastUpdated"]
+        .some(key => latest[key] !== existingCurrent[key])
+      if (changed || history.size !== authorHistory.size || [...history].some(name => !authorHistory.has(name))) {
+        throw new BtrainError({
+          message: "Lane reassignment inputs changed before publication.",
+          reason: "The lane or its author history changed while the role update was pending.",
+          fix: "Read the lane and retry the update against its current roles.",
+        })
+      }
+    },
     // Row 20's guard inputs that patchHandoff spreads into its gate calls.
     gateFacts: reviewerLabAllowed === undefined ? {} : { reviewerLabAllowed },
     // Spends the same-lab-review override this reassignment relies on. Called
@@ -6931,7 +6948,7 @@ async function patchHandoff(repoRoot, options) {
       const transitionEvent = classifyTransitionEvent(options, existingCurrent.status, nextStatus)
       // spec 005 FR-5 reassignment (Q8, swap policy A-i): who may change which
       // role, and whether the resulting reviewer was ever an author of this
-      // task. The history is read once here (FR-12: the gate reads no files).
+      // task. Recheck this snapshot under the mutex before publishing.
       const reassign = await resolveReassignInputs(repoRoot, config, { laneId, existingCurrent, updates, transitionEvent, actor: resolvedActor })
       const prFlowChangesRequested = existingCurrent.status === "changes-requested"
         ? enteredChangesRequestedViaPrPoll(await readWorkflowEvents(repoRoot, config, laneId), existingCurrent)
@@ -7204,7 +7221,6 @@ async function patchHandoff(repoRoot, options) {
           detail: "spec 005 FR-5 reassignment: owner-only owner changes, no prior author as reviewer, distinct roles",
         }))
       }
-
       // Publish the active-status handoff inside the lock mutex so that
       // a concurrent release-lane audit cannot observe stale (inactive)
       // status between lock acquisition and handoff publication.
@@ -7213,6 +7229,7 @@ async function patchHandoff(repoRoot, options) {
         const publishUpdate = async () => {
           const latestCurrent = await readLaneState(repoRoot, config, laneId)
           await requirePrLinkAuthorization(latestCurrent)
+          await reassign.assertCurrent(latestCurrent)
           validateStructuralTransition(latestCurrent)
           if (options.status === "needs-review" && (
             latestCurrent.reviewHead !== existingCurrent.reviewHead || latestCurrent.reviewBase !== existingCurrent.reviewBase

@@ -5,7 +5,7 @@ import os from "node:os"
 import path from "node:path"
 import { execFile } from "node:child_process"
 import { promisify } from "node:util"
-import { checkHandoff, getRepoPaths, listActiveOverrides, readProjectConfig } from "../src/brain_train/core.mjs"
+import { patchHandoff, checkHandoff, getRepoPaths, listActiveOverrides, readProjectConfig } from "../src/brain_train/core.mjs"
 import {
   activateLocalReviewFallback,
   buildReviewerDispatchPrompt,
@@ -416,6 +416,33 @@ describe("local peer-review workflow", () => {
         assert.equal((await laneA(repo)).reviewer, "beta")
       })
     }, { single: true, third: true })
+  })
+
+  it("rechecks bundled reviewer authority after a concurrent ownership round trip", async (t) => {
+    await withRepo(async ({ repo, home }) => {
+      const mkdir = fs.mkdir
+      let published
+      // Interleave two real CLI writes just before the registry mutex.
+      t.mock.method(fs, "mkdir", async (file, ...args) => {
+        if (path.basename(file).startsWith("locks.json.lock.pending-") && !published) {
+          for (const [agent, owner] of [["alpha", "gamma"], ["gamma", "alpha"]]) {
+            const result = await btrain(["handoff", "update", "--lane", "a", "--owner", owner], { cwd: repo, home, agent })
+            assert.equal(result.code, 0, result.stderr)
+          }
+          published = await readLaneEvents(repo, "a")
+        }
+        return mkdir(file, ...args)
+      })
+      await assert.rejects(patchHandoff(repo, {
+        lane: "a", actor: "alpha", status: "needs-review", reviewer: "gamma", base: "main",
+        "no-dispatch": true, preflight: "read the lane", changed: "src/a/feature.mjs",
+        verification: ["node --test", "[X] code-simplifier passed"], gap: "none",
+        why: "check role authority", "review-ask": "check the race",
+      }), /reassignment inputs changed before publication/)
+      assert.ok(published)
+      assert.deepEqual(await readLaneEvents(repo, "a"), published)
+      assert.equal((await laneA(repo)).reviewer, "beta")
+    }, { third: true })
   })
 
   it("retains the linked lane reviewer after a roster rename or removal", async () => {
