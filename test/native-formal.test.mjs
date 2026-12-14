@@ -1024,6 +1024,34 @@ it("rehearses migration, checks the exact probe and restores the original trigge
   assert.equal((await cli("migrate", options)).status, "active")
   assert.equal((await cli("doctor")).postCommit, false)
   assert.equal((await cli("check", { contract: "Lease" })).checks[0].status, "partial")
+  const { directory, read, write } = await import("../src/brain_train/formal/storage.mjs")
+  const file = path.join(directory(root), "adapters", "Lease.pilot.json")
+  const [contract] = (await read(path.join(directory(root), "policy.json"))).contracts
+  const examples = [
+    { case: "fresh", kind: "positive", expected: true },
+    { case: "stale", kind: "negative", expected: false },
+  ]
+  const report = examples.map((e) => ({ rule: "LeaseSafety", case: e.case, actual: e.expected }))
+  const adapter = {
+    schemaVersion: 1,
+    contractSha: hash(contract),
+    obligations: [{ rule: "LeaseSafety", examples }],
+    source: "",
+  }
+  const check = async (rows, authorized = true) => {
+    adapter.source = "print('" + JSON.stringify({ schemaVersion: 1, observations: rows }) + "')"
+    await write(file, adapter)
+    const sha = authorized ? hash(adapter) : preview.probeSha
+    return (await cli("check", { contract: "Lease", "probe-sha": sha })).checks[0]
+  }
+  assert.equal((await check(report, false)).status, "unverified")
+  assert.equal((await check(report)).phases.implementation.status, "observed")
+  assert.equal((await cli("check", { contract: "Lease" })).checks[0].phases.implementation.reused, true)
+  assert.equal((await check(report.slice(1))).status, "partial")
+  assert.equal((await check([report[0], { ...report[1], actual: true }])).status, "validation_mismatch")
+  adapter.obligations = []
+  assert.equal((await check(report)).status, "unverified")
+  await fs.unlink(file)
   await fs.writeFile(hook, "#!/bin/sh\n# new user hook\n", { mode: 0o700 })
   await assert.rejects(cli("migrate", { rollback: true, apply: true }), /Unrecognized/)
   await fs.unlink(hook)

@@ -571,10 +571,8 @@ export class LaneLockModel {
     }
     // spec 002 CLI Commands resolve authority (designated 2026-09-09):
     // resolving a `resolved` lane again is rejected for every actor, and
-    // LaneLock.tla has no resolve action from `resolved`. The implementation
-    // accepts it with a `transition-advisory: L14` record during the spec 015
-    // FR-5 window, so the implementation mirror still does.
-    if (this.mode === "contract" && s.status === "resolved") {
+    // LaneLock.tla has no resolve action from `resolved`.
+    if (s.status === "resolved") {
       return this.#reject("resolve-from-resolved")
     }
 

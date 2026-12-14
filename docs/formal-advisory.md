@@ -146,3 +146,11 @@ btrain formal migrate --rollback --apply
 ```
 
 Only the stock v1 post-commit script in the default Git hook directory is eligible. The switch requires a fresh pin, bounded pass, expected counterexample and successful isolated probe. The probe remains partial. A private journal and backup under the common Git directory support recovery after interruption. Verify the restored hook digest against the preview and confirm native mode is off. Run the preview and reviewed switch again for the final activation. Resolve any changes to the hook or policy before retrying recovery. Leave the previous trigger authoritative whenever checks disagree.
+
+## Observe imported pilot rules
+
+A successful legacy process exit gives partial coverage. For structured results, install a reviewed JSON file under the common Git directory at `btrain-native-formal/adapters/<id>.pilot.json`. It contains `schemaVersion` 1, `contractSha` (SHA-256 of the imported contract serialized with JavaScript `JSON.stringify`), `source` (isolated Python) and `obligations`. Give each imported invariant exactly one `rule` of the same name and distinct `examples` with a `case`, `kind` and `expected` value. Include both positive and negative cases for each rule.
+
+Review the actual code and its data sources. Hash the entire parsed adapter with the same serialization. Run `btrain formal check --contract <id> --head HEAD --probe-sha <digest>`. The adapter must print JSON with `schemaVersion` 1 and an `observations` array of `rule`, `case` and `actual` values. Missing results stay partial. Disagreement produces a validation mismatch. Run again without the digest to verify receipt reuse. A changed adapter requires fresh authorization. For a disposable external fixture, regenerate its snapshot-bound observations before each explicit run. Never reuse expired reports.
+
+This leaves the original policy and rollback journal intact. Handoffs can reuse current receipts but cannot launch the adapter. Observed implementation cases still require independent semantic review. No pilot gains enforcement or automatic acceptance.

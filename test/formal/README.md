@@ -502,12 +502,10 @@ that only carry another lane's reviewed work.
 - Repeat resolve (spec 015 L14): spec 002 resolve authority rejects resolving
   a `resolved` lane again, and `LaneLock.tla` has no resolve action from
   `resolved`. Contract mode rejects it for every actor
-  (`resolve-from-resolved`), which maps to the candidate label
-  `resolve-repeat`; the implementation accepts it with a
-  `transition-advisory: L14` record, so the label persists during the spec
-  015 FR-5 advisory window like the other legacy labels. Before 2026-09-30
-  the model accepted a lane agent's repeat resolve, so L14 never tallied, and
-  a third agent's repeat resolve tallied as `resolve-actor-unchecked`.
+  (`resolve-from-resolved`). Both modes now require rejection. The December 14
+  FR-5 audit found the last L14 event on November 19 at 03:50 UTC across
+  25 registrations and the preserved snapshots. The seven-day bound expired
+  November 26. The historical checkout gaps are described above.
 - Reassignment (spec 015 row 20, Q8) is generated (`reassign` command; mirror
   `reassign` with the author history); every contract rejection on an active
   lane maps to the candidate label `reassign-authorization`, which persists
