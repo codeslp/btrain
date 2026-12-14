@@ -210,6 +210,8 @@ function guardMatches(rowValue, state, input) {
       && !input.prLinked
       && optionalFlag(input, "reviewerLabAllowed"),
     "actor unchecked": () => true,
+    // Ordered fallback: row 20 already had first refusal on this event.
+    "row 20 guard unmet": () => true,
     // L8 covers approval by anyone other than the recorded reviewer. When the
     // reviewer acts and row 4 still rejected, the cause is suspended coverage,
     // which is L9's case.
