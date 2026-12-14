@@ -418,6 +418,26 @@ describe("local peer-review workflow", () => {
     }, { single: true, third: true })
   })
 
+  it("retains the linked lane reviewer after a roster rename or removal", async () => {
+    await withRepo(async ({ repo, home, headA, baseSha }) => {
+      await git(repo, "remote", "add", "upstream", "https://github.com/o/r.git")
+      await handOff(repo, home)
+      await finishPeerReview(repo, home)
+      await linkApprovedPr(repo, home)
+      await withGitHub(repo, headA, baseSha, async ({ setReview }) => {
+        await setReview("CHANGES_REQUESTED")
+        await poll(repo, { apply: true })
+        const config = path.join(repo, ".btrain", "project.toml")
+        const original = await fs.readFile(config, "utf8")
+        for (const name of ["BETA", "delta"]) {
+          await fs.writeFile(config, original.replaceAll('"beta"', JSON.stringify(name)))
+          await handOff(repo, home)
+          assert.equal((await laneA(repo)).reviewer, "beta")
+        }
+      })
+    }, { third: true })
+  })
+
   it("requires fresh local review after bot feedback before requests or clearance", async () => {
     await withRepo(async ({ repo, home, headA, baseSha }) => {
       await git(repo, "remote", "add", "upstream", "https://github.com/o/r.git")

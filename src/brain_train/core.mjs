@@ -5758,6 +5758,17 @@ function enteredChangesRequestedViaPrPoll(events, current) {
 }
 
 async function resolveReassignInputs(repoRoot, config, { laneId = "", existingCurrent, updates, transitionEvent, actor = "" }) {
+  // Lane mode normally infers a reviewer after validation. A replacement
+  // must pass the role guards first, including on a damaged linked lane.
+  if (laneId && updates.status === "needs-review" && updates.reviewer === undefined) {
+    const inferred = inferPeerReviewer({
+      actor, currentReviewer: existingCurrent.reviewer, owner: updates.owner,
+      currentOwner: existingCurrent.owner, configuredAgents: getConfiguredAgentNames(config),
+    })
+    if (inferred && inferred.toLowerCase() !== normalizeAgentName(existingCurrent.reviewer).toLowerCase()) {
+      updates.reviewer = inferred
+    }
+  }
   // Role guards apply whenever a role is supplied, even when a --status change
   // is the primary transition event (spec 015 row 20 rides along).
   const reassigning = updates.owner !== undefined || updates.reviewer !== undefined
@@ -7001,8 +7012,8 @@ async function patchHandoff(repoRoot, options) {
             fix: `Pass --reviewer <other-agent> explicitly, or add more agents with \`btrain agents add --repo . --agent <name>\`.`,
           })
         }
-
-        updates.reviewer = inferredReviewer
+        const samePeer = normalizeAgentName(inferredReviewer).toLowerCase() === normalizeAgentName(existingCurrent.reviewer).toLowerCase()
+        if (updates.reviewer !== undefined || !samePeer) updates.reviewer = inferredReviewer
       }
 
       if (options.status !== undefined && options.next === undefined) {

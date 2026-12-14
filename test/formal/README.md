@@ -496,7 +496,13 @@ JS
     `test/transitions.test.mjs`. Extend the mirror before generating that
     flag or the owner-only predicate will report a false divergence.
 
-    A single-lane re-review retains the existing reviewer and PR number.
+    Both modes preserve the recorded reviewer on an implicit re-review,
+    including after a roster case change or removal. A missing or invalid
+    reviewer that requires replacement must pass the role gate. An absent
+    repair owner can still cause the loop to nominate the lane owner, but
+    that nomination cannot authorize a repair clear. The L4 repair check
+    covers the exit to `in-progress` only. The separate L3 transition from
+    repair to `needs-review` remains advisory.
     Neither a manual role flag nor `assignBackupReviewer` may reassign that
     linked lane. Outage evidence and fallback retain their own gates.
     A link update without an explicit PR number can reuse an existing
