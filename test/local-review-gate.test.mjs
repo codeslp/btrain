@@ -382,6 +382,33 @@ describe("local peer-review workflow", () => {
     })
   })
 
+  it("allows single-lane re-review with an inferred peer but refuses explicit roles on a linked PR", async () => {
+    await withRepo(async ({ repo, home, headA, baseSha }) => {
+      await git(repo, "remote", "add", "upstream", "https://github.com/o/r.git")
+      const handoff = (args, agent = "alpha") => btrain(["handoff", ...args], { cwd: repo, home, agent })
+      const review = ["update", "--status", "needs-review", "--base", "main", "--no-dispatch", ...REVIEW_CONTEXT]
+      const accept = async (args, actor) => {
+        const result = await handoff(args, actor)
+        assert.equal(result.code, 0, result.stderr)
+      }
+      await accept(review)
+      await accept(["resolve", "--summary", "Peer checks passed"], "beta")
+      await accept(["update", "--status", "pr-review", "--pr", "7"])
+      await withGitHub(repo, headA, baseSha, async ({ setReview }) => {
+        await setReview("CHANGES_REQUESTED")
+        await runPrPoll(repo, { actor: "alpha", apply: true })
+        assert.equal((await laneA(repo)).status, "changes-requested")
+        const explicit = await handoff([...review, "--reviewer", "beta"])
+        assert.notEqual(explicit.code, 0)
+        assert.match(explicit.stderr, /L10/)
+        assert.equal((await laneA(repo)).status, "changes-requested")
+        await accept(review)
+        assert.equal((await laneA(repo)).status, "needs-review")
+        assert.equal((await laneA(repo)).reviewer, "beta")
+      })
+    }, { single: true })
+  })
+
   it("requires fresh local review after bot feedback before requests or clearance", async () => {
     await withRepo(async ({ repo, home, headA, baseSha }) => {
       await git(repo, "remote", "add", "upstream", "https://github.com/o/r.git")

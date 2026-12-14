@@ -7253,7 +7253,7 @@ async function patchHandoff(repoRoot, options) {
       })
     }
 
-    updates.reviewer = inferredReviewer
+    if (updates.reviewer !== undefined || inferredReviewer !== existingCurrent.reviewer) updates.reviewer = inferredReviewer
   }
 
   if (options.status !== undefined && options.next === undefined) {
