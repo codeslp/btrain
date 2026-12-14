@@ -36,7 +36,11 @@ export function observations(contract, out) {
     }
     for (const example of examples) {
       const matches = data.observations.filter((row) => row?.rule === o.rule && row?.case === example.case)
-      if (matches.length !== 1 || !Object.hasOwn(matches[0], "actual") || !Object.hasOwn(example, "expected")) {
+      if (
+        matches.length !== 1 ||
+        !Object.hasOwn(matches[0], "actual") ||
+        !Object.hasOwn(example, "expected")
+      ) {
         incomplete = true
         continue
       }
@@ -45,7 +49,11 @@ export function observations(contract, out) {
     }
   }
   return {
-    status: results.some((x) => !x.matchesContract) ? "validation_mismatch" : incomplete ? "partial" : "observed",
+    status: results.some((x) => !x.matchesContract)
+      ? "validation_mismatch"
+      : incomplete
+        ? "partial"
+        : "observed",
     incomplete,
     results,
   }
@@ -71,7 +79,8 @@ export async function importPilot(root, runtime = "isolated") {
   const model = await localText(filename + ".tla")
   const cfg = await localText(filename + ".cfg")
   const pinned = model.match(/Pinned-hash:\s*([a-f0-9]{64})/)?.[1]
-  if (!pinned || !model.includes("Pinned to: " + p.doc + " \u00a7 " + p.section)) throw Error("Pilot pin missing")
+  if (!pinned || !model.includes("Pinned to: " + p.doc + " \u00a7 " + p.section))
+    throw Error("Pilot pin missing")
   const adapterHash = hash(await localText(path.join(dir, "probe.py")))
   return {
     id: p.model,
@@ -88,7 +97,11 @@ export async function importPilot(root, runtime = "isolated") {
 async function snapshot(root, sha, c) {
   const files = [...c.runtime, ...(c.dependencies || [])]
   const entries = (await git(root, "ls-tree", "-rz", sha, "--", ...files)).split("\0").filter(Boolean)
-  if (!files.every((file) => entries.some((row) => row.endsWith("\t" + file) || row.includes("\t" + file + "/"))))
+  if (
+    !files.every((file) =>
+      entries.some((row) => row.endsWith("\t" + file) || row.includes("\t" + file + "/")),
+    )
+  )
     throw Error("Missing inputs")
   return entries
 }
@@ -97,7 +110,9 @@ async function snapshot(root, sha, c) {
 // invalidates observations without exposing additional files to the adapter.
 async function selectionDigest(root, sha, contract) {
   const prefixes = contract.fallback || []
-  const paths = [...(contract.harness || []), contract.executableModel, "specs/tla/contracts.json"].filter(Boolean)
+  const paths = [...(contract.harness || []), contract.executableModel, "specs/tla/contracts.json"].filter(
+    Boolean,
+  )
   const tree = await git(root, "ls-tree", "-rz", sha, ...(prefixes.length ? [] : ["--", ...paths]))
   return hash(
     tree.split("\0").filter((row) => {
@@ -112,7 +127,7 @@ async function selectionDigest(root, sha, contract) {
 
 // A probe is local code. Only an explicit unscoped request naming its digest
 // can execute it. Never execute a probe during a handoff or import.
-async function probe(root, c, entries, python, lock) {
+async function probe(root, c, entries, python, lock, deadline, signal) {
   if (process.platform !== "darwin") return { status: "policy_blocked" }
   const source = c.declaration
     ? (await adapterPath(root, c.id)).source
@@ -186,10 +201,12 @@ exec(compile(open("probe.py","rb").read(),"probe.py","exec"))`
     const p = await trackedExec(lock, python, ["-I", "-S", "-B", "-c", bootstrap, profile, ...extra], {
       cwd: work,
       env,
-      timeout: 45000,
+      timeout: Math.min(45000, Math.max(1, deadline - Date.now())),
+      signal,
       maxBuffer: 1024 * 1024,
       killSignal: "SIGKILL",
     }).catch((e) => e)
+    if (signal?.aborted) return { status: "cancelled" }
     const status = probeStatus(p)
     const observation = c.declaration && status === "partial" ? observations(c, p.stdout) : { status }
     return { ...observation, code: p.signal || p.code || 0, outputHash: hash([p.stdout, p.stderr]) }
@@ -231,7 +248,20 @@ export async function verify(root, head, c, options = {}) {
     .readFile(jar())
     .then(hash)
     .catch(() => "missing")
+  const java =
+    process.platform === "linux"
+      ? "/usr/bin/java"
+      : await exec("/usr/bin/which", ["java"]).then(
+          (r) => r.stdout.trim(),
+          () => "",
+        )
   const inputs = {
+    java: await fs
+      .readFile(java)
+      .then(hash)
+      .catch(() => "missing"),
+    limits: { heapMiB: 384, timeoutMs: 45000, streamBytes: 1048576 },
+    environment: { locale: "C", os: os.release(), sandbox: process.platform },
     schema: 1,
     engine: hash(
       await Promise.all(
@@ -241,6 +271,7 @@ export async function verify(root, head, c, options = {}) {
       ),
     ),
     repository: hash(dir),
+    uncertainRevision: options.uncertain ? head : null,
     contract: hash(c),
     actual,
     source: hash(entries),
@@ -260,14 +291,20 @@ export async function verify(root, head, c, options = {}) {
     platform: [process.platform, process.arch, process.version],
   }
   const key = hash(inputs)
+  if (options.inspectOnly) return { key }
   const lock = await acquireRequestLock(path.join(dir, key + ".lock"), {
     serialize: withFileLock,
   })
   if (!lock.acquired) return { id: c.id, status: "pending" }
   try {
-    const deadline = options.deadline || Date.now() + 90000
+    const deadline = options.deadline ?? Date.now() + 90000
     const phases = {}
     const run = async (name, fn) => {
+      const start = Date.now()
+      if (options.signal?.aborted || start >= deadline) {
+        phases[name] = { status: options.signal?.aborted ? "cancelled" : "budget_exhausted" }
+        return
+      }
       const file = path.join(dir, "results", key + "-" + name + ".json")
       const prior = await read(file)
       const age = Date.now() - prior?.body?.time
@@ -282,22 +319,37 @@ export async function verify(root, head, c, options = {}) {
       ) {
         phases[name] = {
           ...prior.body.result,
+          receipt: prior.digest,
           reused: true,
           tested: prior.body.head,
           expires: prior.body.time + DAY,
         }
         return
       }
-      const result = await fn()
-      const body = { key, inputs, name, time: Date.now(), head, result }
+      let result = await fn()
+      if (options.signal?.aborted) result = { status: "cancelled" }
+      else if (Date.now() >= deadline && ["pass", "observed", "timeout"].includes(result.status))
+        result = { status: "budget_exhausted" }
+      const body = {
+        schemaVersion: 1,
+        key,
+        inputs,
+        name,
+        elapsedMs: Date.now() - start,
+        time: Date.now(),
+        head,
+        result,
+      }
       if (!(await lock.stillHeld())) throw Error("Formal lock lost")
       await write(file, { body, digest: hash(body) })
-      phases[name] = { ...result, tested: head, expires: body.time + DAY }
+      phases[name] = { ...result, receipt: hash(body), tested: head, expires: body.time + DAY }
     }
     const checked = (bundle) => {
       const remaining = deadline - Date.now()
-      if (remaining < 1) return { status: "state_space_exhausted" }
-      return tool === jarHash ? tlc(bundle, Math.min(45000, remaining), lock) : { status: "tool_unavailable" }
+      if (remaining < 1) return { status: "budget_exhausted" }
+      return tool === jarHash
+        ? tlc(bundle, Math.min(45000, remaining), lock, options.signal)
+        : { status: "tool_unavailable" }
     }
     await run("model", () => checked(c.bundle))
     for (const [i, control] of c.bundle.controls.entries()) {
@@ -305,13 +357,17 @@ export async function verify(root, head, c, options = {}) {
         const [before, after] = control.replace
         if (!before || c.bundle.model.split(before).length !== 2) return { status: "invalid_input" }
         const result = await checked({ ...c.bundle, model: c.bundle.model.replace(before, () => after) })
-        if (result.status === "counterexample" && result.invariant === control.invariant)
+        if (
+          result.status === "counterexample" &&
+          result.invariant === control.invariant &&
+          result.witness?.length
+        )
           return { ...result, status: "pass", expectedViolation: result.invariant }
         return { ...result, status: result.status === "pass" ? "insensitive" : result.status }
       })
     }
     if (c.adapterHash && options["probe-sha"] === c.adapterHash) {
-      await run("implementation", () => probe(root, c, entries, testPython, lock))
+      await run("implementation", () => probe(root, c, entries, testPython, lock, deadline, options.signal))
     } else if (c.adapterHash) {
       // Automatic handoff can read a receipt but never run an adapter.
       const saved = await read(path.join(dir, "results", key + "-implementation.json"))
@@ -326,15 +382,18 @@ export async function verify(root, head, c, options = {}) {
         age < DAY &&
         (d.result.status === "validation_mismatch" ||
           (["partial", "observed"].includes(d.result.status) && d.result.code === 0))
-          ? { ...d.result, reused: true, tested: d.head, expires: d.time + DAY }
+          ? { ...d.result, receipt: saved.digest, reused: true, tested: d.head, expires: d.time + DAY }
           : { status: "unverified" }
     }
     if (!(await lock.stillHeld())) throw Error("Lost formal lock")
     const pinStatus = actual === c.source[0].pinned ? "pass" : "stale_model"
-    const status =
-      [pinStatus, ...Object.values(phases).map((p) => p.status)].find((s) => s !== "pass" && s !== "observed") ||
-      "candidate"
-    return { id: c.id, status, key, pin: pinStatus, phases, candidate: true }
+    const failures = [pinStatus, ...Object.values(phases).map((p) => p.status)].filter(
+      (s) => !["pass", "observed"].includes(s),
+    )
+    const status = failures.includes("validation_mismatch")
+      ? "validation_mismatch"
+      : failures[0] || "candidate"
+    return { id: c.id, status, key, failures, pin: pinStatus, phases, candidate: true }
   } finally {
     await lock.release()
   }

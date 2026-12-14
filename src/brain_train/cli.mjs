@@ -150,6 +150,9 @@ Usage:
   btrain formal doctor|init [--mode advisory|off] [--apply] [--json]             Inspect or opt into clone-local advisory checks
   btrain formal scan|assess|check|show [--lane <id>] [--base <ref>] [--head <ref>] [--contract <id>] [--json]
   btrain formal decide|draft --lane <id> --contract <id> --head <sha>           Reconfirm on the final review commit
+  btrain formal decide --action model --source <file> --heading <title> [--machine <file>]  Confirm a committed machine
+  btrain formal check --contract <id> [--budget-ms <ms>] [--probe-sha <digest>] [--fresh]
+  btrain formal promote --lane <id> --contract <id> --head <sha> --digest <digest> [--apply]  Record reviewed acceptance
   btrain formal import --from manifest|local-pilot [--contract <id>] [--head <sha>] [--apply]  Stage a candidate
   btrain harness list [--repo <path>]                                            List bundled and repo-local harness profiles
   btrain harness inspect [--repo <path>] [--profile <name>]                      Inspect one harness profile (defaults to active)
@@ -2120,9 +2123,19 @@ async function run() {
       throw Error("Scoped sessions can inspect their own lane. Only active writers can author drafts.")
     }
     const lane = options.lane ? (await checkHandoff(root, { laneId: options.lane })).current : undefined
-    const result = await runFormal({ root, config, options, lane, command: rest[0], actor: detectCurrentAgent(config).agentName })
+    const controller = new AbortController()
+    const cancel = () => controller.abort()
+    if (rest[0] === "check") process.on("SIGINT", cancel)
+    let result
+    try {
+      result = await runFormal({ root, config, options: {...options, signal:controller.signal}, lane, command: rest[0], actor: detectCurrentAgent(config).agentName })
+    } finally {
+      process.off("SIGINT", cancel)
+    }
     console.log(JSON.stringify({ schemaVersion: 1, ...result }, null, options.json ? 0 : 2))
-    if (["check", "assess", "scan"].includes(rest[0]) && (result.status === "review" || result.findings?.length)) process.exitCode = 1
+    if (controller.signal.aborted) process.exitCode = 130
+    else if (result.checks?.some(c => ["budget_exhausted","cancelled","unverified","invalid_input","tool_unavailable","timeout","policy_blocked","pending"].includes(c.status))) process.exitCode = 2
+    else if (["check", "assess", "scan"].includes(rest[0]) && (result.status === "review" || result.findings?.length)) process.exitCode = 1
     return
   }
 

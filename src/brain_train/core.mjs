@@ -10598,7 +10598,8 @@ async function finishPatchWithReviewerDispatch(repoRoot, {
   const onEvent = typeof options.onEvent === "function" ? options.onEvent : () => {}
   try {
     const { reviewPacket, summary: formalSummary } = await import("./formal/index.mjs")
-    const packet = await reviewPacket(repoRoot, config, laneId, updatedCurrent)
+    const budget = normalizePositiveDuration(options.timeout, getReviewPolicy(config).attemptMaxMs, "--timeout")
+    const packet = await reviewPacket(repoRoot, config, laneId, updatedCurrent, false, { deadline: Date.now() + budget })
     if (packet) onEvent(formalSummary(packet, laneId))
   } catch {
     onEvent("Formal advisory incomplete. No current proof.")

@@ -118,7 +118,7 @@ async function isolate(cwd, args) {
   throw Error("No TLC sandbox")
 }
 
-export async function tlc(bundle, timeout = 45000, lock) {
+export async function tlc(bundle, timeout = 45000, lock, signal) {
   if (!allowedBundle(bundle)) return { status: "policy_blocked" }
   const { name, model, cfg } = bundle
   if (!valid(name) || !cfg.includes("SPECIFICATION") || !cfg.includes("INVARIANT"))
@@ -186,10 +186,13 @@ class Offline {
       cwd,
       env,
       timeout,
+      signal,
       maxBuffer: 1024 * 1024,
       killSignal: "SIGKILL",
     }).catch((e) => e)
-    if (p.killed || p.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") return { status: "state_space_exhausted" }
+    if (signal?.aborted) return { status: "cancelled" }
+    if (p.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") return { status: "output_limit" }
+    if (p.killed) return { status: "timeout" }
     if (p.code === "ENOENT") return { status: "tool_unavailable" }
     const output = (p.stdout || "") + (p.stderr || "")
     if (/^(sandbox-exec|bwrap):/m.test(output)) return { status: "policy_blocked" }
