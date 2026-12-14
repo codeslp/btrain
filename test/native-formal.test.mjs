@@ -1058,7 +1058,17 @@ it("rehearses migration, checks the exact probe and restores the original trigge
   assert.equal((await check(report)).status, "unverified")
   adapter.obligations = []
   assert.equal((await check(report)).status, "unverified")
-  await fs.unlink(file)
+  examples.pop()
+  adapter.obligations = [{ rule: "LeaseSafety", examples }]
+  adapter.source += "\n# after rollback"
+  await write(file, adapter)
+  assert.equal((await cli("migrate", { rollback: true, apply: true })).status, "restored")
+  assert.deepEqual(await cli("migrate"), preview)
+  assert.equal((await cli("migrate", options)).status, "active")
+  assert.deepEqual(await read(file), adapter)
+  const afterRollback = await cli("check", { contract: "Lease", "probe-sha": preview.probeSha })
+  assert.equal(afterRollback.checks[0].phases.implementation.status, "unverified")
+  assert.equal((await check(report)).phases.implementation.status, "observed")
   await fs.writeFile(hook, "#!/bin/sh\n# new user hook\n", { mode: 0o700 })
   await assert.rejects(cli("migrate", { rollback: true, apply: true }), /Unrecognized/)
   await fs.unlink(hook)

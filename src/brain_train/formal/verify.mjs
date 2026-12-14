@@ -289,7 +289,7 @@ export async function verify(root, head, c, options = {}) {
           (r) => r.stdout.trim(),
           () => "",
         )
-  const adapter = await pilotAdapter(dir, c)
+  const adapter = options.legacyRehearsal === true ? null : await pilotAdapter(dir, c)
   const inputs = {
     java: await fs
       .readFile(java)
