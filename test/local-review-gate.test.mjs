@@ -15,6 +15,7 @@ import {
   driveReviewerOutage,
   enforceLocalReview,
   evaluateLocalReviewFallback,
+  assignBackupReviewer,
   EVIDENCE_SOURCE_RUNNER_EXIT,
   FALLBACK_REFUSALS,
   EXCERPT_MAX_CHARS,
@@ -402,11 +403,19 @@ describe("local peer-review workflow", () => {
         assert.notEqual(explicit.code, 0)
         assert.match(explicit.stderr, /L10/)
         assert.equal((await laneA(repo)).status, "changes-requested")
+        // Preserve the recorded identity across a display-case change.
+        const config = path.join(repo, ".btrain", "project.toml")
+        await fs.writeFile(config, (await fs.readFile(config, "utf8")).replaceAll('"beta"', '"BETA"'))
         await accept(review)
         assert.equal((await laneA(repo)).status, "needs-review")
+        const events = await readLaneEvents(repo)
+        const backup = await assignBackupReviewer(repo, { actor: "alpha", reviewer: "gamma" })
+        assert.equal(backup.ok, false)
+        assert.match(backup.reason, /L10/)
+        assert.deepEqual(await readLaneEvents(repo), events)
         assert.equal((await laneA(repo)).reviewer, "beta")
       })
-    }, { single: true })
+    }, { single: true, third: true })
   })
 
   it("requires fresh local review after bot feedback before requests or clearance", async () => {

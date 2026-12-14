@@ -216,8 +216,9 @@ event at 2026-11-22T03:47:36Z, so its seven-day bound is
 2026-11-29T03:47:36Z.
 
 In the draft, `$update-actor` marks partial L4 enforcement. An explicitly
-authorized `--allow-pr` delegate may still link a reviewed PR from
-`ready-for-pr` after the identity and local review checks. This remains an
+authorized `--allow-pr` delegate may link from `ready-for-pr` after
+the identity check. Supplying `--pr` invokes the local review check.
+Reusing a recorded number without that flag does not repeat it here. This remains an
 L4 advisory. The internal `pr create` path validates PR authority before
 using row 7 compatibility. Neither path delegates resumption, repair or
 return from PR feedback. L10 previously recorded an active reassignment

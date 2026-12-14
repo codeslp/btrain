@@ -468,6 +468,20 @@ JS
     clock. If they persist, keep this draft on hold pending a separately
     reviewed designation of those paths. Do not filter them out.
 
+    Ordinary review rounds can complete without an L4 write. The owner
+    can work in `changes-requested` and request review directly from that
+    status (row 2). The extra move to `in-progress` is optional and was
+    the latest L4 event above. Use `pr poll --apply` for bot feedback
+    (row 9). A return from `ready-for-pr` after rewriting a reviewed head
+    still restarts the window as in entry 14. No existing event is waived.
+
+    A single-lane re-review retains the existing reviewer and PR number.
+    Neither a manual role flag nor `assignBackupReviewer` may reassign that
+    linked lane. Outage evidence and fallback retain their own gates.
+    A link update without an explicit PR number can reuse an existing
+    number without rechecking the local approval fold in that write.
+    The later request and clearance checks still require current approval.
+
     Keep counting historical `role-advisory` records from earlier builds.
     The draft rejects all L10 violations before publishing an event, so
     the role warning branches in both paths of `patchHandoff` are dormant.

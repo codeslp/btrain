@@ -7253,7 +7253,7 @@ async function patchHandoff(repoRoot, options) {
       })
     }
 
-    if (updates.reviewer !== undefined || inferredReviewer !== existingCurrent.reviewer) updates.reviewer = inferredReviewer
+    if (updates.reviewer !== undefined || !sameAgentIdentity(inferredReviewer, existingCurrent.reviewer)) updates.reviewer = inferredReviewer
   }
 
   if (options.status !== undefined && options.next === undefined) {
@@ -8812,6 +8812,10 @@ function getAgentRunnerValue(runnerMap, agentName) {
 
 function normalizeAgentName(value) {
   return typeof value === "string" ? value.trim() : ""
+}
+
+function sameAgentIdentity(left, right) {
+  return normalizeAgentName(left).toLowerCase() === normalizeAgentName(right).toLowerCase()
 }
 
 function isAnyOtherReviewerValue(value) {
@@ -10974,7 +10978,7 @@ async function runLoop({
           //
           // A refusal is not an error here: the need is recorded, the
           // dispatch still runs, and its exit is the evidence the fallback
-          // needs. The owner can then reassign by hand.
+          // needs. Manual reassignment has the same no-linked-PR guard.
           const reassign = async ({ reviewer, actor }) => {
             const assigned = await local.assignBackupReviewer(repoRoot, { laneId, reviewer, actor })
             if (assigned.ok) {
