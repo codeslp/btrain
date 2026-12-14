@@ -894,9 +894,9 @@ export async function assignBackupReviewer(repoRoot, { laneId = "", reviewer = "
  * The prompt one dispatch receives. A reviewer's turn carries the review
  * policy; a writer's turn is untouched.
  */
-export function dispatchPromptFor(loopPrompt, { laneId = "", status = "", reviewHead, reviewBase } = {}) {
+export function dispatchPromptFor(loopPrompt, { laneId = "", status = "", reviewHead, reviewBase, formal = "" } = {}) {
   if (status !== "needs-review") return loopPrompt
-  const prompt = buildReviewerDispatchPrompt(loopPrompt, { laneId })
+  const prompt = [buildReviewerDispatchPrompt(loopPrompt, { laneId }), formal].filter(Boolean).join("\n")
   if (!reviewHead || !reviewBase) return prompt
   return `${prompt}\nReview the pinned commits with \`git diff ${reviewBase}...${reviewHead}\`.`
 }
@@ -1036,9 +1036,10 @@ function runnerExitEvidence({ agent, executable, result }) {
  * loop's own table, asked about a lane in review, so one place keeps the
  * mapping.
  */
-async function dispatchCandidate(candidate, candidateLane, { laneId, runners, onEvent }) {
+async function dispatchCandidate(candidate, candidateLane, { laneId, runners, onEvent, repoRoot, config }) {
+  const formal = await (await import("./formal/index.mjs")).guidance(repoRoot, config, laneId, candidateLane)
   const runner = runners.resolve(candidate, {
-    prompt: buildReviewerDispatchPrompt(runners.loopPrompt, { laneId }),
+    prompt: [buildReviewerDispatchPrompt(runners.loopPrompt, { laneId }), formal].filter(Boolean).join("\n"),
     permissionPhase: runners.permissionPhase({ ...candidateLane, status: "needs-review" }),
     peerReview: true,
   })
@@ -1131,7 +1132,7 @@ export async function driveReviewerOutage(repoRoot, config, {
     const snapshot = await readLane()
     const raced = await stopForVerdict(snapshot, candidate)
     if (raced) return raced
-    const attempt = await dispatchCandidate(candidate, snapshot, { laneId, runners, onEvent })
+    const attempt = await dispatchCandidate(candidate, snapshot, { laneId, runners, onEvent, repoRoot, config })
     if (!attempt.ran) {
       onEvent(`the fallback needs an observed exit from ${candidate}: ${attempt.reason}`)
       return { evidence: true, activated: false, reason: attempt.reason, reassigned, originalReviewer }

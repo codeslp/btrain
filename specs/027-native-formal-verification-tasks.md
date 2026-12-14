@@ -2,7 +2,11 @@
 
 [Spec](027-native-formal-verification.md) · [Plan](027-native-formal-verification-implementation-plan.md)
 
-All items below track future implementation. Start each slice with the failing fixtures named in it. Keep migration separate from activation. Each phase is independently reviewable.
+## Advisory milestone · 2026-12-13
+
+The [adoption guide](../docs/formal-advisory.md) covers the opt-in CLI, claim and review integration, lease draft, TLC controls, explicit implementation probes and pilot import. Unchecked tasks include partially implemented work whose full acceptance criteria remain open. Automatic promotion, general generation, independent discovery benchmarks, exhaustive interruption and disclosure tests and consumer cutover remain outstanding.
+
+Local comparison on four pilot heads showed matching pins, successful bounded checks and the intended mutant violations for ResetOnce, RunRecovery, IngestLedger and DecisionReplay. All four isolated probes exited zero with partial coverage. No hooks changed. A small synthetic repository measured 60 ms cold and 62 ms warm p95 over 100 unrelated assessments. This does not establish production latency or detection accuracy.
 
 ## A · Foundation — FR-01
 
@@ -21,7 +25,7 @@ All items below track future implementation. Start each slice with the failing f
 ## C · Verification and recovery — FR-05 to FR-07
 
 - [ ] T009 [US2] Adapt pin and TLC execution behind the native interface. Preserve 014 results. Test malformed output, false-success exit, timeout, memory exhaustion, violated invariant, missing tool and wrong negative-control failure.
-- [ ] T010 [US2] Build the synthetic lease example through the real test adapter. Inject a stale update in implementation only. Require a mismatch with a passing model. Remove the observation and expect partial coverage.
+- [x] T010 [US2] Build the synthetic lease example through the real test adapter. Inject a stale update in implementation only. Require a mismatch with a passing model. Remove the observation and expect partial coverage.
 - [ ] T011 [US2] Test trusted adapter resolution and sandbox policy. Reject branch-provided execution grants, executable model overrides, secrets, real network or data access and unsupported isolation.
 - [ ] T012 [US3] Implement phase receipts, integrity checks, deadlines and serialized recovery. Vary every digest input separately. Kill the third of three checks, retry and prove only that phase repeats. Race two linked worktrees, block uncertain takeover and reject foreign evidence.
 

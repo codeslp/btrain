@@ -1,4 +1,5 @@
 import { execFile, spawn } from "node:child_process"
+import { guidance as formalGuidance, reviewPacket, recordDisposition, summary as formalSummary } from "./formal/index.mjs"
 import { createHash, randomUUID } from "node:crypto"
 import { realpathSync } from "node:fs"
 import fs from "node:fs/promises"
@@ -421,6 +422,7 @@ const CLAUDE_LOOP_READ_ONLY_ALLOWED_TOOLS = [
     "btrain handoff",
     "btrain locks",
     "btrain review",
+    "btrain formal show",
     "btrain status",
     "bth",
     "rtk btrain handoff",
@@ -6322,6 +6324,7 @@ async function updateHandoff(repoRoot, updates, options = {}) {
         })
         options.eventDetails = { ...options.eventDetails, ...bound }
       }
+      options.eventDetails = await recordDisposition(repoRoot, config, laneId, existingCurrent, options.eventDetails)
     }
     if (overflow && options.expectedUpdate !== undefined && existingCurrent.lastUpdated !== options.expectedUpdate) {
       throw staleOverflow()
@@ -10594,6 +10597,12 @@ async function finishPatchWithReviewerDispatch(repoRoot, {
   }
 
   const onEvent = typeof options.onEvent === "function" ? options.onEvent : () => {}
+  try {
+    const packet = await reviewPacket(repoRoot, config, laneId, updatedCurrent)
+    if (packet) onEvent(formalSummary(packet, laneId))
+  } catch {
+    onEvent("Formal advisory incomplete. No current proof.")
+  }
   const dispatch = await dispatchNeedsReviewReviewer(repoRoot, {
     laneId,
     config,
@@ -10758,7 +10767,7 @@ async function runLoop({
     const before = current
     const beforeFingerprint = serializeCurrentState(before)
     const roundPrompt = (await import("./local_review.mjs"))
-      .dispatchPromptFor(loopPrompt, { ...before, laneId })
+      .dispatchPromptFor(loopPrompt, { ...before, laneId, formal: before.status === "needs-review" ? await formalGuidance(repoRoot, config, laneId, before) : "" })
     const runner = resolveLoopRunner(agentName, config, repoRoot, {
       prompt: roundPrompt,
       permissionPhase: dispatchedReview ? "read" : getLoopRunnerPermissionPhase(before),
