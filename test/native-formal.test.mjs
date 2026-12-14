@@ -814,3 +814,46 @@ it("rejects ambiguous sources and protects the initial draft across bounded repa
   assert.equal(await fs.readFile(staged.draft, "utf8"), original)
   await assert.rejects(invoke("draft", { repair: "1", reason: "overwrite" }), /already staged/)
 })
+
+it("uses a single invariant for rules with the same forbidden state", async () => {
+  const { machineDraft } = await import("../src/brain_train/formal/machine.mjs")
+  const other = { ...machine.rules[0], id: "Duplicate", action: "consume" }
+  const bundle = machineDraft({ ...machine, rules: [...machine.rules, other] })
+  assert.equal(bundle.controls[1].invariant, bundle.controls[0].invariant)
+  assert.equal(bundle.cfg.match(/INVARIANT/g).length, 1)
+  assert.notDeepEqual(bundle.controls[0].replace, bundle.controls[1].replace)
+  const { tlc } = await import("../src/brain_train/formal/model.mjs")
+  if (
+    await fs.readFile(jar()).then(
+      (bytes) => hash(bytes) === jarHash,
+      () => false,
+    )
+  ) {
+    for (const {
+      invariant,
+      replace: [before, after],
+    } of bundle.controls) {
+      const mutant = await tlc({ ...bundle, model: bundle.model.replace(before, after) })
+      assert.equal(mutant.invariant, invariant)
+    }
+  }
+})
+
+it("permits a terminal transition in a finite safety machine", async () => {
+  const { machineDraft } = await import("../src/brain_train/formal/machine.mjs")
+  const { tlc } = await import("../src/brain_train/formal/model.mjs")
+  const bundle = machineDraft({
+    ...machine,
+    actions: machine.actions.slice(0, 1),
+    rules: [{ ...machine.rules[0], action: "consume" }],
+  })
+  if (
+    await fs.readFile(jar()).then(
+      (bytes) => hash(bytes) === jarHash,
+      () => false,
+    )
+  ) {
+    assert.equal((await tlc(bundle)).status, "pass")
+  }
+  assert.match(bundle.model, /UNCHANGED state/)
+})

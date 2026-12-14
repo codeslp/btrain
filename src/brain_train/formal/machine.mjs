@@ -60,21 +60,20 @@ export function machineDraft(input) {
     )
       throw Error("Unreachable example, missing observation or unsafe transition")
     names.add(rule.id)
-    const invariant = "Safety" + i
+    const bad = states.indexOf(rule.forbidden)
+    const shared = invariants.find((item) => item.bad === bad)
+    const invariant = shared?.invariant ?? "Safety" + i
+    if (!shared) invariants.push({ invariant, bad })
     const guard =
       "IF enabled" + i + " THEN " + states.indexOf(rule.forbidden) + " ELSE " + states.indexOf(edge.to)
     guards.set(edge.id, guard)
     controls.push({ invariant, replace: ["enabled" + i + " == FALSE", "enabled" + i + " == TRUE"] })
-    invariants.push({
-      invariant,
-
-      bad: states.indexOf(rule.forbidden),
-    })
   }
   const next = actions.map((a) => {
     const target = guards.get(a.id) ?? states.indexOf(a.to)
     return "(state = " + states.indexOf(a.from) + " /\\ state' = (" + target + "))"
   })
+  next.push("UNCHANGED state")
   const model = [
     "---- MODULE Machine ----",
     "EXTENDS Naturals",
@@ -87,7 +86,7 @@ export function machineDraft(input) {
     "====",
     "",
   ].join("\n")
-  const cfg = "SPECIFICATION Spec\n" + controls.map((c) => "INVARIANT " + c.invariant + "\n").join("")
+  const cfg = "SPECIFICATION Spec\n" + invariants.map((c) => "INVARIANT " + c.invariant + "\n").join("")
   return {
     name: "Machine",
     model,
