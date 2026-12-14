@@ -57,6 +57,7 @@ export async function contracts(root, sha) {
       !c.obligations?.length
     )
       throw Error("Invalid contract")
+    if (c.executableModel !== undefined) relative(c.executableModel)
     ids.add(c.id)
     for (const file of [
       c.model,

@@ -12,6 +12,7 @@ import { hash } from "../src/brain_train/formal/storage.mjs"
 it("reports adapter failures separately from model limits", async () => {
   const { probeStatus } = await import("../src/brain_train/formal/verify.mjs")
   assert.equal(probeStatus({ killed: true }), "timeout")
+  assert.equal(probeStatus({ code: 1 }), "probe_failed")
   assert.equal(probeStatus({ code: 78 }), "policy_blocked")
   assert.equal(probeStatus({ code: "ENOENT" }), "tool_unavailable")
 })

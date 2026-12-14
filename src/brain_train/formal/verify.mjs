@@ -1,3 +1,4 @@
+import { withFileLock } from "../core.mjs"
 import fs from "node:fs/promises"
 import path from "node:path"
 import os from "node:os"
@@ -185,7 +186,8 @@ export function probeStatus(result) {
   if (result.code === 78) return "policy_blocked"
   if (result.code === undefined) return "partial"
   if (/PermissionError|INTERNALERROR|^ERROR /m.test(result.stdout + result.stderr)) return "policy_blocked"
-  return /AssertionError/.test(result.stderr) ? "validation_mismatch" : "tool_unavailable"
+  if (/AssertionError/.test(result.stderr)) return "validation_mismatch"
+  return typeof result.code === "number" ? "probe_failed" : "tool_unavailable"
 }
 
 export async function verify(root, head, c, options = {}) {
@@ -238,7 +240,6 @@ export async function verify(root, head, c, options = {}) {
     platform: [process.platform, process.arch, process.version],
   }
   const key = hash(inputs)
-  const { withFileLock } = await import("../core.mjs")
   const lock = await acquireRequestLock(path.join(dir, key + ".lock"), {
     serialize: withFileLock,
   })

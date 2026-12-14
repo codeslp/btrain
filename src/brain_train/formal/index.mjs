@@ -130,7 +130,16 @@ export function summary(packet, id) {
         (phases.model?.status || "unverified") +
         " (" +
         (phases.model?.distinct || "?") +
-        " states), implementation " +
+        " states, depth " +
+        (phases.model?.depth ?? "?") +
+        "), pin " +
+        (c.pin || "unknown") +
+        ", controls " +
+        (Object.entries(phases)
+          .filter(([name]) => name.startsWith("control"))
+          .map(([, phase]) => phase.status)
+          .join("/") || "unknown") +
+        ", implementation " +
         (phases.implementation?.status || (c.status === "candidate" ? "not_declared" : "unverified")) +
         (Object.values(phases).some((x) => x.reused) ? " (reused)" : ""),
     )
