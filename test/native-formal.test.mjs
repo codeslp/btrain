@@ -317,6 +317,7 @@ it(
     const spec = {
       id: "Lease",
       runtime: ["worker.py"],
+      dependencies: ["helper.py"],
       fallback: ["lib/"],
       source: [{ path: "rules.md", heading: "Ownership" }],
       model: "specs/tla/Lease.tla",
@@ -340,11 +341,12 @@ it(
       path.join(adapters, "Lease.py"),
       [
         "import json",
-        "exec(open('worker.py').read())",
+        "from worker import ack",
         "print(json.dumps(dict(schemaVersion=1, observations=[dict(rule='FR7',case='current',actual=ack(2)),dict(rule='FR7',case='stale',actual=ack(1))])))",
       ].join("\n"),
     )
-    const head = await commit("worker.py", "def ack(w): return int(w==2)")
+    await fs.writeFile(path.join(root, "helper.py"), "current = 2")
+    const head = await commit("worker.py", "from helper import current\ndef ack(w): return int(w==current)")
     const { verify } = await import("../src/brain_train/formal/verify.mjs")
     const modelOnly = await verify(root, head, {
       ...spec,

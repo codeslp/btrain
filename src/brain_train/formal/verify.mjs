@@ -178,6 +178,8 @@ import sqlite3
 lib=ctypes.CDLL("/usr/lib/libsandbox.dylib")
 error=ctypes.c_char_p()
 if lib.sandbox_init(sys.argv[1].encode(),0,ctypes.byref(error))!=0: sys.exit(78)
+# Isolated Python omits cwd. Append only the private snapshot after confinement.
+sys.path.append(os.getcwd())
 if len(sys.argv)>2: sys.path.append(sys.argv[2])
 exec(compile(open("probe.py","rb").read(),"probe.py","exec"))`
     const extra = !c.declaration && c.pilotRuntime === "git-venv" ? [site] : []
