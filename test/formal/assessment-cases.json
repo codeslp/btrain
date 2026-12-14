@@ -25,6 +25,17 @@
     "fix punctuation",
     "normalize whitespace",
     "display queue length",
-    "translate expiry notice"
+    "translate expiry notice",
+    "Edit a tooltip showing the word retry",
+    "Pure refactor of a string formatter"
+  ],
+  "mapped": [
+    "Change a shared dependency used by two contract adapters",
+    "Delete a contract declaration",
+    "Rename an implementation file mapped to a contract",
+    "Add an unguarded second caller to the mapped worker store"
+  ],
+  "clarify": [
+    "Diff base missing so changed inputs cannot be determined"
   ]
 }

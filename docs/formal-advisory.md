@@ -132,3 +132,17 @@ btrain formal promote --lane a --contract Lease --head "$REVIEWED_COMMIT_SHA" --
 ```
 
 Repeat with `--apply` to save the record. The command requires observed implementation examples, current receipts, matching model inputs and a peer resolution. Acceptance grants no execution privileges. A pilot cutover requires independent review of parity and rollback. To rehearse rollback, capture the hook digest, turn advisory mode off, verify the old check still runs once and compare the hook digest. Re-enable only after resolving discrepancies.
+
+## Switch a legacy pilot and rehearse recovery
+
+Run `btrain formal migrate` from the target clone before enabling native checks. The preview identifies the current revision and the digests of the hook, candidate and probe. Compare the legacy and native results for this revision. Review the hook, model and synthetic probe independently and record the owner's approval. Use `--pilot-runtime git-venv` consistently for a reviewed probe requiring that environment.
+
+```sh
+btrain formal migrate --head "$REVIEWED_HEAD" --hook-sha "$HOOK_SHA" \
+  --candidate-sha "$CANDIDATE_SHA" --probe-sha "$PROBE_SHA" --apply
+btrain formal doctor
+btrain formal migrate --rollback
+btrain formal migrate --rollback --apply
+```
+
+Only the stock v1 post-commit script in the default Git hook directory is eligible. The switch requires a fresh pin, bounded pass, expected counterexample and successful isolated probe. The probe remains partial. A private journal and backup under the common Git directory support recovery after interruption. Verify the restored hook digest against the preview and confirm native mode is off. Run the preview and reviewed switch again for the final activation. Resolve any changes to the hook or policy before retrying recovery. Leave the previous trigger authoritative whenever checks disagree.

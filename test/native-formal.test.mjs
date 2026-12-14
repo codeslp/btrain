@@ -359,6 +359,15 @@ it(
     assert.equal(modelOnly.phases.model.status, "pass")
     assert.equal(modelOnly.phases.control0.status, "pass")
     assert.equal(modelOnly.status, "candidate")
+    const { directory, read } = await import("../src/brain_train/formal/storage.mjs")
+    const receipt = await read(path.join(directory(root), "results", modelOnly.key + "-model.json"))
+    const { inputs } = receipt.body
+    assert.equal(hash(inputs), modelOnly.key)
+    for (const field of Object.keys(inputs)) {
+      const altered = { ...inputs, [field]: "changed-" + field }
+      assert.notEqual(hash(altered), modelOnly.key, field)
+      assert.notEqual(hash({ ...receipt.body, inputs: altered }), receipt.digest, field)
+    }
     assert.equal(modelOnly.phases.implementation, undefined)
     if (process.platform !== "darwin") return
     const staged = await cmd("import", { head, from: "manifest", adapter: "local", apply: true })
@@ -383,6 +392,12 @@ it(
         options: { head, lane: "a", contract: "Lease", digest, apply },
       })
     await assert.rejects(promote(packet.digest), /independent/)
+    const rejected = await recordDisposition(root, config, "a", review, {
+      localReviewApproved: true,
+      summary: "formal " + packet.digest.slice(0, 16) + " request changes",
+    })
+    await appendWorkflowEvent(root, config, { laneId: "a", type: "resolve", actor: "peer", details: rejected })
+    await assert.rejects(promote(packet.digest, true), /independent/)
     const details = await recordDisposition(root, config, "a", review, {
       localReviewApproved: true,
       summary: "formal " + packet.digest.slice(0, 16) + " accept",
@@ -390,7 +405,9 @@ it(
     await appendWorkflowEvent(root, config, { laneId: "a", type: "resolve", actor: "peer", details })
     await assert.rejects(promote("wrong"), /independent/)
     assert.equal((await promote(packet.digest)).applied, false)
-    assert.equal((await promote(packet.digest, true)).applied, true)
+    const approvals = await Promise.all([promote(packet.digest, true), promote(packet.digest, true)])
+    assert.equal(approvals[0].applied, true)
+    assert.deepEqual(approvals[0], approvals[1])
     await fs.mkdir(path.join(root, "lib"))
     const changed = await commit("lib/new.py", "pass")
     await assert.rejects(promote(packet.digest, true), /Stale/)
@@ -856,4 +873,446 @@ it("permits a terminal transition in a finite safety machine", async () => {
     assert.equal((await tlc(bundle)).status, "pass")
   }
   assert.match(bundle.model, /UNCHANGED state/)
+})
+
+it("scores independently labeled Git changes with complete mapping and unknown-base controls", async (t) => {
+  const cases = JSON.parse(await fs.readFile(new URL("formal/assessment-cases.json", import.meta.url)))
+  const { root, git, commit } = await fixture(t)
+  await fs.mkdir(path.join(root, "specs/tla"), { recursive: true })
+  await fs.writeFile(path.join(root, "store.js"), "export function save() {}")
+  await fs.writeFile(path.join(root, "shared.js"), "export const version = 1")
+  const manifest = "specs/tla/contracts.json"
+  const contracts = ["Alpha", "Beta"].map((id) => ({
+    id,
+    source: [{ path: "rules.md", heading: "Ownership" }],
+    runtime: ["store.js"],
+    dependencies: ["shared.js"],
+    model: id + ".tla",
+    config: id + ".cfg",
+    obligations: [{ rule: "Own" }],
+  }))
+  const base = await commit(manifest, JSON.stringify({ schemaVersion: 1, contracts }))
+  for (const [label, items] of Object.entries(cases))
+    for (const item of items) {
+      git("reset", "--hard", base)
+      let head = base
+      if (label === "mapped") {
+        if (item.startsWith("Rename")) git("mv", "store.js", "new.js")
+        else if (item.startsWith("Delete")) git("rm", manifest)
+        else if (item.startsWith("Change"))
+          await fs.writeFile(path.join(root, "shared.js"), "export const version = 2")
+        else await fs.writeFile(path.join(root, "caller.js"), "import {save} from './store.js'")
+        head = await commit("note.txt", item)
+      } else if (label !== "clarify") head = await commit("edit.js", "// " + item)
+      const result = await assess(root, { base: label === "clarify" ? "missing-base" : base, head })
+      if (label === "mapped")
+        assert.deepEqual(
+          result.selected.map((c) => c.id),
+          ["Alpha", "Beta"],
+          item,
+        )
+      else if (label === "clarify") assert.equal(result.findings[0].kind, "unknown")
+      else
+        assert.equal(
+          result.findings.some((f) => f.kind === "candidate"),
+          label === "risk",
+          item,
+        )
+    }
+})
+
+it("redacts unrecognized counters, phase values and source details from every reviewer prompt", async () => {
+  const { summary } = await import("../src/brain_train/formal/index.mjs")
+  const { dispatchPromptFor } = await import("../src/brain_train/local_review.mjs")
+  const marker = "PRIVATE_027"
+  const packet = {
+    status: "review",
+    head: "a".repeat(40),
+    digest: "b".repeat(64),
+    findings: [{ reason: marker, paths: [marker], decision: { reason: marker } }],
+    checks: [
+      {
+        id: marker,
+        status: "partial",
+        pin: marker,
+        phases: {
+          model: { status: marker, distinct: marker, depth: marker, trace: marker },
+          implementation: { status: "partial", error: marker },
+        },
+      },
+    ],
+  }
+  const formal = summary(packet, "h")
+  for (const mode of ["manual", "automatic", "report-only", "unavailable", "fallback", "resumed"]) {
+    const prompt = dispatchPromptFor(mode, { laneId: "h", status: "needs-review", formal })
+    assert.doesNotMatch(prompt, /PRIVATE_027/)
+    assert.ok(prompt.includes(packet.digest.slice(0, 16)))
+    assert.ok(prompt.includes(packet.head.slice(0, 12)))
+  }
+})
+
+it("rehearses migration, checks the exact probe and restores the original trigger", async (t) => {
+  const { root, base, cli, config } = await fixture(t)
+  const { pin } = await import("../src/brain_train/formal/model.mjs")
+  const bundle = leaseDraft()
+  const dir = path.join(root, ".git/btrain-formal")
+  const hook = path.join(root, ".git/hooks/post-commit")
+  const source = { path: "rules.md", heading: "Ownership" }
+  const pinHash = await pin(root, base, source)
+  await fs.mkdir(path.join(dir, "specs/tla"), { recursive: true })
+  const profile = {
+    model: "Lease",
+    inv: ["LeaseSafety"],
+    files: ["rules.md"],
+    mut: bundle.controls[0].replace,
+    doc: source.path,
+    section: source.heading,
+  }
+  await fs.writeFile(path.join(dir, "profile.json"), JSON.stringify(profile))
+  await fs.writeFile(
+    path.join(dir, "specs/tla/Lease.tla"),
+    bundle.model.replace(
+      "EXTENDS",
+      "\\* Pinned to: rules.md § Ownership\n\\* Pinned-hash: " + pinHash + "\nEXTENDS",
+    ),
+  )
+  await fs.writeFile(path.join(dir, "specs/tla/Lease.cfg"), bundle.cfg)
+  const privateFile = path.join(root, "private.txt")
+  await fs.writeFile(privateFile, "SYNTHETIC_MARKER")
+  process.env.BTRAIN_SYNTHETIC_MARKER = "synthetic"
+  t.after(() => {
+    delete process.env.BTRAIN_SYNTHETIC_MARKER
+  })
+  await fs.writeFile(
+    path.join(dir, "probe.py"),
+    [
+      "import os, socket",
+      "assert 'BTRAIN_SYNTHETIC_MARKER' not in os.environ",
+      "assert open('rules.md').read().startswith('# Ownership')",
+      "try:",
+      "    open(" + JSON.stringify(privateFile) + ")",
+      "except PermissionError: pass",
+      "else: raise AssertionError('unexpected external read')",
+      "try:",
+      "    socket.socket().bind(('127.0.0.1', 0))",
+      "except PermissionError: pass",
+      "else: raise AssertionError('unexpected network access')",
+    ].join("\n"),
+  )
+  const content = [
+    "#!/bin/sh",
+    "# btrain-formal advisory v1. Local to this clone. Never veto a commit.",
+    '/synthetic/bin/btrain-formal --hook || echo "[btrain-formal] Advisory needs attention. See btrain-formal --help." >&2',
+    "exit 0",
+    "",
+  ].join("\n")
+  await fs.writeFile(hook, content, { mode: 0o700 })
+  const preview = await cli("migrate")
+  assert.equal((await cli("doctor")).mode, "off")
+  const options = {
+    head: base,
+    apply: true,
+    "candidate-sha": preview.candidateSha,
+    "hook-sha": preview.hookSha,
+    "probe-sha": preview.probeSha,
+  }
+  await assert.rejects(cli("migrate", { ...options, "hook-sha": "stale" }), /preview/)
+  await fs.writeFile(hook, content + "# custom\n")
+  await assert.rejects(cli("migrate", options), /Unrecognized/)
+  await fs.writeFile(hook, content)
+  if (process.platform !== "darwin" || !(await cli("doctor")).verifiedJar) return
+  assert.equal((await cli("migrate", options)).status, "active")
+  assert.equal((await cli("doctor")).postCommit, false)
+  assert.equal((await cli("check", { contract: "Lease" })).checks[0].status, "partial")
+  await fs.writeFile(hook, "#!/bin/sh\n# new user hook\n", { mode: 0o700 })
+  await assert.rejects(cli("migrate", { rollback: true, apply: true }), /Unrecognized/)
+  await fs.unlink(hook)
+  config.features.formal = false
+  assert.equal((await cli("migrate", { rollback: true, apply: true })).status, "restored")
+  assert.equal(await fs.readFile(hook, "utf8"), content)
+  assert.equal((await cli("doctor")).mode, "off")
+})
+
+it("rejects malformed, duplicate, escaping and executable declarations before staging", async (t) => {
+  const { root, commit, cli } = await fixture(t)
+  await cli("init", { mode: "advisory", apply: true })
+  await fs.mkdir(path.join(root, "specs/tla"), { recursive: true })
+  const c = {
+    id: "Lease",
+    runtime: ["rules.md"],
+    source: [{ path: "rules.md", heading: "Ownership" }],
+    model: "m.tla",
+    config: "m.cfg",
+    obligations: [{ rule: "Own" }],
+  }
+  for (const contracts of [
+    [c, c],
+    [{ ...c, runtime: ["../other"] }],
+    [{ ...c, adapterHash: "grant" }],
+    [{ ...c, source: [] }],
+    [{ ...c, command: "run" }],
+  ]) {
+    const head = await commit("specs/tla/contracts.json", JSON.stringify({ schemaVersion: 1, contracts }))
+    await assert.rejects(cli("import", { head, from: "manifest", apply: true }))
+    assert.deepEqual((await cli("doctor")).contracts, [])
+  }
+})
+
+it("separates missing tools, time limits, invalid output and unrelated invariant failures", async (t) => {
+  const { tlc } = await import("../src/brain_train/formal/model.mjs")
+  const bundle = leaseDraft()
+  const previous = process.env.TLC_JAR
+  const restore = () => {
+    if (previous === undefined) delete process.env.TLC_JAR
+    else process.env.TLC_JAR = previous
+  }
+  t.after(restore)
+  process.env.TLC_JAR = path.join(os.tmpdir(), "absent-" + hash(t.name))
+  assert.equal((await tlc(bundle)).status, "tool_unavailable")
+  restore()
+  assert.equal(verdict("Finished in 1s", 0).status, "invalid_input")
+  if (
+    await fs.readFile(jar()).then(
+      (bytes) => hash(bytes) === jarHash,
+      () => false,
+    )
+  ) {
+    assert.equal((await tlc(bundle, 1)).status, "timeout")
+    const { root, base } = await fixture(t)
+    const { verify } = await import("../src/brain_train/formal/verify.mjs")
+    const { pin } = await import("../src/brain_train/formal/model.mjs")
+    const source = { path: "rules.md", heading: "Ownership" }
+    bundle.controls[0].invariant = "WrongInvariant"
+    const result = await verify(root, base, {
+      id: "Lease",
+      runtime: ["rules.md"],
+      bundle,
+      source: [{ ...source, pinned: await pin(root, base, source) }],
+    })
+    assert.equal(result.phases.control0.status, "counterexample")
+    assert.equal(result.phases.control0.invariant, "LeaseSafety")
+  }
+})
+
+it("invalidates each evidence input and rejects stale adapters at verdict time", async (t) => {
+  const { root, commit, base, config, cli } = await fixture(t)
+  const { verify } = await import("../src/brain_train/formal/verify.mjs")
+  const { pin } = await import("../src/brain_train/formal/model.mjs")
+  const { directory, write } = await import("../src/brain_train/formal/storage.mjs")
+  const { recordDisposition } = await import("../src/brain_train/formal/index.mjs")
+  const source = { path: "rules.md", heading: "Ownership" }
+  const bundle = leaseDraft()
+  await cli("init", { mode: "advisory", apply: true })
+  const adapter = path.join(directory(root), "adapters", "Lease.py")
+  await fs.mkdir(path.dirname(adapter))
+  await fs.writeFile(adapter, "pass")
+  for (const [name, content] of Object.entries({
+    "Lease.tla": bundle.model,
+    "Lease.cfg": bundle.cfg,
+    "dep.py": "pass",
+    "fixture.txt": "test",
+    "worker.py": "pass",
+  }))
+    await fs.writeFile(path.join(root, name), content)
+  const head = await commit("test.py", "pass")
+  const c = {
+    id: "Lease",
+    declaration: "local",
+    model: "Lease.tla",
+    config: "Lease.cfg",
+    candidate: true,
+    bundle,
+    adapterHash: hash("pass"),
+    runtime: ["worker.py"],
+    dependencies: ["dep.py"],
+    harness: ["fixture.txt"],
+    executableModel: "test.py",
+    source: [{ ...source, pinned: await pin(root, head, source) }],
+  }
+  const inspect = async (rev, contract = c) => (await verify(root, rev, contract, { inspectOnly: true })).key
+  const initial = await inspect(head)
+  for (const file of ["worker.py", "dep.py", "test.py", "fixture.txt", "rules.md"]) {
+    const original = await fs.readFile(path.join(root, file), "utf8")
+    const changed = await commit(file, original + "\nchanged")
+    assert.notEqual(await inspect(changed), initial, file)
+    assert.equal(await inspect(await commit(file, original)), initial, file)
+  }
+  for (const delta of [
+    { assumptions: ["more"] },
+    { bounds: 1 },
+    { obligations: [{ rule: "reduced" }] },
+    { adapterHash: hash("other") },
+    { fallback: ["other/"] },
+  ])
+    assert.notEqual(await inspect(head, { ...c, ...delta }), initial)
+  for (const file of ["Lease.tla", "Lease.cfg"]) {
+    const changed = await commit(file, "weakened")
+    assert.equal((await verify(root, changed, c, { inspectOnly: true })).status, "stale_model")
+    await commit(file, file.endsWith(".cfg") ? bundle.cfg : bundle.model)
+  }
+  await write(path.join(directory(root), "policy.json"), {
+    schemaVersion: 1,
+    mode: "advisory",
+    contracts: [c],
+  })
+  const lane = {
+    reviewBase: base,
+    reviewHead: head,
+    status: "needs-review",
+    owner: "owner",
+    reviewer: "peer",
+  }
+  const packet = await reviewPacket(root, config, "a", lane)
+  const details = { summary: "formal " + packet.digest.slice(0, 16) + " accept" }
+  assert.ok((await recordDisposition(root, config, "a", lane, details)).formal.acknowledged)
+  await fs.writeFile(adapter, "# altered")
+  assert.notEqual(await inspect(head), initial)
+  assert.equal((await recordDisposition(root, config, "a", lane, details)).formal.status, "stale")
+})
+
+it("rejects self approval and changed policy or tampered packets", async (t) => {
+  const { root, base, commit, config, cli } = await fixture(t)
+  const { directory, read, write } = await import("../src/brain_train/formal/storage.mjs")
+  const { recordDisposition } = await import("../src/brain_train/formal/index.mjs")
+  await cli("init", { mode: "advisory", apply: true })
+  const lane = {
+    reviewBase: base,
+    reviewHead: await commit("lease.js", "retry()"),
+    status: "needs-review",
+    owner: "same",
+    reviewer: "same",
+  }
+  const packet = await reviewPacket(root, config, "a", lane)
+  const details = { summary: "formal " + packet.digest.slice(0, 16) + " accept" }
+  assert.equal((await recordDisposition(root, config, "a", lane, details)).formal.acknowledged, false)
+  const file = path.join(directory(root), "packets", hash("a") + ".json")
+  await write(file, { ...packet, status: "pass" })
+  assert.equal((await readPacket(root, config, "a", lane)).status, "stale")
+  await write(file, packet)
+  const policyFile = path.join(directory(root), "policy.json")
+  await write(policyFile, { ...(await read(policyFile)), revision: 2 })
+  assert.equal((await readPacket(root, config, "a", lane)).status, "stale")
+})
+
+it("keeps private formal evidence out of Slack, review comments, analytics and other clones", async (t) => {
+  const { root, base, commit, cli, config } = await fixture(t)
+  const { renderCard } = await import("../src/brain_train/slack/render.mjs")
+  const { buildPrBody, buildReviewRequestBody } = await import("../src/brain_train/pr-flow.mjs")
+  const { createTraceBundle, recordTraceEvent } = await import("../src/brain_train/harness/trace-bundle.mjs")
+  const { summary, recordDisposition } = await import("../src/brain_train/formal/index.mjs")
+  await cli("init", { mode: "advisory", apply: true })
+  const lane = {
+    owner: "owner",
+    reviewer: "peer",
+    task: "lease retry",
+    status: "needs-review",
+    reviewHead: await commit("worker.js", "retryLease()"),
+    reviewBase: base,
+  }
+  const packet = await reviewPacket(root, config, "a", lane)
+  const marker = "PRIVATE_FORMAL_" + hash(root)
+  const privatePacket = {
+    ...packet,
+    trace: marker,
+    error: marker,
+    source: marker,
+    checks: [{ status: "partial", id: marker, phases: { model: { trace: marker } } }],
+  }
+  const details = await recordDisposition(root, config, "a", lane, {
+    summary: "formal " + packet.digest.slice(0, 16) + " defer missing probe",
+  })
+  const enriched = { ...lane, formal: privatePacket }
+  const bundle = await createTraceBundle({ repoRoot: root })
+  const event = await recordTraceEvent(bundle.bundleDir, { type: "review", ...details })
+  const external = [
+    event,
+    summary(privatePacket, "a"),
+    renderCard(enriched),
+    buildPrBody(enriched),
+    buildReviewRequestBody(
+      { id: "review", requestBody: "review" },
+      { ...enriched, laneId: "a", headSha: packet.head },
+    ),
+  ]
+  assert.ok(!JSON.stringify(external).includes(marker))
+  assert.ok(!JSON.stringify(details).includes("retryLease"))
+  const other = await fixture(t)
+  await other.cli("init", { mode: "advisory", apply: true })
+  assert.equal((await readPacket(other.root, other.config, "a", lane)).digest, undefined)
+})
+
+it("rejects absent and conflicting sources and expires owner decisions on a new revision", async (t) => {
+  const { root, config, commit, base, cli } = await fixture(t)
+  const lane = { owner: "owner", task: "worker retries lease", status: "in-progress" }
+  const call = (command, options) =>
+    runFormal({
+      root,
+      config,
+      command,
+      options: { lane: "a", contract: "objective", ...options },
+      lane,
+      actor: "owner",
+    })
+  await cli("init", { mode: "advisory", apply: true })
+  const decide = { action: "model", source: "spec.md", heading: "FR-1" }
+  await assert.rejects(call("decide", decide), /Missing/)
+  await commit("spec.md", "## FR-1\nOnly the current worker may write.")
+  await commit("machine.json", JSON.stringify({ ...machine, conflicts: ["FR-2"] }))
+  await assert.rejects(call("decide", { ...decide, machine: "machine.json" }), /conflict/)
+  await assert.rejects(call("draft", {}), /Confirm/)
+  await call("decide", decide)
+  const decision = async () =>
+    (await call("assess", { base, head: "HEAD" })).findings.find((f) => f.id === "objective").decision
+  assert.equal((await decision()).action, "model")
+  await commit("spec.md", "## FR-1\nOnly an active worker may write.")
+  assert.equal(await decision(), undefined)
+  await assert.rejects(call("draft", {}), /Confirm/)
+})
+
+it("blocks uncertain lock takeover and detects foreign receipt inputs", async (t) => {
+  const { root, base, git } = await fixture(t)
+  const { verify } = await import("../src/brain_train/formal/verify.mjs")
+  const { pin } = await import("../src/brain_train/formal/model.mjs")
+  const { directory, write } = await import("../src/brain_train/formal/storage.mjs")
+  const source = { path: "rules.md", heading: "Ownership" }
+  const c = {
+    id: "Lease",
+    runtime: ["rules.md"],
+    bundle: leaseDraft(),
+    source: [{ ...source, pinned: await pin(root, base, source) }],
+  }
+  const inspect = async (dir) => (await verify(dir, base, c, { inspectOnly: true })).key
+  const key = await inspect(root)
+  const other = await fixture(t)
+  const clone = path.join(other.root, "clone"),
+    linked = path.join(other.root, "linked")
+  git("clone", "-q", root, clone)
+  git("worktree", "add", "-q", "--detach", linked, base)
+  assert.notEqual(await inspect(clone), key)
+  assert.equal(await inspect(linked), key)
+  const lock = path.join(directory(root), key + ".lock")
+  await write(lock, { nonce: "other", host: "other", pid: 123, worker: "starting" })
+  await fs.utimes(lock, 0, 0)
+  const attempts = await Promise.all([root, linked].map((dir) => verify(dir, base, c)))
+  assert.deepEqual(
+    attempts.map((r) => r.status),
+    ["pending", "pending"],
+  )
+})
+
+it("preserves legacy LaneLock artifacts and skill-only defaults through adoption", async (t) => {
+  const { root, git, commit, cli } = await fixture(t)
+  await fs.mkdir(path.join(root, "specs/tla"), { recursive: true })
+  const files = ["specs/tla/LaneLock.tla", "specs/tla/LaneLock.cfg"]
+  for (const file of files) await fs.copyFile(path.resolve(file), path.join(root, file))
+  await commit("README.md", "Legacy fixture")
+  const baseline = git("ls-files", "--stage")
+  assert.equal((await cli("doctor")).mode, "off")
+  await cli("init", { mode: "advisory", apply: true })
+  assert.deepEqual((await cli("doctor")).contracts, [])
+  await cli("init", { mode: "off", apply: true })
+  assert.equal(git("ls-files", "--stage"), baseline)
+  assert.equal(git("status", "--porcelain"), "")
+  for (const file of files)
+    assert.equal(hash(await fs.readFile(path.join(root, file))), hash(await fs.readFile(file)))
 })

@@ -152,6 +152,7 @@ Usage:
   btrain formal decide|draft --lane <id> --contract <id> --head <sha>           Reconfirm on the final review commit
   btrain formal decide --action model --source <file> --heading <title> [--machine <file>]  Confirm a committed machine
   btrain formal check --contract <id> [--budget-ms <ms>] [--probe-sha <digest>] [--fresh]
+  btrain formal migrate [--pilot-runtime git-venv] [--head <sha> --hook-sha <hash> --candidate-sha <hash> --probe-sha <hash> | --rollback] [--apply]
   btrain formal promote --lane <id> --contract <id> --head <sha> --digest <digest> [--apply]  Record reviewed acceptance
   btrain formal import --from manifest|local-pilot [--contract <id>] [--head <sha>] [--apply]  Stage a candidate
   btrain harness list [--repo <path>]                                            List bundled and repo-local harness profiles
