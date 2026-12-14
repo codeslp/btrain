@@ -2945,8 +2945,10 @@ describe("spec 016 WS4: designated rows and the remaining advisory legacy rows",
     assert.equal(lastEventOfType(events, "resolve").details["transition-advisory"], undefined)
 
     const again = await runBtrain(["handoff", "resolve", "--repo", tmpDir, "--lane", "a", "--summary", "twice", "--actor", "writer"], tmpDir)
-    assert.notEqual(again.code, 0)
+    assert.equal(again.code, 1)
     assert.match(again.stderr, /spec 015 L14, enforced/)
+    assert.match(again.stderr, /btrain handoff update/)
+    assert.match(again.stderr, /btrain handoff claim/)
     assert.deepEqual(await readLaneEvents(tmpDir, "a"), events)
   })
 

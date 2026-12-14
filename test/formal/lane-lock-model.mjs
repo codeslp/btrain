@@ -563,7 +563,7 @@ export class LaneLockModel {
     // rejected. The implementation enforced it on 2026-10-13 (spec 015 L2
     // retired; the transition gate rejects it), so both modes reject it. The
     // implementation still resolves from other statuses outside the
-    // designated review path, including resolved. During L8's advisory
+    // designated review path. During L8's advisory
     // window, implementation mode also accepts non-reviewer approval while
     // contract mode rejects it.
     if (s.status === "idle") {

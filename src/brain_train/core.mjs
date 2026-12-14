@@ -7937,8 +7937,8 @@ async function resolveHandoff(repoRoot, options) {
       override: !!repairOverrideRecord,
     })
     // spec 015 FR-5 advisory stage (spec 016 WS4): L1 (plain resolve from the
-    // PR flow) and L11 (non-lane-agent abandon) are accepted with a record until enforcement. L7 and L8 keep
-    // their bespoke messages above.
+    // PR flow) and L11 (non-lane-agent abandon) are accepted with a
+    // record until enforcement. L7 and L8 keep their bespoke messages above.
     const genericAdvisory = advisoryRowId(terminalTransition.row, latestCurrent, { to: "resolved" })
     terminalAdvisory =
       repairResolveAdvisory ? "L7"

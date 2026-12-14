@@ -432,6 +432,22 @@ JS
     decision. It is not routed around. L4's earliest bound is now
     2026-12-02T15:26:03Z, or later if more L4 events occur.
 
+15. Repeat resolve, 2026-12-14. The 17:04 UTC FR-5 audit covered all 25
+    registrations, 16 event directories and one preserved advisory event.
+    The other nine registrations had no event directory. The 11 archived
+    gaps are the lane-g red-team fixture and ten deleted Cursor runner
+    fixtures from the November reconciliation above. None performed a
+    repeat resolve. No additional gaps were reported. The advisory period
+    exceeded 14 days and the last L14 event was over seven days old.
+
+    | Row | Events | Latest event (UTC) | Seven-day bound (UTC) |
+    | --- | ---: | --- | --- |
+    | L14 | 37 | 2026-11-19T03:50:04.696Z | 2026-11-26T03:50:04.696Z |
+
+    Use `handoff update` for a note on a resolved lane. A second resolve
+    now fails without changing events or locks. Re-run the registry audit
+    before merge. L3, L4 and L10 remain subject to their own audit.
+
 Mirror maintenance: after PR #33 the implementation mirror still accepted
 terminal PR outcomes from any status, so implementation mode reported a
 `validation_mismatch` that was a stale double, not a regression. Fixed on

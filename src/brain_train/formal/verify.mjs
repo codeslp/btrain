@@ -144,7 +144,7 @@ async function pilotAdapter(dir, c) {
     !c.invariants.every((id) => rules.filter((r) => r?.rule === id).length === 1) ||
     !rules.every(({ examples }) =>
       Array.isArray(examples) &&
-      examples.every((e) => e?.case && Object.hasOwn(e, "expected")) &&
+      examples.every((e) => typeof e?.case === "string" && e.case && ["positive", "negative"].includes(e.kind) && Object.hasOwn(e, "expected")) &&
       new Set(examples.map((e) => e.case)).size === examples.length &&
       ["positive", "negative"].every((kind) => examples.some((e) => e.kind === kind)),
     )

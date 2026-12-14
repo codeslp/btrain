@@ -1047,8 +1047,15 @@ it("rehearses migration, checks the exact probe and restores the original trigge
   assert.equal((await check(report, false)).status, "unverified")
   assert.equal((await check(report)).phases.implementation.status, "observed")
   assert.equal((await cli("check", { contract: "Lease" })).checks[0].phases.implementation.reused, true)
+  const oldDigest = hash(adapter)
+  const newer = { ...adapter, source: adapter.source + "\n# revised" }
+  await write(file, newer)
+  const stale = await cli("check", { contract: "Lease", "probe-sha": oldDigest })
+  assert.equal(stale.checks[0].phases.implementation.status, "unverified")
   assert.equal((await check(report.slice(1))).status, "partial")
   assert.equal((await check([report[0], { ...report[1], actual: true }])).status, "validation_mismatch")
+  examples.push({ case: "invalid-kind", kind: "skipped", expected: true })
+  assert.equal((await check(report)).status, "unverified")
   adapter.obligations = []
   assert.equal((await check(report)).status, "unverified")
   await fs.unlink(file)

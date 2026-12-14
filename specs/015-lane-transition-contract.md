@@ -190,7 +190,7 @@ uses `explicitPr || linkedPr`, `pr-flow.mjs:394-420`).
 | L11 | legacy | `handoff resolve` | `in-progress`, `changes-requested` | `resolved` | any, actor unchecked (`resolveHandoff` compares no actor) | none | release | row 6 actor undesignated (open question 5) | advisory (Q5 decided; 14-day minimum begins when spec 016 WS4 merges to `main`) |
 | L12 | legacy | `handoff update` with only `--task`, `--next`, `--base`, `--pr`, `--mode`, packet or reviewer-context fields | any | same | any, actor unchecked | none | unchanged | row 19 actor undesignated | advisory (row 19 designated in 002 CLI Commands; 14-day minimum begins when spec 016 WS4 merges to `main`) |
 | L13 | legacy | `handoff claim` in single-handoff mode (no `[lanes]`) | any, including `in-progress` and `needs-review` | `in-progress` | any-agent | none; the source guard exists only in the lane branch (`core.mjs:4996`) | none (no registry) | undesignated | advisory (claim authority designated in 002 CLI Commands; 14-day minimum begins when spec 016 WS4 merges to `main`) |
-| L14 | legacy | `handoff resolve` | `resolved` | `resolved` | any | none | none | undesignated; repeated resolve is accepted today | advisory (repeat resolve rejected by 002 CLI Commands; 14-day minimum begins when spec 016 WS4 merges to `main`) |
+| L14 | legacy | `handoff resolve` | `resolved` | `resolved` | any | repeat resolve | none | forbidden by 002 CLI Commands | enforced (2026-12-14, ledger entry 15) |
 | L15 | legacy | `handoff request-changes` | `needs-review` | `changes-requested` | any when the lane records no reviewer or the actor is unverified (`core.mjs:5602` checks only when both are set) | reason code present | retain | 005 FR-8 designates the reviewer; the empty-actor case is undesignated | enforced (2026-11-25, spec 023 WS3; recorded-reviewer rule designated in 002 CLI Commands; the advisory minimum began when spec 016 WS4 merged on 2026-09-09, and the FR-5 registry audit of 2026-11-25 found no L15 event in any registered repository, ledger entry 14. `applyTransition` rejects a request for changes with no recorded reviewer or no verified actor, `enforced: "$all"`) |
 | L16 | system | `watchdog-repair` stale or TTL-expired lock release | any | same | system | lock is stale (lane not active) or past `lockTtlMs` | release registry entries (`core.mjs:8641-8690`) | 006 FR-2 safe auto-repair catalog ("stale lock cleanup") | designated |
 
@@ -207,7 +207,8 @@ the row stays advisory), and `applyTransition` rejects a retired match
 instead of accepting it with a record. The first retirements are implemented on this branch on
 2026-10-13, subject to the FR-5 merge audit: L2 as a whole, and the idle source of L6 and L10
 (`test/formal/README.md` ledger entry 13). Spec 023 WS3 retired L9 and L15
-as whole rows on 2026-11-25 (ledger entry 14). Spec 019 Workstream 0 has
+as whole rows on 2026-11-25 (ledger entry 14). L14 retired as a whole row on
+2026-12-14 (ledger entry 15). Spec 019 Workstream 0 has
 started L8's required advisory period. L8 can be retired only after the FR-5
 minimum and quiescence checks pass: the 2026-11-25 audit found its latest
 event at 2026-11-22T03:47:36Z, so its seven-day bound is

@@ -276,7 +276,7 @@ function enforcedRejection(row, state, event, input) {
     L3: "Have the lane owner request peer review.",
     L5: "Complete peer review and link the PR from ready-for-pr before polling.",
     L9: "A force-release suspended this lane's coverage. Have the owner resync it first (`btrain handoff update --lane <id> --files \"<the lane's locked files>\"`), then approve again.",
-    L14: "This lane is already resolved. Use btrain handoff claim for new work.",
+    L14: "This lane is already resolved. Use btrain handoff update for notes or btrain handoff claim for new work.",
     L15: "Only the lane's recorded reviewer can request changes, as a verified actor: set BTRAIN_AGENT to that reviewer (or pass --actor), and assign a reviewer first if the lane has none.",
   }
   return {
