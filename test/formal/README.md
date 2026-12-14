@@ -468,6 +468,14 @@ JS
     clock. If they persist, keep this draft on hold pending a separately
     reviewed designation of those paths. Do not filter them out.
 
+    Keep counting historical `role-advisory` records from earlier builds.
+    The draft rejects all L10 violations before publishing an event, so
+    the role warning branches in both paths of `patchHandoff` are dormant.
+    Remove them together with the function span update in the separately
+    maintained decomposition inventory. Explicit role flags still select
+    reassignment even if their values match. Row 19 covers status identity
+    without role flags.
+
 Mirror maintenance: after PR #33 the implementation mirror still accepted
 terminal PR outcomes from any status, so implementation mode reported a
 `validation_mismatch` that was a stale double, not a regression. Fixed on
@@ -553,7 +561,7 @@ that only carry another lane's reviewed work.
   audit found L3, L4 and L10 events in the previous seven days. The
   earliest possible merge time is 2026-12-21T17:03:42.100Z, subject
   to later events. Do not merge while any of these rows remains active.
-  To replay the three original findings, run
+  To check the original failing seed for regressions, expect no candidates from
   `BTRAIN_FORMAL_SEED=1060033892 BTRAIN_FORMAL_RUNS=15 npm run test:formal`.
 - Metadata-only updates (spec 015 row 19) are generated as `metadata` (a
   reassign draw with neither role). A non-lane agent's update maps to the

@@ -2654,7 +2654,8 @@ describe("spec 016 WS3: repair decisions and the FR-5 advisory stage", () => {
     )
     assert.notEqual(refused.code, 0)
     assert.match(refused.stderr, /Ask the recorded repair owner \(reviewer\)/)
-    assert.doesNotMatch(refused.stderr, /Ask the owner to update/)
+    assert.match(refused.stderr, /handoff update.*--status in-progress/)
+    assert.doesNotMatch(refused.stderr, /Ask the owner to update|guardian|override/i)
     assert.deepEqual(await readLaneEvents(tmpDir, "a"), events)
     const cleared = await runBtrain(
       ["handoff", "update", "--repo", tmpDir, "--lane", "a", "--status", "in-progress", "--actor", "reviewer"],

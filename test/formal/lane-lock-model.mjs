@@ -259,9 +259,8 @@ export class LaneLockModel {
   reassign({ lane, actor, owner, reviewer }) {
     const s = this.lane(lane)
     if (this.mode === "implementation" && !s.fileExists) return this.#reject("no-handoff-file")
-    // spec 015 FR-5 enforcement (2026-10-13): the idle source of L10 is
-    // retired. An unclaimed lane has no roles to reassign (spec 005 FR-5), and
-    // the transition gate rejects it in the implementation, so both modes do.
+    // Both modes enforce all of L10 (ledger entries 13 and 16).
+    // Idle and resolved lanes need a new claim before reassignment.
     if (s.status === "idle") return this.#reject("reassign-from-idle")
     if (s.status === "resolved") return this.#reject("resolved-via-update-forbidden")
     const newOwner = owner ?? s.owner

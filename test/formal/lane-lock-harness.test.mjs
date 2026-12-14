@@ -413,7 +413,7 @@ const CANDIDATE_REASON_LABELS = new Map([
   // `resolve-from-idle`, `rescope-from-idle`, and `reassign-from-idle` are
   // not candidates: the idle-lane legacy paths (spec 015 L2, and the idle
   // source of L6 and L10) are enforced since 2026-10-13 (README ledger entry
-  // 13), so an implementation that accepts one again is an unknown
+  // 13). Entry 16 covers all remaining L10 sources. Acceptance is an unknown
   // divergence and fails the run. `approve-uncovered-lane` (L9, retired by
   // spec 023 WS3, ledger entry 14) is not a candidate either.
   ["resolve-requires-lane-actor", "resolve-actor-unchecked"],
@@ -1327,7 +1327,7 @@ for (const mode of ["contract", "implementation"]) {
 
 // Regression witnesses for ledger entry 13 (spec 015 FR-5 enforcement,
 // 2026-10-13): a lane nobody has claimed refuses resolve (L2), --files (the
-// idle source of L6), and --owner/--reviewer (the idle source of L10). Seed
+// idle source of L6), and --owner/--reviewer (L10, now enforced in full). Seed
 // 1167269621 tallied all three; the transition gate now rejects them before
 // any write, so model and implementation agree in both modes, the lane stays
 // idle with no records, and it is still claimable afterwards.

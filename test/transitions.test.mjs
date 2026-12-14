@@ -439,9 +439,9 @@ describe("lane transition contract", () => {
     }
   })
 
-  it("directs a lane with no recorded repair owner to guardian recovery", () => {
+  it("distinguishes repair closure from resuming without a recorded repair owner", () => {
     assert.throws(() => applyTransition({ status: "repair-needed", owner: "writer" },
-      "handoff update --status", { actor: "writer", to: "in-progress" }), /No repair owner is recorded.*guardian/)
+      "handoff update --status", { actor: "writer", to: "in-progress" }), /No repair owner is recorded.*repair-resolve.*handoff resolve.*cannot resume/)
   })
 
   it("keeps explicit PR delegation limited to a reviewed initial link", () => {

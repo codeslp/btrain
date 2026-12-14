@@ -76,7 +76,7 @@ export const TRANSITION_ROWS = Object.freeze([
   // 2026-11-25 found no advisory event for either row in any registered
   // repository (test/formal/README.md, ledger entry 14).
   row("L9", "legacy", "handoff resolve", ["needs-review"], "ready-for-pr", "reviewer", "lane uncovered", "reacquire", "forbidden by 002 Force-release override", "enforced", "legacy", "$all"),
-  row("L10", "legacy", "handoff update --reassign", "$any", "$same", "any", "actor unchecked", "unchanged", "forbidden by 005 FR-5 reassignment (Q8)", "enforced", "legacy", "$all"),
+  row("L10", "legacy", "handoff update --reassign", "$any", "$same", "any", "row 20 guard unmet", "unchanged", "forbidden by 005 FR-5 reassignment (Q8)", "enforced", "legacy", "$all"),
   row("L11", "legacy", "handoff resolve", ["in-progress", "changes-requested"], "resolved", "any", "actor unchecked", "release", "forbidden by 002 CLI Commands resolve authority (Q5)", "advisory", "legacy"),
   row("L12", "legacy", "handoff update --metadata", "$any", "$same", "any", "actor unchecked", "unchanged", "forbidden by 002 CLI Commands update authority", "advisory", "legacy"),
   row("L13", "legacy", "handoff claim", "$any", "in-progress", "any-agent", "single-handoff overwrite", "none", "forbidden by 002 CLI Commands claim authority", "advisory", "legacy"),
@@ -276,8 +276,8 @@ function enforcedRejection(row, state, event, input) {
   const actor = input.actor || "unknown"
   const idle = from === "idle"
   const repairFix = state.repairOwner
-    ? `Ask the recorded repair owner (${state.repairOwner}) to clear the repair. A guardian or audited override can also confirm recovery.`
-    : "No repair owner is recorded. Use guardian recovery or an audited override."
+    ? `Ask the recorded repair owner (${state.repairOwner}) to run btrain handoff update --status in-progress on this lane.`
+    : "No repair owner is recorded. For closure only, seek human approval for btrain override grant --action repair-resolve followed by btrain handoff resolve. This cannot resume work."
   const fixes = {
     L3: "Have the lane owner request peer review.",
     L4: from === "repair-needed" ? repairFix : "Ask the owner to update the lane.",
