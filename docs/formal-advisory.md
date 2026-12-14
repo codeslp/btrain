@@ -1,0 +1,92 @@
+# Formal advisory checks
+
+Use this when an interrupted or concurrent operation could violate a written rule. Checks are opt-in per clone. Linked worktrees share the primary checkout's private Git storage. A finding never blocks handoff, approves a change or overrides normal peer and PR gates.
+
+This guide covers native consumer checks. The existing [LaneLock workflow](../.github/workflows/formal-advisory.yml) has its own [test guide](../test/formal/README.md). Both use [TLC 1.7.4](https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar) with SHA-256 `936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88`.
+
+## Try it locally
+
+Run from an initialized btrain checkout with the formal feature enabled. The existing skill setting alone leaves this workflow off. Use a trusted JDK 17 or 21 installation and set `TLC_JAR` to the pinned tla2tools.jar or put it in `~/.btrain/formal/tla2tools.jar`. Doctor reports Java and the jar digest check separately. Nothing is downloaded. Native TLC runs require macOS sandbox-exec or Linux Bubblewrap with permitted user namespaces and a system JDK at `/usr/bin/java`. The checker uses a private working directory, a pinned jar and an offline Java launcher. It rejects I/O modules and never falls back to an unsandboxed run. Doctor checks the toolchain only. Use check to verify isolation is available.
+
+```sh
+btrain formal doctor
+btrain formal init --mode advisory
+btrain formal init --mode advisory --apply
+btrain formal assess --lane a --base main --head HEAD
+btrain formal scan --head HEAD
+```
+
+The first init previews the change. Use `btrain formal init --mode off --apply` to disable and retain receipts. These commands leave tracked files, existing hooks and LaneLock checks alone. An existing pilot still runs on commit until separately retired.
+
+Use committed revisions. Assessment considers both sides of a change, declared dependencies and fallback directories. The heuristic looks for paired clues such as a lease and retry. It scans up to 150 source files and skips selected data directories. Missing inputs or incomplete scans warrant manual investigation. An ordinary result cannot establish safety. Scan examines the repository at one revision.
+
+Commands emit JSON. Add `--json` for compact output. Scan, assess and check can exit 1 for reviewable findings, including a successful model with remaining review work. Read the result before interpreting the exit code.
+
+## Start with intent
+
+A dispatched writer can use decide and draft on its own active lane. Use an unscoped operator session for import, activation and explicit checking. The active owner can record the decision for a finding ID. Use a unique Markdown heading in a committed source. Resolve conflicting requirements before confirming intent. For a two-worker lease where only the current holder may acknowledge, use the following example.
+
+```sh
+btrain formal decide --lane a --contract Lease --action model --source rules.md --heading Ownership --head HEAD
+btrain formal draft --lane a --contract Lease --template lease --head HEAD
+```
+
+The private draft JSON includes the source hash, model, TLC configuration, intended example, mutation and checker output. Its sibling `.tla` and `.cfg` files contain the proposed inputs. This template models one takeover and late acknowledgement. It makes no progress or fairness claim. Inspect the scope, assumptions and mutant witness. Other scenarios get a writer brief when the template is omitted. No remote authoring service runs. Alternatives to `model` are `covered`, `defer` and `ordinary` with `--reason` and `--revisit`. Decisions attach to matching IDs for the same lane, owner, task and commit. They never suppress checks.
+
+**Reconfirm after committing the implementation.** A planning decision is valid only on its original commit. Before requesting review, run assess on the final diff and repeat decide using the exact finding ID and final SHA. For example, if the assessment reports an `objective` finding, use the following commands.
+
+```sh
+final=$(git rev-parse HEAD)
+btrain formal assess --lane a --base main --head "$final"
+btrain formal decide --lane a --contract objective --action model --source rules.md --heading Ownership --head "$final"
+```
+
+The review packet attaches the decision only to that matching finding. Repeat for applicable contract or risk IDs after any further commits.
+
+## Bind a reviewed candidate
+
+Review the generated files and add them under normal file locks. For example, commit `specs/tla/Lease.tla`, `specs/tla/Lease.cfg` and this `specs/tla/contracts.json` alongside the implementation.
+
+```json
+{
+  "schemaVersion": 1,
+  "contracts": [{
+    "id": "Lease",
+    "source": [{"path": "rules.md", "heading": "Ownership"}],
+    "runtime": ["worker.py"],
+    "model": "specs/tla/Lease.tla",
+    "config": "specs/tla/Lease.cfg",
+    "obligations": [{
+      "rule": "FR7",
+      "invariant": "LeaseSafety",
+      "mutation": ["/\\ i = owner", "/\\ i <= owner"],
+      "examples": [
+        {"case": "current", "kind": "positive", "expected": 1},
+        {"case": "stale", "kind": "negative", "expected": 0}
+      ]
+    }]
+  }]
+}
+```
+
+Declare all relevant `dependencies` and `fallback` directory prefixes. For an optional implementation check, review a synthetic adapter at `adapters/Lease.py` under the primary Git directory's `btrain-native-formal/`. It must exercise the copied implementation and print JSON such as `{"schemaVersion":1,"observations":[{"rule":"FR7","case":"current","actual":1},{"rule":"FR7","case":"stale","actual":0}]}`. Never use real records or credentials. See [the runnable example](../test/native-formal.test.mjs).
+
+```sh
+btrain formal import --from manifest --contract Lease --adapter local
+btrain formal import --from manifest --contract Lease --adapter local --head "$REVIEWED_COMMIT_SHA" --apply
+btrain formal check --contract Lease --head HEAD --probe-sha "$REVIEWED_ADAPTER_SHA256"
+```
+
+Verify the full commit and adapter digest independently before substituting them. Omit `--adapter local` and `--probe-sha` for model-only work. Applying trusts that local model snapshot for future TLC runs. A tracked declaration alone cannot grant execution. For an existing machine-local pilot, preview `btrain formal import --from local-pilot`, inspect the pilot, then repeat with `--apply`. A conflicting candidate requires manual reconciliation. Imports never promote candidates. Pilot probes provide partial coverage even when they exit successfully. Implementation probes require explicit invocation and supported macOS isolation.
+
+Local pilot import is for legacy installations only. The primary Git directory must contain `btrain-formal/profile.json` with module name `model`, invariant list `inv`, runtime paths `files`, mutation pair `mut`, document `doc` and heading `section`. Its siblings are `probe.py` and `specs/tla/<model>.tla` and `.cfg`. The default runtime is isolated. Only for an audited pilot requiring Git and Python packages, add `--pilot-runtime git-venv` to preview and apply. This permits the probe to fork, execute system Git and read the clone's Python 3.12 virtual environment packages. Verify these dependencies first.
+
+An explicit single-contract check exits zero for a clean candidate. An absent adapter means model-only coverage. An expected adapter with no observations remains unverified.
+
+## Review the evidence
+
+Claim shows a planning hint. Selected checks run inline before dispatch with a 90-second scheduling budget. Setup and cleanup can add time. The checker does not yet adapt to shorter lane budgets. Transition to needs-review assesses the committed diff, checks applicable local models and supplies a summary to the peer. Use `btrain formal show --lane a` to inspect the packet during review. An unscoped operator can recompute it with `btrain formal check --lane a --fresh`. Fresh skips receipt reuse, so implementation observations require a separate explicit probe run. Matching receipts can be reused for up to 24 hours. A stale or missing packet leaves an open question.
+
+Inspect pin status, TLC bounds, the expected invariant failure in the negative control and separate implementation observations. A model pass can coexist with `validation_mismatch`. Cite `formal <digest-prefix>` from the summary and explain acceptance, deferral or requested changes. The digest records acknowledgement only. Scoped reviewers get phase statuses and search depth for their own lane. Ask an unscoped operator to confirm bounds and invariant details when only a summary is visible. Full local output can include private paths and traces. Keep it out of external prompts and PRs.
+
+This advisory release has no automatic promotion, cross-repository sharing or enforcement. See the [release checklist](../specs/027-native-formal-verification-tasks.md) for outstanding validation.

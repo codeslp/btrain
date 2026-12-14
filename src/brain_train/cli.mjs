@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 
 import fs from "node:fs/promises"
+import { runFormal, guidance as formalGuidance } from "./formal/index.mjs"
 import { realpathSync } from "node:fs"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
@@ -146,6 +147,10 @@ Usage:
   btrain dashboard status [--repo <path>]                                       Show the repo HUD process and URL
   btrain dashboard open [--repo <path>]                                         Start if needed, then open the repo HUD
   btrain dashboard stop [--repo <path>]                                         Stop the repo HUD started by btrain
+  btrain formal doctor|init [--mode advisory|off] [--apply] [--json]             Inspect or opt into clone-local advisory checks
+  btrain formal scan|assess|check|show [--lane <id>] [--base <ref>] [--head <ref>] [--contract <id>] [--json]
+  btrain formal decide|draft --lane <id> --contract <id> --head <sha>           Reconfirm on the final review commit
+  btrain formal import --from manifest|local-pilot [--contract <id>] [--head <sha>] [--apply]  Stage a candidate
   btrain harness list [--repo <path>]                                            List bundled and repo-local harness profiles
   btrain harness inspect [--repo <path>] [--profile <name>]                      Inspect one harness profile (defaults to active)
   btrain harness trace list [--repo <path>] [--limit <n>]                        List harness trace bundles under .btrain/harness/runs
@@ -1722,6 +1727,7 @@ async function runDashboardCommand(repoRoot, subcommand, options) {
 // Lane-locked runners get an allowlist, not a blocklist: new repo-wide
 // commands are locked out by default instead of silently escaping the lane.
 const LANE_LOCKED_ALLOWED_COMMANDS = new Set([
+  "formal",
   "handoff",
   "pr",
   "status",
@@ -1749,6 +1755,7 @@ async function enforcePeerReviewScope(command, rest) {
   const subcommand = rest[0]?.startsWith("--") ? "" : rest[0] || ""
   const options = parseOptions(rest)
   const readOnly = (command === "handoff" && ["", "show-next"].includes(subcommand))
+    || (command === "formal" && subcommand === "show")
     || (command === "locks" && !subcommand)
     || (command === "status" && !options.repair)
     || (command === "review" && ["code", "context"].includes(subcommand))
@@ -2099,6 +2106,26 @@ async function run() {
     })
   }
 
+  if (command === "formal") {
+    const options = parseOptions(rest.slice(1))
+    const root = await resolveRepoRoot(options.repo)
+    const config = await readProjectConfig(root)
+    const scoped = process.env.BTRAIN_LANE_LOCKED === "1" || process.env.BTRAIN_PEER_REVIEW === "1"
+    if (scoped && realpathSync(resolveStateRoot(root)) !== realpathSync(resolveStateRoot(process.env.BTRAIN_REPO || process.cwd()))) {
+      throw Error("Formal command outside repository scope.")
+    }
+    // runFormal checks the current owner and status again before authoring.
+    const author = process.env.BTRAIN_PEER_REVIEW !== "1" && ["decide", "draft"].includes(rest[0])
+    if (scoped && ((!author && rest[0] !== "show") || !options.lane || options.lane !== process.env.BTRAIN_LANE)) {
+      throw Error("Scoped sessions can inspect their own lane. Only active writers can author drafts.")
+    }
+    const lane = options.lane ? (await checkHandoff(root, { laneId: options.lane })).current : undefined
+    const result = await runFormal({ root, config, options, lane, command: rest[0], actor: detectCurrentAgent(config).agentName })
+    console.log(JSON.stringify({ schemaVersion: 1, ...result }, null, options.json ? 0 : 2))
+    if (["check", "assess", "scan"].includes(rest[0]) && (result.status === "review" || result.findings?.length)) process.exitCode = 1
+    return
+  }
+
   if (command === "handoff") {
     const subcommand = ["claim", "update", "request-changes", "resolve", "show-next", "pull-pr", "wait"].includes(rest[0]) ? rest[0] : null
     const options = parseOptions(subcommand ? rest.slice(1) : rest)
@@ -2163,6 +2190,11 @@ async function run() {
     // the `wait` poll loop is left alone: it re-reads on every interval, and
     // the agent it wakes runs `btrain handoff` next.
     const displayedLane = { laneId: options.lane, localReviewGuidance: true }
+    const showAdvisory = async (result, id = options.lane) => {
+      if (!result.current) return
+      const note = await formalGuidance(repoRoot, await readProjectConfig(repoRoot), id, result.current)
+      if (note) console.log(note)
+    }
 
     if (subcommand === "claim") {
       const claimed = await claimHandoff(repoRoot, {
@@ -2172,6 +2204,7 @@ async function run() {
       await maybeAutoStartDashboard(repoRoot)
       const result = await checkHandoff(repoRoot, { ...displayedLane, laneId: claimed._laneId || options.lane })
       printHandoffState(result)
+      await showAdvisory(result, claimed._laneId || options.lane)
       return
     }
 
@@ -2268,6 +2301,7 @@ async function run() {
       includeArchived: Boolean(options.all && !options.lane), archivedLane: options.lane,
     })
     printHandoffState(result, { threadLines: await threadLines(repoRoot, await readProjectConfig(repoRoot), readThreads) })
+    await showAdvisory(result)
     if (process.env.BTRAIN_PEER_REVIEW === "1" && reviewRound().id && result.current.status === "needs-review") {
       const { pendingChecks } = await import("./review/checkpoint.mjs")
       const config = await readProjectConfig(repoRoot)
