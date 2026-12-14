@@ -10,6 +10,7 @@ import {
   TRANSITION_ROWS,
   TransitionRejection,
   advisoryRowId,
+  blocksAuthorityRollout,
   applyTransition,
   classifyTransitionEvent,
   formatTransitionsMermaid,
@@ -19,6 +20,32 @@ import {
 const execFileAsync = promisify(execFile)
 
 describe("lane transition contract", () => {
+  it("audits only the L3/L4 actor slices but counts uncertain evidence and every L10", () => {
+    const event = (status, to, actor = "writer") => ({
+      before: { status, owner: "writer", repairOwner: "peer" }, after: { status: to }, actor,
+    })
+    const resume = event("changes-requested", "in-progress")
+    assert.equal(blocksAuthorityRollout("L4", resume), false)
+    assert.equal(blocksAuthorityRollout("L10", resume), true)
+    assert.equal(blocksAuthorityRollout("L4", { ...resume, actor: "other" }), true)
+    assert.equal(blocksAuthorityRollout("L4", event("ready-for-pr", "in-progress")), false)
+    assert.equal(blocksAuthorityRollout("L4", event("repair-needed", "in-progress")), true)
+    assert.equal(blocksAuthorityRollout("L4", event("repair-needed", "in-progress", "peer")), false)
+    for (const status of ["ready-for-pr", "changes-requested"]) {
+      assert.equal(blocksAuthorityRollout("L4", event(status, "pr-review", "other")), true)
+      assert.equal(blocksAuthorityRollout("L4", event(status, "pr-review")), false)
+    }
+    assert.equal(blocksAuthorityRollout("L3", event("pr-review", "needs-review")), false)
+    for (const status of ["in-progress", "changes-requested"]) {
+      assert.equal(blocksAuthorityRollout("L3", event(status, "needs-review", "peer")), true)
+    }
+    for (const id of ["L3", "L4"]) {
+      for (const incomplete of [{}, { ...resume, actor: "" }, event("unknown", "in-progress"), event("changes-requested", "")]) {
+        assert.equal(blocksAuthorityRollout(id, incomplete), true)
+      }
+    }
+  })
+
   it("contains the 21 contract rows, 15 legacy rows, and one system row", () => {
     assert.equal(TRANSITION_ROWS.length, 37)
     assert.deepEqual(

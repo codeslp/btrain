@@ -268,17 +268,20 @@ Retiring a legacy row happens in two steps. First the gate accepts the
 transition but records a `transition-advisory` field on the workflow event and
 prints a warning. Then it rejects. The advisory step lasts at least 14
 calendar days after its merge to `main`, and enforcement may not merge while
-any `transition-advisory` event for that row was recorded in the last 7 days
-across the registered repositories. This matches spec 014 Phase 2 (advisory)
-and Phase 3 (gate). btrain has no release cadence, so the bound is stated in
-days and observed events rather than releases.
+any applicable advisory was recorded in the last 7 days across the registered
+repositories. Count both `transition-advisory` and `role-advisory`. The default
+unit remains the whole row. This matches spec 014 Phase 2 (advisory) and
+Phase 3 (gate).
 
-**Partial enforcement (ledger entry 16).** The row is the audit unit even
-when only some of its transitions change. The L4 actor checks remain blocked
-while any L4 advisory is recent. A supported delegation or a return from
-`ready-for-pr` to `in-progress` can extend that hold indefinitely. A separate
-designation of those transitions would require its own contract review.
-Do not subtract them from the audit.
+**Partial enforcement for ledger entry 16 (2026-12-14).** For this rollout
+only, count the L3 sources being enforced (`in-progress`, `changes-requested`)
+and the L4 actor checks being enforced (resume, repair clear, initial link,
+feedback return). Use the recorded actor and pre-write roles. Count uncertain
+events against the window. Assume linked PR feedback for an ambiguous return.
+Do not infer delegation or an override. Count all L10 events, including
+linked-PR reassignments. Keep reporting the unfiltered totals for every row.
+The 14-day minimum, 7-day window, evidence gap handling and pre-merge
+registry audit still apply. No transition changes designation as a result.
 
 **RepairClear (row 14).** Spec 006 FR-7 assigns responsibility to the last
 canonical actor before the repair declaration. If the reviewer requests

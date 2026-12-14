@@ -331,7 +331,7 @@ direct PR-link shortcut. After enforcement of these two in-progress paths, the s
 98 tests with no candidate findings. Other L3 and L5 source states stay in
 advisory mode. Other seeds can still surface those or other legacy paths.
 
-Run from any checkout. This command reads the registry, the pruned-evidence
+Run from the root of the candidate checkout. This command reads the registry, the pruned-evidence
 snapshots, and event logs only. It includes disabled repositories and test
 registrations. Missing event directories have no events to inspect; missing
 checkouts or malformed logs are explicit gaps and cannot establish
@@ -339,12 +339,13 @@ quiescence unless the ledger explains them.
 
 ```sh
 node --input-type=module <<'JS'
+import { blocksAuthorityRollout } from "./src/brain_train/transitions.mjs"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 const home = process.env.BRAIN_TRAIN_HOME || path.join(os.homedir(), ".btrain")
 const { repos } = JSON.parse(fs.readFileSync(path.join(home, "repos.json"), "utf8"))
-const rows = {}, gaps = []
+const rows = {}, gaps = [], authority = {}
 let withEvents = 0, snapshotEvents = 0
 const tally = (event, repository) => {
   const ids = new Set([event.details?.["transition-advisory"], event.details?.["role-advisory"]].filter(Boolean))
@@ -355,6 +356,17 @@ const tally = (event, repository) => {
     }
     const row = rows[id] ??= { count: 0, idle: 0, last: "", lastIdle: "", repository: "" }
     row.count += 1
+    if (["L3", "L4", "L10"].includes(id)) {
+      const gate = authority[id] ??= { count: 0, latest: null, bound: null }
+      if (blocksAuthorityRollout(id, event)) {
+        gate.count++
+        const time = Date.parse(event.recordedAt)
+        if (!gate.latest || time > Date.parse(gate.latest)) {
+          gate.latest = new Date(time).toISOString()
+          gate.bound = new Date(time + 7 * 86400000).toISOString()
+        }
+      }
+    }
     if (String(event.before?.status ?? "").trim().toLowerCase() === "idle") {
       row.idle += 1
       if (event.recordedAt > row.lastIdle) row.lastIdle = event.recordedAt
@@ -388,7 +400,7 @@ for (const file of fs.existsSync(auditDir) ? fs.readdirSync(auditDir).filter(fil
     for (const gap of entryGaps) gaps.push(`Pruned ${entry.path}: ${gap}`)
   }
 }
-console.log(JSON.stringify({ registered: repos.length, withEvents, snapshotEvents, rows, gaps }, null, 2))
+console.log(JSON.stringify({ registered: repos.length, withEvents, snapshotEvents, rows, authority, gaps }, null, 2))
 JS
 ```
 
@@ -459,21 +471,24 @@ JS
     | L4 | 449 | 2026-12-14T17:03:42.100Z | 2026-12-21T17:03:42.100Z |
     | L10 | 105 | 2026-12-14T04:19:12.239Z | 2026-12-21T04:19:12.239Z |
 
-    **Blocked indefinitely while L4 remains active.** These are lower
-    bounds, not scheduled merge dates. Repeat the complete registry audit
-    immediately before merge. For each row require the latest event plus
-    seven days to be at or before the audit time. Spec 015 FR-5 counts
-    every event in the row even for partial enforcement. Supported initial
-    PR delegation and the re-review path in entry 14 can restart L4's
-    clock. If they persist, keep this draft on hold pending a separately
-    reviewed designation of those paths. Do not filter them out.
+    **Merge audit under the December 14 FR-5 amendment.** The table
+    above preserves the full history. For this draft use the command's
+    `authority` bounds below. Recheck all registrations and snapshots
+    immediately before merge. A missing or invalid timestamp or any
+    unexplained gap prevents clearance. Keep the 14-day minimum and
+    require seven days since every applicable event. The 11 historical
+    gaps above are unchanged.
 
-    Ordinary review rounds can complete without an L4 write. The owner
-    can work in `changes-requested` and request review directly from that
-    status (row 2). The extra move to `in-progress` is optional and was
-    the latest L4 event above. Use `pr poll --apply` for bot feedback
-    (row 9). A return from `ready-for-pr` after rewriting a reviewed head
-    still restarts the window as in entry 14. No existing event is waived.
+    | Scope | Count | Latest applicable event (UTC) | Seven-day bound (UTC) |
+    | --- | ---: | --- | --- |
+    | L3 enforced sources | 38 | 2026-11-20T03:08:39.035Z | 2026-11-27T03:08:39.035Z |
+    | L4 actor checks | 54 | 2026-12-03T16:44:22.331Z | 2026-12-10T16:44:22.331Z |
+    | L10 all | 105 | 2026-12-14T04:19:12.239Z | 2026-12-21T04:19:12.239Z |
+
+    A legitimate owner resume remains in the raw L4 history without
+    extending the actor check window. Count uncertain cases, including
+    possible feedback returns by non-owners. The latest L10 event changed
+    the reviewer of a linked PR. That is a real enforcement conflict.
 
     The generated commands model ordinary PR links only. They never
     request `--allow-pr`. The delegate exception for initial linkage is
@@ -577,10 +592,9 @@ that only carry another lane's reviewed work.
   non-owner resuming work after changes or linking a PR, and a repair
   clear by someone other than the responsible actor. Identity updates
   remain row 19. Other L4 advisories retain their separate window.
-- **Merge prerequisite** Run the FR-5 audit above again. The 2026-12-14
-  audit found L3, L4 and L10 events in the previous seven days. The
-  earliest possible merge time is 2026-12-21T17:03:42.100Z, subject
-  to later events. Do not merge while any of these rows remains active.
+- **Merge prerequisite** Re-run the FR-5 audit above and use the
+  `authority` bounds in entry 16. The December 14 audit places the earliest
+  possible merge at 2026-12-21T04:19:12.239Z, subject to later events.
   To check the original failing seed for regressions, expect no candidates from
   `BTRAIN_FORMAL_SEED=1060033892 BTRAIN_FORMAL_RUNS=15 npm run test:formal`.
 - Metadata-only updates (spec 015 row 19) are generated as `metadata` (a

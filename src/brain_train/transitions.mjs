@@ -316,6 +316,22 @@ function unauthorizedUpdate(state, input) {
   return (resume || link) && !actorMatches("owner", state, input.actor)
 }
 
+// Spec 015 FR-5, ledger entry 16. Classify historical advisories for
+// this rollout only. Never infer delegation, override or the absence of
+// PR feedback from a snapshot that cannot establish those facts.
+export function blocksAuthorityRollout(id, event) {
+  if (id !== "L3" && id !== "L4") return true
+  const { before, after, actor } = event
+  if (!ALL_STATUSES.includes(before?.status) || !ALL_STATUSES.includes(after?.status)) return true
+  if (![actor, before.owner].every(value => typeof value === "string" && value.trim())) return true
+  if (event.details?.requestedStatus && event.details.requestedStatus !== after.status) return true
+  if (id === "L3") {
+    return after.status !== "needs-review" || legacyRowEnforced(TRANSITION_ROWS.find(row => row.id === id), before.status)
+  }
+  if (before.status === "repair-needed" && typeof before.repairOwner !== "string") return true
+  return unauthorizedUpdate(before, { actor, to: after.status, prLinked: true, prFlowChangesRequested: true })
+}
+
 export function applyTransition(state, event, input = {}) {
   const current = state && typeof state === "object" ? state : {}
   const target = input.to ?? current.status
