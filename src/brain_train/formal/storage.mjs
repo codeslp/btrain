@@ -84,7 +84,9 @@ export async function read(file, fallback = null) {
 export async function write(file, data) {
   await secure(file, true)
   const tmp = file + "." + randomUUID()
-  await fs.writeFile(tmp, JSON.stringify(data, null, 2) + "\n", { mode: 0o600, flag: "wx" })
+  const encoded = JSON.stringify(data, null, 2) + "\n"
+  if (Buffer.byteLength(encoded) > 4 * 1024 * 1024) throw Error("Formal artifact exceeds storage limit")
+  await fs.writeFile(tmp, encoded, { mode: 0o600, flag: "wx" })
   await fs.rename(tmp, file)
 }
 export async function policy(root, config) {
@@ -98,7 +100,29 @@ export async function policy(root, config) {
     return null
   }
   const value = await read(path.join(dir, "policy.json"))
-  return value?.mode === "advisory" && value.schemaVersion === 1 ? value : null
+  if (!value || value.mode === "off") return null
+  if (value.schemaVersion !== 1 || value.mode !== "advisory") throw Error("Unsupported formal policy")
+  const contracts = value.contracts ?? []
+  const ids = new Set()
+  if (!Array.isArray(contracts)) throw Error("Invalid formal policy")
+  for (const c of contracts) {
+    if (
+      !valid(c?.id) ||
+      ids.has(c.id) ||
+      !Array.isArray(c.runtime) ||
+      !c.runtime.length ||
+      !Array.isArray(c.source) ||
+      !c.source.length ||
+      !c.bundle?.controls?.length ||
+      !valid(c.bundle.name) ||
+      !c.candidate
+    )
+      throw Error("Invalid staged contract")
+    ids.add(c.id)
+    for (const file of [...c.runtime, ...(c.dependencies || []), ...c.source.map((s) => s.path)])
+      relative(file)
+  }
+  return value
 }
 
 // Track the OS group before awaiting the checker so recovery is possible

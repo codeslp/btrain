@@ -1,7 +1,21 @@
+import { machineDraft } from "./machine.mjs"
+import { readWorkflowEvents, withFileLock } from "../core.mjs"
 import fs from "node:fs/promises"
 import path from "node:path"
-import { blob, directory, read, write, hash, valid, policy, revision, relative, exec } from "./storage.mjs"
-import { assess, classify, contracts } from "./discovery.mjs"
+import {
+  blob,
+  directory,
+  secure,
+  read,
+  write,
+  hash,
+  valid,
+  policy,
+  revision,
+  relative,
+  exec,
+} from "./storage.mjs"
+import { assess, classify, contracts, publicFinding, footprint } from "./discovery.mjs"
 import { allowedBundle, jar, jarHash, leaseDraft, pin, tlc } from "./model.mjs"
 import { adapterPath, importPilot, verify } from "./verify.mjs"
 import { getEffectiveFeatureMap } from "../repo_mode.mjs"
@@ -12,6 +26,9 @@ const binding = (root, id, lane, p) =>
     directory(root),
     id || "",
     lane.lastUpdated,
+    lane.claimId,
+    lane.task,
+    lane.headBranch,
     lane.reviewBase,
     lane.reviewHead,
     lane.owner,
@@ -21,6 +38,7 @@ const binding = (root, id, lane, p) =>
 const issue = (reason) => ({ status: "unverified", reason })
 
 async function evaluate(root, p, options) {
+  const started = Date.now()
   const local = p.contracts || []
   const { selected, ...assessment } = options.contract
     ? { selected: [], head: await revision(root, options.head || "HEAD"), findings: [] }
@@ -34,13 +52,22 @@ async function evaluate(root, p, options) {
   const checks = []
   const targets = options.contract ? local.filter((c) => c.id === options.contract) : selected
   if (options.contract && !targets.length) throw Error("No matching staged contract")
-  const until = Date.now() + 90000
+  const budget = Number(options["budget-ms"] ?? 90000)
+  if (!Number.isSafeInteger(budget) || budget < 1) throw Error("Invalid formal budget")
+  const until = Math.min(started + Math.min(budget, 90000), options.deadline ?? Infinity)
   for (const c of targets) {
     let result
-    if (Date.now() > until) result = issue("Budget exhausted")
+    if (options.signal?.aborted) result = { status: "cancelled" }
+    else if (Date.now() >= until) result = { status: "budget_exhausted" }
     else
       try {
-        result = await verify(root, assessment.head, c, { ...options, deadline: until })
+        const impacts = assessment.findings.filter((f) => f.id === c.id).flatMap((f) => f.paths || [])
+        const unmapped = impacts.filter((file) => !footprint(c, [file]).length)
+        result = await verify(root, assessment.head, c, {
+          ...options,
+          deadline: until,
+          uncertain: unmapped.length > 0 || assessment.findings.some((f) => f.kind === "unknown"),
+        })
       } catch {
         result = issue("Could not verify all required inputs")
       }
@@ -69,32 +96,73 @@ async function annotate(root, id, lane, assessment) {
   }
 }
 
-export async function reviewPacket(root, config, id, lane, fresh = false) {
+function planningText(lane) {
+  return [
+    lane?.task,
+    lane?.delegationPacket?.objective,
+    ...(lane?.delegationPacket?.acceptance || []),
+    ...(lane?.lockedFiles || []),
+  ].join(" ")
+}
+export async function reviewPacket(root, config, id, lane, fresh = false, limits = {}) {
   const p = await policy(root, config)
   if (!p) return null
+  const file = packetFile(root, id)
+  const previous = await read(file)
   const assessment =
     lane.reviewBase && lane.reviewHead
-      ? await evaluate(root, p, { base: lane.reviewBase, head: lane.reviewHead, objective: lane.task, fresh })
+      ? await evaluate(root, p, {
+          base: lane.reviewBase,
+          head: lane.reviewHead,
+          objective: planningText(lane),
+          fresh,
+          ...limits,
+        })
       : issue("Missing review commits")
   await annotate(root, id, lane, assessment)
-  const body = { schemaVersion: 1, binding: binding(root, id, lane, p), created: Date.now(), ...assessment }
+  const body = {
+    schemaVersion: 1,
+    policyDigest: hash(p),
+    binding: binding(root, id, lane, p),
+    created: Date.now(),
+    ...assessment,
+  }
+  if (hash(await policy(root, config)) !== hash(p)) return { status: "stale" }
   const packet = { ...body, digest: hash(body) }
-  await write(packetFile(root, id), packet)
-  return packet
+  await secure(file, true)
+  return withFileLock(file + ".lock", async () => {
+    const latest = await read(file)
+    if (latest?.digest !== previous?.digest) {
+      if (latest?.binding === packet.binding) return readPacket(root, config, id, lane)
+      return { status: "stale" }
+    }
+    await write(file, packet)
+    return packet
+  })
+}
+async function currentReceipts(root, packet) {
+  for (const check of packet.checks || []) {
+    for (const [name, phase] of Object.entries(check.phases || {})) {
+      if (phase.expires <= Date.now()) return false
+      if (!phase.receipt) continue
+      if (!/^[a-f0-9]{64}$/.test(check.key) || !/^(model|control[0-9]+|implementation)$/.test(name))
+        return false
+      const saved = await read(path.join(directory(root), "results", check.key + "-" + name + ".json"))
+      if (!saved?.body || saved.digest !== phase.receipt || hash(saved.body) !== phase.receipt) return false
+    }
+  }
+  return true
 }
 export async function readPacket(root, config, id, lane) {
   const p = await policy(root, config)
   if (!p) return null
   if (["in-progress", "changes-requested"].includes(lane.status)) {
-    const finding = classify(
-      [
-        lane.task,
-        lane.delegationPacket?.objective,
-        ...(lane.delegationPacket?.acceptance || []),
-        ...(lane.lockedFiles || []),
-      ].join(" "),
-    )
-    return { status: "preview", findings: [finding] }
+    const finding = classify(planningText(lane))
+    const matches = (p.contracts || []).filter((c) => footprint(c, lane.lockedFiles || []).length)
+    return {
+      status: "preview",
+      findings: [finding, ...matches.map((c) => ({ id: c.id, kind: "revalidate" }))],
+    }
   }
   if (!["needs-review", "ready-for-pr", "pr-review", "ready-to-merge"].includes(lane.status)) return null
   const current = await read(packetFile(root, id))
@@ -107,8 +175,8 @@ export async function readPacket(root, config, id, lane) {
     body.created > Date.now()
   )
     return { status: "stale" }
-  if ((body.checks || []).some((c) => Object.values(c.phases || {}).some((ph) => ph.expires <= Date.now())))
-    return { status: "stale" }
+  if (!(await currentReceipts(root, body))) return { status: "stale" }
+  if (lane.reviewHead && body.head && lane.reviewHead !== body.head) return { status: "stale" }
   if (lane.headBranch && lane.reviewHead) {
     const currentHead = await revision(root, "refs/heads/" + lane.headBranch).catch(() => "")
     if (currentHead !== lane.reviewHead) return { status: "stale" }
@@ -123,7 +191,8 @@ export function summary(packet, id) {
   for (const c of (packet.checks || []).slice(0, 4)) {
     const phases = c.phases || {}
     parts.push(
-      c.id +
+      "Contract " +
+        (packet.checks.indexOf(c) + 1) +
         ": " +
         c.status +
         ", TLC " +
@@ -146,21 +215,14 @@ export function summary(packet, id) {
   }
   const findings = packet.findings || []
   if (findings.length)
-    parts.push(
-      findings.length +
-        " signals: " +
-        findings
-          .slice(0, 3)
-          .map((x) => (x.question || x.reason || x.kind) + (x.decision ? " (" + x.decision.action + ")" : ""))
-          .join(" / "),
-    )
+    parts.push(findings.length + " signals: " + findings.slice(0, 3).map(publicFinding).join(" / "))
   if (packet.status !== "preview" && packet.status !== "not_applicable") {
     parts.push(
       "Inspect btrain formal show" +
         (id ? " --lane " + id : "") +
         ". Check bounds and missing observations. Include formal " +
         (packet.digest?.slice(0, 16) || "pending") +
-        " and accept, defer with reason or request changes in the review summary.",
+        " followed immediately by accept, defer <reason> or request changes in the review summary.",
     )
   }
   return parts.join(" | ")
@@ -176,28 +238,62 @@ export async function recordDisposition(root, config, id, lane, details) {
   try {
     const packet = await readPacket(root, config, id, lane)
     if (!packet) return details
+    const match = String(details?.summary || "").match(
+      /\bformal ([a-f0-9]{16}) (accept|request changes|defer)\b(.*)/i,
+    )
     const acknowledged =
-      packet.digest && String(details?.summary || "").includes("formal " + packet.digest.slice(0, 16))
+      lane.owner !== lane.reviewer &&
+      lane.status === "needs-review" &&
+      packet.digest &&
+      match?.[1] === packet.digest.slice(0, 16) &&
+      (match[2].toLowerCase() !== "defer" || Boolean(match[3].trim()))
     return {
       ...details,
-      formal: { status: packet.status, digest: packet.digest, acknowledged: Boolean(acknowledged) },
+      formal: {
+        status: packet.status,
+        digest: packet.digest,
+        binding: packet.binding,
+        acknowledged: Boolean(acknowledged),
+        disposition: acknowledged ? match[2].toLowerCase() : "unresolved",
+      },
     }
   } catch {
     return { ...details, formal: { status: "unverified" } }
   }
 }
 
-export async function runFormal({ root, config, command, options, lane, actor }) {
+export async function runFormal(request) {
+  const { root, command, options } = request
+  if (
+    (["init", "import", "promote"].includes(command) && options.apply === true) ||
+    ["draft", "decide"].includes(command)
+  ) {
+    const lock = path.join(directory(root), "author.lock")
+    await secure(path.join(directory(root), "policy.json"), true)
+    return withFileLock(lock, () => executeFormal(request))
+  }
+  return executeFormal(request)
+}
+
+async function executeFormal({ root, config, command, options, lane, actor }) {
   const dir = directory(root)
   const file = path.join(dir, "policy.json")
-  const p = await policy(root, config)
+  const p = command === "init" && options.mode === "off" ? null : await policy(root, config)
   const enabled = getEffectiveFeatureMap(config).formal
   const mode = p ? "advisory" : "off"
   const head = options.head || lane?.reviewHead || "HEAD"
   const base = options.base || lane?.reviewBase
   const id = options.contract
-  if (command === "doctor")
+  if (command === "doctor") {
+    const hook = path.join(path.dirname(dir), "hooks", "post-commit")
+    const postCommit = await fs.lstat(hook).then(
+      (st) => st.isFile() && Boolean(st.mode & 0o111),
+      () => false,
+    )
     return {
+      postCommit,
+      reviewTriggers: Boolean(p && postCommit),
+      adapters: process.platform === "darwin" ? ["isolated-python"] : [],
       mode,
       enabled,
       storage: "clone-local",
@@ -212,6 +308,7 @@ export async function runFormal({ root, config, command, options, lane, actor })
         () => false,
       ),
     }
+  }
   if (command === "init") {
     if (!["off", "advisory"].includes(options.mode)) throw Error("Choose --mode advisory or off")
     if (options.mode === "advisory" && !enabled) throw Error("Enable the formal feature first")
@@ -220,53 +317,39 @@ export async function runFormal({ root, config, command, options, lane, actor })
     return { mode: next.mode, applied: options.apply === true, storage: "clone-local" }
   }
   if (!p) return { status: "disabled" }
+  if (command === "promote") return promote(root, config, options, lane, actor, p)
   if (command === "import") {
-    let candidate
+    const candidates = []
     if (options.from === "manifest") {
       const sha = await revision(root, head)
-      const c = (await contracts(root, sha)).find((entry) => entry.id === id)
-      if (!c || c.source.length !== 1) throw Error("Choose a contract with one pinned source")
-      const model = await blob(root, sha, c.model)
-      const cfg = await blob(root, sha, c.config)
-      const name = model.match(/^-+ MODULE (\w+) -+/m)?.[1]
-      const pinned = model.match(/Pinned-hash:\s*([a-f0-9]{64})/)?.[1]
-      const controls = c.obligations.map((o) => ({ invariant: o.invariant, replace: o.mutation }))
-      if (
-        !valid(name) ||
-        !pinned ||
-        controls.some(
-          (o) =>
-            !valid(o.invariant) ||
-            !Array.isArray(o.replace) ||
-            o.replace.length !== 2 ||
-            !o.replace.every((v) => typeof v === "string"),
-        )
-      )
-        throw Error("Missing model pins or controls")
-      candidate = {
-        ...c,
-        candidate: true,
-        declaration: hash(c),
-        source: [{ ...c.source[0], pinned }],
-        bundle: { model, cfg, name, controls },
-      }
-      if (options.adapter === "local") candidate.adapterHash = (await adapterPath(root, id)).adapterHash
-      if (options.apply === true && options.head !== sha)
-        throw Error("Review the model and specify its full commit SHA with --head before staging")
-    } else if (options.from === "local-pilot") candidate = await importPilot(root, options["pilot-runtime"])
+      const declarations = await contracts(root, sha)
+      const targets = id ? declarations.filter((c) => c.id === id) : declarations
+      if (!targets.length) throw Error("No matching declarations")
+      if (targets.length > 1 && options.adapter) throw Error("Bind adapters individually")
+      for (const c of targets) candidates.push(await manifestCandidate(root, sha, c, options))
+    } else if (options.from === "local-pilot")
+      candidates.push(await importPilot(root, options["pilot-runtime"]))
     else throw Error("Use --from local-pilot or manifest")
-    if (!allowedBundle(candidate.bundle)) throw Error("I/O operators are not supported in formal models")
-    const previous = p.contracts?.find((c) => c.id === candidate.id)
-    if (previous && hash(previous) !== hash(candidate)) throw Error("Existing candidate differs. Review manually.")
-    if (options.apply === true && !previous)
-      await write(file, { ...p, contracts: [...(p.contracts || []), candidate] })
-    return {
-      status: "candidate",
-      id: candidate.id,
-      pilotRuntime: candidate.pilotRuntime,
-      probeSha: candidate.adapterHash,
-      applied: options.apply === true,
+    const next = [...(p.contracts || [])]
+    const results = []
+    for (const candidate of candidates) {
+      if (!allowedBundle(candidate.bundle)) throw Error("I/O operators are not supported in formal models")
+      const previous = next.find((c) => c.id === candidate.id)
+      if (previous && hash(previous) !== hash(candidate))
+        throw Error("Existing candidate differs. Review manually.")
+      if (!previous) next.push(candidate)
+      results.push({
+        status: "candidate",
+        id: candidate.id,
+        pilotRuntime: candidate.pilotRuntime,
+        probeSha: candidate.adapterHash,
+        applied: options.apply === true,
+        existing: Boolean(previous),
+      })
     }
+    if (options.apply === true && next.length !== (p.contracts || []).length)
+      await write(file, { ...p, contracts: next })
+    return results.length === 1 ? results[0] : { status: "candidate", contracts: results }
   }
   if (command === "show") {
     const packet = await readPacket(root, config, options.lane, lane || {})
@@ -289,14 +372,17 @@ export async function runFormal({ root, config, command, options, lane, actor })
       head,
       local: p.contracts,
       scan: command === "scan",
-      objective: lane?.task,
+      objective: planningText(lane),
     })
     await annotate(root, options.lane, lane, result)
     return { ...result, contracts: selected.map((c) => c.id) }
   }
   if (command === "check") {
     if (lane?.status === "needs-review" && !options.head && !options.base && !id && !options["probe-sha"])
-      return reviewPacket(root, config, options.lane, lane, options.fresh === true)
+      return reviewPacket(root, config, options.lane, lane, options.fresh === true, {
+        signal: options.signal,
+        "budget-ms": options["budget-ms"],
+      })
     return evaluate(root, p, { ...options, base, head })
   }
   if (!["draft", "decide"].includes(command) || !valid(id))
@@ -311,9 +397,14 @@ export async function runFormal({ root, config, command, options, lane, actor })
       throw Error("Choose model, covered, defer or ordinary")
     if (options.action !== "model" && (!options.reason || !options.revisit))
       throw Error("Supply --reason and --revisit")
-    const source = { path: relative(options.source), heading: options.heading }
-    const pinned = await pin(root, sha, source)
+    const source =
+      options.action === "model" || options.source
+        ? { path: relative(options.source), heading: options.heading }
+        : undefined
+    const pinned = source && (await pin(root, sha, source))
+    if (options.machine) machineDraft(JSON.parse(await blob(root, sha, relative(options.machine))))
     const decision = {
+      machine: options.machine ? relative(options.machine) : undefined,
       action: options.action,
       reason: options.reason,
       revisit: options.revisit,
@@ -343,28 +434,206 @@ export async function runFormal({ root, config, command, options, lane, actor })
       "implementation adapter",
     ],
   }
-  const draft = path.join(dir, "drafts", key + ".json")
-  if (await read(draft)) throw Error("Draft already staged. Preserve and review existing edits.")
-  if (options.template !== "lease") {
+  const original = path.join(dir, "drafts", key + ".json")
+  const prior = await read(original)
+  if (prior && !options.repair) throw Error("Draft already staged. Preserve and review existing edits.")
+  let draft = original
+  let previous
+  if (options.repair) {
+    if (!prior || !["1", "2"].includes(String(options.repair)) || !String(options.reason || "").trim())
+      throw Error("Repair requires an existing draft, --repair 1 or 2 and --reason")
+    const previousFile = options.repair === "2" ? original + ".1" : original
+    const before = await read(previousFile)
+    if (!before || before.status === "candidate") throw Error("No failed or pending draft to repair")
+    if (before.bundle) {
+      for (const [ext, content] of [
+        ["tla", before.bundle.model],
+        ["cfg", before.bundle.cfg],
+      ]) {
+        const file = previousFile + "." + ext
+        await secure(file)
+        if ((await fs.readFile(file, "utf8")) !== content)
+          throw Error("Preserve manual changes before repair")
+      }
+    }
+    draft = original + "." + options.repair
+    if (await read(draft)) throw Error("Repair already staged")
+    previous = { digest: hash(before), reason: options.reason, file: previousFile }
+  }
+  if (decision.pinned !== (await pin(root, sha, decision.source))) throw Error("Stale rule")
+  if (options.template && options.template !== "lease") throw Error("Unsupported template")
+  if (!decision.machine && options.template !== "lease") {
+    if (previous) throw Error("Supply a machine or template for repair")
     await write(draft, brief)
     return { status: "writer_pending", draft, brief }
   }
-  const bundle = leaseDraft()
+  const bundle = decision.machine
+    ? machineDraft(JSON.parse(await blob(root, sha, decision.machine)))
+    : leaseDraft()
   const { source, pinned } = decision
   bundle.model = bundle.model.replace(
     "EXTENDS",
     () =>
-      "\\* Pinned to: " + source.path + " \u00a7 " + source.heading + "\n\\* Pinned-hash: " + pinned + "\nEXTENDS",
+      "\\* Pinned to: " +
+      source.path +
+      " \u00a7 " +
+      source.heading +
+      "\n\\* Pinned-hash: " +
+      pinned +
+      "\nEXTENDS",
   )
-  const model = await tlc(bundle)
-  const [a, b] = bundle.controls[0].replace
-  const control = await tlc({ ...bundle, model: bundle.model.replace(a, b) })
-  await write(draft, { brief, bundle, model, control })
+  const deadline = Date.now() + 90000
+  const check = (input) => {
+    const remaining = deadline - Date.now()
+    if (remaining <= 0) return { status: "budget_exhausted" }
+    return tlc(input, Math.min(45000, remaining))
+  }
+  const model = await check(bundle)
+  const controls = []
+  for (const {
+    replace: [before, after],
+  } of bundle.controls)
+    controls.push(await check({ ...bundle, model: bundle.model.replace(before, () => after) }))
+  const control = controls[0]
+  const sensitive =
+    model.status === "pass" &&
+    Number(model.distinct.replaceAll(",", "")) === (bundle.expectedStates ?? 4) &&
+    controls.every(
+      (result, i) =>
+        result.status === "counterexample" &&
+        result.invariant === bundle.controls[i].invariant &&
+        result.witness?.length,
+    )
+  const status = sensitive ? "candidate" : "review"
+  await secure(draft, true)
   for (const [ext, content] of [
     ["tla", bundle.model],
     ["cfg", bundle.cfg],
   ]) {
-    await fs.writeFile(draft + "." + ext, content, { flag: "wx", mode: 0o600 })
+    const target = draft + "." + ext
+    await secure(target)
+    try {
+      await fs.writeFile(target, content, { flag: "wx", mode: 0o600 })
+    } catch (error) {
+      if (error.code !== "EEXIST" || (await fs.readFile(target, "utf8")) !== content) throw error
+    }
   }
-  return { status: "candidate", draft, model: model.status, control: control.invariant || control.status }
+  await write(draft, { brief, bundle, model, control, controls, status, previous })
+  return { status, draft, previous, model: model.status, control: control.invariant || control.status }
+}
+
+async function manifestCandidate(root, sha, c, options) {
+  if (!c || c.source.length !== 1) throw Error("Choose a contract with one pinned source")
+  const model = await blob(root, sha, c.model)
+  const cfg = await blob(root, sha, c.config)
+  const name = model.match(/^-+ MODULE (\w+) -+/m)?.[1]
+  const pinned = model.match(/Pinned-hash:\s*([a-f0-9]{64})/)?.[1]
+  const controls = c.obligations.map((o) => ({ invariant: o.invariant, replace: o.mutation }))
+  if (
+    !valid(name) ||
+    !pinned ||
+    controls.some(
+      (o) =>
+        !valid(o.invariant) ||
+        !Array.isArray(o.replace) ||
+        o.replace.length !== 2 ||
+        !o.replace.every((v) => typeof v === "string"),
+    )
+  )
+    throw Error("Missing model pins or controls")
+  const candidate = {
+    ...c,
+    candidate: true,
+    declaration: hash(c),
+    source: [{ ...c.source[0], pinned }],
+    bundle: { model, cfg, name, controls },
+  }
+  if (options.adapter === "local") candidate.adapterHash = (await adapterPath(root, c.id)).adapterHash
+  if (options.apply === true && options.head !== sha)
+    throw Error("Review the model and specify its full commit SHA with --head before staging")
+  if (
+    c.executableModel ||
+    !controls.length ||
+    controls.some(
+      (control) =>
+        !control.replace[0] ||
+        !cfg.split(/\s+/).includes(control.invariant) ||
+        model.split(control.replace[0]).length !== 2,
+    )
+  )
+    throw Error("Unsupported executable model or invalid control")
+  if ((await pin(root, sha, c.source[0])) !== pinned) throw Error("Stale model pin")
+  return candidate
+}
+
+async function promote(root, config, options, lane, actor, p) {
+  const dir = directory(root)
+  const id = options.contract
+  if (
+    !options.lane ||
+    !valid(id) ||
+    !lane?.reviewHead ||
+    lane.status !== "ready-for-pr" ||
+    lane.owner !== actor ||
+    lane.owner === lane.reviewer ||
+    options.head !== lane.reviewHead
+  )
+    throw Error("Promotion requires the owner and the peer-reviewed revision")
+  const events = await readWorkflowEvents(root, config, options.lane)
+  const approval = events.findLast((event) =>
+    ["claim", "update", "request-changes", "resolve"].includes(event.type),
+  )
+  const packet = await read(packetFile(root, options.lane))
+  const candidate = p.contracts?.find((c) => c.id === id)
+  const decision = approval?.details?.formal
+  if (
+    !packet ||
+    !candidate ||
+    !candidate.declaration ||
+    approval?.type !== "resolve" ||
+    approval.actor !== lane.reviewer ||
+    !approval.details?.localReviewApproved ||
+    decision?.disposition !== "accept" ||
+    decision.digest !== packet.digest ||
+    options.digest !== packet.digest ||
+    packet.head !== lane.reviewHead ||
+    packet.binding !== decision.binding ||
+    packet.policyDigest !== hash(p)
+  )
+    throw Error("A matching independent formal acceptance is required")
+  const { digest, ...body } = packet
+  const checks = packet.checks.filter((check) => check.id === id)
+  const now = Date.now()
+  if (
+    hash(body) !== digest ||
+    checks.length !== 1 ||
+    checks[0].status !== "candidate" ||
+    checks[0].phases.implementation?.status !== "observed" ||
+    Object.values(checks[0].phases).some((phase) => !(phase.expires > now)) ||
+    packet.findings.some((f) => f.kind === "unknown") ||
+    (await revision(root, lane.headBranch ? "refs/heads/" + lane.headBranch : "HEAD")) !== packet.head
+  )
+    throw Error("Stale or incomplete evidence")
+  const current = await manifestCandidate(
+    root,
+    packet.head,
+    (await contracts(root, packet.head)).find((c) => c.id === id),
+    { adapter: "local" },
+  )
+  const inspected = await verify(root, packet.head, candidate, { inspectOnly: true })
+  if (inspected.key !== checks[0].key || !(await currentReceipts(root, packet))) throw Error("Stale evidence")
+  if (hash(current) !== hash(candidate)) throw Error("Candidate changed after review")
+  const record = {
+    schemaVersion: 1,
+    id,
+    head: packet.head,
+    digest,
+    contract: hash(candidate),
+    reviewer: lane.reviewer,
+  }
+  const target = path.join(dir, "accepted", hash([id, packet.head]) + ".json")
+  const previous = await read(target)
+  if (previous && hash(previous) !== hash(record)) throw Error("Conflicting acceptance for this revision")
+  if (options.apply === true && !previous) await write(target, record)
+  return { ...record, applied: options.apply === true }
 }

@@ -1,0 +1,30 @@
+{
+  "risk": [
+    "A second worker renews an expired lease",
+    "retry delivery after disconnect",
+    "concurrent payment submissions",
+    "publish after approval changes",
+    "session replay after logout",
+    "recover queue after process crash",
+    "two workers claim one row",
+    "delete ledger entry during recovery",
+    "revoke permission before write",
+    "consume reset token twice",
+    "resume interrupted publication",
+    "duplicate ingest after restart"
+  ],
+  "ordinary": [
+    "render token counts",
+    "format payment amounts",
+    "sort ledger columns",
+    "rename heading",
+    "add retry tooltip",
+    "style worker icon",
+    "extract pure formatter",
+    "pluralize sessions",
+    "fix punctuation",
+    "normalize whitespace",
+    "display queue length",
+    "translate expiry notice"
+  ]
+}

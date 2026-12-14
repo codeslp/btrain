@@ -334,7 +334,10 @@ it(
         },
       ],
     }
-    await fs.writeFile(path.join(dir, "contracts.json"), JSON.stringify({ schemaVersion: 1, contracts: [spec] }))
+    await fs.writeFile(
+      path.join(dir, "contracts.json"),
+      JSON.stringify({ schemaVersion: 1, contracts: [spec] }),
+    )
     const adapters = path.join(root, ".git/btrain-native-formal/adapters")
     await fs.mkdir(adapters)
     await fs.writeFile(
@@ -359,14 +362,38 @@ it(
     assert.equal(modelOnly.phases.implementation, undefined)
     if (process.platform !== "darwin") return
     const staged = await cmd("import", { head, from: "manifest", adapter: "local", apply: true })
-    const run = async (rev) => (await cmd("check", { head: rev, base, "probe-sha": staged.probeSha })).checks[0]
+    const run = async (rev) =>
+      (await cmd("check", { head: rev, base, "probe-sha": staged.probeSha })).checks[0]
     const ok = await run(head)
     assert.equal(ok.phases.model.status, "pass")
     assert.equal(ok.phases.implementation.status, "observed")
     const repeated = await run(head)
     assert.ok(repeated.phases.model.reused)
+    const { recordDisposition } = await import("../src/brain_train/formal/index.mjs")
+    const { appendWorkflowEvent } = await import("../src/brain_train/core.mjs")
+    const review = { ...lane, reviewer: "peer", status: "needs-review", reviewHead: head, reviewBase: base }
+    const packet = await reviewPacket(root, config, "a", review)
+    const promote = (digest, apply = false) =>
+      runFormal({
+        root,
+        config,
+        command: "promote",
+        actor: "owner",
+        lane: { ...review, status: "ready-for-pr" },
+        options: { head, lane: "a", contract: "Lease", digest, apply },
+      })
+    await assert.rejects(promote(packet.digest), /independent/)
+    const details = await recordDisposition(root, config, "a", review, {
+      localReviewApproved: true,
+      summary: "formal " + packet.digest.slice(0, 16) + " accept",
+    })
+    await appendWorkflowEvent(root, config, { laneId: "a", type: "resolve", actor: "peer", details })
+    await assert.rejects(promote("wrong"), /independent/)
+    assert.equal((await promote(packet.digest)).applied, false)
+    assert.equal((await promote(packet.digest, true)).applied, true)
     await fs.mkdir(path.join(root, "lib"))
     const changed = await commit("lib/new.py", "pass")
+    await assert.rejects(promote(packet.digest, true), /Stale/)
     const recheck = (await cmd("check", { head: changed })).checks[0]
     assert.notEqual(recheck.key, ok.key)
     assert.equal(recheck.phases.implementation.status, "unverified")
@@ -376,17 +403,414 @@ it(
     assert.equal((await cmd("check", { head: "HEAD" })).checks[0].status, "validation_mismatch")
   },
 )
-it("measures ordinary assessment with a warm history", { skip: !process.env.BTRAIN_FORMAL_BENCH }, async (t) => {
-  const { root, base, commit } = await fixture(t)
-  const head = await commit("CHANGELOG.md", "style correction")
-  const times = []
-  for (let i = 0; i < 101; i++) {
-    const start = performance.now()
-    assert.equal((await assess(root, { base, head })).findings.length, 0)
-    times.push(performance.now() - start)
+it(
+  "measures ordinary assessment with a warm history",
+  { skip: !process.env.BTRAIN_FORMAL_BENCH },
+  async (t) => {
+    const { root, base, commit } = await fixture(t)
+    const head = await commit("CHANGELOG.md", "style correction")
+    const times = []
+    for (let i = 0; i < 101; i++) {
+      const start = performance.now()
+      assert.equal((await assess(root, { base, head })).findings.length, 0)
+      times.push(performance.now() - start)
+    }
+    const cold = times.shift()
+    const p95 = times.sort((a, b) => a - b)[94]
+    console.log({ cold, p95 })
+    assert.ok(p95 < 2000)
+  },
+)
+
+it("scores the frozen scenario set without calling a provider", async () => {
+  const cases = JSON.parse(await fs.readFile(new URL("formal/assessment-cases.json", import.meta.url)))
+  const recommended = (text) => classify(text).kind === "candidate"
+  const misses = cases.risk.filter((text) => !recommended(text))
+  const extras = cases.ordinary.filter(recommended)
+  assert.deepEqual(misses, [])
+  assert.ok(cases.risk.length / (cases.risk.length + extras.length) >= 0.8)
+})
+
+it("selects a mapped module for a new caller even without risk words", async (t) => {
+  const { root, commit } = await fixture(t)
+  const base = await commit("store.js", "export function save() {}")
+  const head = await commit("entry.js", "import {save} from './store.js'")
+  const local = [{ id: "Delivery", source: [], runtime: ["store.js"] }]
+  assert.equal((await assess(root, { base, head, local })).selected[0]?.id, "Delivery")
+})
+
+it("keeps simultaneous failures and private fields out of reviewer text", async () => {
+  const { summary } = await import("../src/brain_train/formal/index.mjs")
+  const rendered = summary(
+    {
+      status: "review",
+      findings: [{ kind: "unknown", reason: "PRIVATE_MARKER" }],
+      checks: [
+        {
+          id: "Lease",
+          status: "tool_unavailable",
+          phases: { implementation: { status: "validation_mismatch", trace: "PRIVATE_MARKER" } },
+        },
+      ],
+    },
+    "a",
+  )
+  assert.doesNotMatch(rendered, /PRIVATE_MARKER/)
+  assert.match(rendered, /validation_mismatch/)
+  assert.match(rendered, /tool_unavailable/)
+})
+
+const machine = {
+  schemaVersion: 1,
+  actors: ["client"],
+  states: ["unused", "used", "twice"],
+  initial: "unused",
+  actions: [
+    { id: "consume", actor: "client", from: "unused", to: "used" },
+    { id: "retry", actor: "client", from: "used", to: "used" },
+  ],
+  rules: [
+    { id: "Once", action: "retry", forbidden: "twice", observation: "second update affects zero rows" },
+  ],
+  assumptions: ["Atomic update"],
+  bounds: "One token and two attempts suffice for replay",
+  exclusions: ["expiry"],
+}
+it("requires reachable examples, rejects conflicting inputs and stages a pinned safety machine", async (t) => {
+  const { machineDraft } = await import("../src/brain_train/formal/machine.mjs")
+  assert.throws(() => machineDraft({ ...machine, conflicts: ["rule"] }))
+  assert.throws(() => machineDraft({ ...machine, actions: machine.actions.slice(1) }))
+  const { root, config, commit, cli } = await fixture(t)
+  await cli("init", { mode: "advisory", apply: true })
+  const head = await commit("machine.json", JSON.stringify(machine))
+  const request = {
+    root,
+    config,
+    actor: "owner",
+    lane: { owner: "owner", status: "in-progress", task: "single use" },
   }
-  const cold = times.shift()
-  const p95 = times.sort((a, b) => a - b)[94]
-  console.log({ cold, p95 })
-  assert.ok(p95 < 2000)
+  const options = { lane: "a", head, contract: "Once" }
+  await runFormal({
+    ...request,
+    command: "decide",
+    options: {
+      ...options,
+      source: "rules.md",
+      heading: "Ownership",
+      action: "model",
+      machine: "machine.json",
+    },
+  })
+  const result = await runFormal({ ...request, command: "draft", options })
+  const staged = JSON.parse(await fs.readFile(result.draft, "utf8"))
+  assert.equal(staged.bundle.adapter[0].rule, "Once")
+  if (staged.model.status === "tool_unavailable" || staged.model.status === "policy_blocked") return
+  assert.equal(result.status, "candidate", JSON.stringify(staged.controls))
+  assert.equal(result.control, "Safety0")
+})
+
+it("imports multiple reviewed models atomically and keeps separate clones disabled", async (t) => {
+  const { root, config, commit, cli, git } = await fixture(t)
+  const { pin } = await import("../src/brain_train/formal/model.mjs")
+  const source = { path: "rules.md", heading: "Ownership" }
+  const pinned = await pin(root, git("rev-parse", "HEAD"), source)
+  const bundle = leaseDraft()
+  await fs.mkdir(path.join(root, "specs/tla"), { recursive: true })
+  await fs.writeFile(
+    path.join(root, "Lease.tla"),
+    bundle.model.replace("EXTENDS", "\\* Pinned-hash: " + pinned + "\nEXTENDS"),
+  )
+  await fs.writeFile(path.join(root, "Lease.cfg"), bundle.cfg)
+  const declarations = ["Alpha", "Beta"].map((id) => ({
+    id,
+    runtime: ["rules.md"],
+    source: [source],
+    model: "Lease.tla",
+    config: "Lease.cfg",
+    obligations: [{ rule: "Own", invariant: "LeaseSafety", mutation: bundle.controls[0].replace }],
+  }))
+  const manifest = (contracts) =>
+    commit("specs/tla/contracts.json", JSON.stringify({ schemaVersion: 1, contracts }))
+  await cli("init", { mode: "advisory", apply: true })
+  const bad = await manifest([declarations[0], { ...declarations[1], executableModel: "override.py" }])
+  await assert.rejects(cli("import", { from: "manifest", head: bad, apply: true }))
+  assert.deepEqual((await cli("doctor")).contracts, [])
+  const head = await manifest(declarations)
+  const options = { from: "manifest", head }
+  assert.equal((await cli("import", options)).contracts.length, 2)
+  assert.deepEqual((await cli("doctor")).contracts, [])
+  await cli("import", { ...options, apply: true })
+  assert.deepEqual((await cli("doctor")).contracts, ["Alpha", "Beta"])
+  const other = await fixture(t)
+  const clone = path.join(other.root, "copy")
+  git("clone", "-q", root, clone)
+  assert.equal((await runFormal({ root: clone, config, command: "doctor", options: {} })).mode, "off")
+  const link = path.join(other.root, "linked")
+  git("worktree", "add", "-q", "--detach", link, head)
+  assert.deepEqual((await runFormal({ root: link, config, command: "doctor", options: {} })).contracts, [
+    "Alpha",
+    "Beta",
+  ])
+  const aborted = await cli("check", { head, contract: "Alpha", signal: AbortSignal.abort() })
+  assert.equal(aborted.checks[0].status, "cancelled")
+  assert.equal(
+    (await cli("check", { head, contract: "Beta", deadline: 1 })).checks[0].status,
+    "budget_exhausted",
+  )
+  await cli("init", { mode: "off", apply: true })
+  assert.equal((await cli("check", { head })).status, "disabled")
+})
+
+it("records a current reasoned decision and rejects stale or incomplete acknowledgements", async (t) => {
+  const { root, config, base, commit, cli } = await fixture(t)
+  await cli("init", { mode: "advisory", apply: true })
+  const lane = {
+    reviewBase: base,
+    reviewHead: await commit("worker.js", "retryLease()"),
+    status: "needs-review",
+    owner: "a",
+    reviewer: "b",
+  }
+  const { recordDisposition } = await import("../src/brain_train/formal/index.mjs")
+  const packet = await reviewPacket(root, config, "a", lane)
+  const decide = async (text, state = lane) =>
+    (
+      await recordDisposition(root, config, "a", state, {
+        summary: "formal " + packet.digest.slice(0, 16) + " " + text,
+      })
+    ).formal
+  assert.equal((await decide("defer")).acknowledged, false)
+  assert.equal((await decide("defer pending isolation")).disposition, "defer")
+  assert.equal((await decide("accept", { ...lane, reviewHead: base })).acknowledged, false)
+  assert.equal((await decide("accept", { ...lane, reviewer: "c" })).acknowledged, false)
+})
+
+it(
+  "resumes after terminating a checker during the third phase",
+  {
+    skip: await fs.readFile(jar()).then(
+      (bytes) => hash(bytes) !== jarHash,
+      () => true,
+    ),
+  },
+  async (t) => {
+    const { root, base } = await fixture(t)
+    const { spawn } = await import("node:child_process")
+    const { setTimeout: delay } = await import("node:timers/promises")
+    const { verify } = await import("../src/brain_train/formal/verify.mjs")
+    const { pin } = await import("../src/brain_train/formal/model.mjs")
+    const source = { path: "rules.md", heading: "Ownership" }
+    const bundle = leaseDraft()
+    bundle.controls.push({ ...bundle.controls[0], replace: ["/\\ i = owner", "/\\ i <= owner"] })
+    const c = {
+      id: "Lease",
+      source: [{ ...source, pinned: await pin(root, base, source) }],
+      runtime: ["rules.md"],
+      bundle,
+    }
+    const url = new URL("../src/brain_train/formal/verify.mjs", import.meta.url)
+    const child = spawn(
+      process.execPath,
+      [
+        "--input-type=module",
+        "-e",
+        "import {verify} from " + JSON.stringify(url.href) + "; await verify(...JSON.parse(process.argv[1]))",
+        JSON.stringify([root, base, c]),
+      ],
+      { stdio: "inherit" },
+    )
+    const exit = new Promise((resolve) => child.on("exit", resolve))
+    t.after(() => child.kill("SIGKILL"))
+    const dir = path.join(root, ".git/btrain-native-formal")
+    const until = Date.now() + 30000
+    let killed = false
+    while (Date.now() < until && child.exitCode === null) {
+      await delay(15)
+      const files = await fs.readdir(path.join(dir, "results")).catch(() => [])
+      if (files.length !== 2) continue
+      const lock = (await fs.readdir(dir)).find((name) => name.endsWith(".lock"))
+      if (!lock) continue
+      const owner = await fs
+        .readFile(path.join(dir, lock), "utf8")
+        .then(JSON.parse)
+        .catch(() => null)
+      if (!Number.isInteger(owner?.worker)) continue
+      // Freeze the parent so the third receipt cannot race the observer.
+      assert.ok(child.kill("SIGSTOP"))
+      assert.equal((await verify(root, base, c)).status, "pending")
+      killed = child.kill("SIGKILL")
+      break
+    }
+    assert.ok(killed)
+    await exit
+    let result
+    do {
+      await delay(150)
+      result = await verify(root, base, c)
+    } while (result.status === "pending" && Date.now() < until)
+    assert.equal(result.status, "candidate")
+    assert.ok(result.phases.model.reused)
+    assert.ok(result.phases.control0.reused)
+    assert.equal(result.phases.control1.reused, undefined)
+  },
+)
+
+it(
+  "challenges four synthetic pilot rules and detects missing and incorrect observations",
+  {
+    skip: await fs.readFile(jar()).then(
+      (bytes) => hash(bytes) !== jarHash,
+      () => true,
+    ),
+  },
+  async () => {
+    const { machineDraft } = await import("../src/brain_train/formal/machine.mjs")
+    const { tlc } = await import("../src/brain_train/formal/model.mjs")
+    const { observations } = await import("../src/brain_train/formal/verify.mjs")
+    const probes = {
+      ResetOnce(fault) {
+        const token = { used: false, expires: 10 }
+        function consume(now) {
+          if (now >= token.expires || (token.used && !fault)) return false
+          token.used = true
+          return true
+        }
+        return [consume(1), consume(2)]
+      },
+      RunRecovery(fault) {
+        let run = { id: 1, active: true }
+        function close(id) {
+          if (!fault && id !== run.id) return false
+          run.active = false
+          return true
+        }
+        const first = close(1)
+        run = { id: 2, active: true }
+        return [first, close(1)]
+      },
+      IngestLedger(fault) {
+        const receipts = []
+        function ingest(text, ledger) {
+          const digest = hash(text)
+          if (ledger.includes(digest)) return false
+          ledger.push(digest)
+          return true
+        }
+        const first = ingest("record", receipts)
+        const restored = JSON.parse(JSON.stringify(receipts))
+        return [first, ingest("record", fault ? [] : restored)]
+      },
+      DecisionReplay(fault) {
+        const approved = hash("revision 1")
+        let published = false
+        function publish(revision) {
+          if (!fault && (published || approved !== hash(revision))) return false
+          published = true
+          return true
+        }
+        return [publish("revision 1"), publish("revision 2")]
+      },
+    }
+    const scenarios = [
+      ["ResetOnce", "unused", "consumed", "double-use", "consume", "replay"],
+      ["RunRecovery", "running", "closed", "overwritten", "close", "lateClose"],
+      ["IngestLedger", "pending", "recorded", "duplicated", "record", "restart"],
+      ["DecisionReplay", "approved", "published", "republished", "publish", "retry"],
+    ]
+    for (const [id, initial, done, bad, first, second] of scenarios) {
+      const bundle = machineDraft({
+        ...machine,
+        initial,
+        states: [initial, done, bad],
+        actions: [
+          { id: first, actor: "client", from: initial, to: done },
+          { id: second, actor: "client", from: done, to: done },
+        ],
+        bounds: "One operation and one replay",
+        exclusions: ["external storage"],
+        rules: [{ id, action: second, forbidden: bad, observation: "only the first write succeeds" }],
+      })
+      assert.equal((await tlc(bundle)).status, "pass", id)
+      const [before, after] = bundle.controls[0].replace
+      const mutant = await tlc({ ...bundle, model: bundle.model.replace(before, after) })
+      assert.equal(mutant.invariant, "Safety0", id)
+      assert.ok(mutant.witness.length)
+      const contract = {
+        obligations: [
+          {
+            rule: id,
+            examples: [
+              { case: first, kind: "positive", expected: true },
+              { case: second, kind: "negative", expected: false },
+            ],
+          },
+        ],
+      }
+      const run = (fault, remove) => {
+        const rows = probes[id](fault).map((actual, index) => ({
+          rule: id,
+          case: index ? second : first,
+          actual,
+        }))
+        if (remove) rows.pop()
+        return observations(contract, JSON.stringify({ schemaVersion: 1, observations: rows })).status
+      }
+      assert.equal(run(false, false), "observed")
+      assert.equal(run(true, false), "validation_mismatch")
+      assert.equal(run(false, true), "partial")
+    }
+  },
+)
+
+it("leaves legacy, skill-only and local checkouts intact through preview, activation and disable", async (t) => {
+  for (const local of [true, false]) {
+    const { root, git, cli, config } = await fixture(t)
+    config.storage = local ? "local" : "tracked"
+    const hook = path.join(root, ".git/hooks/post-commit")
+    await fs.writeFile(hook, "#!/bin/sh\nexit 0\n", { mode: 0o700 })
+    const snapshot = async () => [
+      git("status", "--porcelain"),
+      git("rev-parse", "HEAD"),
+      hash(await fs.readFile(hook)),
+    ]
+    const before = await snapshot()
+    assert.equal((await cli("check")).status, "disabled")
+    await cli("init", { mode: "advisory" })
+    assert.equal((await cli("doctor")).mode, "off")
+    for (const mode of ["advisory", "advisory", "off"]) {
+      await cli("init", { mode, apply: true })
+      assert.equal((await cli("doctor")).mode, mode)
+      assert.deepEqual(await snapshot(), before)
+    }
+    config.features.formal = false
+    await assert.rejects(cli("init", { mode: "advisory", apply: true }), /Enable/)
+  }
+})
+
+it("rejects ambiguous sources and protects the initial draft across bounded repairs", async (t) => {
+  const { root, config, cli, commit } = await fixture(t)
+  await cli("init", { mode: "advisory", apply: true })
+  const lane = { owner: "writer", status: "in-progress", task: "lease" }
+  const invoke = (command, opts) =>
+    runFormal({
+      root,
+      config,
+      lane,
+      actor: "writer",
+      command,
+      options: { lane: "a", contract: "Lease", ...opts },
+    })
+  const decision = { source: "rules.md", heading: "Ownership", action: "model" }
+  await commit("rules.md", "# Ownership\nOwner\n# Ownership\nEveryone")
+  await assert.rejects(invoke("decide", decision), /ambiguous/)
+  await commit("rules.md", "# Ownership\nCurrent holder only")
+  await invoke("decide", decision)
+  const staged = await invoke("draft")
+  const original = await fs.readFile(staged.draft, "utf8")
+  await assert.rejects(invoke("draft", { repair: "3", reason: "retry" }), /Repair/)
+  await assert.rejects(invoke("draft", { repair: "2", reason: "retry" }), /No failed/)
+  const repaired = await invoke("draft", { repair: "1", reason: "select bounded example", template: "lease" })
+  assert.equal(repaired.previous.file, staged.draft)
+  assert.equal(await fs.readFile(staged.draft, "utf8"), original)
+  await assert.rejects(invoke("draft", { repair: "1", reason: "overwrite" }), /already staged/)
 })

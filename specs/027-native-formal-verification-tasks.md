@@ -2,6 +2,12 @@
 
 [Spec](027-native-formal-verification.md) · [Plan](027-native-formal-verification-implementation-plan.md)
 
+## Implementation follow-up · 2026-12-14
+
+The CLI now supports finite safety tables, bounded diagnostic retries, explicit acceptance records, atomic manifest imports, shorter check budgets and interrupt handling. Discovery follows changed static imports. The tests exercise a killed parent in phase three, linked and independent storage, peer evidence, implementation-only faults and synthetic pilot replays. See the [adoption guide](../docs/formal-advisory.md).
+
+The 24 additional synthetic scenarios were labeled by the implementer. All 12 risk cases surfaced with zero false positives on 12 ordinary cases. Independent assessment, production pilot parity, validation across all outbound destinations and reviewed cutover remain release work. No live pilot was changed. Unchecked items include partial coverage.
+
 ## Advisory milestone · 2026-12-13
 
 The [adoption guide](../docs/formal-advisory.md) covers the opt-in CLI, claim and review integration, lease draft, TLC controls, explicit implementation probes and pilot import. Unchecked tasks include partially implemented work whose full acceptance criteria remain open. Automatic promotion, general generation, independent discovery benchmarks, distinct cancellation and budget outcomes, exhaustive interruption and disclosure tests and consumer cutover remain outstanding.
@@ -12,7 +18,7 @@ Local comparison on four pilot heads showed matching pins, successful bounded ch
 
 - [ ] T001 Freeze synthetic fixtures for the legacy LaneLock pipeline, skill-only consumer, disabled project and local-only project. Record baseline outcomes and unchanged files.
 - [ ] T002 Add versioned configuration, schema validation and effective policy in `src/brain_train/formal/`. Test absent flags, legacy defaults, malformed contracts, duplicate IDs, escape paths, linked worktrees and separate clones.
-- [ ] T003 Wire doctor and preview-first init into `cli.mjs`. Assert repeatable apply, reversible disable and no network, hooks or tracked changes in local mode.
+- [x] T003 Wire doctor and preview-first init into `cli.mjs`. Assert repeatable apply, reversible disable and no network, hooks or tracked changes in local mode.
 
 ## B · Discovery and generation — FR-02 to FR-04
 
@@ -37,7 +43,7 @@ Local comparison on four pilot heads showed matching pins, successful bounded ch
 
 ## E · Migration and release — FR-10
 
-- [ ] T016 [US4] Implement read-only discovery and staged import for multiple contracts. Verify conflicts, rejected executable imports, disabled projects, no implicit promotion and no duplicate triggers.
+- [x] T016 [US4] Implement read-only discovery and staged import for multiple contracts. Verify conflicts, rejected executable imports, disabled projects, no implicit promotion and no duplicate triggers.
 - [ ] T017 [US4] Exercise all four pilot scenarios from the plan with synthetic fixtures. Record parity, deliberate faults, partial probes, missing observations and rollback per repository.
 - [ ] T018 [US1] Run the frozen assessment and latency benchmarks against the thresholds in [release criteria](027-native-formal-verification.md#release-criteria). Publish counts, false negatives, false positives, cold cost and p95.
 - [ ] T019 [US4] Update bundled skills, CLI help and adoption guide. Run independent review of the cutover record before enabling any consumer. Rehearse restoring the previous trigger. Leave enforcement disabled.
