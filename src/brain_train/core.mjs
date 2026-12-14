@@ -5847,12 +5847,24 @@ async function resolveReassignInputs(repoRoot, config, { laneId = "", existingCu
       reviewerLabAllowed = true
     }
   }
+  const distinctReviewer = reassigning ? !!nextOwnerKey && !!nextReviewerKey && nextOwnerKey !== nextReviewerKey : undefined
+  // Bundling roles with another mutation still requires row 20 authority.
+  if (reassigning && transitionEvent !== "handoff update --reassign") {
+    applyTransition(existingCurrent, "handoff update --reassign", {
+      to: existingCurrent.status,
+      actor,
+      prLinked: !!(updates.prNumber || existingCurrent.prNumber),
+      ownerChanged,
+      reviewerIsPriorAuthor,
+      distinctReviewer,
+      reviewerLabAllowed,
+    })
+  }
   return {
     reassigning,
     ownerChanged,
     reviewerIsPriorAuthor,
-    // Both identities must exist and differ; an empty identity never counts as distinct.
-    distinctReviewer: reassigning ? (!!nextOwnerKey && !!nextReviewerKey && nextOwnerKey !== nextReviewerKey) : undefined,
+    distinctReviewer,
     responsibleActor,
     authorHistory: [...new Set([...authorHistory, nextOwnerKey].filter(Boolean))].sort(),
     // Row 20's guard inputs that patchHandoff spreads into its gate calls.
@@ -6925,18 +6937,6 @@ async function patchHandoff(repoRoot, options) {
       const prFlowChangesRequested = existingCurrent.status === "changes-requested"
         ? enteredChangesRequestedViaPrPoll(await readWorkflowEvents(repoRoot, config, laneId), existingCurrent)
         : false
-      // A role change bundled with another mutation still meets the row 20
-      // guards; a miss records L10 alongside the primary transition.
-      const roleAdvisory = reassign.reassigning && transitionEvent !== "handoff update --reassign"
-        ? advisoryRowId(applyTransition(existingCurrent, "handoff update --reassign", {
-            to: existingCurrent.status,
-            actor: resolvedActor,
-            prLinked: !!(updates.prNumber || existingCurrent.prNumber),
-            ownerChanged: reassign.ownerChanged,
-            reviewerIsPriorAuthor: reassign.reviewerIsPriorAuthor,
-            distinctReviewer: reassign.distinctReviewer,
-          }).row, existingCurrent, { to: existingCurrent.status })
-        : ""
       const localReviewFallbackCurrent = await readFallbackCurrent(laneId)
       let matchedRow = null
       const validateStructuralTransition = (source) => {
@@ -7174,8 +7174,7 @@ async function patchHandoff(repoRoot, options) {
           repairEscalation: updates.repairEscalation || "",
           repairAttempts: updates.repairAttempts || 0,
           transitionEvent,
-          ...(transitionAdvisory || roleAdvisory ? { "transition-advisory": transitionAdvisory || roleAdvisory } : {}),
-          ...(roleAdvisory ? { "role-advisory": roleAdvisory } : {}),
+          ...(transitionAdvisory ? { "transition-advisory": transitionAdvisory } : {}),
           ...(selfRepairAudit ? { "self-repair-audit": true } : {}),
           ...(reassign.reassigning
             ? { authorHistory: reassign.authorHistory, ownerChanged: reassign.ownerChanged, actingAgent: resolvedActor || "" }
@@ -7184,16 +7183,6 @@ async function patchHandoff(repoRoot, options) {
         },
       }]
       for (const line of advisoryWarnings) options.onEvent?.(line)
-      if (roleAdvisory) {
-        options.onEvent?.(formatAdvisoryWarning(roleAdvisory, {
-          event: "handoff update --reassign (with --status)",
-          from: existingCurrent.status,
-          to: existingCurrent.status,
-          actor: resolvedActor,
-          detail: "spec 005 FR-5 reassignment: owner-only owner changes, no prior author as reviewer, distinct roles",
-        }))
-      }
-
       // Publish the active-status handoff inside the lock mutex so that
       // a concurrent release-lane audit cannot observe stale (inactive)
       // status between lock acquisition and handoff publication.
@@ -7273,16 +7262,6 @@ async function patchHandoff(repoRoot, options) {
   const singlePrFlowChangesRequested = existingCurrent.status === "changes-requested"
     ? enteredChangesRequestedViaPrPoll(await readWorkflowEvents(repoRoot, config, ""), existingCurrent)
     : false
-  const singleRoleAdvisory = singleReassign.reassigning && transitionEvent !== "handoff update --reassign"
-    ? advisoryRowId(applyTransition(existingCurrent, "handoff update --reassign", {
-        to: existingCurrent.status,
-        actor: resolvedActor,
-        prLinked: !!(updates.prNumber || existingCurrent.prNumber),
-        ownerChanged: singleReassign.ownerChanged,
-        reviewerIsPriorAuthor: singleReassign.reviewerIsPriorAuthor,
-        distinctReviewer: singleReassign.distinctReviewer,
-      }).row, existingCurrent, { to: existingCurrent.status })
-    : ""
   checkLocalReview(existingCurrent, nextStatus)
   await requirePrLinkAuthorization(existingCurrent)
   await pinReviewRevision(existingCurrent)
@@ -7319,15 +7298,6 @@ async function patchHandoff(repoRoot, options) {
     configuredAgents,
   })
   for (const line of singleWarnings) options.onEvent?.(line)
-  if (singleRoleAdvisory) {
-    options.onEvent?.(formatAdvisoryWarning(singleRoleAdvisory, {
-      event: "handoff update --reassign (with --status)",
-      from: existingCurrent.status,
-      to: existingCurrent.status,
-      actor: resolvedActor,
-      detail: "spec 005 FR-5 reassignment: owner-only owner changes, no prior author as reviewer, distinct roles",
-    }))
-  }
   let repairMetadata = {
     repairOwner: existingCurrent.repairOwner || "",
     repairEscalation: existingCurrent.repairEscalation || "",
@@ -7437,8 +7407,7 @@ async function patchHandoff(repoRoot, options) {
       repairEscalation: updates.repairEscalation || "",
       repairAttempts: updates.repairAttempts || 0,
       transitionEvent,
-      ...(singleAdvisory || singleRoleAdvisory ? { "transition-advisory": singleAdvisory || singleRoleAdvisory } : {}),
-      ...(singleRoleAdvisory ? { "role-advisory": singleRoleAdvisory } : {}),
+      ...(singleAdvisory ? { "transition-advisory": singleAdvisory } : {}),
       ...(singleSelfRepairAudit ? { "self-repair-audit": true } : {}),
       ...(singleReassign.reassigning
         ? { authorHistory: singleReassign.authorHistory, ownerChanged: singleReassign.ownerChanged, actingAgent: resolvedActor || "" }
@@ -8986,7 +8955,7 @@ function isConfiguredActor(configuredAgents, actor) {
 // own lane. Returns the event fields and the warning lines to print.
 function stageStatusUpdateAdvisory({ row, event, existingCurrent, nextStatus, statusChanging, resolvedActor, configuredAgents }) {
   if (!statusChanging) {
-    // spec 016 WS4: non-status updates (rescope/resync L6, reassignment L10,
+    // spec 016 WS4: non-status updates (rescope/resync L6,
     // metadata L12) and pr-poll outcomes from an undesignated source (L5) are
     // accepted with a record and a generic warning until enforcement.
     const advisory = advisoryRowId(row, existingCurrent, { to: nextStatus })

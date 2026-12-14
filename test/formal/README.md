@@ -522,12 +522,19 @@ that only carry another lane's reviewed work.
   FR-5 audit found the last L14 event on November 19 at 03:50 UTC across
   25 registrations and the preserved snapshots. The seven-day bound expired
   November 26. The historical checkout gaps are described above.
-- Reassignment (spec 015 row 20, Q8) is generated (`reassign` command; mirror
-  `reassign` with the author history); every contract rejection on an active
-  lane maps to the candidate label `reassign-authorization`, which persists
-  during the spec 015 FR-5 advisory window like the other legacy labels. An
-  idle source is `reassign-from-idle`, enforced since 2026-10-13 (entry 13)
-  and not a candidate: both sides reject it.
+- Reassignment (spec 015 row 20, Q8) now requires the same role, source,
+  linkage, distinctness and author-history checks in both modes. See
+  `test/core.test.mjs` for status updates bundled with role changes.
+- The status-update checks reject non-owner handoff and re-handoff, a
+  non-owner resuming work after changes or linking a PR, and a repair
+  clear by someone other than the responsible actor. Identity updates
+  remain row 19. Other L4 advisories retain their separate window.
+- **Merge prerequisite** Run the FR-5 audit above again. The 2026-12-14
+  audit found L3, L4 and L10 events in the previous seven days. The
+  earliest possible merge time is 2026-12-21T17:03:42.100Z, subject
+  to later events. Do not merge while any of these rows remains active.
+  To replay the three original findings, run
+  `BTRAIN_FORMAL_SEED=1060033892 BTRAIN_FORMAL_RUNS=15 npm run test:formal`.
 - Metadata-only updates (spec 015 row 19) are generated as `metadata` (a
   reassign draw with neither role). A non-lane agent's update maps to the
   candidate label `metadata-actor-unchecked` (L12), which persists during the

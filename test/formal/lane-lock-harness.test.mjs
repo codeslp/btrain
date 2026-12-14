@@ -419,9 +419,6 @@ const CANDIDATE_REASON_LABELS = new Map([
   ["resolve-requires-lane-actor", "resolve-actor-unchecked"],
   ["ready-for-pr-entry-requires-reviewer", "resolve-actor-unchecked"],
   ["resolve-from-pr-flow-status", "resolve-from-pr-flow"],
-  ["needs-review-requires-owner", "update-actor-unchecked"],
-  ["pr-review-requires-owner", "update-actor-unchecked"],
-  ["in-progress-requires-owner", "update-actor-unchecked"],
   ["needs-review-from-invalid-status", "update-source-status"],
   ["pr-review-from-invalid-status", "update-source-status"],
   ["ready-to-merge-requires-clear-bots", "update-source-status"],
@@ -433,17 +430,10 @@ const CANDIDATE_REASON_LABELS = new Map([
   ["rescope-from-invalid-status", "rescope-authorization"],
   ["repair-rescope-requires-guardian", "rescope-authorization"],
   ["resync-requires-owner", "rescope-authorization"],
-  // spec 015 row 20 (Q8): accepted with an L10 record during the FR-5 window.
-  ["reassign-from-invalid-status", "reassign-authorization"],
-  ["reassign-owner-requires-owner", "reassign-authorization"],
-  ["reassign-requires-lane-agent", "reassign-authorization"],
-  ["reassign-roles-not-distinct", "reassign-authorization"],
-  ["reassign-reviewer-is-author", "reassign-authorization"],
   // spec 015 row 19 actor: a non-lane agent's metadata update is accepted with
   // an L12 record during the FR-5 window.
   ["metadata-update-requires-lane-agent", "metadata-actor-unchecked"],
   ["repair-resolve-before-escalation", "repair-resolve-before-escalation"],
-  ["repair-clear-requires-repair-owner", "update-actor-unchecked"],
 ])
 
 // No designated drift remains after the drift-repair lane — the three

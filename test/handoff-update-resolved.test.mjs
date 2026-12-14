@@ -165,7 +165,9 @@ describe("handoff update on a resolved lane (spec 015 row 19)", () => {
         for (const label of [{}, { transitionEvent: "handoff update --metadata" }]) {
           await assert.rejects(
             asAgent("alpha", () => patchHandoff(repo, { lane: "x", actor: "alpha", "no-dispatch": true, ...label, ...change })),
-            (error) => error instanceof BtrainError && /Cannot set status to `resolved`/.test(error.message),
+            (error) => change.files
+              ? error instanceof BtrainError && /Cannot set status to `resolved`/.test(error.message)
+              : error.name === "TransitionRejection" && error.rowId === "L10",
             `update ${JSON.stringify({ ...label, ...change })} on a resolved lane`,
           )
         }

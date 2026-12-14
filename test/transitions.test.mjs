@@ -354,12 +354,12 @@ describe("lane transition contract", () => {
     // FR-5 retirement covers the complete L2 row and selected source states.
     assert.equal(byId.get("L2").state, "enforced")
     assert.equal(byId.get("L2").enforced, "$all")
-    assert.deepEqual(byId.get("L3").enforced, ["in-progress"])
+    assert.deepEqual(byId.get("L3").enforced, ["in-progress", "changes-requested"])
     assert.deepEqual(byId.get("L5").enforced, ["in-progress"])
     assert.deepEqual(byId.get("L6").enforced, ["idle"])
-    assert.deepEqual(byId.get("L10").enforced, ["idle"])
+    assert.equal(byId.get("L10").enforced, "$all")
     assert.equal(byId.get("L6").state, "advisory")
-    assert.equal(byId.get("L10").state, "advisory")
+    assert.equal(byId.get("L10").state, "enforced")
     // spec 023 WS3 (ledger entry 14): L9 and L15 retired as whole rows.
     for (const id of ["L9", "L14", "L15"]) {
       assert.equal(byId.get(id).state, "enforced", id)
@@ -379,8 +379,7 @@ describe("lane transition contract", () => {
       { rowId: "L3" },
     )
     const changesRequested = { ...lane, status: "changes-requested" }
-    const reviewerHandoff = applyTransition(changesRequested, "handoff update --status", { to: "needs-review", actor: "claude" })
-    assert.equal(advisoryRowId(reviewerHandoff.row, changesRequested, { to: "needs-review" }), "L3")
+    assert.throws(() => applyTransition(changesRequested, "handoff update --status", { to: "needs-review", actor: "claude" }), { rowId: "L3" })
 
     const repairExit = applyTransition(
       { status: "repair-needed", owner: "codex", reviewer: "claude" },
@@ -421,11 +420,29 @@ describe("lane transition contract", () => {
     assert.equal(thirdPartyWithoutOverride.row.id, "L7")
   })
 
+  it("requires the responsible actor on every guarded update path", () => {
+    for (const [from, to, rowId] of [
+      ["changes-requested", "needs-review", "L3"],
+      ["changes-requested", "in-progress", "L4"],
+      ["changes-requested", "pr-review", "L4"],
+      ["ready-for-pr", "pr-review", "L4"],
+      ["repair-needed", "in-progress", "L4"],
+    ]) {
+      const lane = { status: from, owner: "writer", reviewer: "reviewer", repairOwner: "repairer" }
+      const update = (actor) => applyTransition(lane, "handoff update --status", {
+        actor, to, prLinked: to === "pr-review", prFlowChangesRequested: true,
+      })
+      for (const actor of ["", "reviewer", "outside"]) assert.throws(() => update(actor), { rowId })
+      if (from === "repair-needed") assert.throws(() => update("writer"), { rowId })
+      assert.doesNotThrow(() => update(from === "repair-needed" ? "repairer" : "writer"))
+    }
+  })
+
   it("designates the WS4 rows: PR-flow shortcut, non-terminal poll sources, reassignment, resync", () => {
     const linked = { status: "changes-requested", owner: "codex", reviewer: "claude", prNumber: "42" }
     const prFlow = { prLinked: true, prFlowChangesRequested: true }
     assert.equal(applyTransition(linked, "handoff update --status", { to: "pr-review", actor: "codex", ...prFlow }).row.id, "12")
-    assert.equal(applyTransition(linked, "handoff update --status", { to: "pr-review", actor: "claude", ...prFlow }).row.id, "L4")
+    assert.throws(() => applyTransition(linked, "handoff update --status", { to: "pr-review", actor: "claude", ...prFlow }), { rowId: "L4" })
     // A local request-changes withdraws approval: the shortcut falls back to L4.
     assert.equal(applyTransition(linked, "handoff update --status", { to: "pr-review", actor: "codex", prLinked: true, prFlowChangesRequested: false }).row.id, "L4")
     assert.equal(applyTransition(linked, "pr-poll", { to: "pr-review", actor: "system", ...prFlow }).row.id, "8")
@@ -439,10 +456,10 @@ describe("lane transition contract", () => {
 
     const lane = { status: "in-progress", owner: "codex", reviewer: "claude" }
     assert.equal(applyTransition(lane, "handoff update --reassign", { actor: "codex", ownerChanged: true, distinctReviewer: true }).row.id, "20")
-    assert.equal(applyTransition(lane, "handoff update --reassign", { actor: "claude", ownerChanged: true, distinctReviewer: true }).row.id, "L10")
+    assert.throws(() => applyTransition(lane, "handoff update --reassign", { actor: "claude", ownerChanged: true, distinctReviewer: true }), { rowId: "L10" })
     assert.equal(applyTransition(lane, "handoff update --reassign", { actor: "claude", ownerChanged: false, distinctReviewer: true }).row.id, "20")
-    assert.equal(applyTransition(lane, "handoff update --reassign", { actor: "codex", ownerChanged: false, reviewerIsPriorAuthor: true }).row.id, "L10")
-    assert.equal(applyTransition({ ...lane, status: "pr-review" }, "handoff update --reassign", { actor: "codex", ownerChanged: false, prLinked: true }).row.id, "L10")
+    assert.throws(() => applyTransition(lane, "handoff update --reassign", { actor: "codex", ownerChanged: false, reviewerIsPriorAuthor: true }), { rowId: "L10" })
+    assert.throws(() => applyTransition({ ...lane, status: "pr-review" }, "handoff update --reassign", { actor: "codex", ownerChanged: false, prLinked: true }), { rowId: "L10" })
 
     const review = { status: "needs-review", owner: "codex", reviewer: "claude" }
     assert.equal(applyTransition(review, "handoff update --files", { actor: "codex", filesChanged: false }).row.id, "17")
@@ -454,7 +471,7 @@ describe("lane transition contract", () => {
     assert.equal(applyTransition(lane, "handoff update --files", { actor: "codex", filesChanged: true }).row.id, "16")
     const repair = { status: "repair-needed", owner: "codex", reviewer: "claude", repairOwner: "codex" }
     assert.equal(applyTransition(repair, "handoff update --status", { to: "in-progress", actor: "codex" }).row.id, "14")
-    assert.equal(applyTransition(repair, "handoff update --status", { to: "in-progress", actor: "claude" }).row.id, "L4")
+    assert.throws(() => applyTransition(repair, "handoff update --status", { to: "in-progress", actor: "claude" }), { rowId: "L4" })
     // Idempotent poll outcomes stay on their contract rows; ready-for-pr takes no poll outcome.
     const rtm = { status: "ready-to-merge", owner: "codex", reviewer: "claude", prNumber: "42" }
     assert.equal(applyTransition(rtm, "pr-poll", { to: "ready-to-merge", actor: "system", prLinked: true }).row.id, "10")
@@ -485,7 +502,7 @@ describe("lane transition contract", () => {
   // spec 015 FR-5 enforcement (2026-10-13): L2 (resolve from idle) and the
   // idle source of L6 (--files) and L10 (--owner/--reviewer) are rejected by
   // the gate itself, so every caller in core.mjs refuses them before any
-  // write. The active-status slices of L6 and L10 stay advisory.
+  // write. Only active L6 remains advisory.
   it("rejects the retired idle-lane legacy paths with a TransitionRejection", () => {
     const idle = { status: "idle", owner: "", reviewer: "" }
     const rejects = (fn, rowId) =>
@@ -509,15 +526,13 @@ describe("lane transition contract", () => {
     assert.equal(advisoryRowId(TRANSITION_ROWS.find((row) => row.id === "L6"), idle, { to: "idle" }), "")
     assert.equal(advisoryRowId(TRANSITION_ROWS.find((row) => row.id === "L10"), idle, { to: "idle" }), "")
 
-    // The rest of L6 and L10 is untouched: an active-status miss still matches
+    // An active L6 miss still matches
     // the advisory row and records it.
     const review = { status: "needs-review", owner: "codex", reviewer: "claude" }
     const l6 = applyTransition(review, "handoff update --files", { actor: "codex", filesChanged: true })
     assert.equal(l6.row.id, "L6")
     assert.equal(advisoryRowId(l6.row, review, { to: "needs-review" }), "L6")
-    const l10 = applyTransition({ ...review, status: "pr-review" }, "handoff update --reassign", { actor: "codex", ownerChanged: false, prLinked: true })
-    assert.equal(l10.row.id, "L10")
-    assert.equal(advisoryRowId(l10.row, { ...review, status: "pr-review" }, { to: "pr-review" }), "L10")
+    assert.throws(() => applyTransition({ ...review, status: "pr-review" }, "handoff update --reassign", { actor: "codex", ownerChanged: false, prLinked: true }), { rowId: "L10" })
     // Metadata-only updates on an idle lane are row 19 / L12 territory, not L6 or L10.
     assert.equal(applyTransition(idle, "handoff update --metadata", { actor: "codex" }).row.id, "L12")
   })

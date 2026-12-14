@@ -206,11 +206,15 @@ describe("btrain CLI rejects internal-only transition gate inputs", () => {
       const denied = await btrain("beta", "handoff", "update", "--lane", "x", "--status", "pr-review", "--pr", "12")
       assert.notEqual(denied.code, 0)
       assert.match(denied.stderr, /lane owner \(alpha\)/)
-      await ok(btrain("beta", "handoff", "update", "--lane", "x", "--status", "pr-review", "--pr", "12", "--allow-pr"))
+      // --allow-pr does not confer lane ownership.
+      const bypass = await btrain("beta", "handoff", "update", "--lane", "x", "--status", "pr-review", "--pr", "12", "--allow-pr")
+      assert.equal(bypass.code, 1)
+      assert.match(bypass.stderr, /spec 015 L4, enforced/)
+      await ok(btrain("alpha", "handoff", "update", "--lane", "x", "--status", "pr-review", "--pr", "12"))
       const event = await lastUpdate(repo)
       assert.equal(event.after.status, "pr-review")
       assert.equal(event.details.transitionEvent, "handoff update --status")
-      assert.equal(event.details["transition-advisory"], "L4")
+      assert.equal(event.details["transition-advisory"], undefined)
     })
   })
 
