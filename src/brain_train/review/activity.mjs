@@ -108,6 +108,7 @@ export async function recordReviewActivity({
   laneId,
   kind,
   identity,
+  attemptId,
   withLaneLock,
   readLane,
   readEvents,
@@ -122,6 +123,7 @@ export async function recordReviewActivity({
   return withLaneLock(async () => {
     const lane = await readLane()
     const events = await readEvents()
+    if (attemptId && activeAttempt(foldReviewRecord(events))?.id !== attemptId) return NOTHING
     const planned = planReviewActivity({ kind, agentName: identity.agentName, lane, events, now: now() })
     if (!planned) return NOTHING
     const event = { laneId, type: planned.type, actor: identity.agentName, details: planned.details }

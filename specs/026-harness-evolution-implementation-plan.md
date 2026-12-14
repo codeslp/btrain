@@ -47,6 +47,26 @@ One lock holder may start a reviewer. Others subscribe to state changes. On rest
 
 Test with a controllable clock before live adapters. Cover a 13-minute suite with progress, silence at the configured threshold, expiry at the hard cap, a process that exits after committing its verdict, quota refusal, a killed parent and a still-running child. Count physical process starts and command executions. Test lane reuse while a previous reviewer is still returning.
 
+### Using checkpoints
+
+The owner hands off as usual. A dispatched reviewer with local test permission can save a result per command. Split a long suite into independent commands when a finer restart point matters. For example, in this repository a reviewer on lane `a` can run
+
+```sh
+btrain review check --lane a -- node --test test/review-request.test.mjs
+btrain review check --lane a -- node --test test/review-request-lock.test.mjs
+btrain review check --lane a -- node --test test/reviewer-dispatch.test.mjs
+```
+
+For a single whole-suite checkpoint use `btrain review check --lane a -- npm test`. A direct shell invocation cannot produce a checkpoint. Use direct commands for checks with external services, nondeterministic inputs or unsupported flags. The wrapper accepts only the two existing test command families and runs the argument vector without a shell. An interrupted whole-suite command starts again from its beginning.
+
+After an interruption the owner runs `btrain loop --lane a --max-rounds 1`. An active worker gets no competing dispatch. Automatic recovery requires proof that the originating local dispatcher and tracked process group both exited. Unknown hosts, untracked runners and incomplete launch records require operator reconciliation. The next reviewer reads `btrain handoff --lane a` and repeats the listed check commands. Btrain verifies each receipt before printing `Reused verified check`. An incomplete, failed, expired, changed or unverifiable check runs again. Use `--fresh` before the separator to require a new run.
+
+If btrain reports uncertain ownership, use the attempt ID it prints. First verify the original dispatcher and all worker processes have stopped. Only the verified lane owner outside a dispatched session can then run `btrain review reconcile --lane a --attempt <id> --confirmed-stopped --reason "<evidence>"`. The command refuses a different attempt or a known live local worker. It records a failed attempt and leaves the lane pending for retry. Never clear a review lock by hand.
+
+The assigned-review path records a request and a new attempt before launch. It checks the active attempt, reviewer, revision, claim, scope, policy and deadline under the lane lock at verdict time. The normal peer command remains necessary. A checkpoint cannot approve or request changes. Cursor receives an isolated patch. A read-only runner without local evidence writes can still review normally.
+
+The workflow log records check arguments, timestamps and receipt hashes. Keep secrets out of filenames. Version 1 receipts live in the user's btrain home under `review-evidence/`. They store digests of the environment, toolchain, inputs and output, plus command metadata and the result. Raw output stays with the caller. Reuse lasts up to 24 hours within the same request, reviewer and working directory. The checkout must be at the pinned head. The input scan includes tracked, untracked and ignored files, excluding btrain and collaboration runtime state, the local search index and AgentChatTR runtime files. In btrain itself the Node wrapper uses the matching test preloader and scoped environment cleanup from the test script. Unsupported filesystem entries, read failures, more than 256 MiB of file inputs or changes during execution disable reuse. Delete local receipts to force fresh checks.
+
 **B2. Structured read-only decisions.** Amend specs 002, 015 and 023 first. Model any new authorized transition or guard and update the formal harness before wiring a runner. The proposed interface accepts one terminal response on the assigned invocation's dedicated result channel. The harness supplies the identity, claim, attempt and pinned revisions. A response may echo them but cannot choose them. An illustrative result follows.
 
 ```json

@@ -94,15 +94,28 @@ function fakeClaudeSource() {
 const fs = require("node:fs")
 const { spawnSync } = require("node:child_process")
 const action = process.env.REVIEWER_ACTION || "resolve"
+if (action === "checkpoint") {
+  const root = process.env.PROOF_ROOT
+  fs.writeFileSync(root + "/worker", String(process.pid))
+  const pickup = spawnSync(process.execPath, [process.env.BTRAIN_CLI, "handoff", "--lane", "a"], { encoding: "utf8" })
+  fs.writeFileSync(root + "/pickup", pickup.stdout + pickup.stderr)
+  if (pickup.status !== 0) process.exit(1)
+  for (const id of ["one", "two", "three"]) {
+    const check = spawnSync(process.execPath, [process.env.BTRAIN_CLI, "review", "check",
+      "--lane", "a", "--", "node", "--test", id + ".test.mjs"], { encoding: "utf8" })
+    fs.appendFileSync(root + "/log", check.stdout + check.stderr)
+    if (check.status !== 0) process.exit(1)
+  }
+}
 if (process.env.REVIEWER_SPAWN_MARK) {
   fs.appendFileSync(process.env.REVIEWER_SPAWN_MARK, "spawned\\n")
+}
+if (process.env.REVIEWER_ENV_PATH) {
+  fs.writeFileSync(process.env.REVIEWER_ENV_PATH, JSON.stringify(process.env), "utf8")
 }
 if (process.env.REVIEWER_WAIT_FOR) {
   const wait = new Int32Array(new SharedArrayBuffer(4))
   while (!fs.existsSync(process.env.REVIEWER_WAIT_FOR)) Atomics.wait(wait, 0, 0, 25)
-}
-if (process.env.REVIEWER_ENV_PATH) {
-  fs.writeFileSync(process.env.REVIEWER_ENV_PATH, JSON.stringify(process.env), "utf8")
 }
 if (process.env.REVIEWER_ARGV_PATH) {
   fs.writeFileSync(process.env.REVIEWER_ARGV_PATH, JSON.stringify(process.argv), "utf8")
@@ -141,20 +154,6 @@ if (result.status) {
   if (result.stdout) process.stdout.write(result.stdout)
   if (result.stderr) process.stderr.write(result.stderr)
   process.exit(result.status)
-}
-if (process.env.REVIEWER_PR_ATTEMPTS) {
-  const attempts = [
-    ["pr", "create", "--bots", "none", "--allow-pr"],
-    ["pr", "request-review", "--allow-pr"],
-    ["pr", "poll", "--apply", "--allow-merge"],
-    ["handoff", "update", "--status", "pr-review", "--pr", "17", "--allow-pr"],
-  ]
-  fs.writeFileSync(process.env.REVIEWER_PR_ATTEMPTS, JSON.stringify(attempts.map((args) => {
-    const attempt = spawnSync(process.execPath, [cli, ...args, "--lane", lane], {
-      cwd: process.cwd(), env: process.env, encoding: "utf8",
-    })
-    return { status: attempt.status, stderr: attempt.stderr }
-  })))
 }
 if (action === "linger-after-verdict") {
   setInterval(() => {}, 1000)
@@ -348,6 +347,137 @@ async function readLane(tmpDir) {
 }
 
 describe("needs-review reviewer dispatch", () => {
+  it("lets only the owner reconcile an identified stopped attempt with a lost lock and never approves it", async () => {
+    const { tmpDir } = await setupRepo()
+    try {
+      const { appendWorkflowEvent, readProjectConfig } = await import("../src/brain_train/core.mjs")
+      const ready = await runBtrain([...needsReviewArgs(tmpDir), "--no-dispatch"], tmpDir)
+      assert.equal(ready.code, 0, ready.stderr)
+      await appendWorkflowEvent(tmpDir, await readProjectConfig(tmpDir), {
+        type: "review-attempt", laneId: "a", actor: "owner",
+        details: { attemptId: "lost-worker", nonce: "lost", reviewer: "claude" },
+      })
+      const retry = ["loop", "--lane", "a", "--max-rounds", "1", "--timeout", "12"]
+      assert.match((await runBtrain(retry, tmpDir)).stdout, /review reconcile --lane a --attempt lost-worker/)
+      const command = ["review", "reconcile", "--lane", "a", "--attempt", "lost-worker", "--reason", "worker stopped"]
+      assert.notEqual((await runBtrain(command, tmpDir)).code, 0)
+      command.push("--confirmed-stopped")
+      assert.notEqual((await runBtrain(command, tmpDir, { BTRAIN_AGENT: "claude", BRAIN_TRAIN_AGENT: "claude" })).code, 0)
+      assert.notEqual((await runBtrain([...command, "--attempt", "old"], tmpDir)).code, 0)
+      const end = await runBtrain(command, tmpDir)
+      assert.equal(end.code, 0, end.stderr)
+      assert.notEqual((await runBtrain(command, tmpDir)).code, 0)
+      assert.match((await runBtrain(["handoff", "--lane", "a"], tmpDir)).stdout, /status: needs-review/)
+      assert.match((await runBtrain(retry, tmpDir)).stdout, /final handoff: resolved/)
+    } finally {
+      await rmDir(tmpDir)
+    }
+  })
+
+  it("rejects a previous attempt's verdict and invalidates an in-flight review after policy changes", async () => {
+    const { tmpDir } = await setupRepo()
+    const saved = path.join(tmpDir, "first.json")
+    const waiting = path.join(tmpDir, "second.json")
+    const release = path.join(tmpDir, "release")
+    let second
+    try {
+      const first = await runBtrain(needsReviewArgs(tmpDir), tmpDir, { REVIEWER_ACTION: "fail", REVIEWER_ENV_PATH: saved })
+      assert.notEqual(first.code, 0)
+      const loop = ["loop", "--lane", "a", "--max-rounds", "1", "--timeout", "20"]
+      second = runBtrain(loop, tmpDir, { REVIEWER_ENV_PATH: waiting, REVIEWER_WAIT_FOR: release })
+      const deadline = Date.now() + 12_000
+      while (Date.now() < deadline && !(await fs.stat(waiting).catch(() => null))) {
+        await new Promise(resolve => setTimeout(resolve, 30))
+      }
+      const stale = JSON.parse(await fs.readFile(saved, "utf8"))
+      const current = JSON.parse(await fs.readFile(waiting, "utf8"))
+      const verdict = ["handoff", "resolve", "--lane", "a", "--summary", "review"]
+      assert.notEqual((await runBtrain(verdict, tmpDir, stale)).code, 0)
+      assert.notEqual((await runBtrain(verdict, tmpDir, { BTRAIN_AGENT: "claude", BRAIN_TRAIN_AGENT: "claude" })).code, 0)
+      await fs.appendFile(path.join(tmpDir, ".btrain", "project.toml"), '\n[review]\nattempt_max = "30m"\n')
+      assert.notEqual((await runBtrain(verdict, tmpDir, current)).code, 0)
+      await fs.writeFile(release, "")
+      assert.notEqual((await second).code, 0)
+      assert.match((await runBtrain(["handoff", "--lane", "a"], tmpDir)).stdout, /status: needs-review/)
+      const third = await runBtrain(loop, tmpDir)
+      assert.equal(third.code, 0, third.stderr + third.stdout)
+      const events = await readLaneEvents(tmpDir, "a")
+      assert.equal(events.filter(e => e.type === "review-request").length, 2)
+      assert.equal(events.filter(e => e.type === "resolve").length, 1)
+    } finally {
+      await fs.writeFile(release, "")
+      await second
+      await rmDir(tmpDir)
+    }
+  })
+
+  it("resumes after a killed dispatcher and reviewer, rerunning only the interrupted check", async () => {
+    const { tmpDir } = await setupRepo()
+    const proof = await makeTmpDir()
+    const env = { REVIEWER_ACTION: "checkpoint", PROOF_ROOT: proof }
+    let first
+    try {
+      for (const id of ["one", "two", "three"]) {
+        await fs.writeFile(path.join(tmpDir, id + ".test.mjs"), [
+          'import fs from "node:fs"',
+          'const root = process.env.PROOF_ROOT',
+          'fs.appendFileSync(root + "/starts", "' + id + '\\n")',
+          id === "three" ? 'if (!fs.existsSync(root + "/retry")) setInterval(() => {}, 1000)' : "",
+        ].join("\n"))
+      }
+      await exec("git", ["-C", tmpDir, "add", "src", "one.test.mjs", "two.test.mjs", "three.test.mjs"])
+      await exec("git", ["-C", tmpDir, "commit", "-qm", "base"])
+      const args = needsReviewArgs(tmpDir, { base: "HEAD" })
+      const { spawn } = await import("node:child_process")
+      first = spawn(process.execPath, [CLI_PATH, ...args], {
+        cwd: tmpDir, env: dispatchEnv(tmpDir, env),
+        stdio: "ignore",
+      })
+      const read = name => fs.readFile(path.join(proof, name), "utf8").catch(() => "")
+      const deadline = Date.now() + 20_000
+      while (Date.now() < deadline && first.exitCode === null && !(await read("starts")).includes("three")) {
+        await new Promise(resolve => setTimeout(resolve, 50))
+      }
+      assert.equal(await read("starts"), "one\ntwo\nthree\n", await read("log"))
+      first.kill("SIGKILL")
+      await new Promise(resolve => first.once("exit", resolve))
+      const retry = ["loop", "--lane", "a", "--max-rounds", "1", "--timeout", "20"]
+      const watched = await runBtrain(retry, tmpDir, env)
+      assert.match(watched.stdout, /already in progress|ownership uncertain/i)
+      const attempt = (await readLaneEvents(tmpDir, "a")).find(e => e.type === "review-attempt")
+      const refuse = await runBtrain(["review", "reconcile", "--lane", "a", "--attempt", attempt.details.attemptId,
+        "--confirmed-stopped", "--reason", "fixture"], tmpDir)
+      assert.match(refuse.stderr, /still running/)
+      const pid = Number(await read("worker"))
+      assert.ok(pid > 1)
+      process.kill(-pid, "SIGKILL")
+      await fs.writeFile(path.join(proof, "retry"), "")
+      let result
+      for (let i = 0; i < 20; i++) {
+        result = await runBtrain(retry, tmpDir, env)
+        if (!/already in progress|ownership uncertain/i.test(result.stdout)) break
+        await new Promise(resolve => setTimeout(resolve, 100))
+      }
+      assert.equal(result.code, 0, result.stderr + await read("log"))
+      assert.match(result.stdout, /final handoff: resolved/)
+      assert.equal(await read("starts"), "one\ntwo\nthree\nthree\n")
+      assert.equal((await read("log")).match(/reused verified check/gi)?.length, 2)
+      assert.match(await read("pickup"), /Previous check \(incomplete\).*--lane a -- node --test three.test.mjs/)
+      assert.match(await read("pickup"), /Previous check \(verify before reuse\).*one.test.mjs/)
+      const events = await readLaneEvents(tmpDir, "a")
+      assert.equal(events.filter(e => e.type === "review-request").length, 1)
+      const attempts = events.filter(e => e.type === "review-attempt")
+      assert.equal(attempts.length, 2)
+      assert.equal(events.filter(e => e.type === "review-pickup").length, 2)
+      assert.equal(events.find(e => e.type === "resolve").details.attemptId, attempts[1].details.attemptId)
+    } finally {
+      first?.kill("SIGKILL")
+      await fs.writeFile(path.join(proof, "retry"), "")
+      await rmDir(tmpDir)
+      await rmDir(proof)
+    }
+  })
+
   it("observes automatic review from a linked worktree without starting a second reviewer", async () => {
     const { tmpDir } = await setupRepo()
     const linked = path.join(tmpDir, "linked")
@@ -508,12 +638,21 @@ describe("needs-review reviewer dispatch", () => {
     try {
       await enablePrFlow(tmpDir)
       const attemptsPath = path.join(tmpDir, "attempts.json")
-      const result = await runBtrain(needsReviewArgs(tmpDir), tmpDir, { REVIEWER_PR_ATTEMPTS: attemptsPath })
+      const result = await runBtrain(needsReviewArgs(tmpDir), tmpDir, { REVIEWER_ENV_PATH: attemptsPath })
       assert.equal(result.code, 0, result.stdout + result.stderr)
       assert.match(result.stdout, /owner: create the PR/)
-      const attempts = JSON.parse(await fs.readFile(attemptsPath, "utf8"))
-      for (const attempt of attempts) {
-        assert.notEqual(attempt.status, 0)
+      // The runner can be stopped a second after its verdict. Exercise the
+      // same scoped environment without racing that shutdown timer.
+      const reviewer = JSON.parse(await fs.readFile(attemptsPath, "utf8"))
+      const attempts = [
+        ["pr", "create", "--bots", "none", "--allow-pr"],
+        ["pr", "request-review", "--allow-pr"],
+        ["pr", "poll", "--apply", "--allow-merge"],
+        ["handoff", "update", "--status", "pr-review", "--pr", "17", "--allow-pr"],
+      ]
+      for (const args of attempts) {
+        const attempt = await runBtrain([...args, "--lane", "a"], tmpDir, reviewer)
+        assert.notEqual(attempt.code, 0)
         assert.match(attempt.stderr, /dispatched peer review/i)
         assert.match(attempt.stderr, /lane owner.*owner/i)
       }

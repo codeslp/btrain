@@ -1,28 +1,13 @@
-// Spec 023 implementation plan, "Request lock" (task T021): one heartbeat lock
-// for each lane's review request, so one process at a time dispatches its
-// reviewers. It is not lane state; removing the file loses nothing. The
-// handoff lock, not this one, orders attempts against verdicts.
-//
-// The design is the spec 024 delivery lock's, with the same bounds:
-// - exclusive create, with a random nonce written into the file;
-// - a lock touched less than `staleMs` (60 s) ago is live, and a process that
-//   finds one does not dispatch;
-// - an older lock's holder is taken to be gone: the finder removes it and
-//   creates its own, and skips if the removal fails;
-// - the holder touches the file every `heartbeatMs` (15 s) for the whole life
-//   of the loop, also while a runner is alive, so a long attempt never looks
-//   abandoned;
-// - the holder reads the nonce again before every dispatch and stops if it is
-//   not its own. Two processes can both judge one lock stale; the second
-//   removal then deletes the first one's new lock, and the nonce check ends
-//   the first at its next dispatch.
-//
-// The lock path is an argument: `<state root>/.btrain/reviews/lane-<id>.lock`
-// in production. No import of core.mjs.
+// Spec 023 T021 and 026 T06b. The live loop serializes acquisition, then
+// observes the owner and its process group before recovering a generation.
+// The legacy timer-only policy is used only without a serializer. Handoff
+// writes have a separate lock and never wait for a review to finish.
 
-import { randomUUID } from "node:crypto"
+import { createHash, randomUUID } from "node:crypto"
 import fs from "node:fs/promises"
+import { readdirSync, readFileSync } from "node:fs"
 import path from "node:path"
+import os from "node:os"
 
 export const REQUEST_LOCK_STALE_MS = 60_000
 export const REQUEST_LOCK_HEARTBEAT_MS = 15_000
@@ -36,11 +21,91 @@ async function readNonce(lockPath) {
   }
 }
 
-async function createLock(lockPath, nonce, now) {
+const host = createHash("sha256").update(os.hostname()).digest("hex")
+
+export function exited(pid, { platform = process.platform, proc = "/proc", signal = process.kill } = {}) {
+  try {
+    signal(pid, 0)
+  } catch (error) {
+    return error.code === "ESRCH"
+  }
+  // Some container init processes never reap orphans. Signal zero still
+  // finds a zombie, even though it can no longer execute or spawn children.
+  if (platform !== "linux") return false
+  try {
+    if (pid > 0) return processStat(proc, String(pid)).state === "Z"
+    // A group leader can exit before its children. Require a visible
+    // group and positive evidence for every member, even for reconciliation.
+    const mounts = readFileSync(path.join(proc, "mounts"), "utf8")
+    const mount = mounts.split("\n").find(line => line.includes(" /proc proc "))
+    if (!mount || mount.includes("hidepid=")) return false
+    let found = false
+    for (const id of readdirSync(proc)) {
+      if (!/^\d+$/.test(id)) continue
+      let stat
+      try {
+        stat = processStat(proc, id)
+      } catch (error) {
+        if (error.code === "ENOENT") continue // exited during enumeration
+        throw error
+      }
+      if (stat.group !== -pid) continue
+      if (stat.state !== "Z") return false
+      found = true
+    }
+    return found
+  } catch {
+    return false
+  }
+}
+
+function processStat(proc, id) {
+  const stat = readFileSync(path.join(proc, id, "stat"), "utf8")
+  // comm is parenthesized but can itself contain spaces and parentheses.
+  const end = stat.lastIndexOf(") ")
+  const [state, , group] = stat.slice(end + 2).split(" ")
+  if (end < 0 || !/^\d+$/.test(group)) throw new Error("Malformed process status")
+  return { state, group: Number(group) }
+}
+
+// Age alone cannot prove that a detached worker stopped. Only recover a
+// generation we know was running here, with both process identities gone.
+function abandoned(owner) {
+  if (owner?.host !== host || !owner.nonce || !Number.isSafeInteger(owner.pid)
+    || owner.pid <= 1 || !exited(owner.pid)) return false
+  if (owner.worker === "idle") return true
+  return process.platform !== "win32" && Number.isSafeInteger(owner.worker)
+    && owner.worker > 1 && exited(-owner.worker)
+}
+
+export function requestLockPath(reviewsDir, laneId) {
+  return path.join(reviewsDir, laneId ? "lane-" + encodeURIComponent(laneId) + ".lock" : "repo.lock")
+}
+
+// The caller serializes against acquisition, then holds the handoff lock.
+// Persist the end *before* unlinking. Neither a missing lock nor its age
+// alone is evidence of a stopped worker.
+export async function reconcileStopped(lockPath, nonce, endAttempt) {
+  const owner = await fs.readFile(lockPath, "utf8").then(JSON.parse).catch(error => {
+    if (error.code !== "ENOENT") throw error
+    return null
+  })
+  if (owner) {
+    if (owner.nonce !== nonce) throw new Error("The review lock belongs to a different attempt.")
+    if (owner.host === host && (!exited(owner.pid)
+      || (Number.isSafeInteger(owner.worker) && !exited(-owner.worker)))) {
+      throw new Error("The dispatcher or its reviewer group is still running.")
+    }
+  }
+  await endAttempt()
+  if (owner && await readNonce(lockPath) === nonce) await fs.unlink(lockPath)
+}
+
+async function createLock(lockPath, owner) {
   await fs.mkdir(path.dirname(lockPath), { recursive: true })
   const handle = await fs.open(lockPath, "wx")
   try {
-    await handle.writeFile(`${JSON.stringify({ nonce, pid: process.pid, createdAt: new Date(now).toISOString() })}\n`, "utf8")
+    await handle.writeFile(JSON.stringify(owner) + "\n", "utf8")
   } finally {
     await handle.close()
   }
@@ -64,11 +129,25 @@ export async function acquireRequestLock(lockPath, {
   staleMs = REQUEST_LOCK_STALE_MS,
   heartbeatMs = REQUEST_LOCK_HEARTBEAT_MS,
   recoverStale = true,
+  serialize,
   now = Date.now,
 } = {}) {
+  // Production serializes creation and orphan recovery only. Never hold
+  // this short mutex across the runner or a handoff write.
+  if (serialize) {
+    return serialize(lockPath + ".reconcile", async () => {
+      const previous = await fs.readFile(lockPath, "utf8").then(JSON.parse).catch(() => null)
+      const recover = abandoned(previous)
+      if (recover) await fs.unlink(lockPath)
+      const result = await acquireRequestLock(lockPath, { staleMs, heartbeatMs, now, recoverStale: false })
+      if (recover && result.acquired) result.recoveredNonce = previous.nonce
+      return result
+    })
+  }
   const nonce = randomUUID()
+  const owner = { nonce, host, pid: process.pid, createdAt: new Date(now()).toISOString(), worker: "idle" }
   try {
-    await createLock(lockPath, nonce, now())
+    await createLock(lockPath, owner)
   } catch (error) {
     if (error?.code !== "EEXIST") throw error
     let stat
@@ -86,7 +165,7 @@ export async function acquireRequestLock(lockPath, {
     if (!recoverStale) return { acquired: false, reason: stat ? "uncertain" : "contended" }
     try {
       await fs.rm(lockPath, { force: true })
-      await createLock(lockPath, nonce, now())
+      await createLock(lockPath, owner)
     } catch {
       return { acquired: false, reason: "contended" }
     }
@@ -110,6 +189,12 @@ export async function acquireRequestLock(lockPath, {
     acquired: true,
     nonce,
     touch,
+    async setWorker(worker) {
+      if (!await this.stillHeld()) throw new Error("Lost review dispatch lock.")
+      const pending = lockPath + "." + nonce
+      await fs.writeFile(pending, JSON.stringify({ ...owner, worker }) + "\n", { mode: 0o600, flag: "wx" })
+      await fs.rename(pending, lockPath)
+    },
     async stillHeld() {
       if (released) return false
       return (await readNonce(lockPath)) === nonce

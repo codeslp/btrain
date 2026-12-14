@@ -4,11 +4,19 @@ import { describe, it } from "node:test"
 import assert from "node:assert/strict"
 import {
   activeAttempt,
+  REVIEW_EVENT_TYPES,
   attemptsForCurrentRequest,
   eventsSinceLastClaim,
   foldReviewRecord,
   unacknowledgedLateReviews,
 } from "../src/brain_train/review/record.mjs"
+
+it("classifies check evidence as review activity without making a verdict", () => {
+  for (const type of ["review-check-started", "review-check-finished", "review-check-reused"]) {
+    assert.ok(REVIEW_EVENT_TYPES.includes(type))
+    assert.deepEqual(foldReviewRecord([{ type }]), foldReviewRecord([]))
+  }
+})
 
 let clock = 0
 function at() {
