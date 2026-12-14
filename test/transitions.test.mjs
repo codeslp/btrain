@@ -526,13 +526,13 @@ describe("lane transition contract", () => {
     assert.equal(advisoryRowId(TRANSITION_ROWS.find((row) => row.id === "L6"), idle, { to: "idle" }), "")
     assert.equal(advisoryRowId(TRANSITION_ROWS.find((row) => row.id === "L10"), idle, { to: "idle" }), "")
 
-    // An active L6 miss still matches
-    // the advisory row and records it.
+    // Only the active L6 miss still records an advisory.
     const review = { status: "needs-review", owner: "codex", reviewer: "claude" }
     const l6 = applyTransition(review, "handoff update --files", { actor: "codex", filesChanged: true })
     assert.equal(l6.row.id, "L6")
     assert.equal(advisoryRowId(l6.row, review, { to: "needs-review" }), "L6")
     assert.throws(() => applyTransition({ ...review, status: "pr-review" }, "handoff update --reassign", { actor: "codex", ownerChanged: false, prLinked: true }), { rowId: "L10" })
+    assert.equal(advisoryRowId(TRANSITION_ROWS.find((row) => row.id === "L10"), review, { to: "needs-review" }), "")
     // Metadata-only updates on an idle lane are row 19 / L12 territory, not L6 or L10.
     assert.equal(applyTransition(idle, "handoff update --metadata", { actor: "codex" }).row.id, "L12")
   })

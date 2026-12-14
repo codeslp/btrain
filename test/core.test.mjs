@@ -3030,10 +3030,14 @@ describe("spec 016 WS4: designated rows and the remaining advisory legacy rows",
 
     // Roles bundled with a status change still meet the row 20 guards: the owner hands
     // off to needs-review while making a prior author (writer) the reviewer.
+    const beforeBundled = await readLaneEvents(tmpDir, "a")
     const bundled = await runBtrain([...laneNeedsReviewArgs(tmpDir, "a", "third"), "--reviewer", "writer"], tmpDir)
     assert.equal(bundled.code, 1, bundled.stderr)
     assert.match(bundled.stderr, /spec 015 L10, enforced/)
     const bundledEvents = await readLaneEvents(tmpDir, "a")
+    assert.deepEqual(bundledEvents, beforeBundled)
+    assert.equal(lastEventOfType(bundledEvents, "update").after.owner, "third")
+    assert.equal(lastEventOfType(bundledEvents, "update").after.reviewer, "reviewer")
     assert.equal(lastEventOfType(bundledEvents, "update").after.status, "in-progress")
 
     const priorAuthorAsReviewer = await runBtrain(["handoff", "update", "--repo", tmpDir, "--lane", "a", "--reviewer", "writer", "--actor", "third"], tmpDir)
@@ -3049,9 +3053,12 @@ describe("spec 016 WS4: designated rows and the remaining advisory legacy rows",
       tmpDir,
     )
     assert.equal(freshClaim.code, 0, freshClaim.stderr)
+    const beforeTransfer = await readLaneEvents(tmpDir, "b")
     const ownerChangeByReviewer = await runBtrain(["handoff", "update", "--repo", tmpDir, "--lane", "b", "--owner", "third", "--actor", "reviewer"], tmpDir)
     assert.equal(ownerChangeByReviewer.code, 1)
     assert.match(ownerChangeByReviewer.stderr, /spec 015 L10, enforced/)
+    assert.match(ownerChangeByReviewer.stderr, /Only the owner/)
+    assert.deepEqual(await readLaneEvents(tmpDir, "b"), beforeTransfer)
     const release = await runBtrain(["handoff", "resolve", "--repo", tmpDir, "--lane", "b", "--summary", "authority probe done", "--actor", "writer"], tmpDir)
     assert.equal(release.code, 0, release.stderr)
   })
@@ -3142,9 +3149,12 @@ describe("spec 016 WS4: single-handoff claim over active work (L13)", () => {
     await setActiveAgents(tmpDir, ["WriterBot", "ReviewerBot", "ThirdBot"])
     const claim = await runBtrain(["handoff", "claim", "--repo", tmpDir, "--task", "single reassign", "--owner", "WriterBot", "--reviewer", "ReviewerBot"], tmpDir)
     assert.equal(claim.code, 0, claim.stderr)
+    const eventsFile = path.join(tmpDir, ".btrain", "events", "repo.jsonl")
+    const beforeTransfer = await fs.readFile(eventsFile, "utf8")
     const byReviewer = await runBtrain(["handoff", "update", "--repo", tmpDir, "--owner", "ThirdBot", "--actor", "ReviewerBot"], tmpDir, { BTRAIN_AGENT: "ReviewerBot" })
     assert.equal(byReviewer.code, 1)
     assert.match(byReviewer.stderr, /spec 015 L10, enforced/)
+    assert.equal(await fs.readFile(eventsFile, "utf8"), beforeTransfer)
     const transferred = await runBtrain(["handoff", "update", "--repo", tmpDir, "--owner", "ThirdBot", "--actor", "WriterBot"], tmpDir, { BTRAIN_AGENT: "WriterBot" })
     assert.equal(transferred.code, 0, transferred.stderr)
     const byOwner = await runBtrain(["handoff", "update", "--repo", tmpDir, "--reviewer", "WriterBot", "--actor", "ThirdBot"], tmpDir, { BTRAIN_AGENT: "ThirdBot" })
