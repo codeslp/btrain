@@ -5,7 +5,7 @@ import assert from "node:assert/strict"
 import fs from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
-import { acquireRequestLock, REQUEST_LOCK_HEARTBEAT_MS, REQUEST_LOCK_STALE_MS } from "../src/brain_train/review/request-lock.mjs"
+import { acquireRequestLock, exited, REQUEST_LOCK_HEARTBEAT_MS, REQUEST_LOCK_STALE_MS } from "../src/brain_train/review/request-lock.mjs"
 import { withReviewDispatch } from "../src/brain_train/review/request.mjs"
 
 const roots = []
@@ -94,6 +94,34 @@ describe("acquireRequestLock", () => {
       assert.equal(await holder.stillHeld(), true)
     }
     await holder.release()
+  })
+
+  it("recovers Linux zombies only when the whole reviewer group has stopped", async () => {
+    const proc = await fs.mkdtemp(path.join(os.tmpdir(), "btrain-proc-"))
+    roots.push(proc)
+    // kill(0) still finds unreaped children. A command name can contain ')'.
+    const options = { platform: "linux", proc, signal: () => true }
+    async function member(pid, state, group) {
+      await fs.mkdir(path.join(proc, String(pid)), { recursive: true })
+      await fs.writeFile(path.join(proc, String(pid), "stat"), `${pid} (test) runner) ${state} 1 ${group} 42 0`)
+    }
+    await fs.writeFile(path.join(proc, "mounts"), "proc /proc proc rw,nosuid 0 0\n")
+    await member(32, "Z", 32)
+    await member(33, "Z", 32)
+    await member(34, "R", 35)
+    assert.equal(exited(32, options), true)
+    assert.equal(exited(-32, options), true)
+    assert.equal(exited(-35, options), false)
+    assert.equal(exited(34, options), false)
+    assert.equal(exited(-99, options), false)
+    assert.equal(exited(-32, { ...options, platform: "darwin" }), false)
+    await member(33, "S", 32)
+    assert.equal(exited(-32, options), false)
+    await member(33, "Z", 32)
+    await fs.writeFile(path.join(proc, "mounts"), "proc /proc proc rw,hidepid=2 0 0\n")
+    assert.equal(exited(-32, options), false)
+    await fs.rm(path.join(proc, "mounts"))
+    assert.equal(exited(-32, options), false)
   })
 
   it("uses the plan's bounds: 60 s liveness and a 15 s heartbeat", () => {

@@ -5,6 +5,7 @@
 
 import { createHash, randomUUID } from "node:crypto"
 import fs from "node:fs/promises"
+import { readdirSync, readFileSync } from "node:fs"
 import path from "node:path"
 import os from "node:os"
 
@@ -22,13 +23,49 @@ async function readNonce(lockPath) {
 
 const host = createHash("sha256").update(os.hostname()).digest("hex")
 
-function exited(pid) {
+export function exited(pid, { platform = process.platform, proc = "/proc", signal = process.kill } = {}) {
   try {
-    process.kill(pid, 0)
-    return false
+    signal(pid, 0)
   } catch (error) {
     return error.code === "ESRCH"
   }
+  // Some container init processes never reap orphans. Signal zero still
+  // finds a zombie, even though it can no longer execute or spawn children.
+  if (platform !== "linux") return false
+  try {
+    if (pid > 0) return processStat(proc, String(pid)).state === "Z"
+    // A group leader can exit before its children. Require a visible
+    // group and positive evidence for every member, even for reconciliation.
+    const mounts = readFileSync(path.join(proc, "mounts"), "utf8")
+    const mount = mounts.split("\n").find(line => line.includes(" /proc proc "))
+    if (!mount || mount.includes("hidepid=")) return false
+    let found = false
+    for (const id of readdirSync(proc)) {
+      if (!/^\d+$/.test(id)) continue
+      let stat
+      try {
+        stat = processStat(proc, id)
+      } catch (error) {
+        if (error.code === "ENOENT") continue // exited during enumeration
+        throw error
+      }
+      if (stat.group !== -pid) continue
+      if (stat.state !== "Z") return false
+      found = true
+    }
+    return found
+  } catch {
+    return false
+  }
+}
+
+function processStat(proc, id) {
+  const stat = readFileSync(path.join(proc, id, "stat"), "utf8")
+  // comm is parenthesized but can itself contain spaces and parentheses.
+  const end = stat.lastIndexOf(") ")
+  const [state, , group] = stat.slice(end + 2).split(" ")
+  if (end < 0 || !/^\d+$/.test(group)) throw new Error("Malformed process status")
+  return { state, group: Number(group) }
 }
 
 // Age alone cannot prove that a detached worker stopped. Only recover a
