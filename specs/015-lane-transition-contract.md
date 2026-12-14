@@ -203,7 +203,8 @@ with the legacy rows only because it was found in the same audit. Each legacy ro
 semantic half once its owning prose lands, in two FR-5 steps: advisory, then
 enforced. `transitions.mjs` records the second step per row as `enforced`
 (`"$all"` for a whole row, or the retired source statuses while the rest of
-the row stays advisory), and `applyTransition` rejects a retired match
+the row stays advisory, or `"$update-actor"` for L4 actor checks), and
+`applyTransition` rejects a retired match
 instead of accepting it with a record. The first retirements are implemented on this branch on
 2026-10-13, subject to the FR-5 merge audit: L2 as a whole, and the idle source of L6 and L10
 (`test/formal/README.md` ledger entry 13). Spec 023 WS3 retired L9 and L15
@@ -270,6 +271,20 @@ any `transition-advisory` event for that row was recorded in the last 7 days
 across the registered repositories. This matches spec 014 Phase 2 (advisory)
 and Phase 3 (gate). btrain has no release cadence, so the bound is stated in
 days and observed events rather than releases.
+
+**Partial enforcement (ledger entry 16).** The row is the audit unit even
+when only some of its transitions change. The L4 actor checks remain blocked
+while any L4 advisory is recent. A supported delegation or a return from
+`ready-for-pr` to `in-progress` can extend that hold indefinitely. A separate
+designation of those transitions would require its own contract review.
+Do not subtract them from the audit.
+
+**RepairClear (row 14).** Spec 006 FR-7 assigns responsibility to the last
+canonical actor before the repair declaration. If the reviewer requests
+changes and the owner declares repair, the reviewer clears it under FR-15.
+Declaring the repair does not transfer that responsibility. A guardian or
+audited override can confirm recovery when the recorded actor is missing
+or unavailable.
 
 ### FR-6: Unknown actors
 

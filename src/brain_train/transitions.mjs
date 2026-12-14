@@ -26,8 +26,7 @@ const PRIMARY_STATUSES_BY_ACTION = Object.freeze({
 // rest of the row stays advisory. The fourth form, "$update-actor", retires
 // only the L4 slices matched by unauthorizedUpdate. legacyRowEnforced leaves
 // it unmatched so advisoryRowId still records other L4 writes.
-// A retired match is rejected by
-// applyTransition instead of being accepted with a record.
+// applyTransition rejects retired matches.
 function row(id, action, event, from, to, actor, guard, locks, owner, state, kind = "contract", enforced = null) {
   const primary = Object.freeze([...(PRIMARY_STATUSES_BY_ACTION[action] || [])])
   return Object.freeze({ id, action, event, from, to, actor, guard, locks, owner, state, kind, primary, enforced })
@@ -58,7 +57,8 @@ export const TRANSITION_ROWS = Object.freeze([
 
   row("L1", "legacy", "handoff resolve", [...PR_FLOW_STATUSES, "changes-requested"], "resolved", "any", "PR flow or linked changes-requested", "release", "forbidden by 002 Lock Enforcement", "advisory", "legacy"),
   // spec 015 FR-5 retirements (2026-10-13; test/formal/README.md ledger entry
-  // 13): L2 as a whole, and the idle source of L6 and L10. A lane nobody has
+  // 13) originally covered L2 and idle L6/L10. Entry 16 extends L10 to all
+  // sources and enforces the L3/L4 actor slices. A lane nobody has
   // claimed has no owner, reviewer, or locks, so spec 002 (resolve authority),
   // spec 014 (rescope on an active lane), and spec 005 FR-5 (reassign in
   // in-progress, needs-review, or changes-requested) leave it nothing to act
@@ -275,9 +275,12 @@ function enforcedRejection(row, state, event, input) {
   const move = target !== from ? `\`${from} -> ${target}\`` : `\`${from}\``
   const actor = input.actor || "unknown"
   const idle = from === "idle"
+  const repairFix = state.repairOwner
+    ? `Ask the recorded repair owner (${state.repairOwner}) to clear the repair. A guardian or audited override can also confirm recovery.`
+    : "No repair owner is recorded. Use guardian recovery or an audited override."
   const fixes = {
     L3: "Have the lane owner request peer review.",
-    L4: "Ask the owner to update the lane. The repair owner, system or audited override can clear a repair.",
+    L4: from === "repair-needed" ? repairFix : "Ask the owner to update the lane.",
     L10: from === "resolved"
       ? "A resolved lane cannot be reassigned. Start a new claim with btrain handoff claim."
       : "Reassign only before PR linkage. Only the owner may transfer ownership. Choose a distinct reviewer who has not authored this claim. Clear any repair first through the repair owner, system or audited override.",
@@ -302,7 +305,7 @@ function unauthorizedUpdate(state, input) {
   if (input.to === "in-progress" && state.status === "repair-needed") {
     return !actorMatches("repair-owner, system, or override", state, input.actor, input)
   }
-  // Only checkLocalReview can authorize delegation for the initial link.
+  // checkLocalReview passes the explicit --allow-pr decision for an initial link.
   if (state.status === "ready-for-pr" && input.to === "pr-review"
     && input.prFlowEnabled && input.prLinked && input.prDelegate === true) return false
   const resume = state.status === "changes-requested" && input.to === "in-progress"

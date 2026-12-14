@@ -459,9 +459,14 @@ JS
     | L4 | 449 | 2026-12-14T17:03:42.100Z | 2026-12-21T17:03:42.100Z |
     | L10 | 105 | 2026-12-14T04:19:12.239Z | 2026-12-21T04:19:12.239Z |
 
-    Repeat the complete registry audit immediately before merge. Require
-    seven clear days for each whole row, including the L4 advisory for
-    authorized initial PR delegation. That delegation remains supported.
+    **Blocked indefinitely while L4 remains active.** These are lower
+    bounds, not scheduled merge dates. Repeat the complete registry audit
+    immediately before merge. For each row require the latest event plus
+    seven days to be at or before the audit time. Spec 015 FR-5 counts
+    every event in the row even for partial enforcement. Supported initial
+    PR delegation and the re-review path in entry 14 can restart L4's
+    clock. If they persist, keep this draft on hold pending a separately
+    reviewed designation of those paths. Do not filter them out.
 
 Mirror maintenance: after PR #33 the implementation mirror still accepted
 terminal PR outcomes from any status, so implementation mode reported a

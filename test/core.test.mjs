@@ -2648,6 +2648,14 @@ describe("spec 016 WS3: repair decisions and the FR-5 advisory stage", () => {
 
     // The reviewer requested changes immediately before repair (FR-7).
     assert.match(ownerDeclares.stdout, /repair owner: reviewer/)
+    const refused = await runBtrain(
+      ["handoff", "update", "--repo", tmpDir, "--lane", "a", "--status", "in-progress", "--actor", "writer"],
+      tmpDir,
+    )
+    assert.notEqual(refused.code, 0)
+    assert.match(refused.stderr, /Ask the recorded repair owner \(reviewer\)/)
+    assert.doesNotMatch(refused.stderr, /Ask the owner to update/)
+    assert.deepEqual(await readLaneEvents(tmpDir, "a"), events)
     const cleared = await runBtrain(
       ["handoff", "update", "--repo", tmpDir, "--lane", "a", "--status", "in-progress", "--actor", "reviewer"],
       tmpDir,

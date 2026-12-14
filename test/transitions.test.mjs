@@ -439,6 +439,11 @@ describe("lane transition contract", () => {
     }
   })
 
+  it("directs a lane with no recorded repair owner to guardian recovery", () => {
+    assert.throws(() => applyTransition({ status: "repair-needed", owner: "writer" },
+      "handoff update --status", { actor: "writer", to: "in-progress" }), /No repair owner is recorded.*guardian/)
+  })
+
   it("keeps explicit PR delegation limited to a reviewed initial link", () => {
     const input = { actor: "delegate", prDelegate: true, prFlowEnabled: true, prLinked: true, to: "pr-review" }
     const update = (status, extra) => applyTransition(
