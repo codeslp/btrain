@@ -49,7 +49,12 @@ async function evaluate(root, p, options) {
   return {
     ...assessment,
     checks,
-    status: checks.length || assessment.findings.length ? "review" : "not_applicable",
+    status:
+      options.contract && checks.length && checks.every((check) => check.status === "candidate")
+        ? "candidate"
+        : checks.length || assessment.findings.length
+          ? "review"
+          : "not_applicable",
   }
 }
 
@@ -126,7 +131,7 @@ export function summary(packet, id) {
         " (" +
         (phases.model?.distinct || "?") +
         " states), implementation " +
-        (phases.implementation?.status || "unverified") +
+        (phases.implementation?.status || (c.status === "candidate" ? "not_declared" : "unverified")) +
         (Object.values(phases).some((x) => x.reused) ? " (reused)" : ""),
     )
   }
@@ -239,7 +244,7 @@ export async function runFormal({ root, config, command, options, lane, actor })
       if (options.adapter === "local") candidate.adapterHash = (await adapterPath(root, id)).adapterHash
       if (options.apply === true && options.head !== sha)
         throw Error("Review the model and specify its full commit SHA with --head before staging")
-    } else if (options.from === "local-pilot") candidate = await importPilot(root)
+    } else if (options.from === "local-pilot") candidate = await importPilot(root, options["pilot-runtime"])
     else throw Error("Use --from local-pilot or manifest")
     const previous = p.contracts?.find((c) => c.id === candidate.id)
     if (previous && hash(previous) !== hash(candidate)) throw Error("Existing candidate differs. Review manually.")
@@ -248,6 +253,7 @@ export async function runFormal({ root, config, command, options, lane, actor })
     return {
       status: "candidate",
       id: candidate.id,
+      pilotRuntime: candidate.pilotRuntime,
       probeSha: candidate.adapterHash,
       applied: options.apply === true,
     }

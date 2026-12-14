@@ -2,6 +2,8 @@
 
 Use this when an interrupted or concurrent operation could violate a written rule. Checks are opt-in per clone. Linked worktrees share the primary checkout's private Git storage. A finding never blocks handoff, approves a change or overrides normal peer and PR gates.
 
+This guide covers native consumer checks. The existing [LaneLock workflow](../.github/workflows/formal-advisory.yml) has its own [test guide](../test/formal/README.md). Both use [TLC 1.7.4](https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar) with SHA-256 `936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88`.
+
 ## Try it locally
 
 Run from an initialized btrain checkout with the formal feature enabled. The existing skill setting alone leaves this workflow off. Use a trusted Java installation and set `TLC_JAR` to the pinned tla2tools.jar or put it in `~/.btrain/formal/tla2tools.jar`. Doctor reports Java and the jar digest check separately. Nothing is downloaded.
@@ -22,7 +24,7 @@ Commands emit JSON. Add `--json` for compact output. Scan, assess and check can 
 
 ## Start with intent
 
-The active owner can record the decision for a finding ID. Use a unique Markdown heading in a committed source. Resolve conflicting requirements before confirming intent. For a two-worker lease where only the current holder may acknowledge, use the following example.
+A dispatched writer can use decide and draft on its own active lane. Use an unscoped operator session for import, activation and explicit checking. The active owner can record the decision for a finding ID. Use a unique Markdown heading in a committed source. Resolve conflicting requirements before confirming intent. For a two-worker lease where only the current holder may acknowledge, use the following example.
 
 ```sh
 btrain formal decide --lane a --contract Lease --action model --source rules.md --heading Ownership --head HEAD
@@ -66,6 +68,10 @@ btrain formal check --contract Lease --head HEAD --probe-sha "$REVIEWED_ADAPTER_
 ```
 
 Verify the full commit and adapter digest independently before substituting them. Omit `--adapter local` and `--probe-sha` for model-only work. Applying trusts that local model snapshot for future TLC runs. A tracked declaration alone cannot grant execution. For an existing machine-local pilot, preview `btrain formal import --from local-pilot`, inspect the pilot, then repeat with `--apply`. A conflicting candidate requires manual reconciliation. Imports never promote candidates. Pilot probes provide partial coverage even when they exit successfully. Implementation probes require explicit invocation and supported macOS isolation.
+
+Local pilot import is for legacy installations only. The primary Git directory must contain `btrain-formal/profile.json` with module name `model`, invariant list `inv`, runtime paths `files`, mutation pair `mut`, document `doc` and heading `section`. Its siblings are `probe.py` and `specs/tla/<model>.tla` and `.cfg`. The default runtime is isolated. Only for an audited pilot requiring Git and Python packages, add `--pilot-runtime git-venv` to preview and apply. This permits the probe to fork, execute system Git and read the clone's Python 3.12 virtual environment packages. Verify these dependencies first.
+
+An explicit single-contract check exits zero for a clean candidate. An absent adapter means model-only coverage. An expected adapter with no observations remains unverified.
 
 ## Review the evidence
 

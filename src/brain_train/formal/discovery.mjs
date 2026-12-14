@@ -104,10 +104,11 @@ export async function assess(root, { head = "HEAD", base, scan = false, local = 
       selected.push(c)
       findings.push({ id: c.id, kind: semantic ? "semantic" : "revalidate", paths: matches.slice(0, 30) })
     }
-    const source = paths.filter((p) => /\.(?:[cm]?[jt]sx?|py|rs|go|sql|rb|java|kt|swift|toml|ya?ml)$/i.test(p))
+    const source = paths
+      .filter((file) => !/(^|\/)(raw|wiki|library|state|\.claude|\.btrain|node_modules|vendor)\//.test(file))
+      .filter((p) => /\.(?:[cm]?[jt]sx?|py|rs|go|sql|rb|java|kt|swift|toml|ya?ml)$/i.test(p))
     if (source.length > 150) findings.push({ kind: "unknown", reason: "Source preview limited to 150 files" })
     for (const file of source.slice(0, 150)) {
-      if (/(^|\/)(raw|wiki|library|state|\.claude|\.btrain|node_modules|vendor)\//.test(file)) continue
       const text = scan
         ? await blob(root, to, file)
         : await git(root, "diff", "--no-ext-diff", "--no-textconv", "-U0", from + "..." + to, "--", file)

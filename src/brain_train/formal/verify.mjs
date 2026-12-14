@@ -40,7 +40,7 @@ export function observations(contract, out) {
         incomplete = true
         continue
       }
-      const matchesContract = hash(matches[0].actual) === hash(example.expected)
+      const matchesContract = JSON.stringify(matches[0].actual) === JSON.stringify(example.expected)
       results.push({ rule: o.rule, case: example.case, kind: example.kind, matchesContract })
     }
   }
@@ -51,7 +51,10 @@ export function observations(contract, out) {
   }
 }
 
-export async function importPilot(root) {
+export async function importPilot(root, runtime = "isolated") {
+  // The unscoped importer must opt in. Neither profile nor contract name
+  // may grant access to the environment or the system Git executable.
+  if (!["isolated", "git-venv"].includes(runtime)) throw Error("Invalid pilot runtime")
   const dir = pilot(root)
   const p = await read(path.join(dir, "profile.json"))
   if (
@@ -75,6 +78,7 @@ export async function importPilot(root) {
     source: [{ path: relative(p.doc), heading: p.section, pinned }],
     runtime: p.files.map(relative),
     candidate: true,
+    pilotRuntime: runtime,
     adapterHash,
     bundle: { name: p.model, model, cfg, controls: [{ invariant: p.inv[0], replace: p.mut }] },
     invariants: p.inv,
@@ -123,7 +127,7 @@ async function probe(root, c, entries, python, lock) {
     const site = path.join(path.dirname(path.dirname(directory(root))), ".venv/lib/python3.12/site-packages")
     const quote = JSON.stringify
     const gitBin =
-      !c.declaration && c.id === "DecisionReplay"
+      !c.declaration && c.pilotRuntime === "git-venv"
         ? (await exec("/usr/bin/xcrun", ["-f", "git"])).stdout.trim()
         : ""
     const gitRule = gitBin
@@ -159,7 +163,7 @@ error=ctypes.c_char_p()
 if lib.sandbox_init(sys.argv[1].encode(),0,ctypes.byref(error))!=0: sys.exit(78)
 if len(sys.argv)>2: sys.path.append(sys.argv[2])
 exec(compile(open("probe.py","rb").read(),"probe.py","exec"))`
-    const extra = !c.declaration && c.id === "DecisionReplay" ? [site] : []
+    const extra = !c.declaration && c.pilotRuntime === "git-venv" ? [site] : []
     const p = await trackedExec(lock, python, ["-I", "-S", "-B", "-c", bootstrap, profile, ...extra], {
       cwd: work,
       env,
@@ -198,7 +202,7 @@ export async function verify(root, head, c, options = {}) {
     () => "",
   )
   const testPython =
-    !c.declaration && c.id === "DecisionReplay"
+    !c.declaration && c.pilotRuntime === "git-venv"
       ? await fs.realpath(path.join(path.dirname(path.dirname(dir)), ".venv/bin/python")).catch(() => "")
       : python
   const tool = await fs
@@ -235,7 +239,6 @@ export async function verify(root, head, c, options = {}) {
   const key = hash(inputs)
   const lock = await acquireRequestLock(path.join(dir, key + ".lock"), {
     serialize: withFileLock,
-    recoverStale: false,
   })
   if (!lock.acquired) return { id: c.id, status: "pending" }
   try {
@@ -286,7 +289,8 @@ export async function verify(root, head, c, options = {}) {
     }
     if (c.adapterHash && options["probe-sha"] === c.adapterHash) {
       await run("implementation", () => probe(root, c, entries, testPython, lock))
-    } else {
+    } else if (c.adapterHash) {
+      // Automatic handoff can read a receipt but never run an adapter.
       const saved = await read(path.join(dir, "results", key + "-implementation.json"))
       const d = saved?.body
       const age = Date.now() - d?.time

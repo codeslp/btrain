@@ -132,6 +132,28 @@ it("presents one packet to a dispatched or manual reviewer and keeps scoped sess
     ]),
     /Formal advisory: preview/,
   )
+  const writer = { BTRAIN_LANE: "a", BTRAIN_LANE_LOCKED: "1", BTRAIN_REPO: root }
+  const decide = [
+    "formal",
+    "decide",
+    "--lane",
+    "a",
+    "--contract",
+    "Lease",
+    "--source",
+    "rules.md",
+    "--heading",
+    "Ownership",
+    "--action",
+    "model",
+  ]
+  assert.throws(() => run(decide, { ...writer, BTRAIN_PEER_REVIEW: "1" }))
+  assert.throws(() => run(["formal", "import", "--from", "local-pilot", "--lane", "a"], writer))
+  assert.equal(JSON.parse(run(decide, writer)).action, "model")
+  assert.equal(
+    JSON.parse(run(["formal", "draft", "--lane", "a", "--contract", "Lease"], writer)).status,
+    "writer_pending",
+  )
   const head = await commit("worker.js", "function retryLeaseWrite() {}")
   run([
     "handoff",
@@ -216,6 +238,13 @@ it("distinguishes positive observations, a stale write and incomplete implementa
   const check = (rows) => observations(contract, JSON.stringify({ schemaVersion: 1, observations: rows }))
   const current = { rule: "FR7", case: "current", actual: 1 }
   assert.equal(check([current]).status, "partial")
+  assert.equal(
+    check([
+      { ...current, actual: "1" },
+      { rule: "FR7", case: "stale", actual: 0 },
+    ]).status,
+    "validation_mismatch",
+  )
   assert.equal(check([{ ...current, actual: 0 }]).status, "validation_mismatch")
   assert.equal(check([current, { rule: "FR7", case: "stale", actual: 1 }]).status, "validation_mismatch")
   assert.equal(check([current, { rule: "FR7", case: "stale", actual: 0 }]).status, "observed")
@@ -225,7 +254,7 @@ it("distinguishes positive observations, a stale write and incomplete implementa
 it(
   "stages a lease, detects a real mutant and keeps TLC green for an implementation-only fault",
   {
-    skip: !process.env.TLC_JAR || process.platform !== "darwin",
+    skip: !process.env.TLC_JAR,
   },
   async (t) => {
     const { root, config, base, commit, cli } = await fixture(t)
@@ -278,6 +307,17 @@ it(
       ].join("\n"),
     )
     const head = await commit("worker.py", "def ack(w): return int(w==2)")
+    const { verify } = await import("../src/brain_train/formal/verify.mjs")
+    const modelOnly = await verify(root, head, {
+      ...spec,
+      bundle,
+      source: [{ ...spec.source[0], pinned: bundle.model.match(/Pinned-hash: (\w+)/)[1] }],
+    })
+    assert.equal(modelOnly.phases.model.status, "pass")
+    assert.equal(modelOnly.phases.control0.status, "pass")
+    assert.equal(modelOnly.status, "candidate")
+    assert.equal(modelOnly.phases.implementation, undefined)
+    if (process.platform !== "darwin") return
     const staged = await cmd("import", { head, from: "manifest", adapter: "local", apply: true })
     const run = async (rev) => (await cmd("check", { head: rev, base, "probe-sha": staged.probeSha })).checks[0]
     const ok = await run(head)

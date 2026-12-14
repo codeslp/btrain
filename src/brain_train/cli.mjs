@@ -150,7 +150,7 @@ Usage:
   btrain formal doctor|init [--mode advisory|off] [--apply] [--json]             Inspect or opt into clone-local advisory checks
   btrain formal scan|assess|check|show [--lane <id>] [--base <ref>] [--head <ref>] [--contract <id>] [--json]
   btrain formal decide|draft --lane <id> --contract <id>                        Confirm a written rule or stage a model
-  btrain formal import --from local-pilot [--apply]                             Preview or stage an existing local pilot
+  btrain formal import --from manifest|local-pilot [--contract <id>] [--head <sha>] [--apply]  Stage a candidate
   btrain harness list [--repo <path>]                                            List bundled and repo-local harness profiles
   btrain harness inspect [--repo <path>] [--profile <name>]                      Inspect one harness profile (defaults to active)
   btrain harness trace list [--repo <path>] [--limit <n>]                        List harness trace bundles under .btrain/harness/runs
@@ -2111,8 +2111,10 @@ async function run() {
     const root = await resolveRepoRoot(options.repo)
     const config = await readProjectConfig(root)
     const scoped = process.env.BTRAIN_LANE_LOCKED === "1" || process.env.BTRAIN_PEER_REVIEW === "1"
-    if (scoped && (rest[0] !== "show" || !options.lane || options.lane !== process.env.BTRAIN_LANE)) {
-      throw Error("Scoped sessions may only inspect formal evidence for their own lane.")
+    // runFormal checks the current owner and status again before authoring.
+    const author = process.env.BTRAIN_PEER_REVIEW !== "1" && ["decide", "draft"].includes(rest[0])
+    if (scoped && ((!author && rest[0] !== "show") || !options.lane || options.lane !== process.env.BTRAIN_LANE)) {
+      throw Error("Scoped sessions can inspect their own lane. Only active writers can author drafts.")
     }
     const lane = options.lane ? (await checkHandoff(root, { laneId: options.lane })).current : undefined
     const result = await runFormal({ root, config, options, lane, command: rest[0], actor: detectCurrentAgent(config).agentName })
