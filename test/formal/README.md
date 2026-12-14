@@ -448,6 +448,21 @@ JS
     now fails without changing events or locks. Re-run the registry audit
     before merge. L3, L4 and L10 remain subject to their own audit.
 
+16. **Draft under FR-5 hold.** The December 14 audit covered all 25
+    registrations, 16 event directories and one preserved advisory event.
+    The same 11 historical gaps as entry 15 were reported. The 14-day
+    minimum has elapsed. The following rows still have recent activity.
+
+    | Row | Events | Latest event (UTC) | Seven-day bound (UTC) |
+    | --- | ---: | --- | --- |
+    | L3 | 160 | 2026-12-13T04:52:09.879Z | 2026-12-20T04:52:09.879Z |
+    | L4 | 449 | 2026-12-14T17:03:42.100Z | 2026-12-21T17:03:42.100Z |
+    | L10 | 105 | 2026-12-14T04:19:12.239Z | 2026-12-21T04:19:12.239Z |
+
+    Repeat the complete registry audit immediately before merge. Require
+    seven clear days for each whole row, including the L4 advisory for
+    authorized initial PR delegation. That delegation remains supported.
+
 Mirror maintenance: after PR #33 the implementation mirror still accepted
 terminal PR outcomes from any status, so implementation mode reported a
 `validation_mismatch` that was a stale double, not a regression. Fixed on

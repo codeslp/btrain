@@ -6833,6 +6833,7 @@ async function patchHandoff(repoRoot, options) {
         command: "btrain handoff update --status pr-review", actor: resolvedActor,
         allow: options["allow-pr"] === true, flag: "--allow-pr",
       })
+      return options["allow-pr"] === true && !!resolvedActor
     }
     if (getPrFlowConfig(config).enabled && current.status === "needs-review" &&
         nextStatus === "pr-review" && !options.transitionEvent) {
@@ -6842,7 +6843,6 @@ async function patchHandoff(repoRoot, options) {
       })
     }
   }
-
   // `--pr` is a PR acquisition at every status, and with no status at all:
   // the lane's own history has to authorize it (`local_review.mjs`).
   const requirePrLinkAuthorization = async (source) => {
@@ -6940,12 +6940,12 @@ async function patchHandoff(repoRoot, options) {
       const localReviewFallbackCurrent = await readFallbackCurrent(laneId)
       let matchedRow = null
       const validateStructuralTransition = (source) => {
-        checkLocalReview(source, nextStatus)
+        const prDelegate = checkLocalReview(source, nextStatus)
         const transition = applyTransition(source, transitionEvent, {
           to: nextStatus,
           actor: resolvedActor,
           prFlowEnabled: getPrFlowConfig(config).enabled,
-          localReviewFallbackCurrent,
+          localReviewFallbackCurrent, prDelegate,
           prLinked: !!(updates.prNumber || source.prNumber),
           prFlowChangesRequested,
           reasonCode: reasonMetadata.reasonCode,
@@ -7283,14 +7283,14 @@ async function patchHandoff(repoRoot, options) {
         distinctReviewer: singleReassign.distinctReviewer,
       }).row, existingCurrent, { to: existingCurrent.status })
     : ""
-  checkLocalReview(existingCurrent, nextStatus)
+  const prDelegate = checkLocalReview(existingCurrent, nextStatus)
   await requirePrLinkAuthorization(existingCurrent)
   await pinReviewRevision(existingCurrent)
   const singleTransition = applyTransition(existingCurrent, transitionEvent, {
     to: nextStatus,
     actor: resolvedActor,
     prFlowEnabled: getPrFlowConfig(config).enabled,
-    localReviewFallbackCurrent: await readFallbackCurrent(""),
+    prDelegate, localReviewFallbackCurrent: await readFallbackCurrent(""),
     prLinked: !!(updates.prNumber || existingCurrent.prNumber),
     prFlowChangesRequested: singlePrFlowChangesRequested,
     reasonCode: reasonMetadata.reasonCode,

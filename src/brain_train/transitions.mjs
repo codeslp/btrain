@@ -64,7 +64,7 @@ export const TRANSITION_ROWS = Object.freeze([
   // The active-status slices of L6 stay advisory.
   row("L2", "legacy", "handoff resolve", ["idle"], "resolved", "any", "none", "none", "forbidden by 002 CLI Commands", "enforced", "legacy", "$all"),
   row("L3", "legacy", "handoff update --status", ACTIVE_STATUSES, "needs-review", "any", "actor unchecked", "retain", "forbidden by 005 FR-5 and FR-7", "advisory", "legacy", ["in-progress", "changes-requested"]),
-  row("L4", "legacy", "handoff update --status", "$any", "$any", "any", "valid status", "per target", "forbidden by 002 and 014", "advisory", "legacy"),
+  row("L4", "legacy", "handoff update --status", "$any", "$any", "any", "valid status", "per target", "forbidden by 002 and 014", "advisory", "legacy", "$update-actor"),
   row("L5", "legacy", "pr-poll", "$any", "$any", "system", "linked PR or stale locks", "retain", "forbidden by 002 PR-flow states", "advisory", "legacy", ["in-progress"]),
   row("L6", "legacy", ["handoff update --files", "doctor repair"], "$any", "$same", "any", "current behavior", "replace or release", "forbidden by 014 rescope and resync designations (Q2)", "advisory", "legacy", ["idle"]),
   row("L7", "legacy", "handoff resolve", ["repair-needed"], "resolved", "any", "row 15 guard unmet", "release", "forbidden by 006 FR-29", "advisory", "legacy"),
@@ -274,8 +274,8 @@ function enforcedRejection(row, state, event, input) {
   const idle = from === "idle"
   const fixes = {
     L3: "Have the lane owner request peer review.",
-    L4: "Have the lane owner update the lane, or the responsible repair owner clear a repair.",
-    L10: "Reassign only before PR linkage. Only the owner may transfer ownership. Choose a distinct reviewer who has not authored this claim.",
+    L4: "Ask the owner to update the lane. The repair owner, system or audited override can clear a repair.",
+    L10: "Reassign only before PR linkage. Only the owner may transfer ownership. Choose a distinct reviewer who has not authored this claim. Clear any repair first through the repair owner, system or audited override.",
     L5: "Complete peer review and link the PR from ready-for-pr before polling.",
     L9: "A force-release suspended this lane's coverage. Have the owner resync it first (`btrain handoff update --lane <id> --files \"<the lane's locked files>\"`), then approve again.",
     L14: "This lane is already resolved. Use btrain handoff update for notes or btrain handoff claim for new work.",
@@ -297,6 +297,9 @@ function unauthorizedUpdate(state, input) {
   if (input.to === "in-progress" && state.status === "repair-needed") {
     return !actorMatches("repair-owner, system, or override", state, input.actor, input)
   }
+  // Only checkLocalReview can authorize delegation for the initial link.
+  if (state.status === "ready-for-pr" && input.to === "pr-review"
+    && input.prFlowEnabled && input.prLinked && input.prDelegate === true) return false
   const resume = state.status === "changes-requested" && input.to === "in-progress"
   const link = input.to === "pr-review" && (state.status === "ready-for-pr"
     || (state.status === "changes-requested" && input.prLinked && input.prFlowChangesRequested))
@@ -310,7 +313,7 @@ export function applyTransition(state, event, input = {}) {
   if (!candidate) {
     throw new Error(`No transition row matches ${event}: ${current.status || "(unknown)"} -> ${target || "(unknown)"}`)
   }
-  if (legacyRowEnforced(candidate, current.status) || (candidate.id === "L4" && unauthorizedUpdate(current, input))) {
+  if (legacyRowEnforced(candidate, current.status) || (candidate.enforced === "$update-actor" && unauthorizedUpdate(current, input))) {
     throw new TransitionRejection(enforcedRejection(candidate, current, event, input))
   }
   return {

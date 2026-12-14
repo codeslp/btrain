@@ -355,6 +355,7 @@ describe("lane transition contract", () => {
     assert.equal(byId.get("L2").state, "enforced")
     assert.equal(byId.get("L2").enforced, "$all")
     assert.deepEqual(byId.get("L3").enforced, ["in-progress", "changes-requested"])
+    assert.equal(byId.get("L4").enforced, "$update-actor")
     assert.deepEqual(byId.get("L5").enforced, ["in-progress"])
     assert.deepEqual(byId.get("L6").enforced, ["idle"])
     assert.equal(byId.get("L10").enforced, "$all")
@@ -366,7 +367,7 @@ describe("lane transition contract", () => {
       assert.equal(byId.get(id).enforced, "$all", id)
     }
     for (const row of TRANSITION_ROWS) {
-      if (!["L2", "L3", "L5", "L6", "L9", "L10", "L14", "L15"].includes(row.id)) assert.equal(row.enforced, null, `row ${row.id} is not enforced`)
+      if (!["L2", "L3", "L4", "L5", "L6", "L9", "L10", "L14", "L15"].includes(row.id)) assert.equal(row.enforced, null, `row ${row.id} is not enforced`)
     }
     assert.equal(byId.get("20").actor, "reassign authority")
     assert.deepEqual(byId.get("8").from, ["pr-review", "ready-to-merge", "changes-requested"])
@@ -436,6 +437,16 @@ describe("lane transition contract", () => {
       if (from === "repair-needed") assert.throws(() => update("writer"), { rowId })
       assert.doesNotThrow(() => update(from === "repair-needed" ? "repairer" : "writer"))
     }
+  })
+
+  it("keeps explicit PR delegation limited to a reviewed initial link", () => {
+    const input = { actor: "delegate", prDelegate: true, prFlowEnabled: true, prLinked: true, to: "pr-review" }
+    const update = (status, extra) => applyTransition(
+      { status, owner: "writer", reviewer: "reviewer" }, "handoff update --status", { ...input, ...extra })
+    assert.equal(update("ready-for-pr").row.id, "L4")
+    assert.throws(() => update("ready-for-pr", { prFlowEnabled: false }), { rowId: "L4" })
+    assert.throws(() => update("changes-requested", { prFlowChangesRequested: true }), { rowId: "L4" })
+    assert.throws(() => update("repair-needed", { to: "in-progress" }), { rowId: "L4" })
   })
 
   it("designates the WS4 rows: PR-flow shortcut, non-terminal poll sources, reassignment, resync", () => {
