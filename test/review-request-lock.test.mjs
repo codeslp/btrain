@@ -76,6 +76,26 @@ describe("live review dispatch", () => {
 })
 
 describe("acquireRequestLock", () => {
+  it("requires a local process identity and a known worker group before recovery", async () => {
+    const file = await lockPath()
+    const serialize = (_file, fn) => fn()
+    const holder = await acquireRequestLock(file, { serialize, heartbeatMs: 0 })
+    const meta = JSON.parse(await fs.readFile(file, "utf8"))
+    for (const item of [
+      { ...meta, host: "another-host", pid: 2147483647 },
+      { ...meta, pid: 2147483647, worker: "starting" },
+      { ...meta, pid: 2147483647, worker: "untracked" },
+      { ...meta, worker: "idle" },
+    ]) {
+      await fs.writeFile(file, JSON.stringify(item))
+      await age(file, 120_000)
+      const blocked = await acquireRequestLock(file, { serialize })
+      assert.equal(blocked.reason, "uncertain")
+      assert.equal(await holder.stillHeld(), true)
+    }
+    await holder.release()
+  })
+
   it("uses the plan's bounds: 60 s liveness and a 15 s heartbeat", () => {
     assert.equal(REQUEST_LOCK_STALE_MS, 60_000)
     assert.equal(REQUEST_LOCK_HEARTBEAT_MS, 15_000)

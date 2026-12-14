@@ -3,6 +3,7 @@ import path from "node:path"
 import { BtrainError, appendWorkflowEvent, consumeOverride, detectCurrentAgent, getRepoPaths, listActiveOverrides, patchHandoff } from "./core.mjs"
 import { getReviewPolicy, parseDuration, stripTomlComment } from "./review/review-config.mjs"
 import { orderCandidates } from "./review/labs.mjs"
+import { reviewRound } from "./review/continuity.mjs"
 import { classifyProviderQuota } from "./review/runner-table.mjs"
 
 const PR_STATUSES = new Set(["ready-for-pr", "pr-review", "ready-to-merge"])
@@ -191,6 +192,7 @@ export function buildReviewerDispatchPrompt(basePrompt, { laneId = "" } = {}) {
         + `\`btrain handoff request-changes${laneArg}\`. Stop after recording the verdict, even if the lane shows another action.`
       : line
   ))
+  lines.unshift(`For reproducible local tests use \`btrain review check${laneArg} -- npm test\` or \`btrain review check${laneArg} -- node --test <files>\`. Repeat each command on retry to validate and reuse matching results. Use --fresh before -- to rerun. Run other checks directly.`)
   return [base, ...lines].filter(Boolean).join("\n")
 }
 
@@ -901,7 +903,7 @@ export function dispatchPromptFor(loopPrompt, { laneId = "", status = "", review
 
 export function codexPeerReviewArgs(args, { model, npx, repoRoot, prompt }) {
   const reasoning = args.find((arg) => /^model_reasoning_effort=(?:"(?:minimal|low|medium|high|xhigh)"|(?:minimal|low|medium|high|xhigh))$/.test(arg))
-  const reviewPrompt = prompt.split("\n").filter((line) => !line.startsWith("End this job")).join("\n")
+  const reviewPrompt = prompt.split("\n").filter((line) => !line.startsWith("End this job") && !line.startsWith("For reproducible local tests")).join("\n")
   return [
     ...(npx ? ["@openai/codex"] : []),
     "exec", "--json", "--sandbox", "read-only", "--ignore-user-config", "--ignore-rules",
@@ -972,7 +974,7 @@ export function requirePrOwner(config, lane, { command, actor, allow, flag }) {
 
 export function validateDispatchedVerdict(current, actor) {
   if (process.env.BTRAIN_PEER_REVIEW !== "1") return
-  if (current.status !== "needs-review" || current.lastUpdated !== process.env.BTRAIN_PEER_REVIEW_ROUND
+  if (current.status !== "needs-review" || current.lastUpdated !== reviewRound().updated
     || String(current.reviewer || "").trim().toLowerCase() !== String(actor || "").trim().toLowerCase()) {
     throw new BtrainError({
       message: "The dispatched peer review has ended.",

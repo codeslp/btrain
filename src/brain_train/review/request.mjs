@@ -53,11 +53,11 @@ export const DEFAULT_POLL_INTERVAL_MS = 5_000
 // The live loop still owns reviewer selection and the verdict. Keep the
 // lock through outage handling too, without holding the handoff write lock.
 export async function withReviewDispatch({
-  reviewsDir, laneId, readLane, readEvents, matches, observe, dispatch,
+  reviewsDir, laneId, readLane, readEvents, matches, observe, dispatch, serialize,
 }) {
   const file = laneId ? `lane-${encodeURIComponent(laneId)}.lock` : "repo.lock"
   const lockPath = path.join(reviewsDir, file)
-  const lock = await acquireRequestLock(lockPath, { recoverStale: false })
+  const lock = await acquireRequestLock(lockPath, { recoverStale: false, serialize })
   const wait = `btrain handoff wait${laneId ? ` --lane ${laneId}` : ""}`
   const watching = `Review already in progress. Follow with ${wait}.`
   if (!lock.acquired) {
@@ -72,7 +72,7 @@ export async function withReviewDispatch({
     if (latest.status !== "needs-review" || !matches(latest)) {
       return observe(latest, "The assigned peer review changed before dispatch.")
     }
-    if (attempt || !await lock.stillHeld()) return observe(latest, watching)
+    if ((attempt && !lock.recoveredNonce) || !await lock.stillHeld()) return observe(latest, watching)
     return await dispatch(lock)
   } finally {
     await lock.release()
@@ -122,6 +122,7 @@ function includesName(list, name) {
  *   lock-lost        the request lock's nonce is no longer this holder's
  */
 export async function runReviewRequest({
+  assigned,
   candidates = {},
   policy,
   readEvents,
@@ -214,6 +215,7 @@ export async function runReviewRequest({
   const writeRequest = async (lane) => {
     const requestId = newId()
     await writeEvent(systemEvent(lane, "review-request", {
+      ...assigned?.binding,
       requestId,
       branch: lane.branch || "",
       head: lane.head || "",
@@ -315,8 +317,41 @@ export async function runReviewRequest({
         // Awaited here, so verdictBy is set before the cleanup below runs.
         return await verdict(lane.status)
       }
-      const record = foldReviewRecord(await readEvents(), { status: lane.status })
+      const events = await readEvents()
+      const record = foldReviewRecord(events, { status: lane.status })
       reconcile(record)
+      // The live CLI supplies a reviewer already authorized by the lane.
+      // Use the same request/attempt protocol without granting this loop
+      // authority to reassign a reviewer or accept a verdict.
+      if (assigned) {
+        const open = activeAttempt(record)
+        if (open) {
+          const prior = events.findLast(e => e.type === "review-attempt")?.details
+          if (!lock.recoveredNonce || prior?.nonce !== lock.recoveredNonce) return { outcome: "lock-lost" }
+          await endAttempt(lane, open, "unresponsive", "dispatcher-lost")
+          continue
+        }
+        if (!record.request || events.findLast(e => e.type === "review-request")?.details?.key !== assigned.binding.key) {
+          await writeRequest(lane)
+          continue
+        }
+        const stopped = await dispatch(lane, record, assigned)
+        if (stopped) return stopped
+        const [id, entry] = running.entries().next().value
+        let result
+        try {
+          result = await entry.handle?.exit
+          if (!entry.handle?.exit && entry.exited?.error) throw entry.exited.error
+          return { outcome: "attempts-done", result }
+        } finally {
+          const latest = activeAttempt(foldReviewRecord(await readEvents()))
+          if (latest?.id === id) {
+            const timeout = result?.status === "timed-out"
+            await endAttempt(lane, latest, timeout ? "stopped-at-max" : "failed",
+              timeout ? "attempt_max" : "exited without a verdict")
+          }
+        }
+      }
       if (!record.request) {
         await writeRequest(lane)
         continue

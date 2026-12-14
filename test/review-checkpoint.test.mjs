@@ -1,0 +1,103 @@
+import assert from "node:assert/strict"
+import { execFile } from "node:child_process"
+import fs from "node:fs/promises"
+import os from "node:os"
+import path from "node:path"
+import { test } from "node:test"
+import { promisify } from "node:util"
+import { checkCommand, fingerprint, reusable, runCheck } from "../src/brain_train/review/checkpoint.mjs"
+
+const exec = promisify(execFile)
+async function fixture(t) {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "btrain-evidence-"))
+  t.after(() => fs.rm(dir, { recursive: true, force: true }))
+  const cwd = path.join(await fs.realpath(dir), "work")
+  const home = path.join(dir, "home")
+  await fs.mkdir(cwd)
+  const git = async (...args) => (await exec("git", args, { cwd })).stdout.trim()
+  await git("init", "-q")
+  await fs.writeFile(path.join(cwd, "test.mjs"), "console.log('private output')\n")
+  await fs.writeFile(path.join(cwd, ".gitignore"), ".env\n")
+  await git("add", ".")
+  await git("-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-qm", "base")
+  const head = await git("rev-parse", "HEAD")
+  const argv = ["node", "--test", "test.mjs"]
+  const events = []
+  const attempt = { attemptId: "one", requestId: "first", deadline: new Date(Date.now() + 60_000).toISOString() }
+  const transaction = fn => fn({
+    events, attempt, lane: { reviewHead: head },
+    append: (type, details) => events.push({ type, details: { ...attempt, ...details } }),
+  })
+  const run = opts => runCheck({ home, repoRoot: cwd, actor: "peer", argv, transaction, ...opts })
+  return { cwd, home, head, git, argv, run, attempt, events }
+}
+
+test("accepts only the test commands a peer can already use", () => {
+  for (const argv of [["npm", "test"], ["node", "--test"], ["node", "--test", "test/a.test.mjs"]]) {
+    assert.deepEqual(checkCommand(argv), argv)
+  }
+  for (const argv of [["npm", "test", "--", "--flag"], ["npm", "run", "build"], ["node", "-e", "x"],
+    ["node", "--test", "--import=x.js"], ["node", "--test", "../outside.js"], ["sh", "-c", "true"]]) {
+    assert.throws(() => checkCommand(argv), /review check/)
+  }
+})
+
+test("source fingerprints include dirty, ignored and untracked inputs, command, toolchain and environment", async t => {
+  const { cwd, git, home, argv, head } = await fixture(t)
+  const binary = path.join(home, "binary")
+  await fs.mkdir(home)
+  await fs.writeFile(binary, "v1")
+  const source = opts => fingerprint({ cwd, home, argv, head, binary, env: { VERSION: "1" }, ...opts })
+  const original = await source()
+  assert.ok(original)
+  assert.deepEqual(await source(), original)
+  assert.notDeepEqual(await source({ argv: ["npm", "test"] }), original)
+  assert.notDeepEqual(await source({ env: { VERSION: "2" } }), original)
+  await fs.writeFile(binary, "v2")
+  assert.notDeepEqual(await source(), original)
+  await fs.writeFile(binary, "v1")
+  for (const name of ["untracked", ".env", "test.mjs"]) {
+    const file = path.join(cwd, name)
+    await fs.writeFile(file, "changed")
+    assert.notDeepEqual(await source(), original)
+    if (name === "test.mjs") await git("restore", name)
+    else await fs.unlink(file)
+    assert.deepEqual(await source(), original)
+  }
+  await git("-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "--allow-empty", "-qm", "moved")
+  assert.equal(await source(), null)
+})
+
+test("reuse requires a matching reviewer, request, completed success and intact private receipt", async t => {
+  const { home, run, attempt, events } = await fixture(t)
+  const last = () => events.at(-1)
+  assert.equal(await run(), 0)
+  const previous = last()
+  const directory = path.join(home, "review-evidence")
+  const file = path.join(directory, previous.details.evidence + ".json")
+  const bytes = await fs.readFile(file, "utf8")
+  assert.doesNotMatch(bytes, /private output/)
+  const { source } = JSON.parse(bytes)
+  assert.ok(source)
+  const valid = opts => reusable({ directory, previous, source, actor: "peer", requestId: "first", ...opts })
+  assert.equal(await valid(), true)
+  assert.equal(await valid({ actor: "author" }), false)
+  assert.equal(await valid({ requestId: "new" }), false)
+  assert.equal(await valid({ now: Date.now() + 86400000 }), false)
+  assert.equal(await valid({ previous: events[0] }), false)
+  assert.equal(await valid({ previous: { ...previous, details: { ...previous.details, code: 1 } } }), false)
+  attempt.attemptId = "two"
+  await run()
+  assert.equal(last().type, "review-check-reused")
+  await fs.writeFile(file, bytes + " ")
+  assert.equal(await valid(), false)
+  await run()
+  assert.equal(last().type, "review-check-finished")
+  await run({ fresh: true })
+  assert.equal(last().type, "review-check-finished")
+  attempt.requestId = "different"
+  await run()
+  assert.equal(last().type, "review-check-finished")
+  await fs.rm(directory, { recursive: true })
+  assert.equal(await valid(), false)
+})

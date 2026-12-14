@@ -50,6 +50,7 @@ import {
   detectCurrentAgent,
 } from "./core.mjs"
 import { activityKindFor, recordReviewActivity } from "./review/activity.mjs"
+import { reviewRound, verifyAttempt } from "./review/continuity.mjs"
 import { formatReviewLine } from "./review/record.mjs"
 import { runSlackCommand, SLACK_SUBCOMMANDS } from "./slack/cli.mjs"
 import { buildSlackReaders, readLaneStates } from "./slack-readers.mjs"
@@ -154,6 +155,7 @@ Usage:
                                                                                 Relay one lane between configured agent runners
   btrain review run [--repo <path>] [--mode <manual|parallel|hybrid>] [--base <ref>]   Run the configured review workflow
   btrain review status [--repo <path>]                                           Show review mode and latest review artifact
+  btrain review check --lane <id> [--fresh] -- npm test | node --test [files]     Verify or resume a dispatched review check
   btrain review code --lane <id> [--repo <path>] [--base <ref>] [--head <ref>] [--format json|summary]
                                                                                 Run deterministic code-review rules (hardcoded-secret, cors-wildcard, unprotected-route, env-var-required, new-dependency) against the lane diff. Exit 2 if any hard violation. Per-line "// btrain-allow: <rule-id>" suppresses.
   btrain review context --lane <id> [--repo <path>] [--effort low|medium|high] [--limit <n>] [--format json|summary]
@@ -715,6 +717,7 @@ async function recordLaneActivity(repoRoot, options, command, subcommand) {
       laneId,
       kind,
       identity: detectCurrentAgent(config),
+      attemptId: reviewRound().id,
       // The lane's handoff lock, the one updateHandoff takes.
       withLaneLock: (fn) => withFileLock(`${handoffPath}.lock`, fn),
       readLane,
@@ -1752,10 +1755,10 @@ async function enforcePeerReviewScope(command, rest) {
   const verdict = command === "handoff" && ["resolve", "request-changes"].includes(subcommand)
   // A verdict must not link a PR or inject next-action instructions.
   if (verdict && current?.status === "needs-review"
-    && current.lastUpdated === process.env.BTRAIN_PEER_REVIEW_ROUND
+    && current.lastUpdated === reviewRound().updated
     && !["final", "override-id", "pr", "next", "owner", "allow-pr", "allow-merge"].some((flag) => options[flag] !== undefined)) return
-  if (command === "review" && subcommand === "run" && current?.status === "needs-review"
-    && current.lastUpdated === process.env.BTRAIN_PEER_REVIEW_ROUND) return
+  if (command === "review" && ["run", "check"].includes(subcommand) && current?.status === "needs-review"
+    && current.lastUpdated === reviewRound().updated) return
   throw new BtrainError({
     message: "This command is outside the scope of dispatched peer review.",
     reason: "A dispatched reviewer can record one local verdict.",
@@ -2103,7 +2106,9 @@ async function run() {
     }
 
     const repoRoot = await resolveRepoRoot(options.repo)
-    if (process.env.BTRAIN_PEER_REVIEW !== "1") await recordLaneActivity(repoRoot, options, "handoff", subcommand)
+    if (process.env.BTRAIN_PEER_REVIEW !== "1" || (!subcommand && reviewRound().id)) {
+      await recordLaneActivity(repoRoot, options, "handoff", subcommand)
+    }
 
     if (subcommand === "wait") {
       const config = await readProjectConfig(repoRoot)
@@ -2260,6 +2265,17 @@ async function run() {
       includeArchived: Boolean(options.all && !options.lane), archivedLane: options.lane,
     })
     printHandoffState(result, { threadLines: await threadLines(repoRoot, await readProjectConfig(repoRoot), readThreads) })
+    if (process.env.BTRAIN_PEER_REVIEW === "1" && reviewRound().id && result.current.status === "needs-review") {
+      const { pendingChecks } = await import("./review/checkpoint.mjs")
+      const config = await readProjectConfig(repoRoot)
+      const laneId = options.lane || ""
+      const events = await readWorkflowEvents(repoRoot, config, laneId)
+      const actor = result.agentCheck.agentName
+      const attempt = await verifyAttempt({ repoRoot, config, laneId, lane: result.current, actor, events })
+      for (const { state, argv } of pendingChecks(events, attempt, actor)) {
+        console.log(`Previous check (${state}): btrain review check -- ${argv.join(" ")}`)
+      }
+    }
     return
   }
 
@@ -2495,19 +2511,45 @@ async function run() {
   }
 
   if (command === "review") {
-    const subcommand = ["run", "status", "code", "context"].includes(rest[0]) ? rest[0] : null
+    const subcommand = ["run", "status", "code", "context", "check"].includes(rest[0]) ? rest[0] : null
     if (!subcommand) {
       throw new BtrainError({
         message: "`btrain review` requires a subcommand.",
         reason: "No subcommand was provided.",
         fix: "btrain review run --repo . --mode parallel",
-        context: "Available subcommands: run, status, code, context.",
+        context: "Available subcommands: run, status, code, context, check.",
       })
     }
 
-    const options = parseOptions(rest.slice(1))
+    const delimiter = subcommand === "check" ? rest.indexOf("--") : -1
+    const options = parseOptions(rest.slice(1, delimiter < 0 ? undefined : delimiter))
     const repoRoot = await resolveRepoRoot(options.repo)
     await recordLaneActivity(repoRoot, options, "review", subcommand)
+
+    if (subcommand === "check") {
+      if (process.env.BTRAIN_PEER_REVIEW !== "1" || !reviewRound().id || delimiter < 0) {
+        throw new Error("Use review check inside a dispatched review with -- followed by the check.")
+      }
+      const { runCheck } = await import("./review/checkpoint.mjs")
+      const laneId = options.lane || ""
+      const { handoffPath, agentCheck } = await checkHandoff(repoRoot, { laneId })
+      if (agentCheck.status !== "verified") throw new Error("Cannot verify reviewer identity.")
+      const actor = agentCheck.agentName
+      process.exitCode = await runCheck({
+        repoRoot, actor, home: getBrainTrainHome(), argv: rest.slice(delimiter + 1), fresh: options.fresh === true,
+        transaction: fn => withFileLock(handoffPath + ".lock", async () => {
+          const { current: lane } = await checkHandoff(repoRoot, { laneId })
+          const config = await readProjectConfig(repoRoot)
+          const events = await readWorkflowEvents(repoRoot, config, laneId)
+          const attempt = await verifyAttempt({ repoRoot, config, laneId, lane, actor, events })
+          const append = (type, details) => appendWorkflowEvent(repoRoot, config, {
+            type, laneId, actor, details: { schema: 1, ...attempt, ...details },
+          })
+          return fn({ attempt, events, lane, append })
+        }),
+      })
+      return
+    }
 
     if (subcommand === "run") {
       const result = await runReview({
