@@ -77,7 +77,7 @@ export const TRANSITION_ROWS = Object.freeze([
   row("L11", "legacy", "handoff resolve", ["in-progress", "changes-requested"], "resolved", "any", "actor unchecked", "release", "forbidden by 002 CLI Commands resolve authority (Q5)", "advisory", "legacy"),
   row("L12", "legacy", "handoff update --metadata", "$any", "$same", "any", "actor unchecked", "unchanged", "forbidden by 002 CLI Commands update authority", "advisory", "legacy"),
   row("L13", "legacy", "handoff claim", "$any", "in-progress", "any-agent", "single-handoff overwrite", "none", "forbidden by 002 CLI Commands claim authority", "advisory", "legacy"),
-  row("L14", "legacy", "handoff resolve", ["resolved"], "resolved", "any", "repeat resolve", "none", "forbidden by 002 CLI Commands resolve authority", "advisory", "legacy"),
+  row("L14", "legacy", "handoff resolve", ["resolved"], "resolved", "any", "repeat resolve", "none", "forbidden by 002 CLI Commands resolve authority", "enforced", "legacy", "$all"),
   row("L15", "legacy", "handoff request-changes", ["needs-review"], "changes-requested", "any", "reviewer absent or unverified", "retain", "forbidden by 002 CLI Commands and 005 FR-8", "enforced", "legacy", "$all"),
   row("L16", "WatchdogLockRelease", "watchdog-lock-release", "$any", "$same", "system", "stale or expired lock", "release", "006 FR-2 safe repair", "designated", "system"),
 ])
@@ -276,6 +276,7 @@ function enforcedRejection(row, state, event, input) {
     L3: "Have the lane owner request peer review.",
     L5: "Complete peer review and link the PR from ready-for-pr before polling.",
     L9: "A force-release suspended this lane's coverage. Have the owner resync it first (`btrain handoff update --lane <id> --files \"<the lane's locked files>\"`), then approve again.",
+    L14: "This lane is already resolved. Use btrain handoff update for notes or btrain handoff claim for new work.",
     L15: "Only the lane's recorded reviewer can request changes, as a verified actor: set BTRAIN_AGENT to that reviewer (or pass --actor), and assign a reviewer first if the lane has none.",
   }
   return {

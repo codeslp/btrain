@@ -86,7 +86,10 @@ export async function migrate(root, options) {
     options["probe-sha"] !== candidate.adapterHash
   )
     throw Error("Review the current migration preview first")
+  // The stock trigger runs the legacy probe. Rehearse that exact probe on
+  // both sides of the switch, even if a later adapter survived rollback.
   const result = await verify(root, head, candidate, {
+    legacyRehearsal: true,
     "probe-sha": candidate.adapterHash,
     fresh: true,
     signal: options.signal,
@@ -116,7 +119,7 @@ export async function migrate(root, options) {
     if ((await hookDigest(backup)) !== active || hash(await read(policy)) !== hash(current))
       throw Error("Pilot hook or policy changed")
     await write(policy, after)
-    const check = await verify(root, head, candidate)
+    const check = await verify(root, head, candidate, { legacyRehearsal: true })
     if (
       check.key !== record.key ||
       check.status !== "partial" ||

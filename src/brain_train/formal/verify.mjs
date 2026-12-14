@@ -125,14 +125,45 @@ async function selectionDigest(root, sha, contract) {
   )
 }
 
+// A migrated pilot keeps its original policy and rollback journal. Its optional
+// structured adapter binds every invariant and the complete imported contract.
+// No runtime permission comes from the adapter or a tracked manifest.
+async function pilotAdapter(dir, c) {
+  if (c.declaration || !c.pilotRuntime || !valid(c.id)) return null
+  const adapter = await read(path.join(dir, "adapters", c.id + ".pilot.json"))
+  if (adapter === null) return null
+  const rules = adapter.obligations
+  if (
+    adapter.schemaVersion !== 1 ||
+    adapter.contractSha !== hash(c) ||
+    typeof adapter.source !== "string" ||
+    !adapter.source.trim() ||
+    !Array.isArray(rules) ||
+    !rules.length ||
+    rules.length !== c.invariants?.length ||
+    !c.invariants.every((id) => rules.filter((r) => r?.rule === id).length === 1) ||
+    !rules.every(({ examples }) =>
+      Array.isArray(examples) &&
+      examples.every((e) => typeof e?.case === "string" && e.case && ["positive", "negative"].includes(e.kind) && Object.hasOwn(e, "expected")) &&
+      new Set(examples.map((e) => e.case)).size === examples.length &&
+      ["positive", "negative"].every((kind) => examples.some((e) => e.kind === kind)),
+    )
+  )
+    throw Error("Invalid or stale pilot adapter")
+  return adapter
+}
+
+async function probeSource(root, c) {
+  if (c.declaration) return (await adapterPath(root, c.id)).source
+  return localText(path.join(pilot(root), "probe.py"))
+}
+
 // A probe is local code. Only an explicit unscoped request naming its digest
 // can execute it. Never execute a probe during a handoff or import.
-async function probe(root, c, entries, python, lock, deadline, signal) {
+async function probe(root, c, entries, python, lock, deadline, signal, adapter) {
   if (process.platform !== "darwin") return { status: "policy_blocked" }
-  const source = c.declaration
-    ? (await adapterPath(root, c.id)).source
-    : await localText(path.join(pilot(root), "probe.py"))
-  if (hash(source) !== c.adapterHash) return { status: "stale" }
+  const source = adapter?.source ?? (await probeSource(root, c))
+  if (!adapter && hash(source) !== c.adapterHash) return { status: "stale" }
   const work = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "bt-proof-")))
   try {
     let total = 0
@@ -208,7 +239,10 @@ exec(compile(open("probe.py","rb").read(),"probe.py","exec"))`
     }).catch((e) => e)
     if (signal?.aborted) return { status: "cancelled" }
     const status = probeStatus(p)
-    const observation = c.declaration && status === "partial" ? observations(c, p.stdout) : { status }
+    const observation =
+      (adapter || c.declaration) && status === "partial"
+        ? observations(adapter || c, p.stdout)
+        : { status }
     return { ...observation, code: p.signal || p.code || 0, outputHash: hash([p.stdout, p.stderr]) }
   } finally {
     await fs.rm(work, { recursive: true, force: true })
@@ -255,6 +289,7 @@ export async function verify(root, head, c, options = {}) {
           (r) => r.stdout.trim(),
           () => "",
         )
+  const adapter = options.legacyRehearsal === true ? null : await pilotAdapter(dir, c)
   const inputs = {
     java: await fs
       .readFile(java)
@@ -277,13 +312,11 @@ export async function verify(root, head, c, options = {}) {
     source: hash(entries),
     selection: await selectionDigest(root, head, c),
     tool,
-    adapter: c.adapterHash
-      ? await (
-          c.declaration
-            ? adapterPath(root, c.id).then((a) => a.adapterHash)
-            : localText(path.join(pilot(root), "probe.py")).then(hash)
-        ).catch(() => "missing")
-      : null,
+    adapter: adapter
+      ? hash(adapter)
+      : c.adapterHash
+        ? await probeSource(root, c).then(hash).catch(() => "missing")
+        : null,
     interpreter: await fs
       .readFile(testPython)
       .then(hash)
@@ -366,8 +399,8 @@ export async function verify(root, head, c, options = {}) {
         return { ...result, status: result.status === "pass" ? "insensitive" : result.status }
       })
     }
-    if (c.adapterHash && options["probe-sha"] === c.adapterHash) {
-      await run("implementation", () => probe(root, c, entries, testPython, lock, deadline, options.signal))
+    if (c.adapterHash && options["probe-sha"] === (adapter ? inputs.adapter : c.adapterHash)) {
+      await run("implementation", () => probe(root, c, entries, testPython, lock, deadline, options.signal, adapter))
     } else if (c.adapterHash) {
       // Automatic handoff can read a receipt but never run an adapter.
       const saved = await read(path.join(dir, "results", key + "-implementation.json"))

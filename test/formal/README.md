@@ -432,6 +432,22 @@ JS
     decision. It is not routed around. L4's earliest bound is now
     2026-12-02T15:26:03Z, or later if more L4 events occur.
 
+15. Repeat resolve, 2026-12-14. The 17:04 UTC FR-5 audit covered all 25
+    registrations, 16 event directories and one preserved advisory event.
+    The other nine registrations had no event directory. The 11 archived
+    gaps are the lane-g red-team fixture and ten deleted Cursor runner
+    fixtures from the November reconciliation above. None performed a
+    repeat resolve. No additional gaps were reported. The advisory period
+    exceeded 14 days and the last L14 event was over seven days old.
+
+    | Row | Events | Latest event (UTC) | Seven-day bound (UTC) |
+    | --- | ---: | --- | --- |
+    | L14 | 37 | 2026-11-19T03:50:04.696Z | 2026-11-26T03:50:04.696Z |
+
+    Use `handoff update` for a note on a resolved lane. A second resolve
+    now fails without changing events or locks. Re-run the registry audit
+    before merge. L3, L4 and L10 remain subject to their own audit.
+
 Mirror maintenance: after PR #33 the implementation mirror still accepted
 terminal PR outcomes from any status, so implementation mode reported a
 `validation_mismatch` that was a stale double, not a regression. Fixed on
@@ -502,12 +518,10 @@ that only carry another lane's reviewed work.
 - Repeat resolve (spec 015 L14): spec 002 resolve authority rejects resolving
   a `resolved` lane again, and `LaneLock.tla` has no resolve action from
   `resolved`. Contract mode rejects it for every actor
-  (`resolve-from-resolved`), which maps to the candidate label
-  `resolve-repeat`; the implementation accepts it with a
-  `transition-advisory: L14` record, so the label persists during the spec
-  015 FR-5 advisory window like the other legacy labels. Before 2026-09-30
-  the model accepted a lane agent's repeat resolve, so L14 never tallied, and
-  a third agent's repeat resolve tallied as `resolve-actor-unchecked`.
+  (`resolve-from-resolved`). Both modes now require rejection. The December 14
+  FR-5 audit found the last L14 event on November 19 at 03:50 UTC across
+  25 registrations and the preserved snapshots. The seven-day bound expired
+  November 26. The historical checkout gaps are described above.
 - Reassignment (spec 015 row 20, Q8) is generated (`reassign` command; mirror
   `reassign` with the author history); every contract rejection on an active
   lane maps to the candidate label `reassign-authorization`, which persists

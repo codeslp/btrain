@@ -2945,8 +2945,11 @@ describe("spec 016 WS4: designated rows and the remaining advisory legacy rows",
     assert.equal(lastEventOfType(events, "resolve").details["transition-advisory"], undefined)
 
     const again = await runBtrain(["handoff", "resolve", "--repo", tmpDir, "--lane", "a", "--summary", "twice", "--actor", "writer"], tmpDir)
-    assert.equal(again.code, 0, again.stderr)
-    assert.match(again.stdout, /warning: transition-advisory L14/)
+    assert.equal(again.code, 1)
+    assert.match(again.stderr, /spec 015 L14, enforced/)
+    assert.match(again.stderr, /btrain handoff update/)
+    assert.match(again.stderr, /btrain handoff claim/)
+    assert.deepEqual(await readLaneEvents(tmpDir, "a"), events)
   })
 
   it("designates the owner's return to pr-review from PR-flow changes-requested (row 12) and records L1 on a plain PR-flow resolve", async () => {
