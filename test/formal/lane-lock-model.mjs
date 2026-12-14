@@ -287,6 +287,18 @@ export class LaneLockModel {
     return this.#accept()
   }
 
+  // SystemReassign has no caller-supplied actor or replacement owner.
+  // Its guards apply even while legacy human reassignment is advisory.
+  systemReassign({ lane, reviewer }) {
+    const s = this.lane(lane)
+    if (s.status !== "needs-review" || s.prNumber) return this.#reject("reassign-from-invalid-status")
+    if (!this.agents.includes(reviewer) || reviewer === s.reviewer) return this.#reject("invalid-replacement")
+    if (reviewer === s.owner || s.authors.includes(reviewer)) return this.#reject("reassign-reviewer-is-author")
+    s.reviewer = reviewer
+    s.lastActor = s.owner
+    return this.#accept()
+  }
+
   // spec 015 row 19 (spec 002 update authority, designated 2026-09-09): an
   // update with none of --status, --files, --owner, or --reviewer changes only
   // metadata, in any status, `resolved` included. Contract: a lane agent acts;

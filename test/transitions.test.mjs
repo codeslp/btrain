@@ -110,7 +110,14 @@ describe("lane transition contract", () => {
       ].includes(name))
     const tableActions = new Set(TRANSITION_ROWS.map((entry) => entry.action))
 
-    assert.deepEqual(modeledActions.filter((name) => !tableActions.has(name)), [])
+    // Spec 023 FR-7 gives row 20 two modeled callers. Both must stay in
+    // the model even though the transition table has one Reassign row.
+    const reassignment = TRANSITION_ROWS.find((entry) => entry.id === "20")
+    assert.equal(reassignment.action, "Reassign")
+    assert.ok(modeledActions.includes("Reassign"))
+    assert.ok(modeledActions.includes("SystemReassign"))
+    const actions = modeledActions.map((name) => name === "SystemReassign" ? reassignment.action : name)
+    assert.deepEqual(actions.filter((name) => !tableActions.has(name)), [])
   })
 
   it("cross-checks designated acceptance against the contract model", () => {

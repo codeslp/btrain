@@ -66,7 +66,7 @@
 \* Pinned to: specs/006-workflow-resilience-and-guardian.md § FR-18: One retry budget before human escalation
 \* Pinned to: specs/006-workflow-resilience-and-guardian.md § FR-20: Lock retention during `repair-needed`
 \* Pinned to: specs/006-workflow-resilience-and-guardian.md § FR-29: `repair-needed` transitions
-\* Pinned-hash: 376a5025752109460d3f6d3259bf0465e1642ee3989ec05a3f08b3abe7cf83b8
+\* Pinned-hash: 0c7c720f789f79efc5af01ef10808aefb8b49d320415c6ad296021d9dea3a5a8
 EXTENDS Naturals, FiniteSets, TLC
 
 \* Pilot bounds live in LaneLock.cfg (tla-author: small by design; widen only
@@ -456,6 +456,19 @@ Reassign(l, a, o2, r2) ==
   /\ UNCHANGED <<status, locked, registry, uncovered, prLinked, repairCount,
                  peerApproved, repairOwner, approver, decision, outage, fallbackAdmitted>>
 
+\* Spec 005 FR-5, 023 FR-7. Policy narrows the set of eligible agents at
+\* runtime. Check every structurally eligible replacement here. No agent
+\* parameter or owner change is available through the system action.
+SystemReassign(l, r2) ==
+  /\ status[l] = "needs-review"
+  /\ ~prLinked[l]
+  /\ r2 # reviewer[l]
+  /\ r2 \notin Authors(l) \union {owner[l]}
+  /\ reviewer' = [reviewer EXCEPT ![l] = r2]
+  /\ lastActor' = [lastActor EXCEPT ![l] = owner[l]]
+  /\ UNCHANGED <<status, owner, priorOwner, locked, registry, uncovered, prLinked,
+                 repairCount, peerApproved, repairOwner, approver, decision, outage, fallbackAdmitted>>
+
 \* spec 006 FR-2 lock/status resync with the spec 014 rescope/resync split
 \* (spec 015 row 17; Q2 Option B, 2026-09-08): restore registry coverage for
 \* the handoff's recorded set without changing scope. The owner may resync in
@@ -561,6 +574,7 @@ Next ==
   \/ \E l \in Lanes : \E a \in Agents : RepairResolve(l, a)
   \/ \E l \in Lanes : \E a \in Agents, fs \in FileSets : Rescope(l, a, fs)
   \/ \E l \in Lanes : \E a \in Agents, o2 \in Agents, r2 \in Agents : Reassign(l, a, o2, r2)
+  \/ \E l \in Lanes : \E r2 \in Agents : SystemReassign(l, r2)
   \/ \E l \in Lanes : \E a \in Agents \union {Doctor} : Resync(l, a)
   \/ \E l \in Lanes : \E a \in Agents : ForceRelease(l, a)
 
