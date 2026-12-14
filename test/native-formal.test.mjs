@@ -308,6 +308,7 @@ it(
     const spec = {
       id: "Lease",
       runtime: ["worker.py"],
+      fallback: ["lib/"],
       source: [{ path: "rules.md", heading: "Ownership" }],
       model: "specs/tla/Lease.tla",
       config: "specs/tla/Lease.cfg",
@@ -353,6 +354,11 @@ it(
     assert.equal(ok.phases.implementation.status, "observed")
     const repeated = await run(head)
     assert.ok(repeated.phases.model.reused)
+    await fs.mkdir(path.join(root, "lib"))
+    const changed = await commit("lib/new.py", "pass")
+    const recheck = (await cmd("check", { head: changed })).checks[0]
+    assert.notEqual(recheck.key, ok.key)
+    assert.equal(recheck.phases.implementation.status, "unverified")
     const broken = await run(await commit("worker.py", "def ack(w): return 1"))
     assert.equal(broken.phases.model.status, "pass")
     assert.equal(broken.status, "validation_mismatch")

@@ -93,6 +93,23 @@ async function snapshot(root, sha, c) {
   return entries
 }
 
+// Hash selectors independently of the runtime allowlist. A fallback match
+// invalidates observations without exposing additional files to the adapter.
+async function selectionDigest(root, sha, contract) {
+  const prefixes = contract.fallback || []
+  const paths = [...(contract.harness || []), contract.executableModel, "specs/tla/contracts.json"].filter(Boolean)
+  const tree = await git(root, "ls-tree", "-rz", sha, ...(prefixes.length ? [] : ["--", ...paths]))
+  return hash(
+    tree.split("\0").filter((row) => {
+      const file = row.slice(row.indexOf("\t") + 1)
+      return (
+        prefixes.some((prefix) => file.startsWith(prefix)) ||
+        paths.some((name) => file === name || file.startsWith(name + "/"))
+      )
+    }),
+  )
+}
+
 // A probe is local code. Only an explicit unscoped request naming its digest
 // can execute it. Never execute a probe during a handoff or import.
 async function probe(root, c, entries, python, lock) {
@@ -225,6 +242,7 @@ export async function verify(root, head, c, options = {}) {
     contract: hash(c),
     actual,
     source: hash(entries),
+    selection: await selectionDigest(root, head, c),
     tool,
     adapter: c.adapterHash
       ? await (
