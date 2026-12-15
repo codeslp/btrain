@@ -72,12 +72,18 @@ test("CLI shows late changes, checks verified ownership and refuses mixed writes
   const config = await readProjectConfig(repo)
   await git("branch", "-m", "renamed")
   for (const event of events.slice(1)) await appendWorkflowEvent(repo, config, { ...event, actor: "alpha", laneId: "a" })
+  const baseline = (await cli("alpha", "handoff", "--lane", "a")).stdout.match(/state hash: (\S+)/)[1]
+  const poll = () => cli("alpha", "handoff", "--lane", "a", "--since", baseline)
   const submit = () => exec(process.execPath, [path.resolve("src/brain_train/cli.mjs"), "handoff", "request-changes", "--lane", "a", "--summary", "late finding"],
     { cwd: repo, env: { ...process.env, BRAIN_TRAIN_HOME: path.join(root, "home"), BTRAIN_AGENT: "beta",
       BTRAIN_PEER_REVIEW: "1", BTRAIN_PEER_REVIEW_ROUND: JSON.stringify({ id: "a" }) } })
   assert.match((await submit()).stdout, /Late verdict recorded/)
   assert.match((await submit()).stdout, /already recorded/)
   assert.equal((await readWorkflowEvents(repo, config, "a")).filter(e => e.type === "late-review").length, 1)
+  assert.match((await poll()).stdout, /unchanged[\s\S]*late finding.*ack-late-review/)
+  const waited = await cli("alpha", "handoff", "wait", "--lane", "a", "--since", baseline, "--timeout", "0.1").catch(e => e)
+  assert.equal(waited.code, 2)
+  assert.match(waited.stdout, /late finding/)
   const args = ["handoff", "update", "--lane", "a", "--ack-late-review"]
   assert.match((await cli("alpha", "handoff", "--lane", "a")).stdout, /unacknowledged late review.*late finding/)
   assert.match((await cli("alpha", "doctor", "--repo", repo, "--skip-feedback").catch(e => e)).stdout, /unacknowledged late review.*late finding/)
@@ -87,4 +93,5 @@ test("CLI shows late changes, checks verified ownership and refuses mixed writes
   const history = await readWorkflowEvents(repo, config, "a")
   assert.equal(history.filter(e => e.type === "late-review-ack").length, 1)
   assert.deepEqual(lateWarnings(history, "a"), [])
+  assert.doesNotMatch((await poll()).stdout, /late finding/)
 })

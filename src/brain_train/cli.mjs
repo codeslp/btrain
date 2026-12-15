@@ -750,6 +750,7 @@ async function acknowledgeLateReviews(repoRoot, options) {
 async function pendingReviewWarnings(root, laneId) {
   const config = await readProjectConfig(root)
   const warnings = []
+  laneId = laneId?.trim().toLowerCase()
   for (const { id } of getLaneConfigs(config) || []) {
     if (laneId && id !== laneId) continue
     try {
@@ -2253,15 +2254,18 @@ async function run() {
         },
       })
 
+      const lateWarnings = await pendingReviewWarnings(repoRoot, laneId)
       if (waitResult.timedOut) {
         console.log(`timed out waiting for ${laneId ? `lane ${laneId}` : "handoff"} after ${timeoutSeconds}s`)
         console.log(`state hash: ${waitResult.result.stateHash}`)
+        for (const warning of lateWarnings) console.log(warning)
         process.exitCode = 2
         return
       }
 
       console.log("handoff changed")
       printHandoffState(waitResult.result)
+      for (const warning of lateWarnings) console.log(warning)
       return
     }
 
@@ -2382,6 +2386,7 @@ async function run() {
       if (result.localReview?.reportable) {
         console.log(result.localReview.text.trim())
       }
+      for (const warning of await pendingReviewWarnings(repoRoot, options.lane)) console.log(warning)
       return
     }
     // Spec 024 FR-12 (T020): each lane's Slack thread, empty with the publisher off.
