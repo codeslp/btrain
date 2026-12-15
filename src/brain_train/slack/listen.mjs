@@ -558,10 +558,10 @@ export async function createListener({
       // Another turn may have loaded it while this one waited.
       instructionText ??= loaded.value
     }
-    const thread = await orAborted(reader.readThread(action.channel, action.thread, "", { signal }))
-    if (thread === ABORTED) return CANCELLED
-    if (thread.error) throw thread.error
-    const read = thread.value
+    const fetched = await orAborted(reader.readThread(action.channel, action.thread, "", { signal }))
+    if (fetched === ABORTED) return CANCELLED
+    if (fetched.error) throw fetched.error
+    const read = fetched.value
     // The read itself says it was cancelled: the abort may land in the read
     // before this turn's own `aborted` wins its race.
     if (read.cancelled) return CANCELLED
@@ -587,6 +587,7 @@ export async function createListener({
       if (lanes.error) log(`turn input: the lanes of ${repo.name} could not be read`)
       repos.push({ name: repo.name, path: repo.path, lanes: lanes.error ? [] : lanes.value, results: state.results?.[repo.path] || [] })
     }
+    // The abort landed after the last await: no input, so no run starts.
     if (signal?.aborted) return CANCELLED
     return {
       input: buildRunInput({ instruction: instructionText, repos, thread: read.messages, newest, operator, botUserId, label }),
