@@ -59,6 +59,19 @@ export function planTrials({ tasks, protocol }, stage = "screen") {
   return rows
 }
 
+// Preserve the decimal USD values supplied by the evaluator, including
+// sub-micro charges. Scale both amounts and the ceiling to one integer unit.
+function scaledCosts(a, b, ceilingMicros) {
+  const parts = [a, b].map(cost => {
+    const [mantissa, exponent = "0"] = String(cost).split("e")
+    const [whole, fraction = ""] = mantissa.split(".")
+    return { digits: BigInt(whole + fraction), places: fraction.length - Number(exponent) }
+  })
+  const scale = Math.max(6, ...parts.map(p => p.places))
+  const units = parts.map(p => p.digits * 10n ** BigInt(scale - p.places))
+  return [...units, BigInt(ceilingMicros) * 10n ** BigInt(scale - 6)]
+}
+
 // Consume the independent evaluator's A/B report. Eligibility is advisory only.
 // The owner still decides whether to advance. No path here promotes a profile.
 export function assessScreen({ protocol, tasks }, report, dispositions = new Map()) {
@@ -94,12 +107,15 @@ export function assessScreen({ protocol, tasks }, report, dispositions = new Map
   if (A?.successes !== successes.A || B?.successes !== successes.B) return hold("inconsistent totals")
   // Report costs are USD. Project 144 executions at the observed 24-run
   // average, including the screen. This estimate cannot authorize spending.
-  if (![A, B].every(a => a.scheduled === 12 && a.missing === 0 && Number.isFinite(a.cost) && a.cost >= 0) ||
-      Math.ceil((A.cost + B.cost) * 6 * 1e6) > protocol.ceilingMicros) return hold("budget unavailable")
+  if (![A, B].every(a => a.scheduled === 12 && a.missing === 0 && Number.isFinite(a.cost) && a.cost >= 0)) {
+    return hold("budget unavailable")
+  }
+  const [a, b, ceiling] = scaledCosts(A.cost, B.cost, protocol.ceilingMicros)
+  if ((a + b) * 6n > ceiling) return hold("budget unavailable")
   if (!B.successes || A.successes > B.successes) return hold("no improvement")
   if (A.successes) {
-    const delta = B.cost / B.successes - A.cost / A.successes
-    if (delta > 0 || (delta === 0 && A.successes === B.successes)) return hold("no improvement")
+    const delta = b * BigInt(A.successes) - a * BigInt(B.successes)
+    if (delta > 0n || (delta === 0n && A.successes === B.successes)) return hold("no improvement")
   }
   return { eligible: true, reason: "owner decision required" }
 }

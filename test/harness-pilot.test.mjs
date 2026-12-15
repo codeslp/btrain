@@ -81,6 +81,13 @@ test("hold regressions, invalid comparisons, overspend and inconclusive results"
   }
   assert.equal(evaluate().reason, "incomparable run")
   for (const pair of pairs) pair.A.protocol = pair.B.protocol = pilot.protocol
+  for (const ceilingMicros of [1_800_000, 1_799_999]) {
+    const boundary = freezePilot({ ...fixture(), ceilingMicros })
+    const atLimit = { ...report, arms: { A: { ...arm(10), cost: 0.20 }, B: { ...arm(11), cost: 0.10 } },
+      pairs: pairs.map(p => ({ ...p, A: { ...p.A, protocol: boundary.protocol }, B: { ...p.B, protocol: boundary.protocol } })) }
+    const reviewed = new Map([["t0", { ...decisions.get("t0"), manifest: boundary.protocol.manifest }]])
+    assert.equal(assessScreen(boundary, atLimit, reviewed).eligible, ceilingMicros === 1_800_000)
+  }
   report.stop = true
   assert.equal(evaluate().eligible, false)
   report.stop = false
