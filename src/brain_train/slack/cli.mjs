@@ -293,7 +293,7 @@ async function status(readers, io) {
 async function listen(options, readers, io) {
   if (options.install !== undefined) {
     try {
-      if (options.install !== true || options.stop || options.resume || options.once) {
+      if (options.install !== true || options.stop || options.resume) {
         throw new Error("Use --install separately from listener controls.")
       }
       await installListener(readers, io)

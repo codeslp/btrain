@@ -211,6 +211,7 @@ Several repositories can share one channel: every card, reply, and board line na
 | Command | What it does |
 |---------|--------------|
 | `btrain slack setup [--channel <id>] [--operator <id>]` | Write or update `~/.btrain/slack.json` and map this repository to a channel |
+| `btrain slack listen --install` | Stage a macOS launch agent or print a Linux user unit without starting it |
 | `btrain slack status` | Show the toggle, where the token comes from, the channel, queued entries, a pause, the last error, and the board's pin |
 | `btrain slack channels` | Show which repositories map to which channel, and the catch-all |
 | `btrain slack test` | Check the token, post one test message, and clear a pause |
@@ -258,9 +259,11 @@ Test `btrain slack listen` in the foreground from a stable checkout.
 `btrain> pause`. Run `btrain slack listen --resume` to ignore messages sent
 during the pause and resume listening.
 
-`btrain slack listen --install` writes a macOS LaunchAgent and prints the
-load command. On Linux it prints a systemd user unit for inspection. Neither
-action enables the service. Reinstall if the checkout or runtime path moves.
+`btrain slack listen --install` stages a macOS plist under `~/.btrain/slack/services/` and prints the
+command to load it for the current login. This directory also holds the listener output and error logs.
+On Linux the command prints a systemd user unit for inspection. Neither action enables login startup.
+The service uses the default `~/.btrain` home even if you tested with a custom `BRAIN_TRAIN_HOME`.
+Use a stable checkout and regenerate the service definition if its paths change.
 
 The planned command set also includes `status`, `flush`, `poll-pr`,
 `retry-review` and `start`. Check listener support before relying on these

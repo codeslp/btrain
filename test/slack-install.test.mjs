@@ -13,21 +13,28 @@ async function install(t, platform, options = {}) {
   const out = s => lines.push(s)
   const secret = randomUUID()
   const env = { HOME: home, PATH: "/bin:/space & tools", BTRAIN_SLACK_BOT_TOKEN: secret }
-  const code = await runSlackCommand("listen", { install: true, ...options }, { platform, env,
+  const run = () => runSlackCommand("listen", { install: true, ...options }, { platform, env,
     repoRoot: home, cliPath: path.join(home, "cli.mjs"), out, err: out })
+  const code = await run()
   assert.ok(!lines.join("").includes(secret))
-  return { home, code, secret, output: lines.join("\n") }
+  return { home, code, secret, run, output: lines.join("\n") }
 }
 test("macOS writes private escaped launchd arguments and prints a load command", async t => {
-  const { home, code, secret, output } = await install(t, "darwin")
+  const { home, code, secret, run, output } = await install(t, "darwin")
   assert.equal(code, 0)
-  const file = path.join(home, "Library", "LaunchAgents", "com.btrain.slack-listen.plist")
+  await assert.rejects(fs.access(path.join(home, "Library", "LaunchAgents")), { code: "ENOENT" })
+  const file = path.join(home, ".btrain", "slack", "services", "com.btrain.slack-listen.plist")
   const body = await fs.readFile(file, "utf8")
   assert.match(output, /launchctl bootstrap/)
   assert.ok(!body.includes(secret))
   assert.match(body, /space &amp; tools/)
   assert.match(body, /<string>listen<\/string>/)
   assert.doesNotMatch(body, /BOT_TOKEN|>private</)
+  assert.match(body, /StandardErrorPath/)
+  assert.match(body, /StandardOutPath/)
+  assert.doesNotMatch(body, /KeepAlive/)
+  await fs.chmod(file, 0o644)
+  assert.equal(await run(), 0)
   assert.equal((await fs.stat(file)).mode & 0o777, 0o600)
 })
 test("Linux prints only a user unit, refuses unsupported platforms or conflicting options", async t => {
