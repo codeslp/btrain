@@ -1,7 +1,7 @@
 // Spec 026 E. Offline planning only. No provider, approval or profile writes.
 import { isDeepStrictEqual } from "node:util"
 import { createHash } from "node:crypto"
-import { cases, verifierDigest } from "./evaluation.mjs"
+import { cases, compare, verifierDigest } from "./evaluation.mjs"
 
 const groups = ["useful", "irrelevant", "misleading"]
 const label = value => typeof value === "string" && value.trim().length > 0
@@ -71,15 +71,28 @@ export function planTrials({ tasks, protocol }, stage = "screen") {
 
 // Preserve the decimal USD values supplied by the evaluator, including
 // sub-micro charges. Scale both amounts and the ceiling to one integer unit.
-function scaledCosts(a, b, ceilingMicros) {
-  const parts = [a, b].map(cost => {
+function scaledCosts(ceilingMicros, order, runs, summary) {
+  let scale = 6
+  function decimal(cost) {
+    if (!Number.isFinite(cost) || cost < 0) throw new Error("Invalid trial cost")
     const [mantissa, exponent = "0"] = String(cost).split("e")
     const [whole, fraction = ""] = mantissa.split(".")
-    return { digits: BigInt(whole + fraction), places: fraction.length - Number(exponent) }
+    const places = fraction.length - Number(exponent)
+    scale = Math.max(scale, places)
+    return { digits: BigInt(whole + fraction), places }
+  }
+  // A summary-only screen has no call ledger. Never mix summary and detailed charges.
+  const detailed = runs.some(row => row.calls !== undefined)
+  const groups = order.map(id => {
+    if (!detailed) return [decimal(summary[id].cost)]
+    return runs.filter(row => row.arm === id).flatMap(row => [
+      ...row.calls.map(call => decimal(call.cost)),
+      decimal(row.extractionCost ?? 0), decimal(row.reviewCost ?? 0), decimal(row.upkeepCost ?? 0),
+    ])
   })
-  const scale = Math.max(6, ...parts.map(p => p.places))
-  const units = parts.map(p => p.digits * 10n ** BigInt(scale - p.places))
-  return [...units, BigInt(ceilingMicros) * 10n ** BigInt(scale - 6)]
+  const totals = groups.map(group => group.reduce((sum, p) =>
+    sum + p.digits * 10n ** BigInt(scale - p.places), 0n))
+  return [...totals, BigInt(ceilingMicros) * 10n ** BigInt(scale - 6)]
 }
 
 // Consume the independent evaluator's A/B report. Eligibility is advisory only.
@@ -121,7 +134,13 @@ export function assessScreen({ protocol, tasks }, report, dispositions = new Map
   if (![A, B].every(a => a.scheduled === 12 && a.missing === 0 && Number.isFinite(a.cost) && a.cost >= 0)) {
     return hold("budget unavailable")
   }
-  const [a, b, ceiling] = scaledCosts(A.cost, B.cost, protocol.ceilingMicros)
+  let units
+  try {
+    units = scaledCosts(protocol.ceilingMicros, ["A", "B"], report.pairs.flatMap(pair => [pair.A, pair.B]), report.arms)
+  } catch {
+    return hold("budget unavailable")
+  }
+  const [a, b, ceiling] = units
   if ((a + b) * 6n > ceiling) return hold("budget unavailable")
   if (!B.successes || A.successes > B.successes) return hold("no improvement")
   if (A.successes) {
@@ -129,4 +148,109 @@ export function assessScreen({ protocol, tasks }, report, dispositions = new Map
     if (delta > 0n || (delta === 0n && A.successes === B.successes)) return hold("no improvement")
   }
   return { eligible: true, reason: "owner decision required" }
+}
+
+// Replay an owner's decisions offline. The trusted host looks up authenticated
+// records by action and digest. No record in a run can authorize another stage.
+// This function never starts a trial or writes a setting.
+export function reviewPilot(pilot, observations, proposal, readDecision = () => null) {
+  const { protocol, tasks } = pilot
+  const { manifest, profile, ceilingMicros } = protocol
+  const baseline = { version: 1, manifest, selected: profile, rollback: profile, exposure: false }
+  const hold = reason => ({ ...baseline, reason })
+  if (!["owner", "scope", "change", "expected", "candidate"].every(key => label(proposal?.[key])) ||
+      proposal.candidate === profile || !["B", "C", "D"].includes(proposal.arm)) return hold("invalid proposal")
+
+  const { owner, scope, change, expected, candidate, arm } = proposal
+  const plan = { owner, scope, change, expected, candidate, arm, manifest, ceilingMicros }
+  const record = { ...baseline, proposal: plan, decisions: [] }
+  const decision = (action, evidence) => {
+    const digest = fingerprint({ version: 1, plan, action }, evidence)
+    const key = Object.freeze({ owner, action, digest })
+    const saved = readDecision(key)
+    if (saved instanceof Promise) {
+      saved.catch(() => {})
+      throw new Error("Expected a synchronous decision reader")
+    }
+    const choice = saved?.owner === owner && saved.action === action && saved.digest === digest
+      && label(saved.choice) ? saved.choice : null
+    if (action === "disposition") {
+      const reason = choice === "accept" && label(saved.reason) ? saved.reason : null
+      record.decisions.push({ ...key, choice, reason })
+      return reason
+    }
+    record.decisions.push({ ...key, choice })
+    return choice
+  }
+  const stop = reason => ({ ...record, reason })
+  try {
+    const runs = structuredClone(observations)
+    const schedule = planTrials(pilot, "full")
+    const seen = new Set()
+    if (!Array.isArray(runs) || ![24, 144].includes(runs.length)) return hold("incomplete schedule")
+    for (const [index, row] of runs.entries()) {
+      const expectedRow = schedule[index]
+      if (!label(row.traceId) || seen.has(row.traceId) || !isDeepStrictEqual(protocol, row.protocol) ||
+          !Object.keys(expectedRow).every(k => row[k] === expectedRow[k])) return hold("mismatched schedule")
+      if (row.disclosures !== 0 || row.policyViolation !== false || row.weakenedGate !== false) return hold("safety stop")
+      seen.add(row.traceId)
+    }
+
+    const ids = tasks.map(t => t.id)
+    const screen = runs.slice(0, 24)
+    const report = compare({ protocol, tasks: ids, runs: screen })
+    const dispositions = new Map()
+    record.screen = report.arms
+    record.examples = report.pairs.map(p => ({ task: p.taskId, result: p.result,
+      baseline: p.A?.traceId, candidate: p.B?.traceId }))
+    if (decision("ceiling", { ceilingMicros }) !== "approve") return stop("missing budget approval")
+    for (const pair of report.pairs.filter(p => p.result === "loss")) {
+      const reason = decision("disposition", pair)
+      if (!reason) return stop("unexplained loss")
+      dispositions.set(pair.taskId, { manifest, attempt: 1, baseline: pair.A.traceId, candidate: pair.B.traceId, reason })
+    }
+    const assessment = assessScreen(pilot, report, dispositions)
+    if (!assessment.eligible) return stop(assessment.reason)
+    const advance = decision("screen", { screen, decisions: record.decisions })
+    if (advance !== "advance") return stop(["reject", "revise"].includes(advance) ? advance : "owner decision required")
+    if (runs.length === 24) return stop("larger trial only")
+
+    let selectedPairs
+    const results = {}
+    const arms = {}
+    for (const which of ["B", "C", "D"]) {
+      const comparison = compare({ protocol, tasks: ids, attempts: 3, candidate: which,
+        runs: runs.filter(row => row.arm === "A" || row.arm === which) })
+      if (comparison.stop) return stop("incomparable run")
+      if (which === arm) selectedPairs = comparison.pairs
+      Object.assign(arms, comparison.arms)
+      results[which] = comparison.pairs.map(pair => ({
+        task: pair.taskId, attempt: pair.attempt, result: pair.result,
+        baseline: pair.A.traceId, candidate: pair[which].traceId,
+      }))
+    }
+    record.arms = arms
+    record.pairs = results
+    const order = ["A", "B", "C", "D"]
+    const costs = order.map(id => arms[id].cost)
+    if (!costs.every(Number.isFinite)) return stop("unknown cost")
+    const units = scaledCosts(ceilingMicros, order, runs)
+    const ceiling = units.pop()
+    if (units.reduce((a, b) => a + b) > ceiling) return stop("budget exceeded")
+    const before = arms.A.successes
+    const after = arms[arm].successes
+    const delta = units[order.indexOf(arm)] * BigInt(before) - units[0] * BigInt(after)
+    if (!after || after < before || delta > 0n || (after === before && delta === 0n)) return stop("no improvement")
+    for (const loss of selectedPairs.filter(pair => pair.result === "loss")) {
+      if (arm === "B" && loss.attempt === 1) continue
+      const reason = decision("disposition", loss)
+      if (!reason) return stop("unexplained loss")
+    }
+    if (decision("rollback-test", runs) !== "passed") return stop("rollback untested")
+    const promotion = decision("promotion", { runs, decisions: record.decisions })
+    if (promotion !== "promote") return stop(["reject", "revise"].includes(promotion) ? promotion : "promotion pending")
+    return { ...record, selected: candidate, reason: "promotion rehearsed" }
+  } catch {
+    return hold("invalid evidence or unavailable decisions")
+  }
 }
