@@ -458,12 +458,19 @@ export async function createListener({
   // A turn whose thread read the budget deferred waits for the next cycle,
   // at most this many times (about five minutes at the default pollSeconds).
   const MAX_INPUT_DEFERRALS = 30
+  // What a waiting turn is woken with when `stop()` cancels it, kept apart
+  // from the paused/not-paused verdict a cycle wakes it with.
+  const ABORTED = Symbol("aborted")
   let cycleWaiters = []
+  // A waiting turn is woken by every cycle, paused or not, and is told which
+  // it was: a turn woken by a paused cycle is dropped rather than left
+  // waiting, and the verdict comes from that cycle, so a pause lifted right
+  // after it cannot turn the drop back into a run.
   const nextCycle = () => new Promise((resolve) => cycleWaiters.push(resolve))
-  const wakeTurns = () => {
+  const wakeTurns = (paused) => {
     const waiting = cycleWaiters
     cycleWaiters = []
-    for (const resolve of waiting) resolve()
+    for (const resolve of waiting) resolve(paused)
   }
 
   const finishTurn = async (channel, thread) => {
@@ -514,21 +521,37 @@ export async function createListener({
     const key = `${action.channel}:${action.thread}`
     const controller = new AbortController()
     const runner = listening.orchestrator.runner
+    // Paused while this turn waited on a deferred read: no read, no run, no
+    // reply; the thread is freed at the next cycle, as a pause drops the rest
+    // of what was read. A turn whose input is already built still finishes.
+    const dropWhilePaused = () => {
+      log(`conversation turn in ${action.channel} ${action.thread}: dropped, the listener is paused`)
+      finished.push({ channel: action.channel, thread: action.thread, text: null })
+    }
     const promise = (async () => {
       let text = RUN_REPLIES.failed
-      const aborted = new Promise((resolve) => controller.signal.addEventListener("abort", () => resolve(true), { once: true }))
+      let deferred = false
+      const aborted = new Promise((resolve) => controller.signal.addEventListener("abort", () => resolve(ABORTED), { once: true }))
       try {
         let built = await buildTurnInput(action)
         for (let waits = 0; built.deferred; waits += 1) {
+          deferred = true
           if (waits >= MAX_INPUT_DEFERRALS) {
             built = { input: "", reason: `the thread read stayed deferred for ${MAX_INPUT_DEFERRALS} cycles` }
             break
           }
           log(`conversation turn in ${action.channel} ${action.thread}: the thread read was deferred; waiting for the next cycle`)
-          if (await Promise.race([nextCycle().then(() => false), aborted])) return
+          const woke = await Promise.race([nextCycle(), aborted])
+          if (woke === ABORTED) return
+          // The cycle that woke this turn was paused, or a pause landed since:
+          // no read, so nothing of the thread is read while paused.
+          if (woke === true || (await isPaused(slackDir))) return dropWhilePaused()
           built = await buildTurnInput(action)
         }
         const { input, reason } = built
+        // A pause may have landed while the input was built: a turn that
+        // waited is dropped at the runner rather than run under the pause.
+        if (input && deferred && (await isPaused(slackDir))) return dropWhilePaused()
         if (!input) {
           log(`conversation turn in ${action.channel} ${action.thread}: ${reason}`)
         } else if (!stillMine()) {
@@ -565,7 +588,7 @@ export async function createListener({
     while (finished.length > 0) {
       if (!stillMine()) return
       const item = finished.shift()
-      await post(item.channel, item.thread, item.text)
+      if (item.text !== null) await post(item.channel, item.thread, item.text)
       if (!(await finishTurn(item.channel, item.thread))) return
     }
   }
@@ -631,8 +654,11 @@ export async function createListener({
       pausedThisCycle = false
       await postFinishedTurns()
       if (lost) return { status: "lost-lease" }
-      wakeTurns()
       const paused = await isPaused(slackDir)
+      // Every cycle wakes the turns waiting on a deferred read, paused or
+      // not: a paused cycle wakes them to drop them, so a pause does not
+      // leave a turn waiting for a cycle that never comes.
+      wakeTurns(paused)
       if (!paused && state.paused && !resume()) return { status: "lost-lease" }
       if (!paused && !readingStopped && token) {
         const channels = [...new Set(served.map((repo) => repo.channel))].filter((channel) => !stoppedChannels.has(channel))
