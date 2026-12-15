@@ -8,14 +8,6 @@
 // slack/verbs.mjs. Their end-to-end form, through a running listener, is
 // added by the workstream that builds the listener.
 //
-// The skipped tests are written against the planned interfaces: a listener in
-// `slack/listen.mjs` (WS3) built as
-// `createListener({ home, fetch, readers, cliPath, spawn, execFile, now })`
-// with `cycle()` and `stop()`, `slack/runner.mjs` (WS4), and
-// `slack/commands.mjs` (WS5). None exists yet, so each is imported inside a
-// test body, never at module load. The workstream that enables a test fixes a
-// name here if it settles on another one and says so in its handoff.
-//
 // No test calls Slack or starts a real model: reads and posts go to the fake
 // of test/helpers/fake-slack.mjs. Every test that creates a btrain home or a
 // repository puts it in a temporary directory, so none reads the real
@@ -29,6 +21,7 @@ import path from "node:path"
 import { execFile } from "node:child_process"
 import { fileURLToPath } from "node:url"
 import { promisify } from "node:util"
+import { installFakeOrchestratorRunner, readFakeOrchestratorRecords, writeFakeOrchestratorControl } from "./helpers/fake-orchestrator-runner.mjs"
 import { createFakeSlack } from "./helpers/fake-slack.mjs"
 import { decide } from "../src/brain_train/slack/decide.mjs"
 import { parseOperatorCommand } from "../src/brain_train/slack/grammar.mjs"
@@ -97,6 +90,41 @@ function heardInput(message, { source = "history", parentTs = "" } = {}) {
     heard,
     command: heard.heard === HEARD.COMMAND ? parseOperatorCommand(message.text, CHANNEL_CONTEXT) : undefined,
   }
+}
+
+// Run through the listener, including the profile probe and a real child
+// process. The only configured executable is the temporary fake runner.
+async function conversation(reply) {
+  const { createListener } = await slackModule("listen.mjs")
+  const { home, env } = await createListenFixture()
+  const runner = await installFakeOrchestratorRunner(path.join(home, "fake-runner"))
+  await writeFakeOrchestratorControl(runner, { runs: [{ raw: "9.9.9 (Claude Code)\n" }, {}, { reply }] })
+  const file = path.join(home, "slack.json")
+  const settings = JSON.parse(await fs.readFile(file, "utf8"))
+  settings.orchestrator.runner = runner.executable + " -p"
+  await fs.writeFile(file, JSON.stringify(settings))
+  const fake = createFakeSlack({ expectedToken: TOKEN })
+  const parent = { type: "message", user: OPERATOR, ts: tsAt(NOW), text: `<@${BOT}> what is pending?` }
+  fake.history(CHANNEL, [parent])
+  fake.replies(CHANNEL, parent.ts, [parent])
+  const log = []
+  const listener = await createListener({ home, env, fetch: fake.fetch, now: () => NOW + 1000, log: line => log.push(line) })
+  try {
+    assert.equal((await listener.acquire()).ok, true)
+    await listener.profileReady
+    assert.equal(listener.profile.ok, true)
+    await listener.cycle()
+    await listener.turnsSettled()
+    await listener.cycle()
+  } finally {
+    await listener.stop()
+  }
+  const records = await readFakeOrchestratorRecords(runner)
+  assert.equal(records.length, 3, "version, profile check and one turn")
+  assert.match(records[2].stdin, /what is pending/)
+  const replies = fake.posts.filter(post => post.body.thread_ts === parent.ts)
+  assert.equal(replies.length, 1)
+  return { home, records, log, posts: fake.posts, text: replies[0].body.text }
 }
 
 describe("the listener invariant harness itself", () => {
@@ -241,35 +269,44 @@ describe("spec 025 listener invariants", () => {
     }
   })
 
-  it("7. an orchestrator run starts with exactly its profile's arguments, in an empty directory, with only the allowed environment", { skip: "WS4: the model run (T024)" }, async () => { // btrain-allow: skipped-test
-    const runner = await slackModule("runner.mjs")
-    const profile = runner.resolveProfile("claude -p")
-    assert.ok(profile, "claude -p has a profile")
-    assert.equal(runner.resolveProfile("claude -p --dangerously-skip-permissions"), null)
-    assert.equal(runner.resolveProfile("sh -c claude"), null)
-    for (const name of Object.keys(runner.runEnvironment({ ...process.env, BTRAIN_SLACK_BOT_TOKEN: TOKEN, GITHUB_TOKEN: "x", OPENAI_API_KEY: "x" }))) {
-      assert.doesNotMatch(name, /KEY|TOKEN|BTRAIN|SLACK/, name)
-    }
+  it("7. the listener runs the exact isolated profile in an empty directory", async () => {
+    const { ALLOWED_ENV_NAMES, resolveProfile } = await slackModule("runner.mjs")
+    assert.equal(resolveProfile("claude -p --dangerously-skip-permissions").ok, false)
+    assert.equal(resolveProfile("sh -c claude").ok, false)
+    const { records } = await conversation("done")
+    const turn = records[2]
+    assert.deepEqual(turn.argv, ["-p", "--tools", "", "--safe-mode", "--restricted", "--strict-mcp-config",
+      "--no-session-persistence", "--permission-prompts", "none", "--disable-slash-commands",
+      "--output-format", "stream-json", "--verbose"])
+    assert.deepEqual(turn.cwdListing, [])
+    for (const name of turn.envNames) assert.ok(ALLOWED_ENV_NAMES.includes(name), name)
+    await assert.rejects(fs.stat(turn.cwd), { code: "ENOENT" })
   })
 
-  it("8. nothing a model wrote is posted before the text handling of spec 024 FR-8", { skip: "WS4: the model run (T024); the reply split itself is tested in test/slack-reply.test.mjs" }, async () => { // btrain-allow: skipped-test
-    const { createListener } = await slackModule("listen.mjs")
-    const fixture = await createListenFixture()
-    const fake = createFakeSlack({ expectedToken: TOKEN })
-    const listener = await createListener({ home: fixture.home, fetch: fake.fetch, env: fixture.env, now: () => NOW })
-    await listener.cycle()
-    for (const post of fake.posts) {
-      assert.doesNotMatch(post.body.text.replace(/<@U[A-Z0-9]+>/g, ""), /<|:\/\//, "no mention or link from model text")
-    }
+  it("8. model text passes through spec 024 FR-8 before posting", async () => {
+    const secret = ["AKIA", "ABCDEFGHIJKLMNOP"].join("")
+    const { text } = await conversation("answer " + secret + " <@U0000OTHR> https://example.test/x")
+    assert.match(text, /answer .*\[redacted\]/)
+    assert.ok(!text.includes(secret))
+    assert.doesNotMatch(text, /<@|https?:\/\//)
   })
 
-  it("9. the Slack token is in no model input, child environment, state file, log line, or reply", { skip: "WS4: the model run (T024)" }, async () => { // btrain-allow: skipped-test
-    const fixture = await createListenFixture()
-    const files = await fs.readdir(path.join(fixture.home, "slack"), { recursive: true }).catch(() => [])
-    for (const file of files) {
-      const text = await fs.readFile(path.join(fixture.home, "slack", file), "utf8").catch(() => "")
-      assert.ok(!text.includes(TOKEN), file)
+  it("9. the Slack token is in no model input, child environment, state file, log line, or reply", async () => {
+    const { home, records, log, posts, text } = await conversation("answer without credentials")
+    assert.match(text, /answer without credentials/)
+    for (const record of records) {
+      for (const name of record.envNames) assert.doesNotMatch(name, /KEY|TOKEN|BTRAIN|SLACK/)
     }
+    assert.ok(!JSON.stringify({ records, log, posts }).includes(TOKEN))
+    const dir = path.join(home, "slack")
+    const scan = async folder => {
+      for (const entry of await fs.readdir(folder, { withFileTypes: true })) {
+        const file = path.join(folder, entry.name)
+        if (entry.isDirectory()) await scan(file)
+        if (entry.isFile()) assert.ok(!(await fs.readFile(file, "utf8")).includes(TOKEN), entry.name)
+      }
+    }
+    await scan(dir)
   })
 
   // In WS3 a command starts no child yet; WS5 (T027) gives this its teeth.
