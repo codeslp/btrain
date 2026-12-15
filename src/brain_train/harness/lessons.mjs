@@ -49,10 +49,12 @@ export function lessonStore({ root, actor, claim, policy, canCapture, canVerify,
     }
   }
 
-  async function read({ dir, file }) {
+  async function read({ dir, file }, purge = false) {
     requireValid((await fs.lstat(dir)).isDirectory())
     const stat = await fs.lstat(file)
-    requireValid(stat.isFile() && stat.nlink === 1 && stat.size <= 4 * 1024 * 1024)
+    requireValid(stat.isFile() && stat.nlink === 1)
+    if (purge) return { schema: 1, store: randomUUID(), notes: [] }
+    requireValid(stat.size <= 4 * 1024 * 1024)
     const state = JSON.parse(await fs.readFile(file, "utf8"))
     requireValid(state.schema === 1 && state.store && Array.isArray(state.notes))
     return state
@@ -62,7 +64,7 @@ export function lessonStore({ root, actor, claim, policy, canCapture, canVerify,
   // independently of opt-in. Disabled stores never accept new evidence.
   async function write(update, operation = "review") {
     const allowed = async () => {
-      if (operation === "withdraw") return null
+      if (["withdraw", "reject", "suspend"].includes(operation)) return null
       if (operation === "purge") {
         requireValid(await canPurge?.(actor) === true)
         return null
@@ -77,16 +79,22 @@ export function lessonStore({ root, actor, claim, policy, canCapture, canVerify,
     await fs.mkdir(loc.dir, { recursive: true, mode: 0o700 })
     requireValid((await fs.lstat(loc.dir)).isDirectory())
     return withFileLock(loc.file + ".lock", async () => {
-      const state = await read(loc).catch(error => {
+      const state = await read(loc, operation === "purge").catch(error => {
         if (error.code !== "ENOENT") throw error
         return { schema: 1, store: randomUUID(), notes: [] }
       })
-      const result = await update(state.notes, version)
+      let reviewerRequired = false
+      const checkReviewer = async () => {
+        reviewerRequired = true
+        requireValid(await canVerify?.(actor, claim) === true)
+      }
+      const result = await update(state.notes, version, checkReviewer)
       const tmp = loc.file + "." + randomUUID()
       const json = JSON.stringify(state)
       requireValid(Buffer.byteLength(json) <= 4 * 1024 * 1024)
       try {
         await fs.writeFile(tmp, json, { flag: "wx", mode: 0o600 })
+        if (reviewerRequired) await checkReviewer()
         requireValid(await allowed() === version)
         await fs.rename(tmp, loc.file)
       } finally {
@@ -106,7 +114,7 @@ export function lessonStore({ root, actor, claim, policy, canCapture, canVerify,
     return write(async (notes, version) => {
       requireValid(Number.isSafeInteger(expires) && expires > Date.now() && await compatible(evidence))
       requireValid(Buffer.byteLength(pointerLine({ trigger: text(trigger), check: text(check), source: evidence })) <= 150)
-      const key = digest(JSON.stringify([evidence, trigger, text(task), claim, version]))
+      const key = digest(JSON.stringify([evidence, trigger, text(task), claim]))
       const duplicate = notes.find(n => n.key === key)
       if (duplicate) {
         requireValid(duplicate.status !== "rejected" && (duplicate.actor === actor || duplicate.status === "verified"))
@@ -121,31 +129,33 @@ export function lessonStore({ root, actor, claim, policy, canCapture, canVerify,
   }
 
   async function change(ref, action, successor) {
-    return write(async (notes, version) => {
+    requireValid(["verify", "reject", "replace", "suspend", "withdraw"].includes(action))
+    return write(async (notes, version, checkReviewer) => {
       const idx = notes.findIndex(n => n.id === ref.id && n.version === ref.version)
       const note = notes[idx]
       requireValid(note?.claim === claim && note.source)
-      const reviewer = actor.toLowerCase() !== note.actor.toLowerCase() && await canVerify?.(actor, claim) === true
+      if (!(actor === note.actor && ["withdraw", "suspend"].includes(action))) {
+        requireValid(actor.toLowerCase() !== note.actor.toLowerCase())
+        await checkReviewer()
+      }
       const next = { id: note.id, version: note.version + 1, updated: Date.now(), by: actor }
       if (action === "withdraw" || action === "reject") {
-        requireValid(reviewer || (action === "withdraw" && actor === note.actor))
         notes[idx] = action === "withdraw" ? { ...next, status: "withdrawn" } : { ...next, status: "rejected", key: note.key }
       } else if (action === "replace") {
         const replacement = notes.find(n => n.id === successor?.id && n.version === successor.version)
-        requireValid(reviewer && replacement?.status === "verified" && replacement.claim === claim &&
+        requireValid(replacement?.status === "verified" && replacement.claim === claim &&
           replacement.id !== note.id && replacement.policy === version && replacement.expires > Date.now() &&
           await compatible(replacement.source))
         notes[idx] = { ...next, status: "superseded", successor: replacement.id }
       } else if (action === "suspend") {
-        requireValid(reviewer || actor === note.actor)
         Object.assign(note, next, { status: "suspended" })
       } else {
-        requireValid(action === "verify" && reviewer && ["draft", "suspended"].includes(note.status) &&
-          note.policy === version && note.expires > Date.now() && await compatible(note.source))
-        Object.assign(note, next, { status: "verified" })
+        requireValid(action === "verify" && ["draft", "suspended"].includes(note.status) &&
+          note.expires > Date.now() && await compatible(note.source))
+        Object.assign(note, next, { status: "verified", policy: version })
       }
       return token(next)
-    }, action === "withdraw" ? "withdraw" : "review")
+    }, action)
   }
 
   async function select(query) {
@@ -195,9 +205,7 @@ export function lessonStore({ root, actor, claim, policy, canCapture, canVerify,
   // set from the source of truth, so there is no second copy to invalidate.
   async function purge() {
     return write(async notes => {
-      const count = notes.length
-      notes.length = 0
-      notes.push({ id: randomUUID(), version: 1, status: "purged", updated: Date.now(), count })
+      notes.push({ id: randomUUID(), version: 1, status: "purged", updated: Date.now() })
     }, "purge")
   }
   return { propose, change, lookup, expand, purge }

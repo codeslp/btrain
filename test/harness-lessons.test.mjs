@@ -121,3 +121,49 @@ test("capture authority and usable pointer size are checked before publication",
   await assert.rejects(lessonStore({ ...opts, canCapture: () => false }).propose(input))
   await assert.rejects(author.propose({ ...input, check: "x".repeat(160) }))
 })
+test("a reviewer losing authority before publication cannot change a draft", async t => {
+  const { opts, input, author, reviewer } = await fixture(t)
+  const ref = await author.propose(input)
+  for (const action of ["verify", "reject", "withdraw", "suspend"]) {
+    let calls = 0
+    const revoked = lessonStore({ ...opts, actor: "beta", canVerify: () => ++calls === 1 })
+    await assert.rejects(revoked.change(ref, action))
+  }
+  await reviewer.change(ref, "verify")
+})
+test("authorized purge replaces corrupt or unknown data but refuses hard links", async t => {
+  const { root, opts, input, author } = await fixture(t)
+  await author.propose(input)
+  const owner = lessonStore({ ...opts, canPurge: () => true })
+  const file = path.join(root, ".git", "btrain-lessons", "records.json")
+  for (const bytes of ["{", '{"schema":99}', "x".repeat(4194305)]) {
+    await fs.writeFile(file, bytes)
+    await assert.rejects(author.propose(input))
+    await owner.purge()
+    assert.equal(JSON.parse(await fs.readFile(file, "utf8")).notes[0].status, "purged")
+  }
+  await fs.link(file, file + ".alias")
+  await assert.rejects(owner.purge())
+})
+test("policy changes preserve one event and require independent revalidation", async t => {
+  const { input, opts, query, author, policy, reviewer } = await fixture(t)
+  const draft = await author.propose(input)
+  await assert.rejects(lessonStore({ ...opts, actor: "other" }).propose(input))
+  const ref = await reviewer.change(draft, "verify")
+  policy.version = "v2"
+  assert.equal(await author.lookup(query), null)
+  assert.deepEqual(await author.propose(input), ref)
+  const suspended = await reviewer.change(ref, "suspend")
+  await reviewer.change(suspended, "verify")
+  assert.ok(await author.lookup(query))
+})
+test("suspend and reject remain available without capture, rejected accounts stay rejected", async t => {
+  const { input, author, policy, reviewer, query } = await fixture(t)
+  const ref = await reviewer.change(await author.propose(input), "verify")
+  policy.capture = false
+  const suspended = await reviewer.change(ref, "suspend")
+  assert.equal(await author.lookup(query), null)
+  await reviewer.change(suspended, "reject")
+  policy.capture = true
+  await assert.rejects(author.propose(input))
+})
