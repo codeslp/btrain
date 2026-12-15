@@ -9,7 +9,7 @@ export function lateDecision({ events, actor, attemptId, verdict, head, lane }) 
   if (attempt?.outcome !== "unresponsive" || attempt.tier !== "other-lab"
     || attempt.reviewer.toLowerCase() !== actor.toLowerCase()) return null
   if (record.lateReviews.some(r => r.attemptId === attemptId)) return "duplicate"
-  return lane.status === "needs-review" && head && head === attempt.head
+  return lane?.status === "needs-review" && head && head === attempt.head
     && record.request?.id === attempt.requestId && record.request.head === head ? "recover" : "record"
 }
 

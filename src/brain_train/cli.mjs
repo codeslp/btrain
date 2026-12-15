@@ -51,8 +51,6 @@ import {
   detectCurrentAgent,
 } from "./core.mjs"
 import { activityKindFor, recordReviewActivity } from "./review/activity.mjs"
-import { execFile } from "node:child_process"
-import { promisify } from "node:util"
 import { acknowledge, lateDecision, lateWarnings } from "./review/late.mjs"
 import { reviewRound, verifyAttempt } from "./review/continuity.mjs"
 import { activeAttempt, foldReviewRecord, formatReviewLine } from "./review/record.mjs"
@@ -717,16 +715,10 @@ async function recordMovedReview(options, verdict, attemptId) {
     const record = foldReviewRecord(events)
     const attempt = record.attempts.find(a => a.id === attemptId)
     if (attempt?.outcome !== "unresponsive") return false
-    const { current: lane } = await checkHandoff(root, { laneId })
-    let head = ""
-    if (lane.status === "needs-review") {
-      const branch = record.request?.branch
-      const ref = branch && branch !== "HEAD" ? "refs/heads/" + branch : "HEAD"
-      const result = await promisify(execFile)("git", ["rev-parse", "--verify", "--end-of-options", ref], { cwd: root })
-      head = result.stdout.trim()
-    }
-    const decision = lateDecision({ events, actor, attemptId, verdict, head, lane })
-    if (decision === "duplicate") return true
+    // WS5 owns recovery inside the transition writer. Until then, preserve
+    // the finding even if the branch was renamed, deleted or unchanged.
+    const decision = lateDecision({ events, actor, attemptId, verdict })
+    if (decision === "duplicate") return "duplicate"
     if (decision !== "record") return false
     const summary = typeof options.summary === "string" ? options.summary : ""
     await appendWorkflowEvent(root, config, { type: "late-review", laneId, actor,
@@ -1842,8 +1834,9 @@ async function enforcePeerReviewScope(command, rest) {
   // A verdict must not link a PR or inject next-action instructions.
   if (verdict && !["final", "override-id", "pr", "next", "owner", "allow-pr", "allow-merge"].some(flag => options[flag] !== undefined)) {
     const round = reviewRound()
-    if (round.id && await recordMovedReview(options, subcommand, round.id)) {
-      console.log("Late verdict recorded without changing the lane.")
+    const late = round.id && await recordMovedReview(options, subcommand, round.id)
+    if (late) {
+      console.log(late === "duplicate" ? "Late verdict already recorded." : "Late verdict recorded without changing the lane.")
       return true
     }
     if (current?.status === "needs-review" && current.lastUpdated === round.updated) return

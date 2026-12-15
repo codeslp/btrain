@@ -5,7 +5,7 @@ import { lateDecision, guardLateReviews, acknowledge, lateWarnings } from "../sr
 const head = "a".repeat(40)
 const events = [
   { type: "claim" },
-  { type: "review-request", details: { requestId: "r", head } },
+  { type: "review-request", details: { requestId: "r", branch: "topic", head } },
   { type: "review-attempt", details: { attemptId: "a", requestId: "r", reviewer: "beta", head, tier: "other-lab" } },
   { type: "review-attempt-ended", details: { attemptId: "a", outcome: "unresponsive" } },
 ]
@@ -52,18 +52,31 @@ test("CLI shows late changes, checks verified ownership and refuses mixed writes
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "late-review-"))
   t.after(() => fs.rm(root, { recursive: true, force: true }))
   const repo = path.join(root, "repo")
-  await exec("git", ["init", "-q", repo])
+  await exec("git", ["init", "-q", "-b", "main", repo])
   const cli = (agent, ...args) => exec(process.execPath, [path.resolve("src/brain_train/cli.mjs"), ...args],
     { cwd: repo, env: { ...process.env, BRAIN_TRAIN_HOME: path.join(root, "home"), BTRAIN_AGENT: agent, CI: "true" } })
   await cli("alpha", "init", repo, "--tracked", "--agent", "alpha", "--agent", "beta", "--core-only", "--no-hooks")
+  const git = async (...args) => (await exec("git", ["-C", repo, "-c", "user.email=test@example.org",
+    "-c", "user.name=fixture", "-c", "commit.gpgsign=false", ...args])).stdout.trim()
+  await git("commit", "--allow-empty", "-qm", "base")
+  await git("checkout", "-qb", "topic")
   await cli("alpha", "handoff", "claim", "--lane", "a", "--task", "work", "--owner", "alpha", "--reviewer", "beta", "--files", "src/")
+  await fs.mkdir(path.join(repo, "src"), { recursive: true })
+  await fs.writeFile(path.join(repo, "src", "file"), "change")
+  await git("add", "src/file")
+  await git("commit", "-qm", "change")
+  await cli("alpha", "handoff", "update", "--lane", "a", "--status", "needs-review", "--actor", "alpha",
+    "--base", "main", "--no-dispatch", "--preflight", "read files", "--changed", "src/file",
+    "--verification", "node --test", "--verification", "- [X] code-simplifier passed",
+    "--gap", "none", "--why", "exercise late verdict", "--review-ask", "check it")
   const config = await readProjectConfig(repo)
+  await git("branch", "-m", "renamed")
   for (const event of events.slice(1)) await appendWorkflowEvent(repo, config, { ...event, actor: "alpha", laneId: "a" })
   const submit = () => exec(process.execPath, [path.resolve("src/brain_train/cli.mjs"), "handoff", "request-changes", "--lane", "a", "--summary", "late finding"],
     { cwd: repo, env: { ...process.env, BRAIN_TRAIN_HOME: path.join(root, "home"), BTRAIN_AGENT: "beta",
       BTRAIN_PEER_REVIEW: "1", BTRAIN_PEER_REVIEW_ROUND: JSON.stringify({ id: "a" }) } })
   assert.match((await submit()).stdout, /Late verdict recorded/)
-  await submit()
+  assert.match((await submit()).stdout, /already recorded/)
   assert.equal((await readWorkflowEvents(repo, config, "a")).filter(e => e.type === "late-review").length, 1)
   const args = ["handoff", "update", "--lane", "a", "--ack-late-review"]
   assert.match((await cli("alpha", "handoff", "--lane", "a")).stdout, /unacknowledged late review.*late finding/)
