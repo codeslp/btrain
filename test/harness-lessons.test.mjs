@@ -320,3 +320,20 @@ test("expired evidence renews once as a fresh draft and requires independent rev
   assert.ok(await author.lookup(query))
   assert.equal(await author.expand(pointer, query), null)
 })
+
+test("expansion abstains if HEAD switches to unrelated history with identical bytes", async t => {
+  const { author, reviewer, input, query, git, root } = await fixture(t)
+  await reviewer.change(await author.propose(input), "verify")
+  const pointer = await author.lookup(query)
+  assert.ok(pointer)
+  const other = await git("-c", "user.name=fixture", "-c", "user.email=fixture@example.org",
+    "commit-tree", "HEAD^{tree}", "-m", "unrelated")
+  const read = fs.readFile
+  t.mock.method(fs, "readFile", async (target, ...args) => {
+    if (target === path.join(root, "state.js")) await git("checkout", "-q", "--detach", other)
+    return read(target, ...args)
+  })
+  const result = await author.expand(pointer, query)
+  assert.equal(await git("rev-parse", "HEAD"), other)
+  assert.equal(result, null)
+})

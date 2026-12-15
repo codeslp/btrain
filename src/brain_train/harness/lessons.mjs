@@ -35,11 +35,13 @@ export function lessonStore({ root, actor, claim, policy, canCapture, canVerify,
     return { dir, file: path.join(dir, "records.json") }
   }
 
-  async function compatible({ file, revision, fingerprint }) {
+  const currentHead = async () => (await git("rev-parse", "--verify", "HEAD^{commit}")).toString().trim()
+
+  async function compatible({ file, revision, fingerprint }, head) {
     requireValid(/^[a-f0-9]{40}$|^[a-f0-9]{64}$/.test(revision))
     requireValid(!path.isAbsolute(file) && !file.split("/").some(part => ["", ".", "..", ".git"].includes(part)))
     try {
-      await git("merge-base", "--is-ancestor", revision, "HEAD")
+      await git("merge-base", "--is-ancestor", revision, head)
     } catch (error) {
       if (error.code === 1) return false
       throw error
@@ -55,7 +57,7 @@ export function lessonStore({ root, actor, claim, policy, canCapture, canVerify,
     }
     // A missing executable or unreadable Git object makes eligibility unknown.
     return digest(await git("show", revision + ":" + file)) === fingerprint
-      && digest(await git("show", "HEAD:" + file)) === fingerprint
+      && digest(await git("show", head + ":" + file)) === fingerprint
   }
 
   async function read({ dir, file }, purge = false) {
@@ -98,7 +100,9 @@ export function lessonStore({ root, actor, claim, policy, canCapture, canVerify,
         reviewClaim = text(origin)
         requireValid(await canVerify?.(actor, reviewClaim) === true)
       }
-      const result = await update(state.notes, version, checkReviewer)
+      // Withdrawal and purge must still work with an unborn HEAD.
+      const head = version === null ? null : await currentHead()
+      const result = await update(state.notes, version, checkReviewer, head)
       const tmp = loc.file + "." + randomUUID()
       const json = JSON.stringify(state)
       requireValid(Buffer.byteLength(json) <= 4 * 1024 * 1024)
@@ -112,6 +116,7 @@ export function lessonStore({ root, actor, claim, policy, canCapture, canVerify,
           }
         }
         if (reviewClaim) await checkReviewer(reviewClaim)
+        if (head) requireValid(await currentHead() === head)
         requireValid(await allowed() === version)
         await fs.rename(tmp, loc.file)
       } finally {
@@ -128,8 +133,8 @@ export function lessonStore({ root, actor, claim, policy, canCapture, canVerify,
   async function propose(input) {
     const { source, trigger, task, check, observation, recheck, expires } = structuredClone(input)
     const evidence = { file: text(source.file), revision: text(source.revision), fingerprint: text(source.fingerprint) }
-    return write(async (notes, version) => {
-      requireValid(Number.isSafeInteger(expires) && expires > Date.now() && await compatible(evidence))
+    return write(async (notes, version, _checkReviewer, head) => {
+      requireValid(Number.isSafeInteger(expires) && expires > Date.now() && await compatible(evidence, head))
       requireValid(Buffer.byteLength(pointerLine({ trigger: text(trigger), check: text(check), source: evidence })) <= 150)
       const eventKey = eventKeyOf({ source: evidence, trigger, task: text(task), observation: text(observation, 1024),
         check, recheck: text(recheck) })
@@ -153,7 +158,7 @@ export function lessonStore({ root, actor, claim, policy, canCapture, canVerify,
 
   async function change(ref, action, successor) {
     requireValid(["verify", "reject", "replace", "suspend", "withdraw"].includes(action))
-    return write(async (notes, version, checkReviewer) => {
+    return write(async (notes, version, checkReviewer, head) => {
       const idx = notes.findIndex(n => n.id === ref.id && n.version === ref.version)
       const note = notes[idx]
       const recalled = note?.status === "verified" && action === "withdraw"
@@ -169,13 +174,13 @@ export function lessonStore({ root, actor, claim, policy, canCapture, canVerify,
         const replacement = notes.find(n => n.id === successor?.id && n.version === successor.version)
         requireValid(replacement?.status === "verified" && replacement.claim === claim &&
           replacement.id !== note.id && replacement.policy === version && replacement.expires > Date.now() &&
-          await compatible(replacement.source))
+          await compatible(replacement.source, head))
         notes[idx] = { ...next, status: "superseded", successor: replacement.id }
       } else if (action === "suspend") {
         Object.assign(note, next, { status: "suspended" })
       } else {
         requireValid(action === "verify" && ["draft", "suspended"].includes(note.status) &&
-          note.expires > Date.now() && await compatible(note.source))
+          note.expires > Date.now() && await compatible(note.source, head))
         // Drafts are private to a claim. Deduplicate only at publication and
         // keep contrary advice distinct so conflicting observations abstain.
         const eventKey = eventKeyOf(note)
@@ -201,16 +206,18 @@ export function lessonStore({ root, actor, claim, policy, canCapture, canVerify,
     const version = allowed()
     const loc = await location()
     const state = await read(loc)
+    const head = await currentHead()
     let note
     for (const candidate of state.notes) {
       if (candidate.status !== "verified" || candidate.policy !== version || candidate.task !== query.task ||
           candidate.trigger !== query.trigger || candidate.source.file !== query.file ||
-          !(candidate.expires > Date.now()) || !await compatible(candidate.source)) continue
+          !(candidate.expires > Date.now()) || !await compatible(candidate.source, head)) continue
       requireValid(!note)
       note = candidate
     }
     requireValid(note)
     const fresh = await read(loc)
+    requireValid(await currentHead() === head)
     // A new competing note also invalidates this selection.
     requireValid(allowed() === version && note.expires > Date.now() && JSON.stringify(state) === JSON.stringify(fresh))
     return note
