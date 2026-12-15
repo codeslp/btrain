@@ -20,7 +20,7 @@ async function fixture(t) {
   const source = { file: "state.js", revision, fingerprint: createHash("sha256").update("initial").digest("hex") }
   const input = { source, trigger: "state", task: "repair", check: "Check both roots", observation: "secret-example", recheck: "file changes", expires: Date.now() + 100_000 }
   const policy = { mode: "recall", capture: true, recall: true, destinations: ["local"], version: "v1" }
-  const opts = { root, policy: () => policy, actor: "alpha", claim: "c1", canVerify: name => name === "beta" }
+  const opts = { root, policy: () => policy, actor: "alpha", claim: "c1", canCapture: () => true, canVerify: name => name === "beta" }
   const query = { trigger: "state", file: "state.js", task: "repair", destination: "local", budget: 150 }
   return { root, git, input, policy, opts, query, author: lessonStore(opts), reviewer: lessonStore({ ...opts, actor: "beta" }) }
 }
@@ -93,4 +93,31 @@ test("missing revision, contrary evidence and disabled settings cannot expose co
   assert.equal(await lessonStore({ ...opts, root: null }).lookup(query), null)
   policy.mode = "off"
   await assert.rejects(author.propose(input))
+})
+
+test("a checkout reached through a symlink canonicalizes only the repository root", async t => {
+  const { opts, input, reviewer, query, root } = await fixture(t)
+  const alias = root + "-alias"
+  await fs.symlink(root, alias, "dir")
+  t.after(() => fs.unlink(alias))
+  const author = lessonStore({ ...opts, root: alias })
+  await reviewer.change(await author.propose(input), "verify")
+  assert.ok(await author.lookup(query))
+})
+test("disable prevents new proposals but still allows explicit withdrawal and owner purge", async t => {
+  const { opts, input, policy, author, root } = await fixture(t)
+  const ticket = await author.propose(input)
+  await author.propose({ ...input, trigger: "other" })
+  policy.mode = "off"
+  policy.capture = false
+  await author.change(ticket, "withdraw")
+  await assert.rejects(author.propose(input))
+  await lessonStore({ ...opts, canPurge: () => true }).purge()
+  const file = path.join(root, ".git", "btrain-lessons", "records.json")
+  assert.doesNotMatch(await fs.readFile(file, "utf8"), /secret-example/)
+})
+test("capture authority and usable pointer size are checked before publication", async t => {
+  const { opts, input, author } = await fixture(t)
+  await assert.rejects(lessonStore({ ...opts, canCapture: () => false }).propose(input))
+  await assert.rejects(author.propose({ ...input, check: "x".repeat(160) }))
 })

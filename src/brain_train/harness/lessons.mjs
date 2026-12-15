@@ -19,7 +19,7 @@ function text(value, limit = 256) {
   return value
 }
 
-export function lessonStore({ root, actor, claim, policy, canVerify, canPurge }) {
+export function lessonStore({ root, actor, claim, policy, canCapture, canVerify, canPurge }) {
   const tickets = new WeakMap()
   const git = async (...args) => (await exec("git", args, { cwd: root, encoding: "buffer" })).stdout
   async function location() {
@@ -38,7 +38,7 @@ export function lessonStore({ root, actor, claim, policy, canVerify, canPurge })
       requireValid(/^[a-f0-9]{40}$|^[a-f0-9]{64}$/.test(revision))
       requireValid(!path.isAbsolute(file) && !file.split("/").some(part => ["", ".", "..", ".git"].includes(part)))
       await git("merge-base", "--is-ancestor", revision, "HEAD")
-      const absolute = path.resolve(root, file)
+      const absolute = path.resolve(await fs.realpath(root), file)
       requireValid(await fs.realpath(absolute) === absolute)
       requireValid((await fs.stat(absolute)).size <= 1024 * 1024)
       return digest(await git("show", revision + ":" + file)) === fingerprint
@@ -58,13 +58,21 @@ export function lessonStore({ root, actor, claim, policy, canVerify, canPurge })
     return state
   }
 
-  async function write(update) {
-    const allowed = () => {
+  // Explicit removal is authorized by the author or purge capability,
+  // independently of opt-in. Disabled stores never accept new evidence.
+  async function write(update, operation = "review") {
+    const allowed = async () => {
+      if (operation === "withdraw") return null
+      if (operation === "purge") {
+        requireValid(await canPurge?.(actor) === true)
+        return null
+      }
+      if (operation === "capture") requireValid(await canCapture?.(actor, claim) === true)
       const p = policy()
       requireValid(p?.capture === true && ["record", "recall"].includes(p.mode))
       return text(p.version)
     }
-    const version = allowed()
+    const version = await allowed()
     const loc = await location()
     await fs.mkdir(loc.dir, { recursive: true, mode: 0o700 })
     requireValid((await fs.lstat(loc.dir)).isDirectory())
@@ -79,13 +87,17 @@ export function lessonStore({ root, actor, claim, policy, canVerify, canPurge })
       requireValid(Buffer.byteLength(json) <= 4 * 1024 * 1024)
       try {
         await fs.writeFile(tmp, json, { flag: "wx", mode: 0o600 })
-        requireValid(allowed() === version)
+        requireValid(await allowed() === version)
         await fs.rename(tmp, loc.file)
       } finally {
         await fs.rm(tmp, { force: true })
       }
       return result
-    })
+    }, { timeoutMs: 30_000 })
+  }
+
+  function pointerLine(note) {
+    return note.trigger + ": " + note.check + " (" + note.source.file + "@" + note.source.revision.slice(0, 12) + ")"
   }
 
   async function propose(input) {
@@ -93,15 +105,19 @@ export function lessonStore({ root, actor, claim, policy, canVerify, canPurge })
     const evidence = { file: text(source.file), revision: text(source.revision), fingerprint: text(source.fingerprint) }
     return write(async (notes, version) => {
       requireValid(Number.isSafeInteger(expires) && expires > Date.now() && await compatible(evidence))
-      const key = digest(JSON.stringify([evidence, text(trigger), text(task)]))
-      const duplicate = notes.find(n => n.key === key && n.claim === claim && n.policy === version)
-      if (duplicate) return token(duplicate)
+      requireValid(Buffer.byteLength(pointerLine({ trigger: text(trigger), check: text(check), source: evidence })) <= 150)
+      const key = digest(JSON.stringify([evidence, trigger, text(task), claim, version]))
+      const duplicate = notes.find(n => n.key === key)
+      if (duplicate) {
+        requireValid(duplicate.status !== "rejected" && (duplicate.actor === actor || duplicate.status === "verified"))
+        return token(duplicate)
+      }
       const note = { id: randomUUID(), version: 1, status: "draft", actor, claim, policy: version,
         key, source: evidence, trigger, task, check: text(check), observation: text(observation, 1024),
         recheck: text(recheck), expires, created: Date.now() }
       notes.push(note)
       return token(note)
-    })
+    }, "capture")
   }
 
   async function change(ref, action, successor) {
@@ -113,7 +129,7 @@ export function lessonStore({ root, actor, claim, policy, canVerify, canPurge })
       const next = { id: note.id, version: note.version + 1, updated: Date.now(), by: actor }
       if (action === "withdraw" || action === "reject") {
         requireValid(reviewer || (action === "withdraw" && actor === note.actor))
-        notes[idx] = { ...next, status: action === "withdraw" ? "withdrawn" : "rejected" }
+        notes[idx] = action === "withdraw" ? { ...next, status: "withdrawn" } : { ...next, status: "rejected", key: note.key }
       } else if (action === "replace") {
         const replacement = notes.find(n => n.id === successor?.id && n.version === successor.version)
         requireValid(reviewer && replacement?.status === "verified" && replacement.claim === claim &&
@@ -129,7 +145,7 @@ export function lessonStore({ root, actor, claim, policy, canVerify, canPurge })
         Object.assign(note, next, { status: "verified" })
       }
       return token(next)
-    })
+    }, action === "withdraw" ? "withdraw" : "review")
   }
 
   async function select(query) {
@@ -156,7 +172,7 @@ export function lessonStore({ root, actor, claim, policy, canVerify, canPurge })
   async function lookup(query) {
     try {
       const note = await select(query)
-      const line = note.trigger + ": " + note.check + " (" + note.source.file + "@" + note.source.revision.slice(0, 12) + ")"
+      const line = pointerLine(note)
       // UTF-8 byte count is a conservative upper bound for byte-level tokenizers.
       requireValid(Buffer.byteLength(line) <= Math.min(150, query.budget))
       const pointer = Object.freeze({ text: line })
@@ -178,14 +194,11 @@ export function lessonStore({ root, actor, claim, policy, canVerify, canPurge })
   // No persistent retrieval index. Every selection rebuilds its eligible
   // set from the source of truth, so there is no second copy to invalidate.
   async function purge() {
-    requireValid(await canPurge?.(actor) === true)
     return write(async notes => {
-      requireValid(await canPurge(actor) === true)
-      const updated = Date.now()
-      for (const [i, note] of notes.entries()) {
-        notes[i] = { id: note.id, version: note.version + 1, status: "purged", updated }
-      }
-    })
+      const count = notes.length
+      notes.length = 0
+      notes.push({ id: randomUUID(), version: 1, status: "purged", updated: Date.now(), count })
+    }, "purge")
   }
   return { propose, change, lookup, expand, purge }
 }
