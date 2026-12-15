@@ -5,7 +5,7 @@ import os from "node:os"
 import path from "node:path"
 import { execFile } from "node:child_process"
 import { promisify } from "node:util"
-import { checkHandoff, appendWorkflowEvent, readProjectConfig } from "../src/brain_train/core.mjs"
+import { checkHandoff, appendWorkflowEvent, readProjectConfig, readWorkflowEvents } from "../src/brain_train/core.mjs"
 import {
   fetchPrMergeState,
   ghRepoArgs,
@@ -174,6 +174,7 @@ if [ "$1" = "pr" ] && [ "$2" = "view" ]; then
 fi
 if [ "$1" = "pr" ] && [ "$2" = "comment" ]; then
   echo "$@" >> ${q(postedPath)}
+  if [ -f ${q(postedPath + ".lost-response")} ]; then exit 1; fi
   echo "https://${host}/pull/7#issuecomment-1"
   exit 0
 fi
@@ -184,6 +185,7 @@ exit 1
   )
   return {
     binDir,
+    loseResponse: () => fs.writeFile(postedPath + ".lost-response", ""),
     setPr: write,
     setAuthoritativePr: (next) => fs.writeFile(authoritativePath, JSON.stringify(next)),
     setReviews: (reviews) => fs.writeFile(reviewsPath, JSON.stringify(reviews)),
@@ -856,5 +858,75 @@ describe("Clearance applies to the classified target", () => {
         assert.equal((await laneA(repo)).status, "ready-to-merge")
       })
     })
+  })
+})
+
+it("polls request one outside fallback, escalate silence once and accept either outside clearance", async () => {
+  await withRepo(async ({ repo, home, headA, base }) => {
+    await fs.appendFile(path.join(repo, ".btrain", "project.toml"), `
+required_bots = ["primary"]
+bot_pending_timeout = "1s"
+[pr_flow.bots.primary]
+lab = "lab_a"
+[pr_flow.bots.remote]
+lab = "lab_b"
+[pr_flow.bots.backup]
+lab = "lab_c"
+[agents.labs]
+alpha = "lab_a"
+`)
+    await addGitHubBaseRemote(repo)
+    await linkPr(repo, home)
+    const gh = await installFakeGh(path.dirname(repo), { ...prOn(base, headA), number: 7, state: "OPEN" })
+    const approved = login => ({ state: "APPROVED", user: { login }, commit_id: headA })
+    await gh.setReviews([approved("primary")])
+    const opts = { lane: "a", actor: "alpha" }
+    const poll = () => runPrPoll(repo, { ...opts, apply: true })
+    await withEnv({ BTRAIN_AGENT: "alpha" }, () => withPath(gh.binDir, async () => {
+      const first = await runPrRequestReview(repo, opts)
+      assert.deepEqual(first.map(r => r.bot), ["primary", "remote"])
+      await new Promise(resolve => setTimeout(resolve, 1100))
+      assert.equal((await runPrPoll(repo, opts)).overall, "waiting")
+      assert.doesNotMatch(await gh.posted(), /@backup/)
+      await gh.setAuthoritativePr(prOn(base, "a".repeat(40)))
+      assert.equal((await poll()).overall, "waiting", "a failed follow-up cannot undo the poll")
+      assert.doesNotMatch(await gh.posted(), /@backup/)
+      await gh.setAuthoritativePr(prOn(base, headA))
+      await gh.loseResponse()
+      await poll()
+      await poll()
+      assert.equal((await gh.posted()).match(/@backup/g)?.length, 1)
+      await new Promise(resolve => setTimeout(resolve, 1100))
+      await poll()
+      await poll()
+      const events = await readWorkflowEvents(repo, await readProjectConfig(repo), "a")
+      assert.equal(events.filter(e => e.type === "review-escalation" && e.details.reason === "bots-silent").length, 1)
+      assert.equal((await laneA(repo)).status, "pr-review")
+      await gh.setReviews([approved("primary"), approved("backup")])
+      assert.equal((await poll()).outsideLab.clear, "backup")
+      assert.equal((await laneA(repo)).status, "ready-to-merge")
+    }))
+  })
+})
+
+it("rejects clearance if an initially absent claim appears during the GitHub fetch", async t => {
+  await withRepo(async ({ repo, home, headA, base }) => {
+    await addGitHubBaseRemote(repo)
+    await linkPr(repo, home)
+    const gh = await installFakeGh(path.dirname(repo), prOn(base, headA))
+    await gh.setReviews(["chatgpt-codex-connector[bot]", "unblocked[bot]"].map(login =>
+      ({ state: "APPROVED", commit_id: headA, user: { login } })))
+    const read = fs.readFile
+    t.mock.method(fs, "readFile", async (file, ...args) => {
+      const data = await read(file, ...args)
+      if (String(file).endsWith("lane-a.jsonl") && typeof data === "string" &&
+          !(await gh.invocations()).some(line => line.includes("pr view"))) {
+        return data.split("\n").filter(line => !line.includes('"type":"claim"')).join("\n")
+      }
+      return data
+    })
+    await withPath(gh.binDir, () => assert.rejects(
+      runPrPoll(repo, { lane: "a", actor: "alpha", apply: true }), /claim or bot configuration changed/))
+    assert.equal((await laneA(repo)).status, "pr-review")
   })
 })
