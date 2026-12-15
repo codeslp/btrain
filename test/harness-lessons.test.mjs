@@ -209,3 +209,36 @@ for (const action of ["withdraw", "purge"]) {
     assert.equal(state.notes[0].by, opts.actor)
   })
 }
+
+test("withdrawal and purge remove only orphaned staging files under the store lock", async t => {
+  const { root, input, author, opts } = await fixture(t)
+  const ref = await author.propose(input)
+  const file = path.join(root, ".git", "btrain-lessons", "records.json")
+  const orphan = file + ".e5dc9845-f8a1-4e94-9ca9-65cc279ba608"
+  await fs.copyFile(file, orphan)
+  await fs.writeFile(file + ".other", "unrelated")
+  await author.change(ref, "withdraw")
+  await assert.rejects(fs.access(orphan), { code: "ENOENT" })
+  await fs.writeFile(orphan, "private")
+  await lessonStore({ ...opts, canPurge: () => true }).purge()
+  await assert.rejects(fs.access(orphan), { code: "ENOENT" })
+  assert.equal(await fs.readFile(file + ".other", "utf8"), "unrelated")
+})
+
+test("targeted withdrawal from recall checks originating claim authority", async t => {
+  const { opts, author, reviewer, query, input } = await fixture(t)
+  const draft = await author.propose(input)
+  const getStore = permitted => lessonStore({ ...opts, actor: "beta", claim: "c2",
+    canVerify: (_, origin) => origin === permitted })
+  const allowed = getStore("c1")
+  await assert.rejects(allowed.change(draft, "withdraw"))
+  await reviewer.change(draft, "verify")
+  const outsider = getStore("c2")
+  await assert.rejects(outsider.withdraw(await outsider.lookup(query)))
+  const pointer = await allowed.lookup(query)
+  assert.ok(pointer)
+  await assert.rejects(allowed.withdraw({ ...pointer }))
+  await allowed.withdraw(pointer)
+  assert.equal(await author.lookup(query), null)
+  assert.equal(await allowed.expand(pointer, query), null)
+})

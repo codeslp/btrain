@@ -21,6 +21,7 @@ function text(value, limit = 256) {
 
 export function lessonStore({ root, actor, claim, policy, canCapture, canVerify, canPurge }) {
   const tickets = new WeakMap()
+  const references = new WeakMap()
   const git = async (...args) => (await exec("git", args, { cwd: root, encoding: "buffer" })).stdout
   async function location() {
     requireValid(root && actor && claim)
@@ -83,10 +84,11 @@ export function lessonStore({ root, actor, claim, policy, canCapture, canVerify,
         if (error.code !== "ENOENT") throw error
         return { schema: 1, store: randomUUID(), notes: [] }
       })
-      let reviewerRequired = false
-      const checkReviewer = async () => {
-        reviewerRequired = true
-        requireValid(await canVerify?.(actor, claim) === true)
+      // Authority callbacks run under the lock and must not re-enter the store.
+      let reviewClaim
+      const checkReviewer = async origin => {
+        reviewClaim = text(origin)
+        requireValid(await canVerify?.(actor, reviewClaim) === true)
       }
       const result = await update(state.notes, version, checkReviewer)
       const tmp = loc.file + "." + randomUUID()
@@ -94,7 +96,14 @@ export function lessonStore({ root, actor, claim, policy, canCapture, canVerify,
       requireValid(Buffer.byteLength(json) <= 4 * 1024 * 1024)
       try {
         await fs.writeFile(tmp, json, { flag: "wx", mode: 0o600 })
-        if (reviewerRequired) await checkReviewer()
+        // A killed holder can leave a complete copy behind. Only the current
+        // lock holder stages writes, and only these UUID names belong to us.
+        for (const name of await fs.readdir(loc.dir)) {
+          if (name !== path.basename(tmp) && /^records\.json\.[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(name)) {
+            await fs.unlink(path.join(loc.dir, name))
+          }
+        }
+        if (reviewClaim) await checkReviewer(reviewClaim)
         requireValid(await allowed() === version)
         await fs.rename(tmp, loc.file)
       } finally {
@@ -133,10 +142,11 @@ export function lessonStore({ root, actor, claim, policy, canCapture, canVerify,
     return write(async (notes, version, checkReviewer) => {
       const idx = notes.findIndex(n => n.id === ref.id && n.version === ref.version)
       const note = notes[idx]
-      requireValid(note?.claim === claim && note.source)
+      const recalled = note?.status === "verified" && action === "withdraw"
+      requireValid(note?.source && (note.claim === claim || recalled))
       if (!(actor === note.actor && ["withdraw", "suspend"].includes(action))) {
         requireValid(actor.toLowerCase() !== note.actor.toLowerCase())
-        await checkReviewer()
+        await checkReviewer(note.claim)
       }
       const next = { id: note.id, version: note.version + 1, updated: Date.now(), by: actor }
       if (action === "withdraw" || action === "reject") {
@@ -186,9 +196,16 @@ export function lessonStore({ root, actor, claim, policy, canCapture, canVerify,
       // UTF-8 byte count is a conservative upper bound for byte-level tokenizers.
       requireValid(Buffer.byteLength(line) <= Math.min(150, query.budget))
       const pointer = Object.freeze({ text: line })
+      references.set(pointer, token(note))
       tickets.set(pointer, { ...token(note), destination: query.destination })
       return pointer
     } catch { return null }
+  }
+
+  async function withdraw(pointer) {
+    const ref = references.get(pointer)
+    requireValid(ref)
+    return change(ref, "withdraw")
   }
 
   async function expand(pointer, query) {
@@ -208,5 +225,5 @@ export function lessonStore({ root, actor, claim, policy, canCapture, canVerify,
       notes.push({ id: randomUUID(), version: 1, status: "purged", by: actor, updated: Date.now() })
     }, "purge")
   }
-  return { propose, change, lookup, expand, purge }
+  return { propose, change, lookup, expand, withdraw, purge }
 }
