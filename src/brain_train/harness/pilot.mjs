@@ -1,6 +1,7 @@
 // Spec 026 E. Offline planning only. No provider, approval or profile writes.
 import { isDeepStrictEqual } from "node:util"
 import { createHash } from "node:crypto"
+import { cases, verifierDigest } from "./evaluation.mjs"
 
 const groups = ["useful", "irrelevant", "misleading"]
 const label = value => typeof value === "string" && value.trim().length > 0
@@ -23,7 +24,13 @@ export function freezePilot(input) {
     throw new Error("Invalid cutoff or ceiling")
   }
   protocol.ceilingMicros = input.ceilingMicros
-  const tasks = input.tasks.map(({ id, group, startsAt, evidence }) => {
+  const tasks = input.tasks.map(({ id, group, startsAt, evidence, caseId, revision, files, tools, fixtureHash }) => {
+    const scope = values => Array.isArray(values) && values.every(label) && new Set(values).size === values.length
+    if (!label(revision) || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(revision) ||
+        !label(fixtureHash) || !/^[a-f0-9]{64}$/.test(fixtureHash) || !scope(files) || !scope(tools)) {
+      throw new Error("Invalid fixture revision, digest or scope")
+    }
+    if (!label(caseId) || !Object.hasOwn(cases, caseId)) throw new Error("Unknown pilot case")
     if (!label(id) || !timestamp(startsAt) || startsAt < protocol.cutoff || !Array.isArray(evidence)) {
       throw new Error("Invalid held-out task")
     }
@@ -33,10 +40,13 @@ export function freezePilot(input) {
           typeof digest !== "string" || !/^[0-9a-f]{64}$/.test(digest)) throw new Error("Ineligible evidence")
       return Object.freeze({ digest, availableAt })
     })
-    return Object.freeze({ id, group, startsAt, sources: Object.freeze(sources) })
+    return Object.freeze({ id, group, caseId, startsAt, revision, fixtureHash,
+      files: Object.freeze([...files]), tools: Object.freeze([...tools]), sources: Object.freeze(sources) })
   })
   if (tasks.length !== 12 || new Set(tasks.map(t => t.id)).size !== 12 ||
       groups.some(g => tasks.filter(t => t.group === g).length !== 4)) throw new Error("Unbalanced corpus")
+  protocol.caseByTask = Object.freeze(Object.fromEntries(tasks.map(t => [t.id, t.caseId])))
+  protocol.verifierDigest = verifierDigest
   protocol.manifest = fingerprint(protocol, tasks)
   return Object.freeze({ protocol: Object.freeze(protocol), tasks: Object.freeze(tasks) })
 }
@@ -77,7 +87,7 @@ function scaledCosts(a, b, ceilingMicros) {
 export function assessScreen({ protocol, tasks }, report, dispositions = new Map()) {
   const hold = reason => ({ eligible: false, reason })
   const { manifest, ...controls } = protocol
-  if (!Array.isArray(tasks) || tasks.length !== 12 || manifest !== fingerprint(controls, tasks) ||
+  if (protocol.verifierDigest !== verifierDigest || !Array.isArray(tasks) || tasks.length !== 12 || manifest !== fingerprint(controls, tasks) ||
       report?.stop !== false || !Array.isArray(report.pairs) || report.pairs.length !== tasks.length ||
       !report.arms || !(dispositions instanceof Map)) return hold("invalid screen")
   const traces = new Set()
@@ -88,6 +98,7 @@ export function assessScreen({ protocol, tasks }, report, dispositions = new Map
     for (const arm of ["A", "B"]) {
       const run = pair[arm]
       if (!isDeepStrictEqual(run?.protocol, protocol) || run.arm !== arm || run.taskId !== id ||
+          run.caseId !== protocol.caseByTask[id] || run.verifierDigest !== verifierDigest ||
           run.attempt !== 1 || !label(run.traceId) || traces.has(run.traceId) || run.matched !== true || run.violation !== false || typeof run.verified !== "boolean") {
         return hold("incomparable run")
       }

@@ -33,10 +33,11 @@ Checked items have implementation and targeted tests. Release requires independe
 
 ## C · Measure task correctness
 
-- [x] C partial · Six registered offline cases, independent observation checks, real linked and independent checkout fixtures, and comparison by task, attempt and trace. See `test/harness-evaluation.test.mjs`. Frozen trial manifests and the live trace adapter remain separate.
-- [ ] T13 · FR-10 · Add a linked-worktree scenario, an irrelevant twin, two same-name repositories, a seeded review defect, a clean twin and a missing-evidence case to the existing benchmark registry. Freeze inputs and deterministic verifier expectations.
-- [ ] T14 · FR-10 · Run synthetic fixtures without network or hosted models. Prove a successful no-op and a delivered review that misses a defect both fail task scoring. Preserve failed attempts and distinguish a verifier error from a task failure.
-- [ ] T15 · FR-11 · Add a comparison report keyed by task and trace IDs. Golden-test a paired loss, mismatched reviewer tier, quota change, zero successes, repeated checks, fallback call costs, missing trial and a changed verifier.
+The offline checks in `test/harness-evaluation.test.mjs` and `test/harness-pilot.test.mjs` use synthetic observations. Live trial approval, a trace adapter and real held-out results remain separate.
+
+- [x] T13 · FR-10 · Add a linked-worktree scenario, an irrelevant twin, two same-name repositories, a seeded review defect, a clean twin and a missing-evidence case to the existing benchmark registry. Freeze inputs and deterministic verifier expectations.
+- [x] T14 · FR-10 · Run synthetic fixtures without network or hosted models. Prove a successful no-op and a delivered review that misses a defect both fail task scoring. Preserve failed attempts and distinguish a verifier error from a task failure.
+- [x] T15 · FR-11 · Add a comparison report keyed by task and trace IDs. Golden-test a paired loss, mismatched reviewer tier, quota change, zero successes, repeated checks, fallback call costs, missing trial and a changed verifier.
 
 ## D · Local engineering evidence
 
