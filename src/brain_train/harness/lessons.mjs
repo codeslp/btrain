@@ -1,0 +1,191 @@
+// Spec 026 D. Internal API for trusted callers. Actor, claim and current
+// owner policy come from the caller, never from worker-provided note text.
+import fs from "node:fs/promises"
+import path from "node:path"
+import { createHash, randomUUID } from "node:crypto"
+import { promisify } from "node:util"
+import { execFile } from "node:child_process"
+import { withFileLock } from "../core.mjs"
+import { resolveStateRoot } from "../worktree.mjs"
+
+const exec = promisify(execFile)
+const digest = bytes => createHash("sha256").update(bytes).digest("hex")
+const token = ({ id, version }) => ({ id, version })
+function requireValid(ok) {
+  if (!ok) throw new Error("Lesson unavailable or authorization changed")
+}
+function text(value, limit = 256) {
+  requireValid(typeof value === "string" && value.trim() && Buffer.byteLength(value) <= limit && !/[\x00-\x1f]/.test(value))
+  return value
+}
+
+export function lessonStore({ root, actor, claim, policy, canVerify, canPurge }) {
+  const tickets = new WeakMap()
+  const git = async (...args) => (await exec("git", args, { cwd: root, encoding: "buffer" })).stdout
+  async function location() {
+    requireValid(root && actor && claim)
+    const state = resolveStateRoot(await fs.realpath(root))
+    const common = path.join(state, ".git")
+    requireValid((await fs.lstat(common)).isDirectory())
+    const actual = (await git("rev-parse", "--path-format=absolute", "--git-common-dir")).toString().trim()
+    requireValid(await fs.realpath(actual) === common)
+    const dir = path.join(common, "btrain-lessons")
+    return { dir, file: path.join(dir, "records.json") }
+  }
+
+  async function compatible({ file, revision, fingerprint }) {
+    try {
+      requireValid(/^[a-f0-9]{40}$|^[a-f0-9]{64}$/.test(revision))
+      requireValid(!path.isAbsolute(file) && !file.split("/").some(part => ["", ".", "..", ".git"].includes(part)))
+      await git("merge-base", "--is-ancestor", revision, "HEAD")
+      const absolute = path.resolve(root, file)
+      requireValid(await fs.realpath(absolute) === absolute)
+      requireValid((await fs.stat(absolute)).size <= 1024 * 1024)
+      return digest(await git("show", revision + ":" + file)) === fingerprint
+        && digest(await git("show", "HEAD:" + file)) === fingerprint
+        && digest(await fs.readFile(absolute)) === fingerprint
+    } catch {
+      return false
+    }
+  }
+
+  async function read({ dir, file }) {
+    requireValid((await fs.lstat(dir)).isDirectory())
+    const stat = await fs.lstat(file)
+    requireValid(stat.isFile() && stat.nlink === 1 && stat.size <= 4 * 1024 * 1024)
+    const state = JSON.parse(await fs.readFile(file, "utf8"))
+    requireValid(state.schema === 1 && state.store && Array.isArray(state.notes))
+    return state
+  }
+
+  async function write(update) {
+    const allowed = () => {
+      const p = policy()
+      requireValid(p?.capture === true && ["record", "recall"].includes(p.mode))
+      return text(p.version)
+    }
+    const version = allowed()
+    const loc = await location()
+    await fs.mkdir(loc.dir, { recursive: true, mode: 0o700 })
+    requireValid((await fs.lstat(loc.dir)).isDirectory())
+    return withFileLock(loc.file + ".lock", async () => {
+      const state = await read(loc).catch(error => {
+        if (error.code !== "ENOENT") throw error
+        return { schema: 1, store: randomUUID(), notes: [] }
+      })
+      const result = await update(state.notes, version)
+      const tmp = loc.file + "." + randomUUID()
+      const json = JSON.stringify(state)
+      requireValid(Buffer.byteLength(json) <= 4 * 1024 * 1024)
+      try {
+        await fs.writeFile(tmp, json, { flag: "wx", mode: 0o600 })
+        requireValid(allowed() === version)
+        await fs.rename(tmp, loc.file)
+      } finally {
+        await fs.rm(tmp, { force: true })
+      }
+      return result
+    })
+  }
+
+  async function propose(input) {
+    const { source, trigger, task, check, observation, recheck, expires } = structuredClone(input)
+    const evidence = { file: text(source.file), revision: text(source.revision), fingerprint: text(source.fingerprint) }
+    return write(async (notes, version) => {
+      requireValid(Number.isSafeInteger(expires) && expires > Date.now() && await compatible(evidence))
+      const key = digest(JSON.stringify([evidence, text(trigger), text(task)]))
+      const duplicate = notes.find(n => n.key === key && n.claim === claim && n.policy === version)
+      if (duplicate) return token(duplicate)
+      const note = { id: randomUUID(), version: 1, status: "draft", actor, claim, policy: version,
+        key, source: evidence, trigger, task, check: text(check), observation: text(observation, 1024),
+        recheck: text(recheck), expires, created: Date.now() }
+      notes.push(note)
+      return token(note)
+    })
+  }
+
+  async function change(ref, action, successor) {
+    return write(async (notes, version) => {
+      const idx = notes.findIndex(n => n.id === ref.id && n.version === ref.version)
+      const note = notes[idx]
+      requireValid(note?.claim === claim && note.source)
+      const reviewer = actor.toLowerCase() !== note.actor.toLowerCase() && await canVerify?.(actor, claim) === true
+      const next = { id: note.id, version: note.version + 1, updated: Date.now(), by: actor }
+      if (action === "withdraw" || action === "reject") {
+        requireValid(reviewer || (action === "withdraw" && actor === note.actor))
+        notes[idx] = { ...next, status: action === "withdraw" ? "withdrawn" : "rejected" }
+      } else if (action === "replace") {
+        const replacement = notes.find(n => n.id === successor?.id && n.version === successor.version)
+        requireValid(reviewer && replacement?.status === "verified" && replacement.claim === claim &&
+          replacement.id !== note.id && replacement.policy === version && replacement.expires > Date.now() &&
+          await compatible(replacement.source))
+        notes[idx] = { ...next, status: "superseded", successor: replacement.id }
+      } else if (action === "suspend") {
+        requireValid(reviewer || actor === note.actor)
+        Object.assign(note, next, { status: "suspended" })
+      } else {
+        requireValid(action === "verify" && reviewer && ["draft", "suspended"].includes(note.status) &&
+          note.policy === version && note.expires > Date.now() && await compatible(note.source))
+        Object.assign(note, next, { status: "verified" })
+      }
+      return token(next)
+    })
+  }
+
+  async function select(query) {
+    const allowed = () => {
+      const p = policy()
+      requireValid(p?.mode === "recall" && p.recall === true && Array.isArray(p.destinations)
+        && p.destinations.includes(query.destination) && Number.isSafeInteger(query.budget) && query.budget > 0)
+      return text(p.version)
+    }
+    const version = allowed()
+    const loc = await location()
+    const state = await read(loc)
+    const matches = state.notes.filter(n => n.status === "verified" && n.policy === version &&
+      n.task === query.task && n.trigger === query.trigger && n.source.file === query.file)
+    requireValid(matches.length === 1)
+    const [note] = matches
+    requireValid(await compatible(note.source))
+    const fresh = await read(loc)
+    requireValid(allowed() === version && state.store === fresh.store && note.expires > Date.now() &&
+      fresh.notes.some(n => n.id === note.id && n.version === note.version && n.status === "verified"))
+    return note
+  }
+
+  async function lookup(query) {
+    try {
+      const note = await select(query)
+      const line = note.trigger + ": " + note.check + " (" + note.source.file + "@" + note.source.revision.slice(0, 12) + ")"
+      // UTF-8 byte count is a conservative upper bound for byte-level tokenizers.
+      requireValid(Buffer.byteLength(line) <= Math.min(150, query.budget))
+      const pointer = Object.freeze({ text: line })
+      tickets.set(pointer, { ...token(note), destination: query.destination })
+      return pointer
+    } catch { return null }
+  }
+
+  async function expand(pointer, query) {
+    const saved = tickets.get(pointer)
+    tickets.delete(pointer)
+    if (!saved || saved.destination !== query?.destination) return null
+    try {
+      const note = await select(query)
+      requireValid(note.id === saved.id && note.version === saved.version && Buffer.byteLength(note.observation) <= query.budget)
+      return note.observation
+    } catch { return null }
+  }
+  // No persistent retrieval index. Every selection rebuilds its eligible
+  // set from the source of truth, so there is no second copy to invalidate.
+  async function purge() {
+    requireValid(await canPurge?.(actor) === true)
+    return write(async notes => {
+      requireValid(await canPurge(actor) === true)
+      const updated = Date.now()
+      for (const [i, note] of notes.entries()) {
+        notes[i] = { id: note.id, version: note.version + 1, status: "purged", updated }
+      }
+    })
+  }
+  return { propose, change, lookup, expand, purge }
+}

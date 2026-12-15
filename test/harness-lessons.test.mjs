@@ -1,0 +1,96 @@
+import test from "node:test"
+import assert from "node:assert/strict"
+import fs from "node:fs/promises"
+import path from "node:path"
+import os from "node:os"
+import { execFile } from "node:child_process"
+import { promisify } from "node:util"
+import { createHash } from "node:crypto"
+import { lessonStore } from "../src/brain_train/harness/lessons.mjs"
+
+async function fixture(t) {
+  const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "lesson-")))
+  t.after(() => fs.rm(root, { recursive: true, force: true }))
+  const git = async (...args) => (await promisify(execFile)("git", args, { cwd: root })).stdout.trim()
+  await git("init", "-qb", "primary")
+  await fs.writeFile(path.join(root, "state.js"), "initial")
+  await git("add", "state.js")
+  await git("-c", "user.name=fixture", "-c", "user.email=fixture@example.org", "-c", "commit.gpgsign=false", "commit", "-qm", "base")
+  const revision = await git("rev-parse", "HEAD")
+  const source = { file: "state.js", revision, fingerprint: createHash("sha256").update("initial").digest("hex") }
+  const input = { source, trigger: "state", task: "repair", check: "Check both roots", observation: "secret-example", recheck: "file changes", expires: Date.now() + 100_000 }
+  const policy = { mode: "recall", capture: true, recall: true, destinations: ["local"], version: "v1" }
+  const opts = { root, policy: () => policy, actor: "alpha", claim: "c1", canVerify: name => name === "beta" }
+  const query = { trigger: "state", file: "state.js", task: "repair", destination: "local", budget: 150 }
+  return { root, git, input, policy, opts, query, author: lessonStore(opts), reviewer: lessonStore({ ...opts, actor: "beta" }) }
+}
+
+test("independent verification, exact recall, worktree sharing and recheck before expansion", async t => {
+  const { root, git, input, policy, opts, query, author, reviewer } = await fixture(t)
+  const [one, two] = await Promise.all([author.propose(input), author.propose(input)])
+  assert.equal(one.id, two.id)
+  assert.equal(await author.lookup(query), null)
+  await assert.rejects(author.change(one, "verify"))
+  await reviewer.change(one, "verify")
+  await assert.rejects(reviewer.change(one, "verify"))
+  const linked = path.join(root, "linked")
+  await git("worktree", "add", "-qb", "topic", linked)
+  const other = lessonStore({ ...opts, root: linked })
+  const pointer = await other.lookup(query)
+  assert.match(pointer.text, /Check both roots/)
+  assert.doesNotMatch(pointer.text, /secret-example/)
+  assert.equal(await other.expand(pointer, query), "secret-example")
+  assert.equal(await other.expand(pointer, query), null)
+  for (const override of [{ budget: 1 }, { budget: undefined }, { destination: "hosted" }, { task: "other" }]) {
+    assert.equal(await author.lookup({ ...query, ...override }), null)
+  }
+  const queued = await author.lookup(query)
+  policy.destinations = []
+  assert.equal(await author.expand(queued, query), null)
+  policy.destinations = ["local"]
+  await fs.writeFile(path.join(linked, "state.js"), "changed")
+  assert.equal(await other.lookup(query), null)
+})
+test("withdrawal purges text, disabled recall and separate clones abstain", async t => {
+  const { input, query, author, reviewer, root, policy } = await fixture(t)
+  const one = await author.propose(input)
+  const verified = await reviewer.change(one, "verify")
+  assert.ok(await author.lookup(query))
+  assert.equal(await (await fixture(t)).author.lookup(query), null)
+  policy.mode = "off"
+  assert.equal(await author.lookup(query), null)
+  policy.mode = "recall"
+  await author.change(verified, "withdraw")
+  assert.equal(await author.lookup(query), null)
+  const file = path.join(root, ".git", "btrain-lessons", "records.json")
+  assert.doesNotMatch(await fs.readFile(file, "utf8"), /secret-example/)
+  await fs.writeFile(file, "{")
+  assert.equal(await author.lookup(query), null)
+  await assert.rejects(author.propose(input))
+})
+test("a conflict abstains, replacement invalidates tickets and purging removes bodies", async t => {
+  const { git, author, reviewer, root, input, query, opts } = await fixture(t)
+  const first = await reviewer.change(await author.propose(input), "verify")
+  const old = await author.lookup(query)
+  await git("-c", "user.name=fixture", "-c", "user.email=fixture@example.org", "-c", "commit.gpgsign=false", "commit", "--allow-empty", "-qm", "new evidence")
+  const revision = await git("rev-parse", "HEAD")
+  const next = await reviewer.change(await author.propose({ ...input, source: { ...input.source, revision }, check: "New guidance" }), "verify")
+  assert.equal(await author.lookup(query), null)
+  await reviewer.change(first, "replace", next)
+  assert.match((await author.lookup(query)).text, /New guidance/)
+  assert.equal(await author.expand(old, query), null)
+  await assert.rejects(author.purge())
+  await lessonStore({ ...opts, canPurge: actor => actor === "alpha" }).purge()
+  assert.equal(await author.lookup(query), null)
+  assert.doesNotMatch(await fs.readFile(path.join(root, ".git", "btrain-lessons", "records.json"), "utf8"), /secret-example|New guidance/)
+})
+test("missing revision, contrary evidence and disabled settings cannot expose content", async t => {
+  const { input, query, opts, author, reviewer, policy } = await fixture(t)
+  await assert.rejects(author.propose({ ...input, source: { ...input.source, revision: "a".repeat(40) } }))
+  const first = await reviewer.change(await author.propose(input), "verify")
+  await reviewer.change(first, "suspend")
+  assert.equal(await author.lookup(query), null)
+  assert.equal(await lessonStore({ ...opts, root: null }).lookup(query), null)
+  policy.mode = "off"
+  await assert.rejects(author.propose(input))
+})
