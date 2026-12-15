@@ -36,6 +36,13 @@ export const CARD_FIELDS = Object.freeze(["repo", "lane", "status", "label", "ta
 // One reply template per kind. A ` · ` segment whose placeholders are all
 // empty is dropped, so a missing reason code leaves no empty segment.
 export const REPLY_TEMPLATES = Object.freeze({
+  "review-attempt": "review assigned to {reviewer}",
+  "review-pickup": "{actor} picked up the review",
+  "review-unresponsive": "review attempt ended without a response",
+  "review-fallback": "same-lab fallback · reviewer {reviewer}",
+  "fix-applied": "{actor} applied a reviewer fix",
+  "fix-confirmed": "{actor} confirmed the fix",
+  "late-review": "late review by {actor} · {verdict}",
   claimed: "{actor} claimed lane {lane}",
   "sent-to-review": "sent to review · reviewer {reviewer}",
   "changes-requested": "{actor} requested changes · {reasonCode} · \"{summary}\"",
@@ -64,7 +71,7 @@ export const REPLY_PREFIX = "{repo} · dev: {label}"
 // The fields events.mjs prepares (buildEventFields).
 export const REPLY_FIELDS = Object.freeze([
   "lane", "actor", "owner", "reviewer", "fromStatus", "toStatus", "prNumber", "reasonCode", "repairOwner",
-  "summary", "lockCount", "overrideAction", "overrideVerb", "watchdogType", "disposition", "outcome",
+  "summary", "lockCount", "overrideAction", "overrideVerb", "watchdogType", "disposition", "outcome", "verdict",
 ])
 
 export const BOARD_HEADER = "board · dev: {label}"
@@ -124,12 +131,12 @@ function lockCountText(lockedFiles) {
 }
 
 function displayStatus(lane) {
-  return lane?.display || lane?.displayStatus || lane?.status || "unknown"
+  return lane?.review?.display || lane?.display || lane?.displayStatus || lane?.status || "unknown"
 }
 
 /** The card's fields from current lane state, each prepared once. */
 export function buildCardFields(lane = {}, context = {}) {
-  const tier = lane.reviewTier || context.reviewTier || ""
+  const tier = lane.review?.tier || lane.reviewTier || context.reviewTier || ""
   const raw = {
     repo: context.repoName || "repository",
     lane: lane.lane || lane.laneId || lane._laneId || context.laneId || "",
