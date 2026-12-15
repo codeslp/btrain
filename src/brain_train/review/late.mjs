@@ -18,8 +18,14 @@ function pending(events) {
 }
 
 export function lateWarnings(events, laneId) {
-  return pending(events).map(r =>
-    `Lane ${laneId}: unacknowledged late review (${r.verdict}) by ${r.reviewer} at ${r.head.slice(0, 12)}. Owner: btrain handoff update --lane ${laneId} --ack-late-review`)
+  return pending(events).map(r => {
+    // Review text is untrusted. Keep it on one terminal line, separate from
+    // the command, and leave long findings intact in the local event log.
+    const summary = r.summary.replace(/[\p{Cc}\p{Cf}\s]+/gu, " ").trim()
+    const excerpt = summary.length > 500 ? summary.slice(0, 499) + "…" : summary
+    const detail = excerpt ? " · " + JSON.stringify(excerpt) : ""
+    return `Lane ${laneId}: unacknowledged late review (${r.verdict}) by ${r.reviewer} at ${r.head.slice(0, 12)}${detail}. Owner: btrain handoff update --lane ${laneId} --ack-late-review`
+  })
 }
 
 export function guardLateReviews(events, lane, laneId) {
