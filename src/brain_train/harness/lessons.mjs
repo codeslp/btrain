@@ -15,11 +15,12 @@ function requireValid(ok) {
   if (!ok) throw new Error("Lesson unavailable or authorization changed")
 }
 function text(value, limit = 256) {
-  requireValid(typeof value === "string" && value.trim() && Buffer.byteLength(value) <= limit && !/[\x00-\x1f]/.test(value))
+  requireValid(typeof value === "string" && value.trim() && Buffer.byteLength(value) <= limit && !/[\p{Cc}\p{Cf}]/u.test(value))
   return value
 }
 
 export function lessonStore({ root, actor, claim, policy, canCapture, canVerify, canPurge }) {
+  const eventKeyOf = n => digest(JSON.stringify([n.source, n.trigger, n.task, n.observation, n.check, n.recheck]))
   const tickets = new WeakMap()
   const references = new WeakMap()
   const git = async (...args) => (await exec("git", args, { cwd: root, encoding: "buffer" })).stdout
@@ -35,19 +36,26 @@ export function lessonStore({ root, actor, claim, policy, canCapture, canVerify,
   }
 
   async function compatible({ file, revision, fingerprint }) {
+    requireValid(/^[a-f0-9]{40}$|^[a-f0-9]{64}$/.test(revision))
+    requireValid(!path.isAbsolute(file) && !file.split("/").some(part => ["", ".", "..", ".git"].includes(part)))
     try {
-      requireValid(/^[a-f0-9]{40}$|^[a-f0-9]{64}$/.test(revision))
-      requireValid(!path.isAbsolute(file) && !file.split("/").some(part => ["", ".", "..", ".git"].includes(part)))
       await git("merge-base", "--is-ancestor", revision, "HEAD")
-      const absolute = path.resolve(await fs.realpath(root), file)
-      requireValid(await fs.realpath(absolute) === absolute)
-      requireValid((await fs.stat(absolute)).size <= 1024 * 1024)
-      return digest(await git("show", revision + ":" + file)) === fingerprint
-        && digest(await git("show", "HEAD:" + file)) === fingerprint
-        && digest(await fs.readFile(absolute)) === fingerprint
-    } catch {
-      return false
+    } catch (error) {
+      if (error.code === 1) return false
+      throw error
     }
+    const absolute = path.resolve(await fs.realpath(root), file)
+    try {
+      if (await fs.realpath(absolute) !== absolute) return false
+      requireValid((await fs.stat(absolute)).size <= 1024 * 1024)
+      if (digest(await fs.readFile(absolute)) !== fingerprint) return false
+    } catch (error) {
+      if (error.code === "ENOENT") return false
+      throw error
+    }
+    // A missing executable or unreadable Git object makes eligibility unknown.
+    return digest(await git("show", revision + ":" + file)) === fingerprint
+      && digest(await git("show", "HEAD:" + file)) === fingerprint
   }
 
   async function read({ dir, file }, purge = false) {
@@ -123,15 +131,16 @@ export function lessonStore({ root, actor, claim, policy, canCapture, canVerify,
     return write(async (notes, version) => {
       requireValid(Number.isSafeInteger(expires) && expires > Date.now() && await compatible(evidence))
       requireValid(Buffer.byteLength(pointerLine({ trigger: text(trigger), check: text(check), source: evidence })) <= 150)
-      const key = digest(JSON.stringify([evidence, trigger, text(task), claim]))
+      const eventKey = eventKeyOf({ source: evidence, trigger, task: text(task), observation: text(observation, 1024),
+        check, recheck: text(recheck) })
+      const key = digest(JSON.stringify([eventKey, claim]))
       const duplicate = notes.find(n => n.key === key)
       if (duplicate) {
         requireValid(duplicate.status !== "rejected" && (duplicate.actor === actor || duplicate.status === "verified"))
         return token(duplicate)
       }
       const note = { id: randomUUID(), version: 1, status: "draft", actor, claim, policy: version,
-        key, source: evidence, trigger, task, check: text(check), observation: text(observation, 1024),
-        recheck: text(recheck), expires, created: Date.now() }
+        key, source: evidence, trigger, task, check, observation, recheck, expires, created: Date.now() }
       notes.push(note)
       return token(note)
     }, "capture")
@@ -164,7 +173,7 @@ export function lessonStore({ root, actor, claim, policy, canCapture, canVerify,
           note.expires > Date.now() && await compatible(note.source))
         // Drafts are private to a claim. Deduplicate only at publication and
         // keep contrary advice distinct so conflicting observations abstain.
-        const eventKey = digest(JSON.stringify([note.source, note.trigger, note.task, note.observation, note.check, note.recheck]))
+        const eventKey = eventKeyOf(note)
         const existing = notes.find(n => n.status === "verified" && n.policy === version &&
           n.eventKey === eventKey && n.expires > Date.now())
         if (existing) {

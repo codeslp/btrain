@@ -265,3 +265,37 @@ test("incompatible evidence cannot hide an eligible replacement", async t => {
   await reviewer.change(await author.propose({ ...input, source, check: "Fresh" }), "verify")
   assert.match((await author.lookup(query))?.text, /Fresh/)
 })
+
+test("contrary same-claim reports are separate and ambiguous", async t => {
+  const { input, author, reviewer, query } = await fixture(t)
+  const first = await author.propose(input)
+  const second = await author.propose({ ...input, observation: "contradiction" })
+  assert.notEqual(first.id, second.id)
+  await reviewer.change(first, "verify")
+  await reviewer.change(second, "verify")
+  assert.equal(await author.lookup(query), null)
+})
+
+test("a transient read failure cannot turn conflicting evidence into a unique match", async t => {
+  const { input, author, reviewer, query, root, git } = await fixture(t)
+  await reviewer.change(await author.propose(input), "verify")
+  await git("-c", "user.name=fixture", "-c", "user.email=fixture@example.org", "-c", "commit.gpgsign=false", "commit", "--allow-empty", "-qm", "new evidence")
+  const source = { ...input.source, revision: await git("rev-parse", "HEAD") }
+  await reviewer.change(await author.propose({ ...input, source, observation: "contrary" }), "verify")
+  const read = fs.readFile
+  let failed = false
+  t.mock.method(fs, "readFile", async (target, ...args) => {
+    if (!failed && target === path.join(root, "state.js")) {
+      failed = true
+      throw Object.assign(new Error("test read failure"), { code: "EACCES" })
+    }
+    return read(target, ...args)
+  })
+  assert.equal(await author.lookup(query), null)
+  assert.equal(failed, true)
+})
+
+test("reject formatting controls in lesson text", async t => {
+  const { input, author } = await fixture(t)
+  await assert.rejects(author.propose({ ...input, check: "check\u202eunsafe" }))
+})
