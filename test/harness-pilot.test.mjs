@@ -140,8 +140,8 @@ test("a frozen screen compares observations across twelve task instances", async
   assert.throws(() => freezePilot(input))
 })
 
-function rehearsal() {
-  const pilot = freezePilot(fixture())
+function rehearsal(input = fixture()) {
+  const pilot = freezePilot(input)
   const proposal = { owner: "operator", scope: "this repository", change: "one pointer",
     expected: "higher completion", candidate: "candidate-v1", arm: "C" }
   const runs = planTrials(pilot, "full").map(row => ({
@@ -266,4 +266,20 @@ test("a successful screen cannot promote a tied candidate", () => {
   const { pilot, runs, proposal, decide } = rehearsal()
   for (const row of runs) if (row.arm === "C" && row.taskId === "t1") row.task = "fail"
   assert.equal(reviewPilot(pilot, runs, proposal, decide).reason, "no improvement")
+})
+
+test("aggregate decimal charges before comparing both stages with the exact ceiling", () => {
+  for (const cost of [0.1, 0.01]) {
+    const { pilot, runs, proposal, decide } = rehearsal({ ...fixture(), ceilingMicros: cost * 144_000_000 })
+    for (const run of runs) run.calls = [{ cost }]
+    const review = () => reviewPilot(pilot, runs, proposal, decide).reason
+    assert.equal(review(), "promotion rehearsed")
+    for (const key of ["reviewCost", "upkeepCost", "extractionCost"]) {
+      runs.at(-1)[key] = 1e-18
+      assert.equal(review(), "budget exceeded")
+      delete runs.at(-1)[key]
+    }
+    runs[0].calls.push({ cost: 1e-18 })
+    assert.equal(review(), "budget unavailable")
+  }
 })

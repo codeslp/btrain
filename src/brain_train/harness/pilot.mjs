@@ -71,15 +71,28 @@ export function planTrials({ tasks, protocol }, stage = "screen") {
 
 // Preserve the decimal USD values supplied by the evaluator, including
 // sub-micro charges. Scale both amounts and the ceiling to one integer unit.
-function scaledCosts(ceilingMicros, ...costs) {
-  const parts = costs.map(cost => {
+function scaledCosts(ceilingMicros, order, runs, summary) {
+  let scale = 6
+  function decimal(cost) {
+    if (!Number.isFinite(cost) || cost < 0) throw new Error("Invalid trial cost")
     const [mantissa, exponent = "0"] = String(cost).split("e")
     const [whole, fraction = ""] = mantissa.split(".")
-    return { digits: BigInt(whole + fraction), places: fraction.length - Number(exponent) }
+    const places = fraction.length - Number(exponent)
+    scale = Math.max(scale, places)
+    return { digits: BigInt(whole + fraction), places }
+  }
+  // A summary-only screen has no call ledger. Never mix summary and detailed charges.
+  const detailed = runs.some(row => row.calls !== undefined)
+  const groups = order.map(id => {
+    if (!detailed) return [decimal(summary[id].cost)]
+    return runs.filter(row => row.arm === id).flatMap(row => [
+      ...row.calls.map(call => decimal(call.cost)),
+      decimal(row.extractionCost ?? 0), decimal(row.reviewCost ?? 0), decimal(row.upkeepCost ?? 0),
+    ])
   })
-  const scale = Math.max(6, ...parts.map(p => p.places))
-  const units = parts.map(p => p.digits * 10n ** BigInt(scale - p.places))
-  return [...units, BigInt(ceilingMicros) * 10n ** BigInt(scale - 6)]
+  const totals = groups.map(group => group.reduce((sum, p) =>
+    sum + p.digits * 10n ** BigInt(scale - p.places), 0n))
+  return [...totals, BigInt(ceilingMicros) * 10n ** BigInt(scale - 6)]
 }
 
 // Consume the independent evaluator's A/B report. Eligibility is advisory only.
@@ -121,7 +134,13 @@ export function assessScreen({ protocol, tasks }, report, dispositions = new Map
   if (![A, B].every(a => a.scheduled === 12 && a.missing === 0 && Number.isFinite(a.cost) && a.cost >= 0)) {
     return hold("budget unavailable")
   }
-  const [a, b, ceiling] = scaledCosts(protocol.ceilingMicros, A.cost, B.cost)
+  let units
+  try {
+    units = scaledCosts(protocol.ceilingMicros, ["A", "B"], report.pairs.flatMap(pair => [pair.A, pair.B]), report.arms)
+  } catch {
+    return hold("budget unavailable")
+  }
+  const [a, b, ceiling] = units
   if ((a + b) * 6n > ceiling) return hold("budget unavailable")
   if (!B.successes || A.successes > B.successes) return hold("no improvement")
   if (A.successes) {
@@ -215,7 +234,7 @@ export function reviewPilot(pilot, observations, proposal, readDecision = () => 
     const order = ["A", "B", "C", "D"]
     const costs = order.map(id => arms[id].cost)
     if (!costs.every(Number.isFinite)) return stop("unknown cost")
-    const units = scaledCosts(ceilingMicros, ...costs)
+    const units = scaledCosts(ceilingMicros, order, runs)
     const ceiling = units.pop()
     if (units.reduce((a, b) => a + b) > ceiling) return stop("budget exceeded")
     const before = arms.A.successes
