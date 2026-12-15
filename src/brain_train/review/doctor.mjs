@@ -8,6 +8,7 @@
 // that does not parse is an error; the default applies meanwhile.
 
 import { explainAgentLab, listConfiguredAgents, orderCandidates, runnerKindOf } from "./labs.mjs"
+import { outsideBots } from "./bot-routing.mjs"
 import { getReviewPolicy } from "./review-config.mjs"
 import { getRunnerEntry } from "./runner-table.mjs"
 
@@ -51,7 +52,12 @@ export function collectReviewDoctorFindings(config, { configuredAgents } = {}) {
   // FR-4: with no other-lab agent that has a cli runner, the same-lab tier
   // applies at once for that owner. One warning per owner that can write.
   for (const owner of agents.filter((agent) => runnerKindOf(config, agent) === "cli")) {
-    const { otherLab } = orderCandidates(config, { owner, configuredAgents: agents })
+    const { otherLab, authorLabs } = orderCandidates(config, { owner, configuredAgents: agents })
+    if (config.pr_flow?.enabled === true) {
+      const outside = outsideBots(config.pr_flow.bots || {}, authorLabs)
+      if (!outside.length) warnings.push(`No outside-lab PR bot for "${owner}". Only required bots gate merge.`)
+      if (outside.length === 1) warnings.push(`Only one outside-lab PR bot for "${owner}". Configure a second for fallback.`)
+    }
     if (otherLab.length === 0) {
       warnings.push(
         `No other-lab agent with a cli runner can review "${owner}"'s lanes, so they are reviewed by the same lab (reason no-other-lab-configured).`,

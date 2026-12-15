@@ -5,7 +5,7 @@ import os from "node:os"
 import path from "node:path"
 import { execFile } from "node:child_process"
 import { promisify } from "node:util"
-import { checkHandoff, appendWorkflowEvent, readProjectConfig } from "../src/brain_train/core.mjs"
+import { checkHandoff, appendWorkflowEvent, readProjectConfig, readWorkflowEvents } from "../src/brain_train/core.mjs"
 import {
   fetchPrMergeState,
   ghRepoArgs,
@@ -856,5 +856,48 @@ describe("Clearance applies to the classified target", () => {
         assert.equal((await laneA(repo)).status, "ready-to-merge")
       })
     })
+  })
+})
+
+it("polls request one outside fallback, escalate silence once and accept either outside clearance", async () => {
+  await withRepo(async ({ repo, home, headA, base }) => {
+    await fs.appendFile(path.join(repo, ".btrain", "project.toml"), `
+required_bots = ["primary"]
+bot_pending_timeout = "1s"
+[pr_flow.bots.primary]
+lab = "lab_a"
+[pr_flow.bots.remote]
+lab = "lab_b"
+[pr_flow.bots.backup]
+lab = "lab_c"
+[agents.labs]
+alpha = "lab_a"
+`)
+    await addGitHubBaseRemote(repo)
+    await linkPr(repo, home)
+    const gh = await installFakeGh(path.dirname(repo), { ...prOn(base, headA), number: 7, state: "OPEN" })
+    const approved = login => ({ state: "APPROVED", user: { login }, commit_id: headA })
+    await gh.setReviews([approved("primary")])
+    const opts = { lane: "a", actor: "alpha" }
+    const poll = () => runPrPoll(repo, { ...opts, apply: true })
+    await withEnv({ BTRAIN_AGENT: "alpha" }, () => withPath(gh.binDir, async () => {
+      const first = await runPrRequestReview(repo, opts)
+      assert.deepEqual(first.map(r => r.bot), ["primary", "remote"])
+      await new Promise(resolve => setTimeout(resolve, 1100))
+      assert.equal((await runPrPoll(repo, opts)).overall, "waiting")
+      assert.doesNotMatch(await gh.posted(), /@backup/)
+      await poll()
+      await poll()
+      assert.equal((await gh.posted()).match(/@backup/g)?.length, 1)
+      await new Promise(resolve => setTimeout(resolve, 1100))
+      await poll()
+      await poll()
+      const events = await readWorkflowEvents(repo, await readProjectConfig(repo), "a")
+      assert.equal(events.filter(e => e.type === "review-escalation" && e.details.reason === "bots-silent").length, 1)
+      assert.equal((await laneA(repo)).status, "pr-review")
+      await gh.setReviews([approved("primary"), approved("backup")])
+      assert.equal((await poll()).outsideLab.clear, "backup")
+      assert.equal((await laneA(repo)).status, "ready-to-merge")
+    }))
   })
 })

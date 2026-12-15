@@ -140,9 +140,11 @@ with a TLC run, then the gate.
 
 ## Phase 5: PR bot gate, visibility, rollout (WS8, WS9)
 
-- [ ] T040 [WS8] Make `getPrFlowConfig` load every `[pr_flow.bots.<id>]` with its `lab`, and read `bot_pending_timeout`. Starts when PR #112 has merged.
-- [ ] T041 [WS8] In `classifyPrReviewState`, take the lane's author labs: `ready-to-merge` needs every required bot clear and, when an outside-lab bot is configured, at least one of them clear on the head. `btrain pr status` names the bot that satisfies the requirement. Test a `codex` lane with `gh-codex` clear and an `anthropic` bot pending, a bot with no `lab`, and a lane with authors from two labs.
-- [ ] T042 [WS8] In `runPrPoll`, request the next outside-lab bot once after `bot_pending_timeout`, and write `review-escalation` with reason `bots-silent` when every one is silent past its window. Add the two bot warnings to `review/doctor.mjs`.
+WS8 uses the PR module’s lane-aware `getPrFlowConfig` wrapper around the core normalizer. Both PR entry points and polling use it. Only a successful request made by btrain starts the timer. Applying a poll can request a fallback or record an escalation. Reading status and polling without `--apply` never post. The core transition API and Slack settings stay unchanged.
+
+- [x] T040 [WS8] Make `getPrFlowConfig` load every `[pr_flow.bots.<id>]` with its `lab`, and read `bot_pending_timeout`. Starts when PR #112 has merged.
+- [x] T041 [WS8] In `classifyPrReviewState`, take the lane's author labs: `ready-to-merge` needs every required bot clear and, when an outside-lab bot is configured, at least one of them clear on the head. `btrain pr status` names the bot that satisfies the requirement. Test a `codex` lane with `gh-codex` clear and an `anthropic` bot pending, a bot with no `lab`, and a lane with authors from two labs.
+- [x] T042 [WS8] In `runPrPoll`, request the next outside-lab bot once after `bot_pending_timeout`, and write `review-escalation` with reason `bots-silent` when every one is silent past its window. Add the two bot warnings to `review/doctor.mjs`.
 - [ ] T043 [WS9] Add the review tier, the fallback reason, and a line for a confirmed reviewer fix to `buildPrBody`. Test a PR body for a same-lab review.
 - [ ] T044 [WS9] Change the managed block template to "one lab writes, another lab reviews" with the two exceptions, update the `pre-handoff` skill and reviewer guidance, and document `[agents.labs]`, `[review]`, `[review.fixes]`, the two commands, and the override action in `README.md`. Call out in the PR that `btrain sync-templates` changes `CLAUDE.md` and `AGENTS.md` in every consuming repository.
 - [ ] T045 [WS9] In this repository's `.btrain/project.toml`, add `[agents.labs]` and an other-lab agent that is not Codex.

@@ -12,7 +12,9 @@ import { promisify } from "node:util"
 import {
   BtrainError,
   checkHandoff,
-  getPrFlowConfig,
+  getPrFlowConfig as corePrFlowConfig,
+  appendWorkflowEvent,
+  withFileLock,
   getRepoPaths,
   normalizePrNumber,
   patchHandoff,
@@ -20,6 +22,7 @@ import {
   readWorkflowEvents,
   resolveHandoff,
 } from "./core.mjs"
+import { routeBots, nextBotAction } from "./review/bot-routing.mjs"
 import { guardLateReviews } from "./review/late.mjs"
 import { applyTransition, mergeNextAction } from "./transitions.mjs"
 import { enforceLocalReview, requirePrOwner } from "./local_review.mjs"
@@ -245,6 +248,17 @@ function summarizeFeedbackItems(items) {
   }))
 }
 
+// A security receipt can include examples of clear code reviews in its footer.
+// It is independent of the code review even when both use the same bot login.
+function codeComment(bot, comment) {
+  return loginMatches(bot, comment.user?.login)
+    && !/^#{1,6}[^\n]*Codex Security Review\b/im.test(comment.body || "")
+}
+
+function reviewBots(flow) {
+  return [...new Set([...flow.requiredBots, ...(flow.outside || [])])].map(id => flow.bots[id]).filter(Boolean)
+}
+
 export function classifyBotReview({
   bot,
   headSha,
@@ -256,7 +270,7 @@ export function classifyBotReview({
 }) {
   const botInline = (reviewComments || []).filter((comment) => loginMatches(bot, comment.user?.login))
   const botReviews = (reviews || []).filter((review) => loginMatches(bot, review.user?.login))
-  const botIssueComments = (issueComments || []).filter((comment) => loginMatches(bot, comment.user?.login))
+  const botIssueComments = (issueComments || []).filter(comment => codeComment(bot, comment))
   const currentInline = botInline.filter((comment) => commitMatches(inlineReviewedCommit(comment), headSha))
   const currentReviews = botReviews.filter((review) => commitMatches(reviewCommit(review), headSha))
   const currentIssueComments = botIssueComments.filter((comment) => commitMatches(reviewCommit(comment), headSha))
@@ -408,7 +422,7 @@ export function classifyBotReview({
 export function classifyPrReviewState({ pr, rawComments = {}, prFlowConfig, semanticVerdicts = {} }) {
   const headSha = pr?.headRefOid || pr?.head?.sha || pr?.head_sha || ""
   const normalizedPrState = normalizePrState(pr)
-  const bots = (prFlowConfig.requiredBots || []).map((id) => prFlowConfig.bots[id]).filter(Boolean)
+  const bots = reviewBots(prFlowConfig)
   const botStates = bots.map((bot) => classifyBotReview({
     bot,
     headSha,
@@ -419,6 +433,9 @@ export function classifyPrReviewState({ pr, rawComments = {}, prFlowConfig, sema
     semanticVerdict: semanticVerdicts[bot.id] || null,
   }))
 
+  const outside = prFlowConfig.outside || []
+  const clear = id => botStates.some(bot => bot.id === id && bot.state === "clear")
+  const outsideClear = outside.find(clear)
   let overall = "waiting"
   if (normalizedPrState === "merged") {
     overall = "merged"
@@ -428,7 +445,7 @@ export function classifyPrReviewState({ pr, rawComments = {}, prFlowConfig, sema
     overall = "draft"
   } else if (botStates.some((bot) => bot.state === "feedback")) {
     overall = "feedback"
-  } else if (botStates.every((bot) => bot.state === "clear")) {
+  } else if (prFlowConfig.requiredBots.every(clear) && (!outside.length || outsideClear)) {
     overall = "ready-to-merge"
   }
 
@@ -447,6 +464,7 @@ export function classifyPrReviewState({ pr, rawComments = {}, prFlowConfig, sema
       mergedAt: pr?.mergedAt || pr?.merged_at || "",
     },
     bots: botStates,
+    ...(outside.length ? { outsideLab: { candidates: outside, clear: outsideClear || null } } : {}),
   }
 }
 
@@ -483,7 +501,7 @@ function semanticCandidatesForBot({ bot, headSha, rawComments, baselineState }) 
 
   const botReviews = (rawComments.reviews || []).filter((review) => loginMatches(bot, review.user?.login))
   const currentReviews = botReviews.filter((review) => commitMatches(reviewCommit(review), headSha))
-  const botIssueComments = (rawComments.issueComments || []).filter((comment) => loginMatches(bot, comment.user?.login))
+  const botIssueComments = (rawComments.issueComments || []).filter(comment => codeComment(bot, comment))
   const currentIssueComments = botIssueComments.filter((comment) => commitMatches(reviewCommit(comment), headSha))
   const clearReaction = newest((rawComments.issueComments || []).filter((comment) => (
     isMarkedReviewRequest(comment, bot, headSha)
@@ -574,7 +592,7 @@ export function buildPrSemanticReplayCandidates({ pr, rawComments = {}, prFlowCo
   if (!/^[a-f0-9]{40}$/i.test(headSha || "")) throw new Error("A full PR head SHA is required for offline replay")
   const identity = sourceRepository(pr)
   const repository = identity?.repository
-  const bots = (prFlowConfig.requiredBots || []).map((id) => prFlowConfig.bots[id]).filter(Boolean)
+  const bots = reviewBots(prFlowConfig)
   const selected = bots.flatMap((bot) => semanticCandidatesForBot({
     bot, headSha, rawComments,
     baselineState: baseline.bots.find((result) => result.id === bot.id)?.state,
@@ -766,7 +784,7 @@ export async function classifyPrReviewStateWithSemantic(
   if (["merged", "closed", "draft"].includes(baseline.overall)) return baseline
 
   const headSha = baseline.pr.headSha
-  const bots = (prFlowConfig.requiredBots || []).map((id) => prFlowConfig.bots[id]).filter(Boolean)
+  const bots = reviewBots(prFlowConfig)
   const candidates = bots
     .flatMap((bot) => semanticCandidatesForBot({
       bot, headSha, rawComments,
@@ -842,7 +860,8 @@ export function formatPrStatusSummary(status) {
     `PR #${status.pr.number || "?"}: ${status.pr.title || "(untitled)"}`,
     status.pr.url ? `url: ${status.pr.url}` : "",
     `head: ${status.pr.headShort || "(unknown)"} | state: ${status.pr.state}`,
-    "required bots:",
+    status.outsideLab ? "review bots:" : "required bots:",
+    status.outsideLab && "outside-lab clearance: " + (status.outsideLab.clear || "pending"),
     ...status.bots.map(formatBotLine),
   ].filter(Boolean)
 
@@ -1053,10 +1072,34 @@ export async function listOpenPrsForBranch(repoRoot, branch, prRepo = "", { time
   }
 }
 
+// Reuse the core normalizer for optional bots without making them required.
+async function getPrFlowConfig(repoRoot, config, laneId, lane) {
+  const flow = corePrFlowConfig(config)
+  const raw = config.pr_flow?.bots || {}
+  const ids = [...new Set([...flow.requiredBots, ...Object.keys(raw)])]
+  const { bots } = corePrFlowConfig({ ...config, pr_flow: { ...config.pr_flow, required_bots: ids } })
+  for (const id of ids) {
+    if (!Object.hasOwn(bots, id)) throw new Error("Invalid PR bot id")
+    bots[id].lab = raw[id]?.lab
+  }
+  // A single GitHub login cannot supply evidence for two different labs.
+  const identities = new Map()
+  for (const bot of Object.values(bots)) {
+    for (const alias of bot.aliases.map(normalizeLogin)) {
+      if (identities.has(alias) && identities.get(alias) !== bot.lab) {
+        throw new Error("Conflicting PR bot labs for " + alias)
+      }
+      identities.set(alias, bot.lab)
+    }
+  }
+  const events = await readWorkflowEvents(repoRoot, config, laneId)
+  return routeBots(config, { ...flow, bots }, lane.owner, events)
+}
+
 export async function fetchPrReviewStatus(repoRoot, options = {}) {
   const config = await readProjectConfig(repoRoot)
-  const prFlowConfig = getPrFlowConfig(config)
-  const { prNumber, prRepo } = await resolveLaneAndPr(repoRoot, options)
+  const { laneId, lane, prNumber, prRepo } = await resolveLaneAndPr(repoRoot, options)
+  const prFlowConfig = await getPrFlowConfig(repoRoot, config, laneId, lane)
 
   return fetchResolvedPrReviewStatus(repoRoot, prFlowConfig, prNumber, prRepo)
 }
@@ -1119,7 +1162,7 @@ export async function runPrStatus(repoRoot, options = {}) {
 }
 
 function botsOptionToIds(value, prFlowConfig) {
-  if (!value || value === true || value === "all") return prFlowConfig.requiredBots
+  if (!value || value === true || value === "all") return prFlowConfig.initialBots
   if (String(value).trim().toLowerCase() === "none") return []
   return String(value)
     .split(",")
@@ -1681,10 +1724,16 @@ async function requestReviewComments(repoRoot, prNumber, botIds, prFlowConfig, c
   await enforceLocalReview(repoRoot, await readProjectConfig(repoRoot), { lane, laneId, stage: "Requesting bot review", headSha: headRefOid })
   const posted = []
   for (const botId of botIds) {
+    if (!Object.hasOwn(prFlowConfig.bots, botId)) continue
     const bot = prFlowConfig.bots[botId]
-    if (!bot) continue
     const body = buildReviewRequestBody(bot, context)
     await ghText(["pr", "comment", prNumber, ...ghRepoArgs(target), "--body", body], repoRoot)
+    if (prFlowConfig.outside.includes(botId)) {
+      await appendWorkflowEvent(repoRoot, await readProjectConfig(repoRoot), {
+        type: "pr-bot-request", laneId, actor: lane.owner,
+        details: { bot: botId, head: headRefOid, repo: prRepo, pr: String(prNumber) },
+      })
+    }
     posted.push({ bot: botId, body: bot.requestBody })
   }
   return posted
@@ -1799,10 +1848,46 @@ export async function applyPrStatusToHandoff(repoRoot, options, status) {
   return "pr-review"
 }
 
+// Serialize automatic retries across linked worktrees. Only successful local
+// posts start a timer, never an arbitrary GitHub comment with a copied marker.
+async function followSilentBots(repoRoot, options, flow, status, claim) {
+  const laneId = String(options.lane || "").trim()
+  await withFileLock(laneEventLogPath(repoRoot, laneId) + ".bots.lock", async () => {
+    const { lane, prRepo, prNumber } = await resolveLaneAndPr(repoRoot, options)
+    const config = await readProjectConfig(repoRoot)
+    const events = await readWorkflowEvents(repoRoot, config, laneId)
+    const start = events.findLastIndex(event => event.type === "claim")
+    if (lane.status !== "pr-review" || !claim || events[start]?.recordedAt !== claim) return
+    const repo = canonicalRepoIdentity(prRepoIdentityFromUrl(status.pr.url))
+    const head = status.pr.headSha
+    const pr = String(prNumber)
+    if (String(lane.prNumber) !== pr || String(status.pr.number) !== pr) return
+    const current = await getPrFlowConfig(repoRoot, config, laneId, lane)
+    if (JSON.stringify(current) !== JSON.stringify(flow)) return
+    const history = events.slice(start).filter(({ details }) =>
+      details?.repo === repo && details.head === head && details.pr === pr)
+    const requests = history.filter(e => e.type === "pr-bot-request")
+      .map(e => ({ bot: e.details.bot, at: Date.parse(e.recordedAt) }))
+    const action = nextBotAction(flow, requests, Date.now())
+    if (!action) return
+    if (action.bot) {
+      await requestReviewComments(repoRoot, prNumber, [action.bot], flow, {
+        laneId, prRepo, headSha: head, actor: options.actor, allowPr: options["allow-pr"] === true,
+        base: { repo, ref: status.pr.base, sha: status.pr.baseSha },
+      })
+    } else if (!history.some(e => e.type === "review-escalation" &&
+      e.details.reason === action.reason && e.details.since === action.since)) {
+      await appendWorkflowEvent(repoRoot, config, {
+        type: "review-escalation", actor: lane.owner, laneId,
+        details: { ...action, by: "btrain-system", repo, head, pr },
+      })
+    }
+  }, { timeoutMs: 30_000 })
+}
+
 export async function runPrPoll(repoRoot, options = {}) {
   const config = await readProjectConfig(repoRoot)
-  const prFlowConfig = getPrFlowConfig(config)
-  const { laneId, prNumber, prRepo } = await resolveLaneAndPr(repoRoot, options, (lane) => {
+  const { laneId, lane, prNumber, prRepo } = await resolveLaneAndPr(repoRoot, options, (lane) => {
     if (options["request-review"]) requirePrOwner(config, lane, {
       command: "btrain pr poll --request-review", actor: options.actor,
       allow: options["allow-pr"] === true, flag: "--allow-pr",
@@ -1816,6 +1901,8 @@ export async function runPrPoll(repoRoot, options = {}) {
       allow: options["allow-merge"] === true, flag: "--allow-merge",
     })
   })
+  const prFlowConfig = await getPrFlowConfig(repoRoot, config, laneId, lane)
+  const claim = await currentClaimStamp(repoRoot, laneId)
   const identity = await prRestIdentity(repoRoot, prRepo)
   const rawComments = await fetchAllComments({ ...identity, prNumber, cwd: repoRoot })
   const shaped = shapeComments(rawComments)
@@ -1835,6 +1922,11 @@ export async function runPrPoll(repoRoot, options = {}) {
       if (current.prNumber !== prNumber || current.prRepo !== prRepo) {
         throw new Error("The lane PR association changed. Poll again before applying clearance.")
       }
+      const fresh = await getPrFlowConfig(repoRoot, await readProjectConfig(repoRoot), laneId, current.lane)
+      if (JSON.stringify(fresh) !== JSON.stringify(prFlowConfig) ||
+        (claim && await currentClaimStamp(repoRoot, laneId) !== claim)) {
+        throw new Error("Lane authors, claim or bot configuration changed. Poll again before applying clearance.")
+      }
       const target = await fetchAuthoritativePrHead(repoRoot, prNumber, prRepo)
       if (!shaMatches(status.pr.headSha, target.headRefOid)) {
         throw new Error(`PR #${prNumber}'s head changed since bot review was checked. Poll again before applying clearance.`)
@@ -1850,6 +1942,9 @@ export async function runPrPoll(repoRoot, options = {}) {
     }
     const nextStatus = await applyPrStatusToHandoff(repoRoot, options, status)
     console.log(`handoff updated: ${nextStatus}`)
+    if (status.overall === "waiting" && status.outsideLab && !status.outsideLab.clear && !options["request-review"]) {
+      await followSilentBots(repoRoot, options, prFlowConfig, status, claim)
+    }
   }
 
   if (options["request-review"] && ["feedback", "waiting", "draft"].includes(status.overall)) {
@@ -1871,11 +1966,11 @@ export async function runPrPoll(repoRoot, options = {}) {
 
 export async function runPrRequestReview(repoRoot, options = {}) {
   const config = await readProjectConfig(repoRoot)
-  const prFlowConfig = getPrFlowConfig(config)
   const allowPr = options["allow-pr"] === true
-  const { laneId, prNumber, prRepo } = await resolveLaneAndPr(repoRoot, options, (lane) =>
+  const { laneId, lane, prNumber, prRepo } = await resolveLaneAndPr(repoRoot, options, (lane) =>
     requirePrOwner(config, lane, { command: "btrain pr request-review", actor: options.actor, allow: allowPr, flag: "--allow-pr" }),
   )
+  const prFlowConfig = await getPrFlowConfig(repoRoot, config, laneId, lane)
   const botIds = botsOptionToIds(options.bots, prFlowConfig)
   const posted = await requestReviewComments(repoRoot, prNumber, botIds, prFlowConfig, {
     laneId, prRepo, actor: options.actor, allowPr,
@@ -2025,7 +2120,6 @@ export async function resolvePrBaseBranch(
 
 export async function runPrCreate(repoRoot, options = {}) {
   const config = await readProjectConfig(repoRoot)
-  const prFlowConfig = getPrFlowConfig(config)
   const laneId = String(options.lane || "").trim()
   const handoff = await checkHandoff(repoRoot)
   if (handoff.lanes && !laneId) {
@@ -2053,6 +2147,7 @@ export async function runPrCreate(repoRoot, options = {}) {
     )
   }
 
+  const prFlowConfig = await getPrFlowConfig(repoRoot, config, laneId, lane)
   guardLateReviews(await readWorkflowEvents(repoRoot, config, laneId), lane, laneId)
   validatePrCreateTransition(lane, lane.owner || options.actor || "btrain")
   const branch = await gitText(["branch", "--show-current"], repoRoot)
