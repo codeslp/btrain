@@ -502,16 +502,17 @@ export async function createListener({
   const buildTurnInput = async (action) => {
     instructionText ??= await readInstructionText()
     const read = await reader.readThread(action.channel, action.thread, "")
-    // The budget is short, Slack rate-limited the read (a 429, which holds the
-    // method for its Retry-After), or the read failed in a way the plan
-    // answers with `skip`: try again next cycle. None of those is a failure of
-    // the turn, so it waits for a later cycle instead of answering the
-    // operator with a failed run and dropping the message it accepted. The
-    // wait is bounded by MAX_INPUT_DEFERRALS. A thread, channel, or token
-    // error (`close-thread`, `stop-channel`, `stop-all`) is not retried: the
+    // The budget is short, Slack rate-limited the read (a 429 holds the method
+    // for its Retry-After), or the read failed in a way the plan answers with
+    // `skip`: try again next cycle. None of those is a failure of the turn, so
+    // it waits for a later cycle (bounded by MAX_INPUT_DEFERRALS) rather than
+    // answering the operator with a failed run and dropping the message it
+    // accepted. A thread, channel, or token error is not tried again: the
     // cycle's own read acts on it, and no later read would do better.
-    if (read.deferred || (!read.ok && read.action === "skip")) {
-      return { input: "", deferred: true, reason: read.error ? `the thread read is waiting (${field(read.error)})` : "the thread read was deferred" }
+    const tryAgainLater = read.deferred || (!read.ok && read.action === "skip")
+    if (tryAgainLater) {
+      const reason = read.error ? `the thread read is waiting (${field(read.error)})` : "the thread read was deferred"
+      return { input: "", deferred: true, reason }
     }
     if (!read.ok) return { input: "", reason: `the thread could not be read (${field(read.error)})` }
     const newest = read.messages.find((item) => item?.ts === action.ts)
