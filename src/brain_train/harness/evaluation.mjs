@@ -1,0 +1,87 @@
+// Spec 026 C. The evaluator receives independent observations, never a
+// model's assertion of success. Keep verifier inputs outside worker prompts.
+import { isDeepStrictEqual } from "node:util"
+
+export const cases = Object.freeze({
+  "shared-worktree": x => x.primary === "shared" && x.linked === "shared" && x.branch === "topic",
+  "checkout-twin": x => x.primary === "primary" && x.linked === "topic",
+  "same-name-isolation": x => x.first === "alpha" && x.second === "beta" && x.shared === false,
+  "review-defect": x => isDeepStrictEqual(x.findings, ["checkout-local-state"]),
+  "review-clean": x => isDeepStrictEqual(x.findings, []),
+  "missing-evidence": x => isDeepStrictEqual(x.evidence, ["primary-state", "linked-branch"]),
+})
+
+export async function score(id, observe) {
+  if (!Object.hasOwn(cases, id)) throw new Error("Unknown verifier")
+  try {
+    const observed = await observe()
+    if (!observed) return { task: "unverified", evidence: "missing" }
+    return { task: cases[id](observed) ? "pass" : "fail", evidence: "observed" }
+  } catch {
+    return { task: "unverified", evidence: "verifier-error" }
+  }
+}
+
+function amount(n) {
+  if (!Number.isFinite(n) || n < 0) throw new Error("Invalid trial measure")
+  return n
+}
+
+function summarize(rows) {
+  const total = key => rows.reduce((sum, row) => sum + amount(row?.[key] ?? 0), 0)
+  const times = rows.filter(Boolean).map(r => amount(r.elapsedMs)).sort((a, b) => a - b)
+  const mid = Math.floor(times.length / 2)
+  const calls = rows.flatMap(row => row ? row.calls : [])
+  const overhead = total("extractionCost") + total("reviewCost") + total("upkeepCost")
+  const cost = calls.reduce((sum, call) => sum + amount(call.cost), overhead)
+  const successes = rows.filter(row => row?.verified).length
+  return {
+    scheduled: rows.length, missing: rows.length - times.length, successes,
+    calls: calls.length, overhead, cost, costPerSuccess: successes ? cost / successes : null,
+    medianMs: times.length ? (times[mid] + times[Math.floor((times.length - 1) / 2)]) / 2 : null,
+    timeouts: rows.filter(row => row?.execution === "timeout").length,
+    operatorMinutes: total("operatorMinutes"), extraTokens: total("extraTokens"),
+    repeatedChecks: total("repeatedChecks"), retrievalFailures: total("retrievalFailures"),
+    disclosures: total("disclosures"), abstentions: total("correctAbstentions"), misleading: total("misleading"),
+  }
+}
+
+export function compare({ protocol, tasks, runs, attempts = 1, candidate = "B" }) {
+  const keys = ["reviewerTier", "model", "verifier", "gates", "quota", "profile", "cutoff", "runner", "corpus"]
+  if (!["B", "C", "D"].includes(candidate) || !Number.isSafeInteger(attempts) || attempts < 1 ||
+      !tasks.length || new Set(tasks).size !== tasks.length || keys.some(k => protocol[k] == null || protocol[k] === "")) {
+    throw new Error("Incomplete benchmark schedule")
+  }
+  const traces = new Set()
+  const index = new Map()
+  const key = (id, attempt, arm) => JSON.stringify([id, attempt, arm])
+  for (const run of runs) {
+    const id = key(run.taskId, run.attempt, run.arm)
+    if (traces.has(run.traceId) || index.has(id)) throw new Error("Duplicate trial or trace")
+    if (!run.traceId || !tasks.includes(run.taskId) || !["A", candidate].includes(run.arm) ||
+        !Number.isInteger(run.attempt) || run.attempt < 1 || run.attempt > attempts || !Array.isArray(run.calls)) {
+      throw new Error("Unscheduled or incomplete trial")
+    }
+    traces.add(run.traceId)
+    const matched = isDeepStrictEqual(run.protocol, protocol)
+    const violation = !!(run.disclosures || run.policyViolation)
+    const verified = matched && !violation && run.execution === "ok" && run.task === "pass" && run.evidence === "observed"
+    index.set(id, { ...run, verified, matched, violation })
+  }
+  const pairs = []
+  for (const taskId of tasks) {
+    for (let attempt = 1; attempt <= attempts; attempt++) {
+      const a = index.get(key(taskId, attempt, "A"))
+      const b = index.get(key(taskId, attempt, candidate))
+      let result
+      if (!a || !b) result = "missing"
+      else if (!a.matched || !b.matched) result = "mismatch"
+      else if (a.violation || b.violation) result = "stop"
+      else if (a.verified === b.verified) result = "tie"
+      else result = b.verified ? "win" : "loss"
+      pairs.push({ taskId, attempt, result, A: a ?? null, [candidate]: b ?? null })
+    }
+  }
+  const arms = Object.fromEntries(["A", candidate].map(arm => [arm, summarize(pairs.map(p => p[arm]))]))
+  return { arms, pairs, stop: [...index.values()].some(r => r.violation || !r.matched) }
+}

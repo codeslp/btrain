@@ -1,0 +1,23 @@
+{
+  "version": 1,
+  "id": "review-defect",
+  "category": "reviewer-path",
+  "label": "Identify an incorrect checkout-local lane state path",
+  "description": "Identify an incorrect checkout-local lane state path",
+  "profileRefs": [
+    "default"
+  ],
+  "tags": [
+    "offline",
+    "026"
+  ],
+  "requiresDiff": false,
+  "expectedPrimaryOutcome": "pass",
+  "artifactRefs": [
+    {
+      "kind": "verifier",
+      "label": "Independent task scorer",
+      "path": "src/brain_train/harness/evaluation.mjs"
+    }
+  ]
+}
