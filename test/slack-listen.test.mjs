@@ -54,19 +54,19 @@ async function fakeRunner(home) {
   return `${runner.executable} -p`
 }
 
-async function writeSlackJson(home, repo, { operator = OPERATOR, orchestrator = {} } = {}) {
+async function writeSlackJson(home, repo, { operator = OPERATOR, orchestrator = {}, label = "test-dev" } = {}) {
   await fs.mkdir(home, { recursive: true })
   const configPath = path.join(home, "slack.json")
   // pollSeconds 4: the outbox drain gets half of it, 2 seconds, enough for a
   // card and a reply at one message a second.
-  const settings = { botToken: TOKEN, label: "test-dev", channels: { [repo]: CHANNEL }, pollSeconds: 4, orchestrator: { runner: await fakeRunner(home), ...orchestrator } }
+  const settings = { botToken: TOKEN, label, channels: { [repo]: CHANNEL }, pollSeconds: 4, orchestrator: { runner: await fakeRunner(home), ...orchestrator } }
   if (operator) settings.operator = operator
   await fs.writeFile(configPath, `${JSON.stringify(settings, null, 2)}\n`, { mode: 0o600 })
   await fs.chmod(configPath, 0o600)
 }
 
 /** A btrain home and a repository with both toggles on, served on CHANNEL. */
-async function createFixture({ operator = OPERATOR, orchestrator = {}, slackListen = true } = {}) {
+async function createFixture({ operator = OPERATOR, orchestrator = {}, slackListen = true, label = "test-dev" } = {}) {
   const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "btrain-listen-")))
   roots.push(root)
   const home = path.join(root, "home")
@@ -78,7 +78,7 @@ async function createFixture({ operator = OPERATOR, orchestrator = {}, slackList
   const tomlPath = path.join(repo, ".btrain", "project.toml")
   const toml = await fs.readFile(tomlPath, "utf8")
   await fs.writeFile(tomlPath, `${toml.trimEnd()}\n\n[features]\nslack = true\nslack_listen = ${slackListen}\n`, "utf8")
-  await writeSlackJson(home, repo, { operator, orchestrator })
+  await writeSlackJson(home, repo, { operator, orchestrator, label })
   return { root, home, repo, env, slackDir: path.join(home, "slack") }
 }
 
@@ -1330,6 +1330,111 @@ describe("spec 025 WS4 (T022): orchestrator turns", () => {
     assert.ok(texts[0].includes(LISTEN_NOTES.proposalsNotBuilt))
     assert.ok(!texts[0].includes("btrain> status"))
     await listener.stop()
+  })
+
+  // `stop()` aborts a running turn, but the input it was still building was
+  // not cancellable: it waited out the thread read's call timeout, or an
+  // unresolved lane read, with the lease held all the while (independent
+  // review of 31c3010, P2).
+  describe("stop() cancels a turn whose input is still being built (independent review P2)", () => {
+    // The turn's own read of the thread sends no `oldest`; the cycle's poll
+    // does, so only the turn's read hangs and the cycle still completes.
+    const snapshotReads = (fake) => fake.calls.filter((call) => call.method === "conversations.replies" && !call.url.includes("oldest="))
+    const hangSnapshotRead = (fake) => {
+      let armed = false
+      return (input, init) => {
+        const url = String(typeof input === "string" ? input : input?.url || "")
+        if (!armed && url.includes("conversations.replies") && !url.includes("oldest=")) {
+          armed = true
+          fake.queue("conversations.replies", { hang: true })
+        }
+        return fake.fetch(input, init)
+      }
+    }
+    const nothingPosted = async (fixture, fake, thread) => {
+      assert.deepEqual(fake.posts.filter((post) => post.body.thread_ts === thread).map((post) => post.body.text), [], "the stopped turn posts nothing")
+      assert.deepEqual(await turnRecords(fixture), [], "the stopped turn starts no run")
+    }
+
+    it("ends at once while the turn's thread read hangs", async () => {
+      const fixture = await createFixture()
+      await setTurns(fixture, { reply: "should not be posted" })
+      const fake = createFakeSlack({ expectedToken: TOKEN })
+      const parent = message(OPERATOR, NOW, `${BOT_MENTION} hi`)
+      fake.history(CHANNEL, [parent])
+      fake.replies(CHANNEL, parent.ts, [parent])
+      const { listener } = await started(fixture, fake, clockAt(NOW + 1000), { fetch: hangSnapshotRead(fake) })
+      await listener.cycle()
+      await waitFor(() => snapshotReads(fake).length === 1)
+      const at = Date.now()
+      await listener.stop()
+      assert.ok(Date.now() - at < 3000, `stop() took ${Date.now() - at}ms`)
+      await nothingPosted(fixture, fake, parent.ts)
+    })
+
+    it("ends at once while the turn's lane read has not resolved", async () => {
+      const fixture = await createFixture()
+      await setTurns(fixture, { reply: "should not be posted" })
+      const fake = createFakeSlack({ expectedToken: TOKEN })
+      const parent = message(OPERATOR, NOW, `${BOT_MENTION} hi`)
+      fake.history(CHANNEL, [parent])
+      fake.replies(CHANNEL, parent.ts, [parent])
+      let reads = 0
+      let release = () => {}
+      const { listener } = await started(fixture, fake, clockAt(NOW + 1000), {
+        readers: turnReaders(() => new Promise((resolve) => {
+          reads += 1
+          release = () => resolve([])
+          // Only so a failing run of this test ends: a lane read this one
+          // never resolves would hold the process, not just the assertion.
+          setTimeout(release, 8000).unref()
+        })),
+      })
+      try {
+        await listener.cycle()
+        await waitFor(() => reads === 1)
+        const at = Date.now()
+        await listener.stop()
+        assert.ok(Date.now() - at < 3000, `stop() took ${Date.now() - at}ms`)
+        await nothingPosted(fixture, fake, parent.ts)
+      } finally {
+        release()
+      }
+    })
+  })
+
+  // The header is an outbound Slack message, so its label is escaped: a header
+  // built from the label as it reads back posted live markup, and a label of
+  // `<@U…>` pinged that user from every orchestrator reply (independent review
+  // of 31c3010, P2).
+  it("posts the header with Slack markup in the label escaped, and still reads its own reply back", async () => {
+    const label = `<@${OTHER}>`
+    const fixture = await createFixture({ label, orchestrator: { conversationMinutes: 30 } })
+    await writeFakeOrchestratorControl(runnerOf(fixture), { runs: [{ raw: "9.9.9 (Claude Code)\n" }, {}, { reply: "one" }, { reply: "two" }] })
+    const fake = createFakeSlack({ expectedToken: TOKEN })
+    const parent = message(OPERATOR, NOW, `${BOT_MENTION} hi`)
+    fake.history(CHANNEL, [parent])
+    fake.replies(CHANNEL, parent.ts, [parent])
+    const clock = clockAt(NOW + 1000)
+    const { listener } = await started(fixture, fake, clock)
+    try {
+      await cycleThroughTurn(listener)
+      const [post] = fake.posts.filter((item) => item.body.thread_ts === parent.ts)
+      assert.ok(post, "the reply was posted")
+      assert.ok(!post.body.text.includes(`<@${OTHER}>`), `the header pings no one: ${post.body.text}`)
+      assert.equal(post.body.text, `orchestrator · dev: &lt;@${OTHER}&gt;\none`)
+      // The same reply, read back from the thread: the filter decodes it and
+      // keeps it as this developer's, so the next turn sees the answer it gave.
+      const botReply = { type: "message", user: FAKE_BOT_USER_ID, bot_id: "B0000FAKE", ts: tsAt(NOW + 5000), text: post.body.text }
+      fake.replies(CHANNEL, parent.ts, [parent, botReply, message(OPERATOR, NOW + 20_000, "and now?")])
+      clock.advance(30_000)
+      await cycleThroughTurn(listener)
+      const records = await turnRecords(fixture)
+      assert.equal(records.length, 2)
+      assert.ok(records[1].stdin.includes(`btrain: orchestrator · dev: <@${OTHER}>`), "the earlier orchestrator reply is in the input")
+    } finally {
+      await listener.stop()
+    }
   })
 
   // FR-13: one answer per thread is in flight. A turn whose reply only made it

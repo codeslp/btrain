@@ -55,10 +55,20 @@ function cutToLength(text, room) {
 
 /**
  * The first line of every reply the orchestrator posts (T022): one line the
- * thread filter recognizes as this developer's, followed by the prose.
+ * thread filter recognizes as this developer's, followed by the prose. The
+ * label is prepared as every outbound message's text is — scrubbed, cut,
+ * escaped, defanged — so a label holding `<@U…>`, `<!here>`, or a link posts
+ * as text and pings no one. What the filter compares against is the same
+ * header read back through Slack's encoding (`headerAsRead`), so the escaping
+ * is undone for matching only, never for what goes out.
  */
 export function orchestratorHeader(label) {
-  return `orchestrator · dev: ${asRendered(label, REPLY_CUTS.label)}`
+  return `orchestrator · dev: ${prepareAgentText(String(label ?? ""), { maxChars: REPLY_CUTS.label, singleLine: true })}`
+}
+
+/** The posted header as it reads once Slack's encoding is undone. */
+export function headerAsRead(label) {
+  return decodeSlackText(orchestratorHeader(label))
 }
 
 const INACTIVE_STATUSES = new Set(["", "idle", "resolved"])
@@ -157,9 +167,9 @@ function asRendered(value, maxChars) {
 function carriesLabel(text, label, repoNames) {
   if (!label) return false
   const lines = String(text).split("\n")
-  // An orchestrator reply (T022): its first line is exactly the header, and
-  // its prose follows on the next lines.
-  if (lines[0] === orchestratorHeader(label)) return true
+  // An orchestrator reply (T022): its first line is exactly the header as it
+  // reads here (this text is decoded), and its prose follows on the next lines.
+  if (lines[0] === headerAsRead(label)) return true
   // A reply may start with btrain's own mention prefix (`<@U…> <@U…> `).
   const first = lines[0].replace(MENTION_PREFIX, "")
   const devSegments = first.split(" · ").filter((segment) => segment.startsWith("dev:")).length

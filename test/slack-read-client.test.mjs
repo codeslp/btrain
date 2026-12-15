@@ -432,3 +432,61 @@ describe("codex-reviewer round on 651da9d", () => {
     assert.equal(result.action, "stop-all")
   })
 })
+
+// T022: a turn's snapshot read is cancelled when the listener stops. Without
+// a signal of its own the read ran on to its call timeout, and `stop()` waited
+// it out with the lease still held (PR #159 review).
+describe("a cancelled read", () => {
+  const waitFor = async (check) => {
+    for (let i = 0; i < 500; i += 1) {
+      if (check()) return
+      await new Promise((resolve) => setTimeout(resolve, 10))
+    }
+    throw new Error("wait timed out")
+  }
+
+  it("makes no call at all when its signal is already aborted", async () => {
+    const t = setup()
+    t.fake.replies(CHANNEL, ts(10), [message(10)])
+    const controller = new AbortController()
+    controller.abort()
+    const result = await t.reader.readThread(CHANNEL, ts(10), "", { signal: controller.signal })
+    assert.equal(result.ok, false)
+    assert.equal(result.cancelled, true)
+    assert.deepEqual(t.reads(), [], "no call, so none of the budget is spent either")
+  })
+
+  it("ends a read in flight at the abort, not at the call timeout", async () => {
+    const t = setup()
+    t.fake.queue("conversations.replies", { hang: true })
+    const controller = new AbortController()
+    const pending = t.reader.readThread(CHANNEL, ts(10), "", { signal: controller.signal })
+    await waitFor(() => t.reads().length === 1)
+    const at = Date.now()
+    controller.abort()
+    const result = await pending
+    assert.ok(Date.now() - at < 2000, `the read ended after ${Date.now() - at}ms`)
+    assert.equal(result.cancelled, true)
+    assert.equal(result.messages, undefined)
+  })
+
+  it("stops paging once the abort lands", async () => {
+    const t = setup()
+    t.fake.replies(CHANNEL, ts(0), Array.from({ length: 450 }, (_, index) => message(index)))
+    const controller = new AbortController()
+    const pending = t.reader.readThread(CHANNEL, ts(0), "", { signal: controller.signal })
+    await waitFor(() => t.reads().length >= 1)
+    controller.abort()
+    const result = await pending
+    assert.equal(result.cancelled, true)
+    assert.ok(t.reads().length < 3, `${t.reads().length} pages were read`)
+  })
+
+  it("an ordinary read with no signal is untouched", async () => {
+    const t = setup()
+    t.fake.replies(CHANNEL, ts(10), [message(10)])
+    const result = await t.reader.readThread(CHANNEL, ts(10), "")
+    assert.equal(result.ok, true)
+    assert.equal(result.cancelled, undefined)
+  })
+})

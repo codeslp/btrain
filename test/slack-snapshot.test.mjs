@@ -13,6 +13,7 @@ import {
   commandGrammarText,
   filterThread,
   laneSnapshotText,
+  headerAsRead,
   orchestratorHeader,
   readInstructionText,
 } from "../src/brain_train/slack/snapshot.mjs"
@@ -450,6 +451,44 @@ describe("T022: the orchestrator reply header and the input size cap", () => {
         botPost("6.4", `${orchestratorHeader(LABEL)} · extra\nhi`),
       ],
       { operator: OPERATOR, botUserId: BOT, label: LABEL, repoNames: REPOS },
+    )
+    assert.deepEqual(kept, [])
+  })
+
+  // The header goes out as a Slack message, so its label is escaped like any
+  // other outbound text. A header built from the label as it reads back
+  // (decoded) posted live markup: a label of `<@U…>` pinged that user from
+  // every orchestrator reply, and `<!channel>` would ping the channel
+  // (PR #159 review).
+  it("escapes Slack markup in the label of the posted header", () => {
+    const header = orchestratorHeader("<@U0000OTHR>")
+    assert.ok(!header.includes("<@U0000OTHR>"), header)
+    assert.equal(header, "orchestrator · dev: &lt;@U0000OTHR&gt;")
+  })
+
+  it("escapes a broadcast and an ampersand in the label of the posted header", () => {
+    assert.equal(orchestratorHeader("<!channel>"), "orchestrator · dev: &lt;!channel&gt;")
+    assert.equal(orchestratorHeader("a & b"), "orchestrator · dev: a &amp; b")
+    // An already-escaped label stays escaped: `&amp;lt;` reads as the text
+    // `&lt;`, so what posts is not `<`.
+    assert.equal(orchestratorHeader("&lt;@U0000OTHR&gt;"), "orchestrator · dev: &amp;lt;@U0000OTHR&amp;gt;")
+  })
+
+  it("keeps the orchestrator reply of a label with Slack markup, matching the posted header as it reads back", () => {
+    const label = "<@U0000OTHR>"
+    assert.equal(headerAsRead(label), `orchestrator · dev: ${label}`)
+    const kept = filterThread(
+      [botPost("6.5", `${orchestratorHeader(label)}\nLane e is in review.`)],
+      { operator: OPERATOR, botUserId: BOT, label, repoNames: REPOS },
+    )
+    assert.equal(kept.length, 1, "the thread filter still recognizes this developer's reply")
+    assert.match(kept[0].text, /Lane e is in review\./)
+  })
+
+  it("drops another developer's reply whose label only escapes to this one's header", () => {
+    const kept = filterThread(
+      [botPost("6.6", `${orchestratorHeader("&lt;@U0000OTHR&gt;")}\nhi`)],
+      { operator: OPERATOR, botUserId: BOT, label: "<@U0000OTHR>", repoNames: REPOS },
     )
     assert.deepEqual(kept, [])
   })

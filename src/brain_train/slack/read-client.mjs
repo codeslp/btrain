@@ -119,11 +119,20 @@ export function createReadBudget({ now = Date.now, channelPerMinute = CHANNEL_RE
   }
 }
 
+// The reader's own signal and one call's, as one. Either alone is already
+// that one signal.
+function mergeSignals(readerSignal, callSignal) {
+  if (!readerSignal) return callSignal
+  if (!callSignal) return readerSignal
+  return AbortSignal.any([readerSignal, callSignal])
+}
+
 /**
  * A reader for one listener. `readChannel` and `readThread` resolve with
  * `{ ok: true, messages }` (oldest first), `{ ok: false, deferred: true }`
  * when the budget has no room or Slack rate-limited the read (a rate limit
- * also carries its `error`), or `{ ok: false, error, errorClass, action }`.
+ * also carries its `error`), `{ ok: false, cancelled: true }` when a signal
+ * ended the read, or `{ ok: false, error, errorClass, action }`.
  * `readThreads` reads a channel's open threads in turns.
  */
 export function createReader({
@@ -180,14 +189,22 @@ export function createReader({
     while (saved.size > UNFINISHED_PER_READ) saved.delete(saved.keys().next().value)
   }
 
-  // Every page of one read, or nothing.
-  const readAll = async (method, channel, args, reserve = 0) => {
+  // Every page of one read, or nothing. `callSignal` cancels this read alone
+  // (a stopped turn's snapshot read, T022); the reader's own `signal` cancels
+  // every read it makes.
+  const readAll = async (method, channel, args, reserve = 0, callSignal) => {
     const key = `${method}\u0000${channel}\u0000${args.ts || ""}`
     const oldest = args.oldest || ""
     const resume = takeUnfinished(key, oldest)
     const messages = resume ? resume.messages : []
     let cursor = resume ? resume.cursor : ""
+    // A cancelled read spends no more of the budget and makes no further call.
+    // Its pages are dropped rather than kept for a later resume: the caller
+    // that asked for them is gone.
+    const cancelled = () => callSignal?.aborted || signal?.aborted
+    const CANCELLED = { ok: false, cancelled: true, error: "cancelled", action: "skip" }
     for (;;) {
+      if (cancelled()) return CANCELLED
       if (!budget.allows(channel, method, reserve)) {
         if (cursor) keepUnfinished(key, oldest, { cursor, messages })
         return { ok: false, deferred: true }
@@ -200,8 +217,11 @@ export function createReader({
         args: { channel, ...args, limit: READ_PAGE_LIMIT, ...(cursor ? { cursor } : {}) },
         fetchImpl,
         timeoutMs,
-        signal,
+        signal: mergeSignals(signal, callSignal),
       })
+      // The call the abort ended returns a timeout; a cancelled read says so
+      // rather than reading like a read that failed on its own.
+      if (cancelled()) return CANCELLED
       if (!result.ok) {
         const failure = { ok: false, error: result.error, errorClass: result.errorClass, action: readErrorAction(result.error) }
         if (result.status !== 429 && result.error !== "ratelimited") return failure
@@ -233,10 +253,15 @@ export function createReader({
       return readAll(HISTORY, channel, oldest ? { oldest } : {})
     },
 
-    /** A thread's messages, parent included, from 60 seconds before `cursorTs`. */
-    readThread(channel, threadTs, cursorTs = "") {
+    /**
+     * A thread's messages, parent included, from 60 seconds before `cursorTs`.
+     * `signal` cancels this one read: the call in flight is aborted and no
+     * further page is read, so a caller that is stopping does not wait out the
+     * call timeout.
+     */
+    readThread(channel, threadTs, cursorTs = "", { signal: callSignal } = {}) {
       const oldest = overlapTs(cursorTs)
-      return readAll(REPLIES, channel, { ts: threadTs, ...(oldest ? { oldest } : {}) }, channelReserve)
+      return readAll(REPLIES, channel, { ts: threadTs, ...(oldest ? { oldest } : {}) }, channelReserve, callSignal)
     },
 
     /**

@@ -79,6 +79,13 @@ function field(value) {
   return typeof value === "string" && SAFE_FIELD.test(value) ? value : "-"
 }
 
+// What `work` settled as, as a value either way: `{ value }` or `{ error }`.
+// Work raced against an abort and lost the race still settles, and its own
+// failure is held here rather than left as an unhandled rejection.
+function settled(work) {
+  return Promise.resolve(work).then((value) => ({ value }), (error) => ({ error }))
+}
+
 // The registered repositories of this btrain home, `[{ path, name }]`.
 async function readRegistry(home) {
   try {
@@ -535,9 +542,29 @@ export async function createListener({
     return body || RUN_REPLIES.failed
   }
 
-  const buildTurnInput = async (action) => {
-    instructionText ??= await readInstructionText()
-    const read = await reader.readThread(action.channel, action.thread, "")
+  // The snapshot input of one turn. Every step of it is cancellable: each
+  // await races this turn's abort, and the thread read is given the signal
+  // itself, so `stop()` ends the call in flight rather than waiting out its
+  // call timeout or an unresolved `readLanes`. A cancelled build returns
+  // `{ cancelled: true }` and the turn does nothing more with it: no run, no
+  // reply, no state write, so nothing of a stopped listener lands late.
+  const buildTurnInput = async (action, { signal, aborted }) => {
+    const CANCELLED = { input: "", cancelled: true, reason: "" }
+    const orAborted = (work) => Promise.race([settled(work), aborted])
+    if (instructionText === null) {
+      const loaded = await orAborted(readInstructionText())
+      if (loaded === ABORTED) return CANCELLED
+      if (loaded.error) throw loaded.error
+      // Another turn may have loaded it while this one waited.
+      instructionText ??= loaded.value
+    }
+    const thread = await orAborted(reader.readThread(action.channel, action.thread, "", { signal }))
+    if (thread === ABORTED) return CANCELLED
+    if (thread.error) throw thread.error
+    const read = thread.value
+    // The read itself says it was cancelled: the abort may land in the read
+    // before this turn's own `aborted` wins its race.
+    if (read.cancelled) return CANCELLED
     // The budget is short, Slack rate-limited the read (a 429 holds the method
     // for its Retry-After), or the read failed in a way the plan answers with
     // `skip`: try again next cycle. None of those is a failure of the turn, so
@@ -555,14 +582,12 @@ export async function createListener({
     if (!newest) return { input: "", reason: "the operator's message was not in the thread" }
     const repos = []
     for (const repo of served.filter((item) => item.channel === action.channel)) {
-      let lanes = []
-      try {
-        lanes = await reading.readLanes(repo.path)
-      } catch {
-        log(`turn input: the lanes of ${repo.name} could not be read`)
-      }
-      repos.push({ name: repo.name, path: repo.path, lanes, results: state.results?.[repo.path] || [] })
+      const lanes = await orAborted(reading.readLanes(repo.path))
+      if (lanes === ABORTED) return CANCELLED
+      if (lanes.error) log(`turn input: the lanes of ${repo.name} could not be read`)
+      repos.push({ name: repo.name, path: repo.path, lanes: lanes.error ? [] : lanes.value, results: state.results?.[repo.path] || [] })
     }
+    if (signal?.aborted) return CANCELLED
     return {
       input: buildRunInput({ instruction: instructionText, repos, thread: read.messages, newest, operator, botUserId, label }),
       reason: "",
@@ -577,6 +602,9 @@ export async function createListener({
     // reply; the thread is freed at the next cycle, as a pause drops the rest
     // of what was read. A turn whose input is already built still finishes.
     const dropWhilePaused = () => {
+      // A turn aborted while the pause was read leaves nothing behind: a
+      // stopped listener frees no thread and queues no reply.
+      if (controller.signal.aborted) return
       log(`conversation turn in ${action.channel} ${action.thread}: dropped, the listener is paused`)
       finished.push({ channel: action.channel, thread: action.thread, text: null })
     }
@@ -584,8 +612,9 @@ export async function createListener({
       let text = RUN_REPLIES.failed
       let deferred = false
       const aborted = new Promise((resolve) => controller.signal.addEventListener("abort", () => resolve(ABORTED), { once: true }))
+      const cancellable = { signal: controller.signal, aborted }
       try {
-        let built = await buildTurnInput(action)
+        let built = await buildTurnInput(action, cancellable)
         for (let waits = 0; built.deferred; waits += 1) {
           deferred = true
           if (waits >= MAX_INPUT_DEFERRALS) {
@@ -598,8 +627,11 @@ export async function createListener({
           // The cycle that woke this turn was paused, or a pause landed since:
           // no read, so nothing of the thread is read while paused.
           if (pausedCycle || (await isPaused(slackDir))) return dropWhilePaused()
-          built = await buildTurnInput(action)
+          built = await buildTurnInput(action, cancellable)
         }
+        // `stop()` landed inside the build (a thread read or a lane read):
+        // this turn ends here, with nothing run, posted, or written.
+        if (built.cancelled) return
         const { input, reason } = built
         // A pause may have landed while the input was built: a turn that
         // waited is dropped at the runner rather than run under the pause.
