@@ -162,7 +162,16 @@ export function lessonStore({ root, actor, claim, policy, canCapture, canVerify,
       } else {
         requireValid(action === "verify" && ["draft", "suspended"].includes(note.status) &&
           note.expires > Date.now() && await compatible(note.source))
-        Object.assign(note, next, { status: "verified", policy: version })
+        // Drafts are private to a claim. Deduplicate only at publication and
+        // keep contrary advice distinct so conflicting observations abstain.
+        const eventKey = digest(JSON.stringify([note.source, note.trigger, note.task, note.observation, note.check, note.recheck]))
+        const existing = notes.find(n => n.status === "verified" && n.policy === version &&
+          n.eventKey === eventKey && n.expires > Date.now())
+        if (existing) {
+          notes[idx] = { ...next, status: "superseded", successor: existing.id }
+          return token(existing)
+        }
+        Object.assign(note, next, { status: "verified", policy: version, eventKey })
       }
       return token(next)
     }, action)
@@ -178,14 +187,18 @@ export function lessonStore({ root, actor, claim, policy, canCapture, canVerify,
     const version = allowed()
     const loc = await location()
     const state = await read(loc)
-    const matches = state.notes.filter(n => n.status === "verified" && n.policy === version &&
-      n.task === query.task && n.trigger === query.trigger && n.source.file === query.file)
-    requireValid(matches.length === 1)
-    const [note] = matches
-    requireValid(await compatible(note.source))
+    let note
+    for (const candidate of state.notes) {
+      if (candidate.status !== "verified" || candidate.policy !== version || candidate.task !== query.task ||
+          candidate.trigger !== query.trigger || candidate.source.file !== query.file ||
+          !(candidate.expires > Date.now()) || !await compatible(candidate.source)) continue
+      requireValid(!note)
+      note = candidate
+    }
+    requireValid(note)
     const fresh = await read(loc)
-    requireValid(allowed() === version && state.store === fresh.store && note.expires > Date.now() &&
-      fresh.notes.some(n => n.id === note.id && n.version === note.version && n.status === "verified"))
+    // A new competing note also invalidates this selection.
+    requireValid(allowed() === version && note.expires > Date.now() && JSON.stringify(state) === JSON.stringify(fresh))
     return note
   }
 

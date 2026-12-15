@@ -242,3 +242,26 @@ test("targeted withdrawal from recall checks originating claim authority", async
   assert.equal(await author.lookup(query), null)
   assert.equal(await allowed.expand(pointer, query), null)
 })
+
+test("independent claims verifying identical evidence produce one active lesson", async t => {
+  const { opts, author, reviewer, input, query, root } = await fixture(t)
+  const other = lessonStore({ ...opts, claim: "second" })
+  const peer = lessonStore({ ...opts, actor: "beta", claim: "second" })
+  await reviewer.change(await author.propose(input), "verify")
+  await peer.change(await other.propose(input), "verify")
+  assert.ok(await other.lookup(query))
+  const state = JSON.parse(await fs.readFile(path.join(root, ".git", "btrain-lessons", "records.json"), "utf8"))
+  assert.equal(state.notes.filter(n => n.status === "verified").length, 1)
+})
+
+test("incompatible evidence cannot hide an eligible replacement", async t => {
+  const { author, reviewer, input, query, git, root } = await fixture(t)
+  await reviewer.change(await author.propose(input), "verify")
+  await fs.writeFile(path.join(root, "state.js"), "new")
+  await git("add", "state.js")
+  await git("-c", "user.name=fixture", "-c", "user.email=fixture@example.org", "-c", "commit.gpgsign=false", "commit", "-qm", "update")
+  const source = { file: "state.js", revision: await git("rev-parse", "HEAD"),
+    fingerprint: createHash("sha256").update("new").digest("hex") }
+  await reviewer.change(await author.propose({ ...input, source, check: "Fresh" }), "verify")
+  assert.match((await author.lookup(query))?.text, /Fresh/)
+})
