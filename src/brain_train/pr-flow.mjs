@@ -17,8 +17,10 @@ import {
   normalizePrNumber,
   patchHandoff,
   readProjectConfig,
+  readWorkflowEvents,
   resolveHandoff,
 } from "./core.mjs"
+import { guardLateReviews } from "./review/late.mjs"
 import { applyTransition, mergeNextAction } from "./transitions.mjs"
 import { enforceLocalReview, requirePrOwner } from "./local_review.mjs"
 import {
@@ -2051,6 +2053,7 @@ export async function runPrCreate(repoRoot, options = {}) {
     )
   }
 
+  guardLateReviews(await readWorkflowEvents(repoRoot, config, laneId), lane, laneId)
   validatePrCreateTransition(lane, lane.owner || options.actor || "btrain")
   const branch = await gitText(["branch", "--show-current"], repoRoot)
   if (!branch || ["main", "master"].includes(branch)) {
@@ -2128,6 +2131,7 @@ export async function runPrCreate(repoRoot, options = {}) {
   if (options.draft) {
     args.push("--draft")
   }
+  guardLateReviews(await readWorkflowEvents(repoRoot, config, laneId), lane, laneId)
   const url = await ghText(args, repoRoot)
   const number = normalizePrNumber(url)
   if (!number) throw new Error("GitHub did not return a PR number after creation.")

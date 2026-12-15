@@ -51,6 +51,7 @@ import {
   detectCurrentAgent,
 } from "./core.mjs"
 import { activityKindFor, recordReviewActivity } from "./review/activity.mjs"
+import { acknowledge, lateDecision, lateWarnings } from "./review/late.mjs"
 import { reviewRound, verifyAttempt } from "./review/continuity.mjs"
 import { activeAttempt, foldReviewRecord, formatReviewLine } from "./review/record.mjs"
 import { requestLockPath, reconcileStopped } from "./review/request-lock.mjs"
@@ -235,6 +236,7 @@ Handoff/Lane Options:
   --why <text>      Why the change was made.
   --review-ask <text>
                     Repeatable. One specific review ask for the reviewer.
+  --ack-late-review Acknowledge all pending late reviews as the lane owner. Use alone with handoff update --lane.
   --objective <text>
                     Delegation packet objective for the lane.
   --deliverable <text>
@@ -695,6 +697,69 @@ function formatRepoStatus(status) {
   }
 
   return lines.join("\n")
+}
+
+// An expired worker may leave evidence only on its own claim. The active
+// verdict path still verifies the attempt and branch inside the writer lock.
+async function recordMovedReview(options, verdict, attemptId) {
+  const root = await resolveRepoRoot(options.repo)
+  const config = await readProjectConfig(root)
+  const laneId = options.lane
+  const entry = getLaneConfigs(config)?.find(l => l.id === laneId)
+  const identity = detectCurrentAgent(config)
+  if (!entry || identity.status !== "verified") return false
+  const actor = identity.agentName
+  const file = path.resolve(resolveStateRoot(root), entry.handoffPath)
+  return withFileLock(file + ".lock", async () => {
+    const events = await readWorkflowEvents(root, config, laneId)
+    const record = foldReviewRecord(events)
+    const attempt = record.attempts.find(a => a.id === attemptId)
+    if (attempt?.outcome !== "unresponsive") return false
+    // WS5 owns recovery inside the transition writer. Until then, preserve
+    // the finding even if the branch was renamed, deleted or unchanged.
+    const decision = lateDecision({ events, actor, attemptId, verdict })
+    if (decision === "duplicate") return "duplicate"
+    if (decision !== "record") return false
+    const summary = typeof options.summary === "string" ? options.summary : ""
+    await appendWorkflowEvent(root, config, { type: "late-review", laneId, actor,
+      details: { attemptId, verdict, head: attempt.head, summary } })
+    return true
+  })
+}
+
+async function acknowledgeLateReviews(repoRoot, options) {
+  const laneId = options.lane
+  if (options["ack-late-review"] !== true || options._.length ||
+    Object.keys(options).some(k => !["_", "lane", "repo", "ack-late-review"].includes(k))) {
+    throw new Error("Use --ack-late-review alone with handoff update --lane <id>.")
+  }
+  const config = await readProjectConfig(repoRoot)
+  const entry = getLaneConfigs(config)?.find(l => l.id === laneId)
+  if (!entry) throw new Error("Specify a valid lane for --ack-late-review.")
+  const identity = detectCurrentAgent(config)
+  const actor = identity.status === "verified" ? identity.agentName : ""
+  const file = path.resolve(resolveStateRoot(repoRoot), entry.handoffPath)
+  await withFileLock(file + ".lock", async () => {
+    const { current } = await checkHandoff(repoRoot, { laneId })
+    const event = acknowledge(await readWorkflowEvents(repoRoot, config, laneId), actor, current?.owner)
+    if (event) await appendWorkflowEvent(repoRoot, config, { ...event, laneId })
+    console.log(event ? "Late reviews acknowledged." : "No pending late reviews.")
+  })
+}
+
+async function pendingReviewWarnings(root, laneId) {
+  const config = await readProjectConfig(root)
+  const warnings = []
+  laneId = laneId?.trim().toLowerCase()
+  for (const { id } of getLaneConfigs(config) || []) {
+    if (laneId && id !== laneId) continue
+    try {
+      warnings.push(...lateWarnings(await readWorkflowEvents(root, config, id), id))
+    } catch (error) {
+      warnings.push(`Lane ${id}: could not check late reviews (${error.code || "read failed"})`)
+    }
+  }
+  return warnings
 }
 
 // Spec 023 T010: the review pickup and progress signals. Called once after
@@ -1768,9 +1833,15 @@ async function enforcePeerReviewScope(command, rest) {
   const { current } = await checkHandoff(await resolveRepoRoot(options.repo), { laneId: options.lane })
   const verdict = command === "handoff" && ["resolve", "request-changes"].includes(subcommand)
   // A verdict must not link a PR or inject next-action instructions.
-  if (verdict && current?.status === "needs-review"
-    && current.lastUpdated === reviewRound().updated
-    && !["final", "override-id", "pr", "next", "owner", "allow-pr", "allow-merge"].some((flag) => options[flag] !== undefined)) return
+  if (verdict && !["final", "override-id", "pr", "next", "owner", "allow-pr", "allow-merge"].some(flag => options[flag] !== undefined)) {
+    const round = reviewRound()
+    const late = round.id && await recordMovedReview(options, subcommand, round.id)
+    if (late) {
+      console.log(late === "duplicate" ? "Late verdict already recorded." : "Late verdict recorded without changing the lane.")
+      return true
+    }
+    if (current?.status === "needs-review" && current.lastUpdated === round.updated) return
+  }
   if (command === "review" && ["run", "check"].includes(subcommand) && current?.status === "needs-review"
     && current.lastUpdated === reviewRound().updated) return
   throw new BtrainError({
@@ -1788,7 +1859,7 @@ async function run() {
     return
   }
 
-  if (process.env.BTRAIN_PEER_REVIEW === "1") await enforcePeerReviewScope(command, rest)
+  if (process.env.BTRAIN_PEER_REVIEW === "1" && await enforcePeerReviewScope(command, rest)) return
 
   // A lane-locked runner is pinned to one lane's work: only lane-scoped
   // workflow commands are permitted. Everything else — registry, roster,
@@ -2150,6 +2221,10 @@ async function run() {
     }
 
     const repoRoot = await resolveRepoRoot(options.repo)
+    if (options["ack-late-review"] !== undefined) {
+      if (subcommand !== "update") throw new Error("Use handoff update --ack-late-review.")
+      return acknowledgeLateReviews(repoRoot, options)
+    }
     if (process.env.BTRAIN_PEER_REVIEW !== "1" || (!subcommand && reviewRound().id)) {
       await recordLaneActivity(repoRoot, options, "handoff", subcommand)
     }
@@ -2179,15 +2254,18 @@ async function run() {
         },
       })
 
+      const lateWarnings = await pendingReviewWarnings(repoRoot, laneId)
       if (waitResult.timedOut) {
         console.log(`timed out waiting for ${laneId ? `lane ${laneId}` : "handoff"} after ${timeoutSeconds}s`)
         console.log(`state hash: ${waitResult.result.stateHash}`)
+        for (const warning of lateWarnings) console.log(warning)
         process.exitCode = 2
         return
       }
 
       console.log("handoff changed")
       printHandoffState(waitResult.result)
+      for (const warning of lateWarnings) console.log(warning)
       return
     }
 
@@ -2308,6 +2386,7 @@ async function run() {
       if (result.localReview?.reportable) {
         console.log(result.localReview.text.trim())
       }
+      for (const warning of await pendingReviewWarnings(repoRoot, options.lane)) console.log(warning)
       return
     }
     // Spec 024 FR-12 (T020): each lane's Slack thread, empty with the publisher off.
@@ -2315,6 +2394,7 @@ async function run() {
       includeArchived: Boolean(options.all && !options.lane), archivedLane: options.lane,
     })
     printHandoffState(result, { threadLines: await threadLines(repoRoot, await readProjectConfig(repoRoot), readThreads) })
+    for (const warning of await pendingReviewWarnings(repoRoot, options.lane)) console.log(warning)
     await showAdvisory(result)
     if (process.env.BTRAIN_PEER_REVIEW === "1" && reviewRound().id && result.current.status === "needs-review") {
       const { pendingChecks } = await import("./review/checkpoint.mjs")
@@ -2882,6 +2962,14 @@ async function run() {
     if (results.length === 0) {
       console.log("No repos registered yet.")
       return
+    }
+    for (const result of results) {
+      if (!result.repoRoot) continue
+      try {
+        result.warnings.push(...await pendingReviewWarnings(result.repoRoot, scopedLane))
+      } catch (error) {
+        result.warnings.push("Could not check late reviews: " + error.message)
+      }
     }
     console.log(results.map(formatDoctorResult).join("\n\n"))
     if (results.some((result) => !result.healthy)) {

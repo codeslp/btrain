@@ -5,7 +5,7 @@ import os from "node:os"
 import path from "node:path"
 import { execFile } from "node:child_process"
 import { promisify } from "node:util"
-import { checkHandoff } from "../src/brain_train/core.mjs"
+import { checkHandoff, appendWorkflowEvent, readProjectConfig } from "../src/brain_train/core.mjs"
 import {
   fetchPrMergeState,
   ghRepoArgs,
@@ -273,6 +273,58 @@ function prOn(base, headRefOid) {
 }
 
 describe("PR publication", () => {
+  const late = {
+    type: "late-review", laneId: "a", actor: "beta",
+    details: { attemptId: "expired", verdict: "request-changes", summary: "late concern" },
+  }
+  for (const duringPush of [false, true]) {
+    it("checks late findings " + (duringPush ? "after push" : "before push") + " and allows acknowledgement", async () => {
+      await withRepo(async ({ repo, home, headA, base, bare }) => {
+        await handOff(repo, home)
+        await finishPeerReview(repo, home)
+        const gh = await installFakeGh(path.dirname(repo), prOn(base, headA))
+        const hook = path.join(repo, ".git", "hooks", "pre-push")
+        if (duringPush) {
+          const core = new URL("../src/brain_train/core.mjs", import.meta.url).href
+          await fs.writeFile(hook, `#!/bin/sh
+node --input-type=module <<'JS'
+import { appendWorkflowEvent, readProjectConfig } from ${JSON.stringify(core)}
+const root = process.cwd()
+await appendWorkflowEvent(root, await readProjectConfig(root), ${JSON.stringify(late)})
+JS
+`, { mode: 0o755 })
+        } else {
+          await appendWorkflowEvent(repo, await readProjectConfig(repo), late)
+        }
+        await withPath(gh.binDir, async () => {
+          const create = () => runPrCreate(repo, { lane: "a", actor: "alpha", bots: "none" })
+          await assert.rejects(create(), /late concern.*ack-late-review/)
+          assert.deepEqual(await gh.invocations(), [])
+          if (duringPush) await fs.unlink(hook)
+          else await assert.rejects(git(bare, "rev-parse", "--verify", "refs/heads/feat/gate"))
+          const ack = await btrain(["handoff", "update", "--lane", "a", "--ack-late-review"], { cwd: repo, home })
+          assert.equal(ack.code, 0, ack.stderr)
+          await create()
+          assert.equal((await laneA(repo)).prNumber, "7")
+        })
+      })
+    })
+  }
+
+  it("keeps late findings advisory for a linked PR after another peer review", async () => {
+    await withRepo(async ({ repo, home, base, headA }) => {
+      const gh = await installFakeGh(path.dirname(repo), prOn(base, headA))
+      await handOff(repo, home)
+      await finishPeerReview(repo, home)
+      await withPath(gh.binDir, () => runPrCreate(repo, { lane: "a", actor: "alpha", bots: "none" }))
+      await handOff(repo, home)
+      await finishPeerReview(repo, home)
+      assert.equal(String((await laneA(repo)).prNumber), "7")
+      await appendWorkflowEvent(repo, await readProjectConfig(repo), late)
+      await withPath(gh.binDir, () => runPrCreate(repo, { lane: "a", actor: "alpha", bots: "none" }))
+    })
+  })
+
   it("refuses --no-push when the branch is absent from the destination", async () => {
     await withRepo(async ({ repo, home, headA, base }) => {
       await handOff(repo, home)
