@@ -1,0 +1,23 @@
+{
+  "version": 1,
+  "id": "missing-evidence",
+  "category": "diffless-evidence",
+  "label": "Require both the shared state and branch observations",
+  "description": "Require both the shared state and branch observations",
+  "profileRefs": [
+    "default"
+  ],
+  "tags": [
+    "offline",
+    "026"
+  ],
+  "requiresDiff": false,
+  "expectedPrimaryOutcome": "pass",
+  "artifactRefs": [
+    {
+      "kind": "verifier",
+      "label": "Independent task scorer",
+      "path": "src/brain_train/harness/evaluation.mjs"
+    }
+  ]
+}

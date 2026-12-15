@@ -1,0 +1,23 @@
+{
+  "version": 1,
+  "id": "same-name-isolation",
+  "category": "writer-path",
+  "label": "Isolate two independent repositories with identical directory names",
+  "description": "Isolate two independent repositories with identical directory names",
+  "profileRefs": [
+    "default"
+  ],
+  "tags": [
+    "offline",
+    "026"
+  ],
+  "requiresDiff": true,
+  "expectedPrimaryOutcome": "pass",
+  "artifactRefs": [
+    {
+      "kind": "verifier",
+      "label": "Independent task scorer",
+      "path": "src/brain_train/harness/evaluation.mjs"
+    }
+  ]
+}
