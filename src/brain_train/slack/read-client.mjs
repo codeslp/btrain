@@ -16,7 +16,10 @@
 // - The budget: at most 30 read calls a minute for each channel, and 40 a
 //   minute for each method over all channels (Slack counts Tier 3 per method
 //   across the workspace). A 429 holds its method for at least its
-//   Retry-After. Thread reads take turns when the budget is short.
+//   Retry-After, and counts as a deferral rather than an error: it keeps its
+//   pages as a budget deferral does, so a caller waits for a later call
+//   instead of giving up on the read. Thread reads take turns when the budget
+//   is short.
 //
 // The token goes only to `callSlack`. Imports nothing from core.mjs.
 
@@ -119,7 +122,8 @@ export function createReadBudget({ now = Date.now, channelPerMinute = CHANNEL_RE
 /**
  * A reader for one listener. `readChannel` and `readThread` resolve with
  * `{ ok: true, messages }` (oldest first), `{ ok: false, deferred: true }`
- * when the budget has no room, or `{ ok: false, error, errorClass, action }`.
+ * when the budget has no room or Slack rate-limited the read (a rate limit
+ * also carries its `error`), or `{ ok: false, error, errorClass, action }`.
  * `readThreads` reads a channel's open threads in turns.
  */
 export function createReader({
@@ -199,8 +203,17 @@ export function createReader({
         signal,
       })
       if (!result.ok) {
-        if (result.status === 429 || result.error === "ratelimited") budget.hold(method, result.retryAfterMs)
-        return { ok: false, error: result.error, errorClass: result.errorClass, action: readErrorAction(result.error) }
+        const failure = { ok: false, error: result.error, errorClass: result.errorClass, action: readErrorAction(result.error) }
+        if (result.status !== 429 && result.error !== "ratelimited") return failure
+        // A rate limit is a wait, not a failure: Slack asked for this read
+        // later, not for the caller to give up on it. The method is held for
+        // its Retry-After, the pages already read are kept so the next call
+        // for this read carries on from its cursor rather than paying for
+        // them again, and the caller is told the same `deferred` the budget's
+        // own deferral tells it.
+        budget.hold(method, result.retryAfterMs)
+        if (cursor) keepUnfinished(key, oldest, { cursor, messages })
+        return { ...failure, deferred: true }
       }
       const body = result.body || {}
       if (Array.isArray(body.messages)) messages.push(...body.messages)
@@ -230,12 +243,15 @@ export function createReader({
      * Read `threads` (`[{ threadTs, cursorTs }]`) of one channel, starting
      * after the thread this channel's last turn ended on, until the budget
      * has no room. Resolves with `{ results: [{ threadTs, result }] }`; a
-     * thread with no turn this time is not in `results`.
+     * thread with no turn this time is not in `results`. `waiting` is the
+     * thread the batch stopped on, with the error that deferred it (a 429) or
+     * "" when the budget had no room, so a caller can log a rate limit.
      */
     async readThreads(channel, threads = []) {
       const list = Array.isArray(threads) ? threads : []
       const results = []
-      if (list.length === 0) return { results }
+      let waiting = null
+      if (list.length === 0) return { results, waiting }
       const start = (nextTurn.get(channel) || 0) % list.length
       for (let step = 0; step < list.length; step += 1) {
         const index = (start + step) % list.length
@@ -243,13 +259,16 @@ export function createReader({
         const result = await reader.readThread(channel, threadTs, cursorTs)
         // A thread the budget cut short goes first next time.
         nextTurn.set(channel, result.deferred ? index : index + 1)
-        if (result.deferred) break
+        if (result.deferred) {
+          waiting = { threadTs, error: result.error || "" }
+          break
+        }
         results.push({ threadTs, result })
         // A token, scope, or channel error ends the batch: no further read of
         // this channel may follow it (the plan's "Read errors").
         if (!result.ok && (result.action === "stop-all" || result.action === "stop-channel")) break
       }
-      return { results }
+      return { results, waiting }
     },
   }
   return reader

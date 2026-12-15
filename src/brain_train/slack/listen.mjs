@@ -321,7 +321,12 @@ export async function createListener({
     // saves it.
     state.channels[channel] = entry
     const result = await reader.readChannel(channel, entry.cursor)
-    if (result.deferred) return true
+    if (result.deferred) {
+      // A rate limit defers rather than fails (read-client), and is the one
+      // deferral worth a line: the budget's own needs no telling.
+      if (result.error) log(`read of ${channel} is waiting (${field(result.error)})`)
+      return true
+    }
     if (!result.ok) {
       readFailed(result, channel)
       return true
@@ -349,7 +354,8 @@ export async function createListener({
       if (replyCursor !== thread.replyCursor) state.threads[key] = { ...thread, replyCursor }
       open.push({ threadTs: key.slice(prefix.length), cursorTs: replyCursor })
     }
-    const { results } = await reader.readThreads(channel, open)
+    const { results, waiting } = await reader.readThreads(channel, open)
+    if (waiting?.error) log(`read of ${channel} ${waiting.threadTs} is waiting (${field(waiting.error)})`)
     const context = channelContext(channel)
     for (const { threadTs, result } of results) {
       const key = `${prefix}${threadTs}`
@@ -455,8 +461,9 @@ export async function createListener({
   const running = new Map()
   const finished = []
   let instructionText = null
-  // A turn whose thread read the budget deferred waits for the next cycle,
-  // at most this many times (about five minutes at the default pollSeconds).
+  // A turn whose thread read was deferred (the budget, a 429, or a transient
+  // failure) waits for the next cycle, at most this many times (about five
+  // minutes at the default pollSeconds).
   const MAX_INPUT_DEFERRALS = 30
   // What a waiting turn is woken with when `stop()` cancels it, kept apart
   // from the paused/not-paused verdict a cycle wakes it with.
@@ -495,9 +502,17 @@ export async function createListener({
   const buildTurnInput = async (action) => {
     instructionText ??= await readInstructionText()
     const read = await reader.readThread(action.channel, action.thread, "")
-    // The read budget is short (or a 429 holds the method): not a failure,
-    // the turn waits for a later cycle.
-    if (read.deferred) return { input: "", deferred: true, reason: "the thread read was deferred" }
+    // The budget is short, Slack rate-limited the read (a 429, which holds the
+    // method for its Retry-After), or the read failed in a way the plan
+    // answers with `skip`: try again next cycle. None of those is a failure of
+    // the turn, so it waits for a later cycle instead of answering the
+    // operator with a failed run and dropping the message it accepted. The
+    // wait is bounded by MAX_INPUT_DEFERRALS. A thread, channel, or token
+    // error (`close-thread`, `stop-channel`, `stop-all`) is not retried: the
+    // cycle's own read acts on it, and no later read would do better.
+    if (read.deferred || (!read.ok && read.action === "skip")) {
+      return { input: "", deferred: true, reason: read.error ? `the thread read is waiting (${field(read.error)})` : "the thread read was deferred" }
+    }
     if (!read.ok) return { input: "", reason: `the thread could not be read (${field(read.error)})` }
     const newest = read.messages.find((item) => item?.ts === action.ts)
     if (!newest) return { input: "", reason: "the operator's message was not in the thread" }
@@ -540,7 +555,7 @@ export async function createListener({
             built = { input: "", reason: `the thread read stayed deferred for ${MAX_INPUT_DEFERRALS} cycles` }
             break
           }
-          log(`conversation turn in ${action.channel} ${action.thread}: the thread read was deferred; waiting for the next cycle`)
+          log(`conversation turn in ${action.channel} ${action.thread}: ${built.reason}; waiting for the next cycle`)
           const pausedCycle = await Promise.race([nextCycle(), aborted])
           if (pausedCycle === ABORTED) return
           // The cycle that woke this turn was paused, or a pause landed since:

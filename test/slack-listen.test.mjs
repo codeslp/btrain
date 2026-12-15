@@ -1110,6 +1110,118 @@ describe("spec 025 WS4 (T022): orchestrator turns", () => {
     }
   })
 
+  // The previous case rate-limits the cycle's own poll read, so the turn's
+  // read is deferred by the hold that follows. Here the 429 lands on the
+  // turn's own read of the thread: the snapshot read sends no `oldest`, so it
+  // is told apart from the cycle's poll, and the fake answers it with a real
+  // HTTP 429 (PR #159 review).
+  const rateLimitSnapshotRead = (fake, retryAfter) => {
+    let armed = false
+    return (input, init) => {
+      const url = String(typeof input === "string" ? input : input?.url || "")
+      if (!armed && url.includes("conversations.replies") && !url.includes("oldest=")) {
+        armed = true
+        fake.queue("conversations.replies", { retryAfter })
+      }
+      return fake.fetch(input, init)
+    }
+  }
+
+  it("a 429 on the turn's own thread read defers the turn instead of failing it (PR #159 review)", async () => {
+    const fixture = await createFixture()
+    await setTurns(fixture, { reply: "after the 429" })
+    const fake = createFakeSlack({ expectedToken: TOKEN })
+    const parent = message(OPERATOR, NOW, `${BOT_MENTION} hi`)
+    fake.history(CHANNEL, [parent])
+    fake.replies(CHANNEL, parent.ts, [parent])
+    const clock = clockAt(NOW + 1000)
+    const { listener } = await started(fixture, fake, clock, { fetch: rateLimitSnapshotRead(fake, 5) })
+    try {
+      await listener.cycle()
+      await new Promise((resolve) => setTimeout(resolve, 200))
+      await listener.cycle()
+      const limited = fake.calls.filter((call) => call.method === "conversations.replies" && call.result?.status === 429)
+      assert.equal(limited.length, 1, "the turn's own read was rate-limited")
+      assert.ok(!limited[0].url.includes("oldest="), "the 429 landed on the snapshot read, not the poll")
+      assert.equal((await turnRecords(fixture)).length, 0, "no run while the read is rate-limited")
+      assert.ok(!fake.posts.some((post) => post.body.text.includes(RUN_REPLIES.failed)), "the operator's turn is not answered with a failure")
+      clock.advance(10_000)
+      await listener.cycle()
+      await listener.turnsSettled()
+      await listener.cycle()
+      assert.equal((await turnRecords(fixture)).length, 1, "the turn ran once Retry-After had passed")
+      assert.ok(fake.posts.some((post) => post.body.text === `${orchestratorHeader("test-dev")}\nafter the 429`), JSON.stringify(fake.posts.map((post) => post.body.text)))
+    } finally {
+      await listener.stop()
+    }
+  })
+
+  // A transient read error is the plan's `skip`: try again next cycle. A turn
+  // that treated it as a failure answered the operator with the failed-run
+  // reply and dropped the message it had accepted (PR #159 review).
+  it("a transient failure of the turn's own thread read is tried again at a later cycle (PR #159 review)", async () => {
+    const fixture = await createFixture()
+    await setTurns(fixture, { reply: "after the timeout" })
+    const fake = createFakeSlack({ expectedToken: TOKEN })
+    const parent = message(OPERATOR, NOW, `${BOT_MENTION} hi`)
+    fake.history(CHANNEL, [parent])
+    fake.replies(CHANNEL, parent.ts, [parent])
+    let armed = false
+    const flaky = (input, init) => {
+      const url = String(typeof input === "string" ? input : input?.url || "")
+      if (!armed && url.includes("conversations.replies") && !url.includes("oldest=")) {
+        armed = true
+        fake.queue("conversations.replies", { network: "ECONNRESET" })
+      }
+      return fake.fetch(input, init)
+    }
+    const clock = clockAt(NOW + 1000)
+    const { listener } = await started(fixture, fake, clock, { fetch: flaky })
+    try {
+      await listener.cycle()
+      await new Promise((resolve) => setTimeout(resolve, 200))
+      assert.equal((await turnRecords(fixture)).length, 0, "no run on the failed read")
+      assert.ok(!fake.posts.some((post) => post.body.text.includes(RUN_REPLIES.failed)), "a transient read error is not answered with a failure")
+      clock.advance(10_000)
+      await listener.cycle()
+      await listener.turnsSettled()
+      await listener.cycle()
+      assert.equal((await turnRecords(fixture)).length, 1, "the turn ran at the next cycle")
+      assert.ok(fake.posts.some((post) => post.body.text === `${orchestratorHeader("test-dev")}\nafter the timeout`), JSON.stringify(fake.posts.map((post) => post.body.text)))
+    } finally {
+      await listener.stop()
+    }
+  })
+
+  // The wait is bounded: a read that never comes back ends the turn with the
+  // failed-run reply rather than leaving the operator without an answer.
+  it("gives up on a turn whose thread read keeps failing, after a bounded wait (PR #159 review)", async () => {
+    const fixture = await createFixture()
+    await setTurns(fixture, { reply: "never reached" })
+    const fake = createFakeSlack({ expectedToken: TOKEN })
+    const parent = message(OPERATOR, NOW, `${BOT_MENTION} hi`)
+    fake.history(CHANNEL, [parent])
+    fake.replies(CHANNEL, parent.ts, [parent])
+    const clock = clockAt(NOW + 1000)
+    const { listener, lines } = await started(fixture, fake, clock)
+    fake.setDefault("conversations.replies", { network: "ECONNRESET" })
+    try {
+      const gaveUp = () => fake.posts.some((post) => post.body.text.includes(RUN_REPLIES.failed))
+      // More cycles than the ceiling, since a cycle that fires before the turn
+      // is waiting again does not count as one of its waits.
+      for (let cycle = 0; cycle < 120 && !gaveUp(); cycle += 1) {
+        clock.advance(10_000)
+        await listener.cycle()
+        await new Promise((resolve) => setTimeout(resolve, 20))
+      }
+      assert.ok(gaveUp(), "the turn is answered once the read has been tried the bounded number of times")
+      assert.equal((await turnRecords(fixture)).length, 0, "no run on a thread that could not be read")
+      assert.ok(lines.some((line) => line.includes("stayed deferred")), "the ceiling is what ended the wait")
+    } finally {
+      await listener.stop()
+    }
+  })
+
   it("a turn waiting on a deferred read does not read or run while the listener is paused (codex-reviewer round 2)", async () => {
     const fixture = await createFixture()
     await setTurns(fixture, { reply: "should not run" })

@@ -202,6 +202,56 @@ describe("read budget", () => {
     assert.equal((await t.reader.readChannel(CHANNEL, "")).ok, true)
     assert.equal(t.reads().length, 2)
   })
+
+  // A 429 is a wait, not a failure: the method is held for its Retry-After
+  // and the caller is told to try again, as the budget's own deferral does.
+  // Before this, a caller that waits on `deferred` saw a plain error and gave
+  // up on a read Slack had only asked it to repeat later (PR #159 review).
+  it("defers a read Slack rate-limited, rather than failing it", async () => {
+    const t = setup()
+    t.fake.history(CHANNEL, [message(1)])
+    t.fake.queue("conversations.history", { retryAfter: 30 })
+    const limited = await t.reader.readChannel(CHANNEL, "")
+    assert.equal(limited.ok, false)
+    assert.equal(limited.deferred, true, "a rate limit is a deferral")
+    assert.equal(limited.error, "ratelimited", "the caller can still log what happened")
+    assert.equal(limited.action, "skip")
+    assert.equal(limited.messages, undefined, "no messages, so no cursor moves")
+  })
+
+  it("keeps the pages read before a 429 and resumes that read from its cursor", async () => {
+    const t = setup()
+    t.fake.history(CHANNEL, Array.from({ length: 450 }, (_, index) => message(index)))
+    // The first page is answered; the second is rate-limited.
+    t.fake.queue("conversations.history", { ok: true }, { retryAfter: 30 })
+    const limited = await t.reader.readChannel(CHANNEL, "")
+    assert.equal(limited.deferred, true)
+    assert.equal(t.reads().length, 2)
+    t.clock.at += 31_000
+    const resumed = await t.reader.readChannel(CHANNEL, "")
+    assert.equal(resumed.ok, true)
+    assert.equal(resumed.messages.length, 450, "the pages before the 429 were kept")
+    assert.equal(resumed.messages[0].ts, ts(0))
+    assert.equal(resumed.messages.at(-1).ts, ts(449))
+    assert.equal(t.reads().length, 4, "only the rate-limited page and the one after it are read again")
+  })
+
+  it("stops a thread batch on a 429 and gives that thread the first turn next time", async () => {
+    const t = setup()
+    const [a, b] = [ts(500), ts(600)]
+    t.fake.replies(CHANNEL, a, [message(500)])
+    t.fake.replies(CHANNEL, b, [message(600)])
+    t.fake.queue("conversations.replies", { ok: true }, { retryAfter: 30 })
+    const threads = [a, b].map((threadTs) => ({ threadTs, cursorTs: "" }))
+    const first = await t.reader.readThreads(CHANNEL, threads)
+    assert.deepEqual(first.results.map((item) => item.threadTs), [a], "the batch stops at the rate-limited read")
+    assert.equal(first.waiting?.threadTs, b)
+    assert.equal(first.waiting?.error, "ratelimited")
+    t.clock.at += 31_000
+    const second = await t.reader.readThreads(CHANNEL, threads)
+    assert.equal(second.results[0]?.threadTs, b, "the rate-limited thread goes first")
+    assert.equal(second.results[0].result.ok, true)
+  })
 })
 
 describe("readErrorAction", () => {
