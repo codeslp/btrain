@@ -37,7 +37,7 @@ test("typed actions use fixed argument arrays, never expose raw output", async (
 })
 test("children drop credentials and inherited agent scope", () => {
   const names = [
-    "BTRAIN_SLACK_BOT_TOKEN",
+    "BTRAIN_SLACK_BOT_TOKEN", // btrain-allow: env-var-required
     "BTRAIN_AGENT", "BRAIN_TRAIN_AGENT", "BTRAIN_LANE", "BTRAIN_LANE_LOCKED", "BTRAIN_REPO", "BTRAIN_LOOP_ACTIVE"]
   const env = Object.fromEntries(names.map(k => [k, "private"]))
   assert.deepEqual(childEnvironment({ ...env, PATH: "ok" }), { PATH: "ok" })

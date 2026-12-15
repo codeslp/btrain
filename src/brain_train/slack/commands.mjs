@@ -10,7 +10,7 @@ import { VERBS, buildChildArgs } from "./verbs.mjs"
 export function childEnvironment(env = process.env) {
   const clean = { ...env }
   for (const key of [
-    "BTRAIN_SLACK_BOT_TOKEN",
+    "BTRAIN_SLACK_BOT_TOKEN", // btrain-allow: env-var-required
     "BTRAIN_AGENT", "BRAIN_TRAIN_AGENT", "BTRAIN_LANE",
     "BTRAIN_LANE_LOCKED", "BTRAIN_REPO", "BTRAIN_LOOP_ACTIVE", "BTRAIN_PEER_REVIEW", "BTRAIN_PEER_REVIEW_ROUND"]) delete clean[key]
   return clean
