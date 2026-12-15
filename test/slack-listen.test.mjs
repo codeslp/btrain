@@ -22,7 +22,7 @@ import { REPLIES } from "../src/brain_train/slack/decide.mjs"
 import { firstEventWith, installFakeOrchestratorRunner, readFakeOrchestratorRecords, writeFakeOrchestratorControl } from "./helpers/fake-orchestrator-runner.mjs"
 import { PART_LABELS, orchestratorHeader } from "../src/brain_train/slack/snapshot.mjs"
 import { RUN_REPLIES } from "../src/brain_train/slack/runner.mjs"
-import { readRunnerCheck } from "../src/brain_train/slack/profile-check.mjs"
+import { readRunnerCheck, RUNNER_CHECK_FILE } from "../src/brain_train/slack/profile-check.mjs"
 
 const exec = promisify(execFile)
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
@@ -1132,6 +1132,72 @@ describe("spec 025 WS4 (T022): orchestrator turns", () => {
       await listener.cycle()
       assert.equal((await turnRecords(fixture)).length, 0, "no run while paused")
       assert.equal(fake.callsTo("conversations.replies").length, repliesBefore, "no thread read while paused")
+    } finally {
+      await listener.stop()
+    }
+  })
+
+  // The saved verdict cannot be written (here a directory stands where
+  // runner-check.json goes, as a full disk or a read-only home would be).
+  const blockVerdictWrites = async (fixture) => {
+    const file = path.join(fixture.slackDir, RUNNER_CHECK_FILE)
+    await fs.rm(file, { force: true })
+    await fs.mkdir(file, { recursive: true })
+    await fs.writeFile(path.join(file, "keep"), "")
+  }
+
+  it("a first-event failure stops later runs even when the verdict cannot be saved (codex-reviewer round 3)", async () => {
+    const fixture = await createFixture({ orchestrator: { conversationMinutes: 30 } })
+    await setTurns(fixture, { firstEvent: firstEventWith({ tools: ["Bash"] }), reply: "UNSAFE OUTPUT" })
+    const fake = createFakeSlack({ expectedToken: TOKEN })
+    const parent = message(OPERATOR, NOW, `${BOT_MENTION} hi`)
+    fake.history(CHANNEL, [parent])
+    fake.replies(CHANNEL, parent.ts, [parent])
+    const clock = clockAt(NOW + 1000)
+    const { listener } = await started(fixture, fake, clock)
+    assert.equal(listener.profile.ok, true, listener.profile.reason)
+    await blockVerdictWrites(fixture)
+    try {
+      await cycleThroughTurn(listener)
+      assert.equal((await turnRecords(fixture)).length, 1)
+      assert.equal(listener.profile.ok, false, "the profile is disabled even though its verdict could not be saved")
+      const texts = fake.posts.map((post) => post.body.text)
+      assert.ok(texts.every((text) => !text.includes("UNSAFE OUTPUT")))
+      // A second message in the open thread: no second run, the not-ready note.
+      fake.replies(CHANNEL, parent.ts, [parent, message(OPERATOR, NOW + 20_000, "again")])
+      clock.advance(30_000)
+      await cycleThroughTurn(listener)
+      assert.equal((await turnRecords(fixture)).length, 1, "no later run")
+      assert.ok(fake.posts.some((post) => post.body.text === LISTEN_NOTES.profileNotReady))
+    } finally {
+      await listener.stop()
+    }
+  })
+
+  it("a lease taken over during the run writes no verdict over the successor's and posts nothing (codex-reviewer round 3)", async () => {
+    const fixture = await createFixture()
+    // The first event fails the check, so the old holder would save a failed
+    // verdict; ignoreTerm holds the run open for the kill grace, which is the
+    // window the takeover lands in.
+    await setTurns(fixture, { firstEvent: firstEventWith({ tools: ["Bash"] }), neverExit: true, ignoreTerm: true })
+    const fake = createFakeSlack({ expectedToken: TOKEN })
+    const parent = message(OPERATOR, NOW, `${BOT_MENTION} hi`)
+    fake.history(CHANNEL, [parent])
+    fake.replies(CHANNEL, parent.ts, [parent])
+    const { listener, lines } = await started(fixture, fake, clockAt(NOW + 1000))
+    try {
+      await listener.cycle()
+      await waitFor(async () => (await turnRecords(fixture)).length === 1)
+      // The successor takes the lease and saves its own passing verdict.
+      const file = leasePath(fixture.slackDir)
+      const held = JSON.parse(await fs.readFile(file, "utf8"))
+      await fs.writeFile(file, JSON.stringify({ ...held, nonce: "replacement" }))
+      const successor = { runner: "successor", profileVersion: 1, cliVersion: "9.9.9", ok: true, reason: "", checkedAt: new Date(NOW).toISOString() }
+      await fs.writeFile(path.join(fixture.slackDir, RUNNER_CHECK_FILE), `${JSON.stringify(successor, null, 2)}\n`)
+      await listener.turnsSettled()
+      assert.deepEqual(readRunnerCheck(fixture.slackDir), successor, "the successor's verdict is left as it is")
+      assert.ok(lines.some((line) => line.includes("the lease is gone")), lines.join("\n"))
+      assert.deepEqual(fake.posts.filter((post) => post.body.thread_ts === parent.ts).map((post) => post.body.text), [])
     } finally {
       await listener.stop()
     }
