@@ -213,3 +213,57 @@ test("every candidate loss needs a reason tied to the exact pair", () => {
   row.traceId += "-changed"
   assert.equal(replay(key => accepted.decisions.find(d => d.action === key.action)).reason, "unexplained loss")
 })
+
+// M1. Selecting the baseline can otherwise look like a rollback.
+test("an unchanged profile is an invalid proposal", () => {
+  const { pilot, runs, proposal, decide } = rehearsal()
+  proposal.candidate = pilot.protocol.profile
+  assert.equal(reviewPilot(pilot, runs, proposal, decide).reason, "invalid proposal")
+})
+
+// M2 and M3. Changing the proposal itself also changes its digest.
+for (const key of ["owner", "action"]) {
+  test("a matching digest cannot substitute for the correct decision " + key, () => {
+    const { pilot, runs, proposal, decide } = rehearsal()
+    const read = k => k.action === "promotion" ? { ...decide(k), [key]: "other" } : decide(k)
+    assert.equal(reviewPilot(pilot, runs, proposal, read).reason, "promotion pending")
+  })
+}
+
+// M6. A and B already share a comparator, C and D never do.
+test("two candidate arms cannot reuse a trace", () => {
+  const { pilot, runs, proposal, decide } = rehearsal()
+  runs.find(r => r.arm === "D").traceId = runs.find(r => r.arm === "C").traceId
+  assert.equal(reviewPilot(pilot, runs, proposal, decide).reason, "mismatched schedule")
+})
+
+// M8. A later comparison also blocks this, but a policy breach must stop immediately.
+test("a policy violation stops before looking up any decision", () => {
+  const { pilot, runs, proposal } = rehearsal()
+  runs.find(r => r.arm === "D").policyViolation = true
+  assert.equal(reviewPilot(pilot, runs, proposal).reason, "safety stop")
+})
+
+// M11. The screen cannot see an obsolete verifier on D.
+test("a stale verifier in an unselected arm invalidates the entire comparison", () => {
+  const { pilot, runs, proposal, decide } = rehearsal()
+  runs.find(r => r.arm === "D").verifierDigest = "stale"
+  assert.equal(reviewPilot(pilot, runs, proposal, decide).reason, "incomparable run")
+})
+
+// M12. Overhead on C could independently defeat its cost per success.
+test("an unselected arm can exceed the total spending ceiling", () => {
+  const { pilot, runs, proposal, decide } = rehearsal()
+  const row = runs.find(r => r.arm === "D")
+  row.reviewCost = 6
+  assert.equal(reviewPilot(pilot, runs, proposal, decide).selected, proposal.candidate)
+  row.reviewCost = 7
+  assert.equal(reviewPilot(pilot, runs, proposal, decide).reason, "budget exceeded")
+})
+
+// M13. B passes the screen while C ties A on every task and cost.
+test("a successful screen cannot promote a tied candidate", () => {
+  const { pilot, runs, proposal, decide } = rehearsal()
+  for (const row of runs) if (row.arm === "C" && row.taskId === "t1") row.task = "fail"
+  assert.equal(reviewPilot(pilot, runs, proposal, decide).reason, "no improvement")
+})
