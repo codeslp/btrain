@@ -1,0 +1,272 @@
+// Spec 026 D. Internal API for trusted callers. Actor, claim and current
+// owner policy come from the caller, never from worker-provided note text.
+import fs from "node:fs/promises"
+import path from "node:path"
+import { createHash, randomUUID } from "node:crypto"
+import { promisify } from "node:util"
+import { execFile } from "node:child_process"
+import { withFileLock } from "../core.mjs"
+import { resolveStateRoot } from "../worktree.mjs"
+
+const exec = promisify(execFile)
+const digest = bytes => createHash("sha256").update(bytes).digest("hex")
+const token = ({ id, version }) => ({ id, version })
+function requireValid(ok) {
+  if (!ok) throw new Error("Lesson unavailable or authorization changed")
+}
+function text(value, limit = 256) {
+  requireValid(typeof value === "string" && value.trim() && Buffer.byteLength(value) <= limit && !/[\p{Cc}\p{Cf}]/u.test(value))
+  return value
+}
+
+export function lessonStore({ root, actor, claim, policy, canCapture, canVerify, canPurge }) {
+  const eventKeyOf = n => digest(JSON.stringify([n.source, n.trigger, n.task, n.observation, n.check, n.recheck]))
+  const tickets = new WeakMap()
+  const references = new WeakMap()
+  const git = async (...args) => (await exec("git", args, { cwd: root, encoding: "buffer" })).stdout
+  async function location() {
+    requireValid(root && actor && claim)
+    const state = resolveStateRoot(await fs.realpath(root))
+    const common = path.join(state, ".git")
+    requireValid((await fs.lstat(common)).isDirectory())
+    const actual = (await git("rev-parse", "--path-format=absolute", "--git-common-dir")).toString().trim()
+    requireValid(await fs.realpath(actual) === common)
+    const dir = path.join(common, "btrain-lessons")
+    return { dir, file: path.join(dir, "records.json") }
+  }
+
+  const currentHead = async () => (await git("rev-parse", "--verify", "HEAD^{commit}")).toString().trim()
+
+  async function compatible({ file, revision, fingerprint }, head) {
+    requireValid(/^[a-f0-9]{40}$|^[a-f0-9]{64}$/.test(revision))
+    requireValid(!path.isAbsolute(file) && !file.split("/").some(part => ["", ".", "..", ".git"].includes(part)))
+    try {
+      await git("merge-base", "--is-ancestor", revision, head)
+    } catch (error) {
+      if (error.code === 1) return false
+      throw error
+    }
+    if (!await workingCopyMatches({ file, fingerprint })) return false
+    // A missing executable or unreadable Git object makes eligibility unknown.
+    return digest(await git("show", revision + ":" + file)) === fingerprint
+      && digest(await git("show", head + ":" + file)) === fingerprint
+  }
+
+  async function workingCopyMatches({ file, fingerprint }) {
+    const absolute = path.resolve(await fs.realpath(root), file)
+    try {
+      if (await fs.realpath(absolute) !== absolute) return false
+      requireValid((await fs.stat(absolute)).size <= 1024 * 1024)
+      return digest(await fs.readFile(absolute)) === fingerprint
+    } catch (error) {
+      if (error.code === "ENOENT") return false
+      throw error
+    }
+  }
+
+  async function read({ dir, file }, purge = false) {
+    requireValid((await fs.lstat(dir)).isDirectory())
+    const stat = await fs.lstat(file)
+    requireValid(stat.isFile() && stat.nlink === 1)
+    if (purge) return { schema: 1, store: randomUUID(), notes: [] }
+    requireValid(stat.size <= 4 * 1024 * 1024)
+    const state = JSON.parse(await fs.readFile(file, "utf8"))
+    requireValid(state.schema === 1 && state.store && Array.isArray(state.notes))
+    return state
+  }
+
+  // Explicit removal is authorized by the author or purge capability,
+  // independently of opt-in. Disabled stores never accept new evidence.
+  async function write(update, operation = "review") {
+    const allowed = async () => {
+      if (["withdraw", "reject", "suspend"].includes(operation)) return null
+      if (operation === "purge") {
+        requireValid(await canPurge?.(actor) === true)
+        return null
+      }
+      if (operation === "capture") requireValid(await canCapture?.(actor, claim) === true)
+      const p = policy()
+      requireValid(p?.capture === true && ["record", "recall"].includes(p.mode))
+      return text(p.version)
+    }
+    const version = await allowed()
+    const loc = await location()
+    await fs.mkdir(loc.dir, { recursive: true, mode: 0o700 })
+    requireValid((await fs.lstat(loc.dir)).isDirectory())
+    return withFileLock(loc.file + ".lock", async () => {
+      const state = await read(loc, operation === "purge").catch(error => {
+        if (error.code !== "ENOENT") throw error
+        return { schema: 1, store: randomUUID(), notes: [] }
+      })
+      // Authority callbacks run under the lock and must not re-enter the store.
+      let reviewClaim
+      const checkReviewer = async origin => {
+        reviewClaim = text(origin)
+        requireValid(await canVerify?.(actor, reviewClaim) === true)
+      }
+      // Withdrawal and purge must still work with an unborn HEAD.
+      const head = version === null ? null : await currentHead()
+      const result = await update(state.notes, version, checkReviewer, head)
+      const tmp = loc.file + "." + randomUUID()
+      const json = JSON.stringify(state)
+      requireValid(Buffer.byteLength(json) <= 4 * 1024 * 1024)
+      try {
+        await fs.writeFile(tmp, json, { flag: "wx", mode: 0o600 })
+        // A killed holder can leave a complete copy behind. Only the current
+        // lock holder stages writes, and only these UUID names belong to us.
+        for (const name of await fs.readdir(loc.dir)) {
+          if (name !== path.basename(tmp) && /^records\.json\.[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(name)) {
+            await fs.unlink(path.join(loc.dir, name))
+          }
+        }
+        if (reviewClaim) await checkReviewer(reviewClaim)
+        if (head) requireValid(await currentHead() === head)
+        requireValid(await allowed() === version)
+        await fs.rename(tmp, loc.file)
+      } finally {
+        await fs.rm(tmp, { force: true })
+      }
+      return result
+    }, { timeoutMs: 30_000 })
+  }
+
+  function pointerLine(note) {
+    return note.trigger + ": " + note.check + " (" + note.source.file + "@" + note.source.revision.slice(0, 12) + ")"
+  }
+
+  async function propose(input) {
+    const { source, trigger, task, check, observation, recheck, expires } = structuredClone(input)
+    const evidence = { file: text(source.file), revision: text(source.revision), fingerprint: text(source.fingerprint) }
+    return write(async (notes, version, _checkReviewer, head) => {
+      requireValid(Number.isSafeInteger(expires) && expires > Date.now() && await compatible(evidence, head))
+      requireValid(Buffer.byteLength(pointerLine({ trigger: text(trigger), check: text(check), source: evidence })) <= 150)
+      const eventKey = eventKeyOf({ source: evidence, trigger, task: text(task), observation: text(observation, 1024),
+        check, recheck: text(recheck) })
+      const key = digest(JSON.stringify([eventKey, claim]))
+      const index = notes.findIndex(n => n.key === key)
+      const duplicate = notes[index]
+      if (duplicate) {
+        requireValid(duplicate.status !== "rejected" && (duplicate.actor === actor || duplicate.status === "verified"))
+        if (duplicate.expires > Date.now()) return token(duplicate)
+        requireValid(duplicate.actor === actor)
+      }
+      // Expiration permits a new nomination, never an extension of approval.
+      const note = { id: duplicate?.id ?? randomUUID(), version: (duplicate?.version ?? 0) + 1,
+        status: "draft", actor, claim, policy: version,
+        key, source: evidence, trigger, task, check, observation, recheck, expires, created: Date.now() }
+      if (duplicate) notes[index] = note
+      else notes.push(note)
+      return token(note)
+    }, "capture")
+  }
+
+  async function change(ref, action, successor) {
+    requireValid(["verify", "reject", "replace", "suspend", "withdraw"].includes(action))
+    return write(async (notes, version, checkReviewer, head) => {
+      const idx = notes.findIndex(n => n.id === ref.id && n.version === ref.version)
+      const note = notes[idx]
+      const recalled = note?.status === "verified" && action === "withdraw"
+      requireValid(note?.source && (note.claim === claim || recalled))
+      if (!(actor === note.actor && ["withdraw", "suspend"].includes(action))) {
+        requireValid(actor.toLowerCase() !== note.actor.toLowerCase())
+        await checkReviewer(note.claim)
+      }
+      const next = { id: note.id, version: note.version + 1, updated: Date.now(), by: actor }
+      if (action === "withdraw" || action === "reject") {
+        notes[idx] = action === "withdraw" ? { ...next, status: "withdrawn" } : { ...next, status: "rejected", key: note.key }
+      } else if (action === "replace") {
+        const replacement = notes.find(n => n.id === successor?.id && n.version === successor.version)
+        requireValid(replacement?.status === "verified" &&
+          replacement.id !== note.id && replacement.policy === version && replacement.expires > Date.now() &&
+          await compatible(replacement.source, head))
+        // A duplicate approval is scoped to this claim and exact canonical version.
+        requireValid(replacement.claim === claim || notes.some(n =>
+          n.approvedClaim === claim && n.successor === replacement.id &&
+          n.successorVersion === replacement.version && n.expires > Date.now()))
+        notes[idx] = { ...next, status: "superseded", successor: replacement.id }
+      } else if (action === "suspend") {
+        Object.assign(note, next, { status: "suspended" })
+      } else {
+        requireValid(action === "verify" && ["draft", "suspended"].includes(note.status) &&
+          note.expires > Date.now() && await compatible(note.source, head))
+        // Drafts are private to a claim. Deduplicate only at publication and
+        // keep contrary advice distinct so conflicting observations abstain.
+        const eventKey = eventKeyOf(note)
+        const existing = notes.find(n => n.status === "verified" && n.policy === version &&
+          n.eventKey === eventKey && n.expires > Date.now())
+        if (existing) {
+          notes[idx] = { ...next, status: "superseded", successor: existing.id,
+            successorVersion: existing.version, approvedClaim: claim, expires: note.expires }
+          return token(existing)
+        }
+        Object.assign(note, next, { status: "verified", policy: version, eventKey })
+      }
+      return token(next)
+    }, action)
+  }
+
+  async function select(query) {
+    const allowed = () => {
+      const p = policy()
+      requireValid(p?.mode === "recall" && p.recall === true && Array.isArray(p.destinations)
+        && p.destinations.includes(query.destination) && Number.isSafeInteger(query.budget) && query.budget > 0)
+      return text(p.version)
+    }
+    const version = allowed()
+    const loc = await location()
+    const state = await read(loc)
+    const head = await currentHead()
+    let note
+    for (const candidate of state.notes) {
+      if (candidate.status !== "verified" || candidate.policy !== version || candidate.task !== query.task ||
+          candidate.trigger !== query.trigger || candidate.source.file !== query.file ||
+          !(candidate.expires > Date.now()) || !await compatible(candidate.source, head)) continue
+      requireValid(!note)
+      note = candidate
+    }
+    requireValid(note)
+    const fresh = await read(loc)
+    requireValid(await currentHead() === head && await workingCopyMatches(note.source))
+    // A new competing note also invalidates this selection.
+    requireValid(allowed() === version && note.expires > Date.now() && JSON.stringify(state) === JSON.stringify(fresh))
+    return note
+  }
+
+  async function lookup(query) {
+    try {
+      const note = await select(query)
+      const line = pointerLine(note)
+      // UTF-8 byte count is a conservative upper bound for byte-level tokenizers.
+      requireValid(Buffer.byteLength(line) <= Math.min(150, query.budget))
+      const pointer = Object.freeze({ text: line })
+      references.set(pointer, token(note))
+      tickets.set(pointer, { ...token(note), destination: query.destination })
+      return pointer
+    } catch { return null }
+  }
+
+  async function withdraw(pointer) {
+    const ref = references.get(pointer)
+    requireValid(ref)
+    return change(ref, "withdraw")
+  }
+
+  async function expand(pointer, query) {
+    const saved = tickets.get(pointer)
+    tickets.delete(pointer)
+    if (!saved || saved.destination !== query?.destination) return null
+    try {
+      const note = await select(query)
+      requireValid(note.id === saved.id && note.version === saved.version && Buffer.byteLength(note.observation) <= query.budget)
+      return note.observation
+    } catch { return null }
+  }
+  // No persistent retrieval index. Every selection rebuilds its eligible
+  // set from the source of truth, so there is no second copy to invalidate.
+  async function purge() {
+    return write(async notes => {
+      notes.push({ id: randomUUID(), version: 1, status: "purged", by: actor, updated: Date.now() })
+    }, "purge")
+  }
+  return { propose, change, lookup, expand, withdraw, purge }
+}
