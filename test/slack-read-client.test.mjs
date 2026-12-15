@@ -9,6 +9,7 @@ import {
   readErrorAction,
   CHANNEL_READS_PER_MINUTE,
   METHOD_READS_PER_MINUTE,
+  READ_PAGE_LIMIT,
 } from "../src/brain_train/slack/read-client.mjs"
 import { createFakeSlack } from "./helpers/fake-slack.mjs"
 
@@ -306,6 +307,14 @@ describe("codex-reviewer round on 651da9d", () => {
     assert.equal(moved.body.cursor, undefined, "a read with another oldest starts at its first page")
 
     t.nextWindow()
+    // The first read kept its own pages while the other cursor's read ran: it
+    // continues where the budget stopped it, and completes.
+    const resumed = await reader.readChannel(CHANNEL, "")
+    assert.ok(t.fake.calls.at(-1).body.cursor, "a read another cursor did not displace continues")
+    assert.equal(resumed.ok, true)
+    assert.equal(resumed.messages.length, 450)
+
+    t.nextWindow()
     assert.equal((await reader.readChannel(CHANNEL, "")).deferred, true)
     t.nextWindow()
     t.fake.queue("conversations.history", { error: "internal_error" })
@@ -313,6 +322,57 @@ describe("codex-reviewer round on 651da9d", () => {
     t.nextWindow()
     await reader.readChannel(CHANNEL, "")
     assert.equal(t.fake.calls.at(-2).body.cursor, undefined, "an error drops the saved pages")
+  })
+
+  it("keeps the pages of a full snapshot read and of incremental polling apart on one thread", async () => {
+    const t = review()
+    const parent = msg(0).ts
+    // 25 pages: more than one minute of a thread's budget (30 reads a minute
+    // less the channel's reserve of 6), so the read spans minute windows.
+    t.fake.replies(CHANNEL, parent, Array.from({ length: 25 * READ_PAGE_LIMIT }, (_, i) => msg(i)))
+    // The cursor incremental polling reads from: near the end of the thread,
+    // so that read is short once the budget leaves it room.
+    const pollCursor = msg(25 * READ_PAGE_LIMIT - 1).ts
+    let full = null
+    let incremental = null
+    // Several minute windows, each with one full snapshot read (a turn's
+    // input, cursor "") and one incremental poll of the same thread.
+    for (let window = 0; window < 6 && !(full && incremental); window += 1) {
+      const snapshot = await t.reader.readThread(CHANNEL, parent, "")
+      if (snapshot.ok) full = snapshot
+      const poll = await t.reader.readThread(CHANNEL, parent, pollCursor)
+      if (poll.ok) incremental = poll
+      t.nextWindow()
+    }
+    assert.ok(full, "the full snapshot read must complete: polling the same thread must not restart its paging")
+    assert.equal(full.messages.length, 25 * READ_PAGE_LIMIT)
+    assert.equal(full.messages[0].ts, msg(0).ts)
+    assert.equal(full.messages.at(-1).ts, msg(25 * READ_PAGE_LIMIT - 1).ts)
+    assert.ok(incremental, "the incremental poll must complete too")
+    // The parent, then the minute of overlap before the poll's cursor.
+    assert.equal(incremental.messages[0].ts, parent)
+    assert.equal(incremental.messages.at(-1).ts, pollCursor)
+    assert.ok(incremental.messages.length < READ_PAGE_LIMIT, "the poll reads its own short window, not the whole thread")
+  })
+
+  it("bounds the saved pages of one thread to the newest two reads", async () => {
+    const t = review()
+    const parent = msg(0).ts
+    t.fake.replies(CHANNEL, parent, Array.from({ length: 25 * READ_PAGE_LIMIT }, (_, i) => msg(i)))
+    // Three reads of one thread, each with its own `oldest`, each cut short.
+    const cursors = ["", msg(10).ts, msg(20).ts]
+    const budget = createReadBudget({ now: t.now, channelPerMinute: 2 })
+    const reader = createReader({ token: FAKE_BOT, fetchImpl: t.fake.fetch, now: t.now, budget, channelReserve: 0 })
+    for (const cursorTs of cursors) {
+      assert.equal((await reader.readThread(CHANNEL, parent, cursorTs)).deferred, true)
+      t.nextWindow()
+    }
+    // The two newest kept their pages; the oldest was evicted and starts over.
+    await reader.readThread(CHANNEL, parent, cursors[2])
+    assert.ok(t.fake.calls.at(-2).body.cursor, "the newest read continues")
+    t.nextWindow()
+    await reader.readThread(CHANNEL, parent, cursors[0])
+    assert.equal(t.fake.calls.at(-2).body.cursor, undefined, "the third-newest read was dropped")
   })
 
   it("stops all reading on an expired token (M17)", async () => {

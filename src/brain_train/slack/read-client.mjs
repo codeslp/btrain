@@ -135,24 +135,54 @@ export function createReader({
   // gets its turn when the budget is short.
   const nextTurn = new Map()
 
-  // Reads the budget cut short, by method, channel, and thread: the pages
-  // already read and the cursor of the next one. The next call for the same
-  // read (same `oldest`) continues from there, so a read longer than one
-  // minute of budget still completes. Each call takes its entry out, so two
-  // concurrent calls never share one.
+  // Reads the budget cut short, by method, channel, thread, and `oldest`: the
+  // pages already read and the cursor of the next one. The next call for the
+  // same read continues from there, so a read longer than one minute of budget
+  // still completes. Each call takes its entry out, so two concurrent calls
+  // never share one.
+  //
+  // `oldest` is part of the key because one thread is read two ways at once: a
+  // turn's full snapshot read (no cursor, so no `oldest`) and the cycle's
+  // incremental poll (from its reply cursor). Those are different reads -- a
+  // page cursor of one means nothing in the other -- so their pages are kept
+  // apart; sharing them, each read dropped the other's pages and both restarted
+  // on page 1 for as long as both kept running. They still share one budget:
+  // paging is what is independent, not the call allowance.
   const unfinished = new Map()
+
+  // Kept bounded: a thread's incremental poll moves its `oldest` as its reply
+  // cursor moves, so entries for the reads it leaves behind are dropped,
+  // newest kept. Two is what a thread needs: its snapshot read and its poll.
+  const UNFINISHED_PER_READ = 2
+
+  const takeUnfinished = (key, oldest) => {
+    const saved = unfinished.get(key)
+    if (!saved) return null
+    const resume = saved.get(oldest) || null
+    saved.delete(oldest)
+    if (saved.size === 0) unfinished.delete(key)
+    return resume
+  }
+
+  const keepUnfinished = (key, oldest, entry) => {
+    let saved = unfinished.get(key)
+    if (!saved) unfinished.set(key, (saved = new Map()))
+    saved.set(oldest, entry)
+    // A Map keeps insertion order, and every call takes its entry out before
+    // putting it back, so the first key is the one used longest ago.
+    while (saved.size > UNFINISHED_PER_READ) saved.delete(saved.keys().next().value)
+  }
 
   // Every page of one read, or nothing.
   const readAll = async (method, channel, args, reserve = 0) => {
     const key = `${method}\u0000${channel}\u0000${args.ts || ""}`
-    const saved = unfinished.get(key)
-    unfinished.delete(key)
-    const resume = saved && saved.oldest === (args.oldest || "") ? saved : null
+    const oldest = args.oldest || ""
+    const resume = takeUnfinished(key, oldest)
     const messages = resume ? resume.messages : []
     let cursor = resume ? resume.cursor : ""
     for (;;) {
       if (!budget.allows(channel, method, reserve)) {
-        if (cursor) unfinished.set(key, { oldest: args.oldest || "", cursor, messages })
+        if (cursor) keepUnfinished(key, oldest, { cursor, messages })
         return { ok: false, deferred: true }
       }
       budget.spend(channel, method)
