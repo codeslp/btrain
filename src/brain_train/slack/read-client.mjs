@@ -143,11 +143,11 @@ export function createReader({
   //
   // `oldest` is part of the key because one thread is read two ways at once: a
   // turn's full snapshot read (no cursor, so no `oldest`) and the cycle's
-  // incremental poll (from its reply cursor). Those are different reads -- a
-  // page cursor of one means nothing in the other -- so their pages are kept
-  // apart; sharing them, each read dropped the other's pages and both restarted
-  // on page 1 for as long as both kept running. They still share one budget:
-  // paging is what is independent, not the call allowance.
+  // incremental poll (from its reply cursor). Those are different reads, and a
+  // page cursor of one means nothing in the other, so their pages are kept
+  // apart; shared, each dropped the other's pages and both restarted on page 1
+  // for as long as both kept running. They still share one budget: paging is
+  // what is independent, not the call allowance.
   const unfinished = new Map()
 
   // Kept bounded: a thread's incremental poll moves its `oldest` as its reply
@@ -166,7 +166,10 @@ export function createReader({
 
   const keepUnfinished = (key, oldest, entry) => {
     let saved = unfinished.get(key)
-    if (!saved) unfinished.set(key, (saved = new Map()))
+    if (!saved) {
+      saved = new Map()
+      unfinished.set(key, saved)
+    }
     saved.set(oldest, entry)
     // A Map keeps insertion order, and every call takes its entry out before
     // putting it back, so the first key is the one used longest ago.
