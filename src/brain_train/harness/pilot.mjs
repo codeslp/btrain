@@ -1,0 +1,84 @@
+// Spec 026 E. Offline planning only. No provider, approval or profile writes.
+import { createHash } from "node:crypto"
+
+const groups = ["useful", "irrelevant", "misleading"]
+const label = value => typeof value === "string" && value.trim().length > 0
+const timestamp = value => typeof value === "string" && Number.isFinite(Date.parse(value)) &&
+  new Date(value).toISOString() === value
+
+export function freezePilot(input) {
+  const protocol = {}
+  for (const field of ["corpus", "library", "profile", "model", "reviewerTier", "rubric",
+    "verifier", "runner", "quota", "gates", "scorer", "cutoff"]) {
+    if (!label(input[field])) throw new Error("Missing protocol field: " + field)
+    protocol[field] = input[field]
+  }
+  if (!timestamp(protocol.cutoff) || !Number.isSafeInteger(input.ceilingMicros) || input.ceilingMicros <= 0) {
+    throw new Error("Invalid cutoff or ceiling")
+  }
+  protocol.ceilingMicros = input.ceilingMicros
+  const tasks = input.tasks.map(({ id, group, startsAt, evidence }) => {
+    if (!label(id) || !timestamp(startsAt) || startsAt < protocol.cutoff || !Array.isArray(evidence)) {
+      throw new Error("Invalid held-out task")
+    }
+    // Only direct, pre-cutoff evidence. Never import generated summaries or solutions.
+    const sources = evidence.map(({ digest, availableAt, kind }) => {
+      if (kind !== "source" || !timestamp(availableAt) || availableAt >= protocol.cutoff ||
+          typeof digest !== "string" || !/^[0-9a-f]{64}$/.test(digest)) throw new Error("Ineligible evidence")
+      return Object.freeze({ digest, availableAt })
+    })
+    return Object.freeze({ id, group, startsAt, sources: Object.freeze(sources) })
+  })
+  if (tasks.length !== 12 || new Set(tasks.map(t => t.id)).size !== 12 ||
+      groups.some(g => tasks.filter(t => t.group === g).length !== 4)) throw new Error("Unbalanced corpus")
+  protocol.manifest = createHash("sha256").update(JSON.stringify({ protocol, tasks })).digest("hex")
+  return Object.freeze({ protocol: Object.freeze(protocol), tasks: Object.freeze(tasks) })
+}
+
+// The first 24 rows are an exact prefix. A changed manifest changes every isolation key.
+export function planTrials({ tasks, protocol }, stage = "screen") {
+  if (!["screen", "full"].includes(stage)) throw new Error("Unknown stage")
+  const rows = []
+  for (let attempt = 1; attempt <= (stage === "screen" ? 1 : 3); attempt++) {
+    for (const pair of stage === "screen" ? ["AB"] : ["AB", "CD"]) {
+      tasks.forEach(({ id }, index) => {
+        const arms = [...pair]
+        if ((index + attempt) % 2 === 0) arms.reverse()
+        for (const arm of arms) {
+          rows.push({ taskId: id, attempt, arm, isolationKey: protocol.manifest + "-" + rows.length })
+        }
+      })
+    }
+  }
+  return rows
+}
+
+// Consume the independent evaluator's A/B report. Eligibility is advisory only.
+// The owner still decides whether to advance. No path here promotes a profile.
+export function assessScreen({ protocol, tasks }, report, dispositions = new Map()) {
+  const hold = reason => ({ eligible: false, reason })
+  if (report.stop !== false || report.pairs.length !== tasks.length) return hold("invalid screen")
+  const traces = new Set()
+  for (const { id } of tasks) {
+    const pair = report.pairs.find(p => p.taskId === id)
+    if (pair?.attempt !== 1 || !["win", "loss", "tie"].includes(pair.result)) return hold("incomplete pair")
+    for (const arm of ["A", "B"]) {
+      const run = pair[arm]
+      if (run?.protocol?.manifest !== protocol.manifest || run.arm !== arm || run.taskId !== id ||
+          run.attempt !== 1 || !label(run.traceId) || traces.has(run.traceId) || !run.matched || run.violation) {
+        return hold("incomparable run")
+      }
+      traces.add(run.traceId)
+    }
+    if (pair.result === "loss" && !label(dispositions.get(id))) return hold("unexplained loss")
+  }
+  const { A, B } = report.arms
+  if (![A, B].every(a => a.scheduled === 12 && a.missing === 0 && Number.isFinite(a.cost) && a.cost >= 0) ||
+      Math.round((A.cost + B.cost) * 1e6) >= protocol.ceilingMicros) return hold("budget unavailable")
+  if (!B.successes || A.successes > B.successes) return hold("no improvement")
+  if (A.successes) {
+    const delta = B.cost / B.successes - A.cost / A.successes
+    if (delta > 0 || (delta === 0 && A.successes === B.successes)) return hold("no improvement")
+  }
+  return { eligible: true, reason: "owner decision required" }
+}
