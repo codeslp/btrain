@@ -41,10 +41,15 @@ The offline checks in `test/harness-evaluation.test.mjs` and `test/harness-pilot
 
 ## D · Local engineering evidence
 
-- [ ] T16 · FR-7 · Add off, record and recall modes, independent destination permissions and isolated state roots. Test ordinary upgrades, unattached operation, separate clones, forks, linked worktrees, disabled reads and a corrupt store.
-- [ ] T17 · FR-8 · Implement nomination, deduplication, independent verification, suspension, replacement and withdrawal. Test contrary evidence, a missing revision, concurrent updates and branch divergence. No unverified or superseded note may appear.
-- [ ] T18 · FR-9 · Filter before ranking and again before dispatch. Verify exact-match abstention, the 150-token cap, one expansion, changed policy and forbidden destinations. Check prompts, caches, diagnostics, traces and dashboards for synthetic cross-project markers.
-- [ ] T19 · FR-7–9 · Demonstrate disable, purge and index rebuild. Verify a stale candidate cannot reappear after rebuilding. Retain an audit record without the withdrawn body.
+The internal `lessonStore` pilot requires a trusted host to supply the attached repository, actor, unique claim, current owner policy and permission callbacks. Omitted policy disables recall and capture. The synchronous `canRecall` callback must approve the receiving claim, exact file and source class for that destination. Pass the mandatory prompt separately. Call `dispatch(request, send)` at delivery, with an optional third argument for a previously issued pointer. The sender receives a pointer, a detail or `null`. Never queue a rendered pointer. No production runner or default profile enables recall here.
+
+- [x] T16 · FR-7 · Add off, record and recall modes, independent destination permissions and isolated state roots. Test ordinary upgrades, unattached operation, separate clones, forks, linked worktrees, disabled reads and a corrupt store.
+- [x] T17 · FR-8 · Implement nomination, deduplication, independent verification, suspension, replacement and withdrawal. Test contrary evidence, a missing revision, concurrent updates and branch divergence. No unverified or superseded note may appear.
+- [x] T18 · FR-9 · Filter before ranking and again before dispatch. Verify exact-match abstention, the 150-token cap, one expansion, changed policy and forbidden destinations. Check prompts, caches, diagnostics, traces and dashboards for synthetic cross-project markers.
+- [x] T19 · FR-7–9 · Demonstrate disable, purge and index rebuild. Verify a stale candidate cannot reappear after rebuilding. Retain an audit record without the withdrawn body.
+
+The trusted delivery API checks eligibility before selection and at send. The tests deny unauthorized destinations before storage access and cover withdrawal, corrupt records, disabled capture, linked worktrees and a same-name clone.
+The CLI reinitialization test checks the dashboard’s status JSON, handoff output, trace and local caches for private markers. Verify each live consumer separately before wiring it. No trace, dashboard or runner integration is enabled.
 
 ## E · Experiment and promotion
 

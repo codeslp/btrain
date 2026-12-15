@@ -20,7 +20,7 @@ async function fixture(t) {
   const source = { file: "state.js", revision, fingerprint: createHash("sha256").update("initial").digest("hex") }
   const input = { source, trigger: "state", task: "repair", check: "Check both roots", observation: "secret-example", recheck: "file changes", expires: Date.now() + 100_000 }
   const policy = { mode: "recall", capture: true, recall: true, destinations: ["local"], version: "v1" }
-  const opts = { root, policy: () => policy, actor: "alpha", claim: "c1", canCapture: () => true, canVerify: name => name === "beta" }
+  const opts = { root, policy: () => policy, actor: "alpha", claim: "c1", canCapture: () => true, canRecall: () => true, canVerify: name => name === "beta" }
   const query = { trigger: "state", file: "state.js", task: "repair", destination: "local", budget: 150 }
   return { root, git, input, policy, opts, query, author: lessonStore(opts), reviewer: lessonStore({ ...opts, actor: "beta" }) }
 }
@@ -368,4 +368,131 @@ test("expansion rechecks local edits during the final store read", async t => {
   })
   assert.equal(await author.expand(pointer, query), null)
   assert.equal(reads, 2)
+})
+
+test("repository recall permission alone cannot expose a note to an unauthorized receiving claim", async t => {
+  const { opts, input, author, reviewer, query } = await fixture(t)
+  await reviewer.change(await author.propose(input), "verify")
+  for (const canRecall of [undefined, () => false, () => { throw Error("private reason") }, async () => { throw Error("unavailable") }]) {
+    const recipient = lessonStore({ ...opts, claim: "different", canRecall })
+    assert.equal(await recipient.lookup(query), null)
+  }
+})
+
+test("off, unattached, record-only and unapproved destinations perform no recall I/O", async t => {
+  const { root, opts, input, query, author, reviewer, policy } = await fixture(t)
+  policy.mode = "record"
+  await reviewer.change(await author.propose(input), "verify")
+  const snapshot = JSON.stringify(policy)
+  const read = fs.readFile
+  let reads = 0
+  t.mock.method(fs, "readFile", (...args) => { reads++; return read(...args) })
+  for (const denied of [opts, { ...opts, root: "" }, { ...opts, policy: undefined }, {}]) {
+    assert.equal(await lessonStore(denied).lookup(query), null)
+  }
+  assert.equal(JSON.stringify(policy), snapshot)
+  policy.mode = "off"
+  let captureChecks = 0
+  const off = lessonStore({ ...opts, canCapture: () => { captureChecks++; return true } })
+  await assert.rejects(off.propose(input))
+  assert.equal(captureChecks, 0)
+  assert.equal(await off.lookup(query), null)
+  policy.mode = "recall"
+  assert.equal(await lessonStore({ ...opts, root: null }).lookup(query), null)
+  for (const destination of ["hosted", "preview", "trace", "dashboard", "cache", "review-packet"]) {
+    const sent = []
+    await author.dispatch({ ...query, destination }, item => sent.push(item))
+    assert.deepEqual(sent, [null])
+  }
+  assert.equal(reads, 0)
+  assert.ok(await lessonStore({ ...opts, root }).lookup(query))
+})
+
+test("delivery rechecks the authorized claim and source and never retries a failed send", async t => {
+  const { opts, author, reviewer, input, query, policy } = await fixture(t)
+  const verified = await reviewer.change(await author.propose(input), "verify")
+  policy.destinations.push("hosted")
+  const request = { ...query, destination: "hosted" }
+  let permitted = true
+  const store = lessonStore({ ...opts, canRecall: ({ root, actor, claim, version, query }) =>
+    permitted && root === opts.root && claim === opts.claim && actor === opts.actor && version === policy.version &&
+    query.destination === "hosted" && query.file === "state.js" })
+  const pointer = await store.dispatch(request, item => item)
+  assert.match(pointer.text, /Check both roots/)
+  permitted = false
+  assert.equal(await store.expand(pointer, request), null)
+  permitted = true
+  assert.equal(await store.expand(pointer, request), null)
+  const denied = await store.lookup(request)
+  await author.change(verified, "withdraw")
+  assert.equal(await store.dispatch(request, item => item, denied), null)
+  let calls = 0
+  await assert.rejects(store.dispatch(request, () => { calls++; throw Error("sender failed") }), /sender failed/)
+  assert.equal(calls, 1)
+})
+
+test("a same-name clone and fork cannot receive original markers even with identical history", async t => {
+  const { root, opts, author, reviewer, input, query, git } = await fixture(t)
+  await reviewer.change(await author.propose(input), "verify")
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "independent-"))
+  t.after(() => fs.rm(dir, { recursive: true, force: true }))
+  const copy = path.join(dir, path.basename(root))
+  await git("clone", "-q", "--local", root, copy)
+  const recipient = lessonStore({ ...opts, root: copy })
+  const pointer = await author.lookup(query)
+  assert.ok(pointer)
+  for (const remote of [root, "https://example.invalid/fork"]) {
+    await git("-C", copy, "remote", "set-url", "origin", remote)
+    assert.equal(await recipient.dispatch(query, value => value), null)
+    assert.equal(await recipient.expand(pointer, query), null)
+    await assert.rejects(fs.stat(path.join(copy, ".git", "btrain-lessons")), { code: "ENOENT" })
+  }
+  const file = path.join(root, ".git", "btrain-lessons", "records.json")
+  await fs.writeFile(file, "corrupt secret-example")
+  assert.equal(await author.lookup(query), null)
+  assert.equal(await author.expand(pointer, query), null)
+})
+
+test("disabling capture during the final permission check prevents publication", async t => {
+  const { root, opts, policy, input } = await fixture(t)
+  let checks = 0
+  const store = lessonStore({ ...opts, canCapture: async () => {
+    if (++checks === 2) policy.mode = "off"
+    return true
+  } })
+  await assert.rejects(store.propose(input))
+  await assert.rejects(fs.stat(path.join(root, ".git", "btrain-lessons", "records.json")), { code: "ENOENT" })
+})
+
+test("CLI upgrades keep owner data private from dashboard input, diagnostics, caches and traces", async t => {
+  const { root, author, reviewer, input, query } = await fixture(t)
+  const home = await fs.mkdtemp(path.join(os.tmpdir(), "lesson-home-"))
+  t.after(() => fs.rm(home, { recursive: true, force: true }))
+  const env = { HOME: home, PATH: process.env.PATH, BRAIN_TRAIN_HOME: path.join(home, ".btrain"),
+    BTRAIN_DASHBOARD_DISABLED: "1", BTRAIN_AGENT: "alpha" }
+  const cli = async (...args) => {
+    const { stdout, stderr } = await promisify(execFile)(process.execPath,
+      [path.resolve("src/brain_train/cli.mjs"), ...args], { cwd: root, env })
+    return stdout + stderr
+  }
+  const init = () => cli("init", root, "--tracked", "--core-only", "--no-hooks", "--agent", "alpha", "--agent", "beta")
+  await init()
+  await reviewer.change(await author.propose(input), "verify")
+  const before = await author.lookup(query)
+  assert.ok(before)
+  const outputs = [await init(), await cli("handoff"), await cli("status", "--json")]
+  assert.deepEqual(await author.lookup(query), before)
+  const { createTraceBundle } = await import("../src/brain_train/harness/trace-bundle.mjs")
+  await author.dispatch({ ...query, destination: "trace" }, data =>
+    createTraceBundle({ repoRoot: root, context: { optional: data } }))
+  async function scan(dir) {
+    for (const entry of await fs.readdir(dir, { withFileTypes: true })) {
+      const file = path.join(dir, entry.name)
+      if (entry.isDirectory()) await scan(file)
+      if (entry.isFile()) assert.doesNotMatch(await fs.readFile(file, "utf8"), /Check both roots|secret-example/)
+    }
+  }
+  await scan(path.join(root, ".btrain"))
+  await scan(home)
+  assert.doesNotMatch(outputs.join(""), /Check both roots|secret-example/)
 })

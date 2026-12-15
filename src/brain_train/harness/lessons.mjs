@@ -19,7 +19,7 @@ function text(value, limit = 256) {
   return value
 }
 
-export function lessonStore({ root, actor, claim, policy, canCapture, canVerify, canPurge }) {
+export function lessonStore({ root, actor, claim, policy, canCapture, canVerify, canPurge, canRecall } = {}) {
   const eventKeyOf = n => digest(JSON.stringify([n.source, n.trigger, n.task, n.observation, n.check, n.recheck]))
   const tickets = new WeakMap()
   const references = new WeakMap()
@@ -84,10 +84,17 @@ export function lessonStore({ root, actor, claim, policy, canCapture, canVerify,
         requireValid(await canPurge?.(actor) === true)
         return null
       }
-      if (operation === "capture") requireValid(await canCapture?.(actor, claim) === true)
-      const p = policy()
-      requireValid(p?.capture === true && ["record", "recall"].includes(p.mode))
-      return text(p.version)
+      requireValid(root && actor && claim)
+      const captureVersion = () => {
+        const p = policy?.()
+        requireValid(p?.capture === true && ["record", "recall"].includes(p.mode))
+        return text(p.version)
+      }
+      const version = captureVersion()
+      if (operation === "capture") {
+        requireValid(await canCapture?.(actor, claim) === true && captureVersion() === version)
+      }
+      return version
     }
     const version = await allowed()
     const loc = await location()
@@ -205,14 +212,24 @@ export function lessonStore({ root, actor, claim, policy, canCapture, canVerify,
     }, action)
   }
 
+  // The host supplies the receiving claim and classifies the exact file
+  // under its current owner policy. A destination grant alone is insufficient.
+  function authorize(query) {
+    requireValid(root && actor && claim)
+    const p = policy?.()
+    requireValid(p?.mode === "recall" && p.recall === true && Array.isArray(p.destinations)
+      && p.destinations.includes(text(query.destination)) && Number.isSafeInteger(query.budget) && query.budget > 0)
+    const version = text(p.version)
+    // Recall must be synchronous at delivery. An asynchronous predicate
+    // cannot authorize a send and its failure must not crash the baseline.
+    const permitted = canRecall?.({ root, actor, claim, version, query })
+    if (permitted instanceof Promise) permitted.catch(() => {})
+    requireValid(permitted === true)
+    return version
+  }
+
   async function select(query) {
-    const allowed = () => {
-      const p = policy()
-      requireValid(p?.mode === "recall" && p.recall === true && Array.isArray(p.destinations)
-        && p.destinations.includes(query.destination) && Number.isSafeInteger(query.budget) && query.budget > 0)
-      return text(p.version)
-    }
-    const version = allowed()
+    const version = authorize(query)
     const loc = await location()
     const state = await read(loc)
     const head = await currentHead()
@@ -228,22 +245,41 @@ export function lessonStore({ root, actor, claim, policy, canCapture, canVerify,
     const fresh = await read(loc)
     requireValid(await currentHead() === head && await workingCopyMatches(note.source))
     // A new competing note also invalidates this selection.
-    requireValid(allowed() === version && note.expires > Date.now() && JSON.stringify(state) === JSON.stringify(fresh))
+    requireValid(JSON.stringify(state) === JSON.stringify(fresh))
     return note
   }
 
-  async function lookup(query) {
+  // Prepare only when the destination is ready. The callback owns the
+  // mandatory prompt, receives optional data separately and runs exactly once.
+  // Do not log the pointer or persist it in a task envelope or trace.
+  async function dispatch(request, send, detail = null) {
+    const saved = tickets.get(detail)
+    tickets.delete(detail)
+    let result = null
     try {
+      const { trigger, file, task, destination, budget } = request
+      const query = Object.freeze({ trigger: text(trigger), file: text(file), task: text(task),
+        destination: text(destination), budget })
+      if (detail !== null) requireValid(saved && saved.destination === destination)
       const note = await select(query)
-      const line = pointerLine(note)
-      // UTF-8 byte count is a conservative upper bound for byte-level tokenizers.
-      requireValid(Buffer.byteLength(line) <= Math.min(150, query.budget))
-      const pointer = Object.freeze({ text: line })
-      references.set(pointer, token(note))
-      tickets.set(pointer, { ...token(note), destination: query.destination })
-      return pointer
-    } catch { return null }
+      requireValid(authorize(query) === note.policy && note.expires > Date.now())
+      if (detail !== null) {
+        requireValid(note.id === saved.id && note.version === saved.version && Buffer.byteLength(note.observation) <= budget)
+        result = note.observation
+      } else {
+        const line = pointerLine(note)
+        // UTF-8 byte count bounds the token count for byte-level tokenizers.
+        requireValid(Buffer.byteLength(line) <= Math.min(150, budget))
+        result = Object.freeze({ text: line })
+        references.set(result, token(note))
+        tickets.set(result, { ...token(note), destination })
+      }
+    } catch { /* Unavailable or unauthorized evidence leaves the baseline intact. */ }
+    return send(result)
   }
+
+  const lookup = query => dispatch(query, pointer => pointer)
+  const expand = (pointer, query) => pointer == null ? Promise.resolve(null) : dispatch(query, value => value, pointer)
 
   async function withdraw(pointer) {
     const ref = references.get(pointer)
@@ -251,16 +287,6 @@ export function lessonStore({ root, actor, claim, policy, canCapture, canVerify,
     return change(ref, "withdraw")
   }
 
-  async function expand(pointer, query) {
-    const saved = tickets.get(pointer)
-    tickets.delete(pointer)
-    if (!saved || saved.destination !== query?.destination) return null
-    try {
-      const note = await select(query)
-      requireValid(note.id === saved.id && note.version === saved.version && Buffer.byteLength(note.observation) <= query.budget)
-      return note.observation
-    } catch { return null }
-  }
   // No persistent retrieval index. Every selection rebuilds its eligible
   // set from the source of truth, so there is no second copy to invalidate.
   async function purge() {
@@ -268,5 +294,5 @@ export function lessonStore({ root, actor, claim, policy, canCapture, canVerify,
       notes.push({ id: randomUUID(), version: 1, status: "purged", by: actor, updated: Date.now() })
     }, "purge")
   }
-  return { propose, change, lookup, expand, withdraw, purge }
+  return { propose, change, lookup, expand, dispatch, withdraw, purge }
 }
