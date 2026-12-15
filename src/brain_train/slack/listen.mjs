@@ -631,15 +631,13 @@ export async function createListener({
   // until the reply is delivered the thread stays busy, so the next message
   // waits rather than being answered from a thread without that answer and
   // ahead of it.
-  const awaitingDelivery = new Set()
+  const awaitingDelivery = new Map()
   const stillQueued = (channel, thread) => state.outgoing.some((item) => item.channel === channel && item.thread === thread)
 
   // Free every thread whose queued reply has settled: the retry delivered it,
   // or gave up on it (retryOutgoing logs which). False when the lease is gone.
   const releaseDeliveredTurns = async () => {
-    for (const key of [...awaitingDelivery]) {
-      const split = key.indexOf(":")
-      const [channel, thread] = [key.slice(0, split), key.slice(split + 1)]
+    for (const [key, { channel, thread }] of [...awaitingDelivery]) {
       if (stillQueued(channel, thread)) continue
       awaitingDelivery.delete(key)
       log(`conversation turn in ${channel} ${thread}: its queued reply has settled`)
@@ -655,7 +653,7 @@ export async function createListener({
       const item = finished.shift()
       if (item.text !== null && (await post(item.channel, item.thread, item.text)) === POSTED.queued) {
         log(`conversation turn in ${item.channel} ${item.thread}: the thread waits until its reply is delivered`)
-        awaitingDelivery.add(`${item.channel}:${item.thread}`)
+        awaitingDelivery.set(`${item.channel}:${item.thread}`, item)
         continue
       }
       if (!(await finishTurn(item.channel, item.thread))) return
