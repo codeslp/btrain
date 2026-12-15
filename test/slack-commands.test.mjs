@@ -12,7 +12,7 @@ function fixture(...statuses) {
     readLane: async (_, laneId) => ({ laneId, status: statuses.shift() }),
     cli: "/cli", slackDir: "/tmp", enteredByPrPoll: async () => false,
     short: async argv => { calls.push(argv); return { code: 0, stdout: "private" } },
-    detach: async argv => { calls.push(argv); return { pid: 123, log: "file" } } }
+    detachWithStatusGuard: async argv => { calls.push(argv); return { pid: 123, log: "file" } } }
   return { deps, calls }
 }
 test("reject stale status, manual feedback and out-of-scope lanes before launch", async () => {
@@ -57,7 +57,7 @@ test("the listener supplies child home, lane-specific reads and a per-repository
   deps.read = async () => ({ repos: [repo], loops: [{ repo: "/other" }], maxActive: 1, features: { loop: true } })
   deps.readLane = async (root, id) => { reads.push([root, id]); return { laneId: id, status: "needs-review" } }
   deps.env = { BRAIN_TRAIN_HOME: "/listener" }
-  deps.detach = async (_, options) => {
+  deps.detachWithStatusGuard = async (_, options) => {
     assert.equal(options.env.BRAIN_TRAIN_HOME, "/listener")
     return { pid: 456 }
   }
@@ -71,7 +71,7 @@ test("the listener supplies child home, lane-specific reads and a per-repository
   await assert.rejects(runCommand(action("retry-review", "a"), deps))
 })
 
-test("real child observes only listener home and detached output stays in a private log", async t => {
+test("short child receives the listener home and its raw output stays private", async t => {
   const fs = await import("node:fs/promises")
   const { tmpdir } = await import("node:os")
   const path = await import("node:path")
@@ -94,9 +94,23 @@ test("real child observes only listener home and detached output stays in a priv
   assert.equal(result.status, "pr-review")
   assert.doesNotMatch(JSON.stringify(result), /private output/)
   deps.readLane = async (_, laneId) => ({ laneId, status: "needs-review" })
-  const { loop } = await runCommand({ ...action("retry-review", "a"), repo: root }, deps)
-  assert.ok(loop.pid > 0)
-  for (let i = 0; i < 200 && !(await fs.stat(loop.log)).size; i++) await new Promise(r => setTimeout(r, 25))
-  assert.match(await fs.readFile(loop.log, "utf8"), /private output/)
-  if (process.platform !== "win32") assert.equal((await fs.stat(loop.log)).mode & 0o777, 0o600)
+  await assert.rejects(runCommand({ ...action("retry-review", "a"), repo: root }, deps), /status guard/)
+})
+
+test("raw actions are single use even across concurrent calls", async () => {
+  const { deps, calls } = fixture()
+  const first = action("status")
+  await runCommand(first, deps)
+  await assert.rejects(runCommand(first, deps), /consumed/)
+  const second = action("flush")
+  const results = await Promise.allSettled([runCommand(second, deps), runCommand(second, deps)])
+  assert.equal(results.filter(r => r.status === "fulfilled").length, 1)
+  assert.equal(calls.length, 2)
+})
+test("no loop until a launcher can enforce the requested status", async () => {
+  const { deps, calls } = fixture("needs-review", "needs-review")
+  delete deps.detachWithStatusGuard
+  deps.detach = async argv => { calls.push(argv); return { pid: 42 } }
+  await assert.rejects(runCommand(action("retry-review", "a"), deps), /status guard/)
+  assert.deepEqual(calls, [])
 })

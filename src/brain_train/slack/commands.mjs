@@ -1,9 +1,6 @@
 // Spec 025 WS5. The listener has already persisted the timestamp, approval
 // decision and command counters. Resolve canonical input again at dispatch.
-import { execFile, spawn } from "node:child_process"
-import { randomUUID } from "node:crypto"
-import { mkdir, open } from "node:fs/promises"
-import path from "node:path"
+import { execFile } from "node:child_process"
 import { parseModelCommand } from "./grammar.mjs"
 import { VERBS, buildChildArgs } from "./verbs.mjs"
 
@@ -24,24 +21,8 @@ function short(argv, { cli, cwd, env }) {
   })
 }
 
-async function detach(argv, { cli, cwd, env, slackDir }) {
-  const dir = path.join(slackDir, "runs")
-  await mkdir(dir, { recursive: true, mode: 0o700 })
-  const log = path.join(dir, randomUUID() + ".log")
-  const file = await open(log, "wx", 0o600)
-  try {
-    const child = spawn(process.execPath, [cli, ...argv], { cwd, env, detached: true, stdio: ["ignore", file.fd, file.fd] })
-    await new Promise((resolve, reject) => {
-      child.once("error", reject)
-      child.once("spawn", resolve)
-    })
-    child.unref()
-    return { pid: child.pid, log }
-  } finally {
-    await file.close()
-  }
-}
-
+// read(action) supplies the selected repository's settings and the listener's
+// active loop list. The listener persists returned loop records and reaps them.
 async function check(action, deps) {
   const state = await deps.read(action)
   const command = parseModelCommand(action.canonical, state)
@@ -53,8 +34,13 @@ async function check(action, deps) {
   if (!["status", "flush", "poll-pr", "retry-review"].includes(verb)) {
     throw new Error("Command requires its dedicated approval or pause handler")
   }
+  // The current loop CLI silently ignores --expect-status. There is no
+  // production launcher until the child can enforce it inside the loop.
+  if (verb === "retry-review" && typeof deps.detachWithStatusGuard !== "function") {
+    throw new Error("Retry requires a child status guard")
+  }
   for (const rule of VERBS[verb].preChecks) {
-    if (rule.feature && state.features[rule.feature] !== true) throw new Error("Feature disabled")
+    if (rule.feature && state.features?.[rule.feature] !== true) throw new Error("Feature disabled")
     if (rule.statuses) {
       const lane = await deps.readLane(action.repo, values.lane)
       if (!lane || lane.laneId !== values.lane) throw new Error("Unknown command lane")
@@ -63,7 +49,8 @@ async function check(action, deps) {
         throw new Error("Lane status changed")
       }
     }
-    if (rule.limit === "max_active" && !(state.loops.filter(l => l.repo === action.repo).length < state.maxActive)) {
+    if (rule.limit === "max_active" && !(Array.isArray(state.loops) && Number.isSafeInteger(state.maxActive) &&
+      state.loops.filter(l => l.repo === action.repo).length < state.maxActive)) {
       throw new Error("Repository loop limit reached")
     }
   }
@@ -73,6 +60,9 @@ async function check(action, deps) {
 const accepted = new WeakMap()
 
 export async function acceptCommand(action, deps) {
+  // Reserve before the first await, including when acceptance fails.
+  if (accepted.has(action)) throw new Error("Command already consumed")
+  accepted.set(action, false)
   const copy = Object.freeze({ ...action })
   await check(copy, deps)
   accepted.set(copy, true)
@@ -85,10 +75,12 @@ export async function runCommand(input, deps) {
   accepted.set(action, false)
   const options = { cli: deps.cli, cwd: action.repo, env: childEnvironment(deps.env), slackDir: deps.slackDir }
   const values = await check(action, deps)
-  const [{ argv, detached }] = buildChildArgs(action.verb, values)
+  const children = buildChildArgs(action.verb, values)
+  if (children.length !== 1) throw new Error("Expected one command")
+  const [{ argv, detached }] = children
   const result = { verb: action.verb, repo: action.repo, lane: values.lane || "" }
   if (detached) {
-    const child = await (deps.detach || detach)(argv, options)
+    const child = await deps.detachWithStatusGuard(argv, options)
     return { loop: { ...result, ...child, startedAt: new Date().toISOString(), channel: action.channel, thread: action.thread } }
   }
   const { code, stdout } = await (deps.short || short)(argv, options)
