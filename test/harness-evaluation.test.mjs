@@ -1,7 +1,14 @@
+import fs from "node:fs/promises"
+import path from "node:path"
+import os from "node:os"
+import { execFile } from "node:child_process"
+import { promisify } from "node:util"
+import { resolveStateRoot } from "../src/brain_train/worktree.mjs"
+
 import test from "node:test"
 import assert from "node:assert/strict"
 import { inspectBenchmarkScenario } from "../src/brain_train/harness/benchmark-registry.mjs"
-import { cases, score, compare } from "../src/brain_train/harness/evaluation.mjs"
+import { cases, score, compare, verifierDigest } from "../src/brain_train/harness/evaluation.mjs"
 
 test("all offline cases are discoverable and execution alone cannot certify work", async () => {
   for (const scenarioId of Object.keys(cases)) {
@@ -16,7 +23,7 @@ test("all offline cases are discoverable and execution alone cannot certify work
 })
 const protocol = { reviewerTier: "peer", model: "local", verifier: "v1", gates: "all", quota: 10, profile: "fixed", cutoff: "2026-01-01", runner: "offline", corpus: "v1" }
 const trial = (arm, task, extra = {}) => ({
-  arm, traceId: arm, taskId: "review-defect", attempt: 1, protocol, task, evidence: "observed", execution: "ok",
+  arm, verifierDigest, traceId: arm, taskId: "review-defect", attempt: 1, protocol, task, evidence: "observed", execution: "ok",
   calls: [{ cost: 1 }, { cost: 2, fallback: true }], elapsedMs: 10, repeatedChecks: 1, ...extra,
 })
 const report = (...runs) => compare({ protocol, tasks: ["review-defect"], runs })
@@ -34,13 +41,6 @@ test("pair failures by task, include failed and fallback calls, retain missing t
   }
   assert.throws(() => report(trial("A", "pass"), trial("A", "pass")), /Duplicate/)
 })
-
-import fs from "node:fs/promises"
-import path from "node:path"
-import os from "node:os"
-import { execFile } from "node:child_process"
-import { promisify } from "node:util"
-import { resolveStateRoot } from "../src/brain_train/worktree.mjs"
 
 test("offline verifier observes actual shared state, checkout-local files and unrelated same-name repositories", async t => {
   const dir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "btrain-eval-")))
@@ -84,4 +84,23 @@ test("disclosure stops a trial and missing evidence cannot count as success", ()
   assert.equal(reportCard.stop, true)
   assert.equal(reportCard.pairs[0].result, "stop")
   assert.equal(reportCard.arms.A.successes + reportCard.arms.B.successes, 0)
+})
+
+test("timeout stays scheduled even without timing or a final cost", () => {
+  const timeout = trial("B", "unverified", { execution: "timeout", elapsedMs: undefined, calls: [{}] })
+  const r = report(trial("A", "pass"), timeout)
+  assert.equal(r.arms.B.scheduled, 1)
+  assert.equal(r.arms.B.timeouts, 1)
+  assert.equal(r.arms.B.cost, null)
+  assert.equal(r.arms.B.medianMs, null)
+  assert.equal(r.stop, true)
+  assert.equal(report(trial("A", "pass")).stop, true)
+})
+test("a stale verifier cannot certify a run", async () => {
+  const result = await score("review-clean", async () => ({ findings: ["false alarm"] }))
+  assert.equal(result.task, "fail")
+  assert.match(result.verifierDigest, /^[a-f0-9]{64}$/)
+  const r = report(trial("A", "pass"), trial("B", "pass", { verifierDigest: "old" }))
+  assert.equal(r.pairs[0].result, "mismatch")
+  assert.equal(r.stop, true)
 })

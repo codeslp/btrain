@@ -1,5 +1,6 @@
 // Spec 026 C. The evaluator receives independent observations, never a
 // model's assertion of success. Keep verifier inputs outside worker prompts.
+import { createHash } from "node:crypto"
 import { isDeepStrictEqual } from "node:util"
 
 export const cases = Object.freeze({
@@ -11,7 +12,17 @@ export const cases = Object.freeze({
   "missing-evidence": x => isDeepStrictEqual(x.evidence, ["primary-state", "linked-branch"]),
 })
 
+// Bind observations to the executable predicates as well as the protocol labels.
+export const verifierDigest = createHash("sha256")
+  .update(JSON.stringify(Object.entries(cases).map(([id, fn]) => [id, fn.toString()])))
+  .update(observeCase.toString())
+  .digest("hex")
+
 export async function score(id, observe) {
+  return { ...await observeCase(id, observe), verifierDigest }
+}
+
+async function observeCase(id, observe) {
   if (!Object.hasOwn(cases, id)) throw new Error("Unknown verifier")
   try {
     const observed = await observe()
@@ -29,15 +40,16 @@ function amount(n) {
 
 function summarize(rows) {
   const total = key => rows.reduce((sum, row) => sum + amount(row?.[key] ?? 0), 0)
-  const times = rows.filter(Boolean).map(r => amount(r.elapsedMs)).sort((a, b) => a - b)
+  const present = rows.filter(Boolean)
+  const times = present.filter(r => r.elapsedMs != null).map(r => amount(r.elapsedMs)).sort((a, b) => a - b)
   const mid = Math.floor(times.length / 2)
   const calls = rows.flatMap(row => row ? row.calls : [])
   const overhead = total("extractionCost") + total("reviewCost") + total("upkeepCost")
-  const cost = calls.reduce((sum, call) => sum + amount(call.cost), overhead)
+  const cost = calls.some(call => call?.cost == null) ? null : calls.reduce((sum, call) => sum + amount(call.cost), overhead)
   const successes = rows.filter(row => row?.verified).length
   return {
-    scheduled: rows.length, missing: rows.length - times.length, successes,
-    calls: calls.length, overhead, cost, costPerSuccess: successes ? cost / successes : null,
+    scheduled: rows.length, missing: rows.length - present.length, successes,
+    calls: calls.length, overhead, cost, costPerSuccess: successes && cost !== null ? cost / successes : null,
     medianMs: times.length ? (times[mid] + times[Math.floor((times.length - 1) / 2)]) / 2 : null,
     timeouts: rows.filter(row => row?.execution === "timeout").length,
     operatorMinutes: total("operatorMinutes"), extraTokens: total("extraTokens"),
@@ -48,7 +60,7 @@ function summarize(rows) {
 
 export function compare({ protocol, tasks, runs, attempts = 1, candidate = "B" }) {
   const keys = ["reviewerTier", "model", "verifier", "gates", "quota", "profile", "cutoff", "runner", "corpus"]
-  if (!["B", "C", "D"].includes(candidate) || !Number.isSafeInteger(attempts) || attempts < 1 ||
+  if (!["B", "C", "D"].includes(candidate) || !Number.isSafeInteger(attempts) || attempts < 1 || attempts > 3 ||
       !tasks.length || new Set(tasks).size !== tasks.length || keys.some(k => protocol[k] == null || protocol[k] === "")) {
     throw new Error("Incomplete benchmark schedule")
   }
@@ -63,10 +75,11 @@ export function compare({ protocol, tasks, runs, attempts = 1, candidate = "B" }
       throw new Error("Unscheduled or incomplete trial")
     }
     traces.add(run.traceId)
-    const matched = isDeepStrictEqual(run.protocol, protocol)
+    const matched = isDeepStrictEqual(run.protocol, protocol) && run.verifierDigest === verifierDigest
+    const incomplete = run.elapsedMs == null || run.calls.some(call => call?.cost == null)
     const violation = !!(run.disclosures || run.policyViolation)
-    const verified = matched && !violation && run.execution === "ok" && run.task === "pass" && run.evidence === "observed"
-    index.set(id, { ...run, verified, matched, violation })
+    const verified = matched && !incomplete && !violation && run.execution === "ok" && run.task === "pass" && run.evidence === "observed"
+    index.set(id, { ...run, verified, matched, violation, incomplete })
   }
   const pairs = []
   for (const taskId of tasks) {
@@ -83,5 +96,6 @@ export function compare({ protocol, tasks, runs, attempts = 1, candidate = "B" }
     }
   }
   const arms = Object.fromEntries(["A", candidate].map(arm => [arm, summarize(pairs.map(p => p[arm]))]))
-  return { arms, pairs, stop: [...index.values()].some(r => r.violation || !r.matched) }
+  return { arms, pairs, stop: index.size !== 2 * tasks.length * attempts ||
+    [...index.values()].some(r => r.violation || !r.matched || r.incomplete) }
 }
