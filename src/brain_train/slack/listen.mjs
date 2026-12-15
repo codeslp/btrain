@@ -166,8 +166,9 @@ export async function createListener({
     if (loaded.error) log(`inbox: ${loaded.error}; starting from an empty state`)
     awaitingDelivery.clear()
     for (const [key, thread] of Object.entries(loaded.state.threads)) {
-      const channel = key.slice(0, key.indexOf(":"))
-      const threadTs = key.slice(key.indexOf(":") + 1)
+      const colon = key.indexOf(":")
+      const channel = key.slice(0, colon)
+      const threadTs = key.slice(colon + 1)
       if (turnReplyQueued(loaded.state.outgoing, channel, threadTs)) {
         // Its messages stay queued too: they are the ones FR-13 holds behind
         // the answer, and the retry's end starts the first of them.
@@ -178,7 +179,7 @@ export async function createListener({
       }
       if (thread?.busy || thread?.queued?.length) {
         loaded.state.threads[key] = { ...thread, busy: false, queued: [] }
-        log(`conversation ${key.replace(":", " ")}: its interrupted turn was dropped`)
+        log(`conversation ${channel} ${threadTs}: its interrupted turn was dropped`)
       }
     }
     return loaded.state
@@ -651,13 +652,11 @@ export async function createListener({
     running.set(key, { controller, promise })
   }
 
-  const stillQueued = (channel, thread) => turnReplyQueued(state.outgoing, channel, thread)
-
   // Free every thread whose queued reply has settled: the retry delivered it,
   // or gave up on it (retryOutgoing logs which). False when the lease is gone.
   const releaseDeliveredTurns = async () => {
     for (const [key, { channel, thread }] of [...awaitingDelivery]) {
-      if (stillQueued(channel, thread)) continue
+      if (turnReplyQueued(state.outgoing, channel, thread)) continue
       awaitingDelivery.delete(key)
       log(`conversation turn in ${channel} ${thread}: its queued reply has settled`)
       if (!(await finishTurn(channel, thread))) return false
