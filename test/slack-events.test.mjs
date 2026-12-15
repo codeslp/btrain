@@ -66,7 +66,7 @@ const CASES = [
   ["review-attempt", { type: "review-attempt", details: { reviewer: "alpha", tier: "other-lab" } }, false],
   ["review-pickup", { type: "review-pickup" }, false],
   ["review-unresponsive", { type: "review-attempt-ended", details: { outcome: "unresponsive" } }, false],
-  ["review-fallback", { type: "review-attempt", details: { tier: "same-lab", reason: "window-elapsed" } }, false],
+  ["review-fallback", { type: "review-attempt", details: { tier: "same-lab", reason: "other-lab-unavailable" } }, false],
   ["fix-applied", { type: "fix-applied" }, false],
   ["fix-confirmed", { type: "fix-confirmed" }, false],
   ["late-review", { type: "late-review" }, false],
