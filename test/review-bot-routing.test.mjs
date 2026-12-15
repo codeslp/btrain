@@ -19,6 +19,9 @@ test("a security-only receipt with help text cannot erase current inline feedbac
   const status = comments => classifyPrReviewState({ pr, prFlowConfig: flow, rawComments: { issueComments, reviewComments: comments } })
   assert.equal(status(reviewComments).overall, "feedback")
   assert.equal(status([]).overall, "waiting")
+  const combined = { ...issueComments[0], body: "Changes requested\n" + issueComments[0].body }
+  assert.equal(classifyPrReviewState({ pr, prFlowConfig: flow,
+    rawComments: { issueComments: [combined], reviews: [approved("primary")] } }).overall, "feedback")
   assert.equal(classifyPrReviewState({ pr, prFlowConfig: flow, rawComments: { issueComments, reviews: [approved("primary")] } }).overall, "ready-to-merge")
 })
 
@@ -63,6 +66,7 @@ test("timers start at a successful outside request, give retries a full window a
 
 test("doctor distinguishes no fallback from no outside lab", () => {
   const warnings = bots => collectReviewDoctorFindings({ ...config, pr_flow: { enabled: true, bots } }).warnings.join(" ")
+  assert.match(warnings({ extra: { lab: "Anthropic" } }), /extra.*Anthropic/)
   assert.match(warnings(bots), /No outside-lab PR bot/)
   assert.match(warnings({ ...bots, other: configured.bots.other }), /Only one outside-lab PR bot/)
   assert.doesNotMatch(warnings(configured.bots), /outside-lab PR bot/)

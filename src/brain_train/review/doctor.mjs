@@ -8,7 +8,7 @@
 // that does not parse is an error; the default applies meanwhile.
 
 import { explainAgentLab, listConfiguredAgents, orderCandidates, runnerKindOf } from "./labs.mjs"
-import { outsideBots } from "./bot-routing.mjs"
+import { outsideBots, validBotLab } from "./bot-routing.mjs"
 import { getReviewPolicy } from "./review-config.mjs"
 import { getRunnerEntry } from "./runner-table.mjs"
 
@@ -46,6 +46,13 @@ export function collectReviewDoctorFindings(config, { configuredAgents } = {}) {
       warnings.push(
         `Agent "${agent}" runs "${explained.executable}", which has no fresh-session entry in the runner table, so it is never dispatched as a same-lab reviewer.`,
       )
+    }
+  }
+
+  for (const [id, bot] of Object.entries(config.pr_flow?.bots || {})) {
+    if (id === "__proto__") warnings.push("Invalid PR bot id __proto__. Rename this bot.")
+    if (bot?.lab !== undefined && !validBotLab(bot.lab)) {
+      warnings.push(`[pr_flow.bots.${id}] lab = ${JSON.stringify(bot.lab)} is not a lowercase lab name. It cannot satisfy outside-lab review.`)
     }
   }
 

@@ -2,10 +2,14 @@
 import { authorLabs } from "./labs.mjs"
 import { getReviewPolicy } from "./review-config.mjs"
 
+export function validBotLab(lab) {
+  return typeof lab === "string" && /^[a-z0-9][a-z0-9_-]*$/.test(lab)
+}
+
 export function outsideBots(bots, labs) {
   return Object.keys(bots).filter(id => {
     const lab = bots[id]?.lab
-    return typeof lab === "string" && /^[a-z0-9][a-z0-9_-]*$/.test(lab) && !labs.includes(lab)
+    return id !== "__proto__" && validBotLab(lab) && !labs.includes(lab)
   })
 }
 

@@ -886,6 +886,10 @@ alpha = "lab_a"
       await new Promise(resolve => setTimeout(resolve, 1100))
       assert.equal((await runPrPoll(repo, opts)).overall, "waiting")
       assert.doesNotMatch(await gh.posted(), /@backup/)
+      await gh.setAuthoritativePr(prOn(base, "a".repeat(40)))
+      assert.equal((await poll()).overall, "waiting", "a failed follow-up cannot undo the poll")
+      assert.doesNotMatch(await gh.posted(), /@backup/)
+      await gh.setAuthoritativePr(prOn(base, headA))
       await poll()
       await poll()
       assert.equal((await gh.posted()).match(/@backup/g)?.length, 1)
@@ -899,5 +903,27 @@ alpha = "lab_a"
       assert.equal((await poll()).outsideLab.clear, "backup")
       assert.equal((await laneA(repo)).status, "ready-to-merge")
     }))
+  })
+})
+
+it("rejects clearance if an initially absent claim appears during the GitHub fetch", async t => {
+  await withRepo(async ({ repo, home, headA, base }) => {
+    await addGitHubBaseRemote(repo)
+    await linkPr(repo, home)
+    const gh = await installFakeGh(path.dirname(repo), prOn(base, headA))
+    await gh.setReviews(["chatgpt-codex-connector[bot]", "unblocked[bot]"].map(login =>
+      ({ state: "APPROVED", commit_id: headA, user: { login } })))
+    const read = fs.readFile
+    t.mock.method(fs, "readFile", async (file, ...args) => {
+      const data = await read(file, ...args)
+      if (String(file).endsWith("lane-a.jsonl") && typeof data === "string" &&
+          !(await gh.invocations()).some(line => line.includes("pr view"))) {
+        return data.split("\n").filter(line => !line.includes('"type":"claim"')).join("\n")
+      }
+      return data
+    })
+    await withPath(gh.binDir, () => assert.rejects(
+      runPrPoll(repo, { lane: "a", actor: "alpha", apply: true }), /claim or bot configuration changed/))
+    assert.equal((await laneA(repo)).status, "pr-review")
   })
 })

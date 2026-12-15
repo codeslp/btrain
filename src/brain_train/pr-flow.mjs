@@ -252,7 +252,7 @@ function summarizeFeedbackItems(items) {
 // It is independent of the code review even when both use the same bot login.
 function codeComment(bot, comment) {
   return loginMatches(bot, comment.user?.login)
-    && !/^#{1,6}[^\n]*Codex Security Review\b/im.test(comment.body || "")
+    && (bodyIndicatesFeedback(comment.body) || !/^#{1,6}[^\n]*Codex Security Review\b/im.test(comment.body || ""))
 }
 
 function reviewBots(flow) {
@@ -1079,7 +1079,9 @@ async function getPrFlowConfig(repoRoot, config, laneId, lane) {
   const ids = [...new Set([...flow.requiredBots, ...Object.keys(raw)])]
   const { bots } = corePrFlowConfig({ ...config, pr_flow: { ...config.pr_flow, required_bots: ids } })
   for (const id of ids) {
-    if (!Object.hasOwn(bots, id)) throw new Error("Invalid PR bot id")
+    if (!Object.hasOwn(bots, id)) throw new BtrainError({
+      message: "Invalid PR bot id " + id, fix: "Rename the bot in [pr_flow.bots] and required_bots.",
+    })
     bots[id].lab = raw[id]?.lab
   }
   // A single GitHub login cannot supply evidence for two different labs.
@@ -1087,7 +1089,9 @@ async function getPrFlowConfig(repoRoot, config, laneId, lane) {
   for (const bot of Object.values(bots)) {
     for (const alias of bot.aliases.map(normalizeLogin)) {
       if (identities.has(alias) && identities.get(alias) !== bot.lab) {
-        throw new Error("Conflicting PR bot labs for " + alias)
+        throw new BtrainError({
+          message: "Conflicting PR bot labs for " + alias, fix: "Assign each GitHub login to only one lab.",
+        })
       }
       identities.set(alias, bot.lab)
     }
@@ -1852,31 +1856,37 @@ export async function applyPrStatusToHandoff(repoRoot, options, status) {
 // posts start a timer, never an arbitrary GitHub comment with a copied marker.
 async function followSilentBots(repoRoot, options, flow, status, claim) {
   const laneId = String(options.lane || "").trim()
-  await withFileLock(laneEventLogPath(repoRoot, laneId) + ".bots.lock", async () => {
-    const { lane, prRepo, prNumber } = await resolveLaneAndPr(repoRoot, options)
-    const config = await readProjectConfig(repoRoot)
-    const events = await readWorkflowEvents(repoRoot, config, laneId)
+  if (!claim) return
+  const due = events => {
     const start = events.findLastIndex(event => event.type === "claim")
-    if (lane.status !== "pr-review" || !claim || events[start]?.recordedAt !== claim) return
-    const repo = canonicalRepoIdentity(prRepoIdentityFromUrl(status.pr.url))
-    const head = status.pr.headSha
-    const pr = String(prNumber)
-    if (String(lane.prNumber) !== pr || String(status.pr.number) !== pr) return
-    const current = await getPrFlowConfig(repoRoot, config, laneId, lane)
-    if (JSON.stringify(current) !== JSON.stringify(flow)) return
+    if (events[start]?.recordedAt !== claim) return null
     const history = events.slice(start).filter(({ details }) =>
       details?.repo === repo && details.head === head && details.pr === pr)
     const requests = history.filter(e => e.type === "pr-bot-request")
       .map(e => ({ bot: e.details.bot, at: Date.parse(e.recordedAt) }))
     const action = nextBotAction(flow, requests, Date.now())
+    if (action?.reason && history.some(e => e.type === "review-escalation" &&
+      e.details.reason === action.reason && e.details.since === action.since)) return null
+    return action
+  }
+  const repo = canonicalRepoIdentity(prRepoIdentityFromUrl(status.pr.url))
+  const head = status.pr.headSha
+  const pr = String(status.pr.number)
+  if (!due(await readLaneEvents(repoRoot, laneId))) return
+  await withFileLock(laneEventLogPath(repoRoot, laneId) + ".bots.lock", async () => {
+    const { lane, prRepo, prNumber } = await resolveLaneAndPr(repoRoot, options)
+    const config = await readProjectConfig(repoRoot)
+    if (lane.status !== "pr-review" || String(lane.prNumber) !== pr || String(prNumber) !== pr) return
+    const current = await getPrFlowConfig(repoRoot, config, laneId, lane)
+    if (JSON.stringify(current) !== JSON.stringify(flow)) return
+    const action = due(await readWorkflowEvents(repoRoot, config, laneId))
     if (!action) return
     if (action.bot) {
       await requestReviewComments(repoRoot, prNumber, [action.bot], flow, {
         laneId, prRepo, headSha: head, actor: options.actor, allowPr: options["allow-pr"] === true,
         base: { repo, ref: status.pr.base, sha: status.pr.baseSha },
       })
-    } else if (!history.some(e => e.type === "review-escalation" &&
-      e.details.reason === action.reason && e.details.since === action.since)) {
+    } else {
       await appendWorkflowEvent(repoRoot, config, {
         type: "review-escalation", actor: lane.owner, laneId,
         details: { ...action, by: "btrain-system", repo, head, pr },
@@ -1924,7 +1934,7 @@ export async function runPrPoll(repoRoot, options = {}) {
       }
       const fresh = await getPrFlowConfig(repoRoot, await readProjectConfig(repoRoot), laneId, current.lane)
       if (JSON.stringify(fresh) !== JSON.stringify(prFlowConfig) ||
-        (claim && await currentClaimStamp(repoRoot, laneId) !== claim)) {
+        await currentClaimStamp(repoRoot, laneId) !== claim) {
         throw new Error("Lane authors, claim or bot configuration changed. Poll again before applying clearance.")
       }
       const target = await fetchAuthoritativePrHead(repoRoot, prNumber, prRepo)
@@ -1943,7 +1953,11 @@ export async function runPrPoll(repoRoot, options = {}) {
     const nextStatus = await applyPrStatusToHandoff(repoRoot, options, status)
     console.log(`handoff updated: ${nextStatus}`)
     if (status.overall === "waiting" && status.outsideLab && !status.outsideLab.clear && !options["request-review"]) {
-      await followSilentBots(repoRoot, options, prFlowConfig, status, claim)
+      try {
+        await followSilentBots(repoRoot, options, prFlowConfig, status, claim)
+      } catch {
+        console.warn(`PR #${prNumber} remains pending. Automatic bot follow-up failed. Have the owner poll again.`)
+      }
     }
   }
 
