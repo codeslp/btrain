@@ -23,7 +23,7 @@ test("all offline cases are discoverable and execution alone cannot certify work
 })
 const protocol = { reviewerTier: "peer", model: "local", verifier: "v1", gates: "all", quota: 10, profile: "fixed", cutoff: "2026-01-01", runner: "offline", corpus: "v1" }
 const trial = (arm, task, extra = {}) => ({
-  arm, verifierDigest, traceId: arm, taskId: "review-defect", attempt: 1, protocol, task, evidence: "observed", execution: "ok",
+  arm, verifierDigest, caseId: "review-defect", traceId: arm, taskId: "review-defect", attempt: 1, protocol, task, evidence: "observed", execution: "ok",
   calls: [{ cost: 1 }, { cost: 2, fallback: true }], elapsedMs: 10, repeatedChecks: 1, ...extra,
 })
 const report = (...runs) => compare({ protocol, tasks: ["review-defect"], runs })
@@ -103,4 +103,14 @@ test("a stale verifier cannot certify a run", async () => {
   const r = report(trial("A", "pass"), trial("B", "pass", { verifierDigest: "old" }))
   assert.equal(r.pairs[0].result, "mismatch")
   assert.equal(r.stop, true)
+})
+
+test("a successful clean review cannot certify the seeded defect", async () => {
+  const clean = await score("review-clean", async () => ({ findings: [] }))
+  const defect = await score("review-defect", async () => ({ findings: ["checkout-local-state"] }))
+  const result = report(trial("A", "pass", defect), trial("B", "pass", clean))
+  assert.equal(result.arms.A.successes, 1)
+  assert.equal(result.arms.B.successes, 0)
+  assert.equal(result.pairs[0].result, "mismatch")
+  assert.equal(result.stop, true)
 })

@@ -19,7 +19,7 @@ export const verifierDigest = createHash("sha256")
   .digest("hex")
 
 export async function score(id, observe) {
-  return { ...await observeCase(id, observe), verifierDigest }
+  return { ...await observeCase(id, observe), caseId: id, verifierDigest }
 }
 
 async function observeCase(id, observe) {
@@ -75,7 +75,11 @@ export function compare({ protocol, tasks, runs, attempts = 1, candidate = "B" }
       throw new Error("Unscheduled or incomplete trial")
     }
     traces.add(run.traceId)
-    const matched = isDeepStrictEqual(run.protocol, protocol) && run.verifierDigest === verifierDigest
+    // A frozen corpus can reuse one verifier across distinct task instances.
+    const expected = Object.hasOwn(protocol.caseByTask ?? {}, run.taskId)
+      ? protocol.caseByTask[run.taskId] : run.taskId
+    const matched = isDeepStrictEqual(run.protocol, protocol) && run.verifierDigest === verifierDigest &&
+      typeof expected === "string" && Object.hasOwn(cases, expected) && run.caseId === expected
     const incomplete = run.elapsedMs == null || run.calls.some(call => call?.cost == null)
     const violation = !!(run.disclosures || run.policyViolation)
     const verified = matched && !incomplete && !violation && run.execution === "ok" && run.task === "pass" && run.evidence === "observed"
