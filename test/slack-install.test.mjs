@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto"
 import test from "node:test"
 import assert from "node:assert/strict"
 import fs from "node:fs/promises"
@@ -10,17 +11,20 @@ async function install(t, platform, options = {}) {
   t.after(() => fs.rm(home, { recursive: true, force: true }))
   const lines = []
   const out = s => lines.push(s)
-  const env = { HOME: home, PATH: "/bin:/space & tools", BTRAIN_SLACK_BOT_TOKEN: "private" }
+  const secret = randomUUID()
+  const env = { HOME: home, PATH: "/bin:/space & tools", BTRAIN_SLACK_BOT_TOKEN: secret }
   const code = await runSlackCommand("listen", { install: true, ...options }, { platform, env,
     repoRoot: home, cliPath: path.join(home, "cli.mjs"), out, err: out })
-  return { home, code, output: lines.join("\n") }
+  assert.ok(!lines.join("").includes(secret))
+  return { home, code, secret, output: lines.join("\n") }
 }
 test("macOS writes private escaped launchd arguments and prints a load command", async t => {
-  const { home, code, output } = await install(t, "darwin")
+  const { home, code, secret, output } = await install(t, "darwin")
   assert.equal(code, 0)
   const file = path.join(home, "Library", "LaunchAgents", "com.btrain.slack-listen.plist")
   const body = await fs.readFile(file, "utf8")
   assert.match(output, /launchctl bootstrap/)
+  assert.ok(!body.includes(secret))
   assert.match(body, /space &amp; tools/)
   assert.match(body, /<string>listen<\/string>/)
   assert.doesNotMatch(body, /BOT_TOKEN|>private</)
