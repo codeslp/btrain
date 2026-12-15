@@ -323,14 +323,44 @@ describe("spec 025 listener invariants", () => {
     assert.ok(Date.now() - started < 5000, "two cycles finished while the child runs")
   })
 
-  it("11. no child gets an agent identity or a lane pin, and lane state is read only through the reader functions", { skip: "WS5: typed commands (T027)" }, async () => { // btrain-allow: skipped-test
+  it("runs the core workflow offline without configuring Slack", async () => {
+    const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "btrain-offline-")))
+    roots.push(root)
+    const repo = path.join(root, "repo")
+    const home = path.join(root, "home")
+    await fs.mkdir(home)
+    const env = { HOME: home, PATH: process.env.PATH, BRAIN_TRAIN_HOME: path.join(home, ".btrain"), BTRAIN_AGENT: "alpha", CI: "true" }
+    await exec("git", ["init", "-q", "-b", "main", repo], { env })
+    // Leave evidence even if a best-effort notification catches the error.
+    const guard = path.join(root, "offline.cjs")
+    await fs.writeFile(guard, `
+      function deny() {
+        require("node:fs").writeFileSync(require("node:path").join(__dirname, "network"), "called")
+        throw Error("network disabled")
+      }
+      global.fetch = deny
+      require("node:net").Socket.prototype.connect = deny
+    `)
+    const run = (...args) => exec(process.execPath, ["--require", guard, CLI, ...args], { cwd: repo, env })
+    await run("init", repo, "--tracked", "--agent", "alpha", "--agent", "beta", "--core-only", "--no-hooks")
+    const config = await fs.readFile(path.join(repo, ".btrain", "project.toml"), "utf8")
+    assert.doesNotMatch(config, /^\s*slack(_listen)?\s*=\s*true/m)
+    await run("handoff", "claim", "--lane", "a", "--task", "local-only", "--owner", "alpha", "--reviewer", "beta", "--files", "src/")
+    await run("handoff", "update", "--lane", "a", "--task", "updated-local")
+    assert.match((await run("handoff", "--lane", "a")).stdout, /updated-local/)
+    await run("status", "--repo", repo)
+    assert.equal(fsSync.existsSync(path.join(repo, ".btrain", "slack")), false)
+    assert.equal(fsSync.existsSync(path.join(root, "network")), false)
+  })
+
+  it("11. no child gets an agent identity or a lane pin, and lane state is read only through the reader functions", async () => {
     const commands = await slackModule("commands.mjs")
     const env = commands.childEnvironment({ ...process.env, BTRAIN_SLACK_BOT_TOKEN: TOKEN, BTRAIN_AGENT: "codex", BRAIN_TRAIN_AGENT: "codex", BTRAIN_LANE: "a", BTRAIN_LANE_LOCKED: "1", BTRAIN_REPO: "/x", BTRAIN_LOOP_ACTIVE: "1" })
     for (const name of ["BTRAIN_SLACK_BOT_TOKEN", "BTRAIN_AGENT", "BRAIN_TRAIN_AGENT", "BTRAIN_LANE", "BTRAIN_LANE_LOCKED", "BTRAIN_REPO", "BTRAIN_LOOP_ACTIVE"]) { // btrain-allow: env-var-required
       assert.equal(env[name], undefined, name)
     }
     const source = await fs.readFile(path.join(REPO_ROOT, "src/brain_train/slack/listen.mjs"), "utf8")
-    assert.doesNotMatch(source, /core\.mjs/, "the listener imports nothing from core.mjs")
+    assert.doesNotMatch(source, /["'\x60](?:[^"'\x60\n]*\/)?core\.mjs["'\x60]/, "the listener imports nothing from core.mjs")
   })
 
   // takeLease (T014, PR #130) returns { lease, reason, holder }: the second
