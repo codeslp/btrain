@@ -485,6 +485,12 @@ test("CLI upgrades keep owner data private from dashboard input, diagnostics, ca
   const { createTraceBundle } = await import("../src/brain_train/harness/trace-bundle.mjs")
   await author.dispatch({ ...query, destination: "trace" }, data =>
     createTraceBundle({ repoRoot: root, context: { optional: data } }))
+  await author.dispatch(query, async data => {
+    assert.deepEqual(data, before)
+    // An approved host records exposure only. The pointer stays in memory.
+    const trace = await createTraceBundle({ repoRoot: root, context: { lessonUsed: Boolean(data) } })
+    assert.match(await fs.readFile(trace.summaryPath, "utf8"), /"lessonUsed":\s*true/)
+  })
   async function scan(dir) {
     for (const entry of await fs.readdir(dir, { withFileTypes: true })) {
       const file = path.join(dir, entry.name)
@@ -509,5 +515,15 @@ test("final claim authorization cannot override revocation of owner policy", asy
     } })
     assert.equal(await receiver.lookup(query), null)
     assert.equal(calls, 2)
+  }
+})
+
+test("a missing detail ticket cannot mint a fresh pointer for an eligible note", async t => {
+  const { author, reviewer, input, query } = await fixture(t)
+  await reviewer.change(await author.propose(input), "verify")
+  assert.ok(await author.lookup(query))
+  for (const missing of [null, undefined]) {
+    assert.equal(await author.dispatch(query, item => item, missing), null)
+    assert.equal(await author.expand(missing, query), null)
   }
 })

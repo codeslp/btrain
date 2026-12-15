@@ -227,7 +227,7 @@ export function lessonStore({ root, actor, claim, policy, canCapture, canVerify,
     // Recall must be synchronous at delivery. An asynchronous predicate
     // cannot authorize a send and its failure must not crash the baseline.
     const permitted = canRecall?.({ root, actor, claim, version, query })
-    if (permitted instanceof Promise) permitted.catch(() => {})
+    if (typeof permitted?.then === "function") Promise.resolve(permitted).catch(() => {})
     requireValid(permitted === true && recallVersion(query) === version)
     return version
   }
@@ -256,7 +256,10 @@ export function lessonStore({ root, actor, claim, policy, canCapture, canVerify,
   // Prepare only when the destination is ready. The callback owns the
   // mandatory prompt, receives optional data separately and runs exactly once.
   // Do not log the pointer or persist it in a task envelope or trace.
-  async function dispatch(request, send, detail = null) {
+  async function dispatch(request, send, detail) {
+    // Only omission requests a pointer. Forwarding an abstention must
+    // never silently turn a detail request into a fresh lookup.
+    const expanding = arguments.length >= 3
     const saved = tickets.get(detail)
     tickets.delete(detail)
     let result = null
@@ -264,10 +267,10 @@ export function lessonStore({ root, actor, claim, policy, canCapture, canVerify,
       const { trigger, file, task, destination, budget } = request
       const query = Object.freeze({ trigger: text(trigger), file: text(file), task: text(task),
         destination: text(destination), budget })
-      if (detail !== null) requireValid(saved && saved.destination === destination)
+      if (expanding) requireValid(saved && saved.destination === destination)
       const note = await select(query)
       requireValid(authorize(query) === note.policy && note.expires > Date.now())
-      if (detail !== null) {
+      if (expanding) {
         requireValid(note.id === saved.id && note.version === saved.version && Buffer.byteLength(note.observation) <= budget)
         result = note.observation
       } else {
@@ -283,7 +286,7 @@ export function lessonStore({ root, actor, claim, policy, canCapture, canVerify,
   }
 
   const lookup = query => dispatch(query, pointer => pointer)
-  const expand = (pointer, query) => pointer == null ? Promise.resolve(null) : dispatch(query, value => value, pointer)
+  const expand = (pointer, query) => dispatch(query, value => value, pointer)
 
   async function withdraw(pointer) {
     const ref = references.get(pointer)
