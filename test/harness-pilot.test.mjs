@@ -9,7 +9,8 @@ function fixture() {
     rubric: "r", verifier: "v", runner: "local", quota: "1", gates: "all", scorer: "s",
     cutoff: "2026-01-02T00:00:00.000Z", ceilingMicros: 150_000_000,
     tasks: Array.from({ length: 12 }, (_, i) => ({
-      id: "t" + i, group: ["useful", "irrelevant", "misleading"][i % 3],
+      id: "t" + i, caseId: "review-defect", group: ["useful", "irrelevant", "misleading"][i % 3],
+      revision: "a".repeat(40), fixtureHash: "c".repeat(64), files: ["state.js"], tools: ["git"],
       startsAt: "2026-01-03T00:00:00.000Z", evidence: [source],
     })),
   }
@@ -38,6 +39,9 @@ test("reject future evidence, derived summaries, missing controls and duplicate 
     x => { x.tasks[0].group = "irrelevant" },
     x => { x.ceilingMicros = 0 },
     x => { delete x.scorer },
+    x => { delete x.tasks[0].fixtureHash },
+    x => { x.tasks[0].tools.push("git") },
+    x => { x.tasks[1].revision = "main" },
   ]) {
     const input = fixture()
     change(input)
@@ -49,6 +53,7 @@ test("hold regressions, invalid comparisons, overspend and inconclusive results"
   const pilot = freezePilot(fixture())
   const run = (taskId, arm) => ({
     verified: arm === "A" ? !["t1", "t2"].includes(taskId) : taskId !== "t0",
+    caseId: "review-defect", verifierDigest: pilot.protocol.verifierDigest,
     taskId, arm, attempt: 1, protocol: pilot.protocol, traceId: taskId + arm, matched: true, violation: false,
   })
   const pairs = pilot.tasks.map(({ id }, i) => ({
@@ -98,4 +103,39 @@ test("hold regressions, invalid comparisons, overspend and inconclusive results"
   report.arms.B = arm(11)
   pairs[0].A.protocol = freezePilot({ ...fixture(), model: "other" }).protocol
   assert.equal(evaluate().reason, "incomparable run")
+})
+
+test("a frozen screen compares observations across twelve task instances", async () => {
+  const { cases, score, compare } = await import("../src/brain_train/harness/evaluation.mjs")
+  const input = fixture()
+  const ids = Object.keys(cases)
+  input.tasks.forEach((task, i) => { task.caseId = ids[i % ids.length] })
+  const pilot = freezePilot(input)
+  const observations = {
+    "shared-worktree": { primary: "shared", linked: "shared", branch: "topic" },
+    "checkout-twin": { primary: "primary", linked: "topic" },
+    "same-name-isolation": { first: "alpha", second: "beta", shared: false },
+    "review-defect": { findings: ["checkout-local-state"] },
+    "review-clean": { findings: [] },
+    "missing-evidence": { evidence: ["primary-state", "linked-branch"] },
+  }
+  const runs = []
+  for (const row of planTrials(pilot)) {
+    const id = input.tasks.find(task => task.id === row.taskId).caseId
+    const observed = row.arm === "B" ? observations[id] :
+      id === "review-defect" ? { outcome: "review-reported", findings: [] } : { outcome: "noop" }
+    runs.push({ ...row, ...await score(id, async () => observed), protocol: pilot.protocol,
+      traceId: row.isolationKey, elapsedMs: 10, execution: "ok", calls: [{ cost: 1 }] })
+  }
+  const assess = () => compare({ protocol: pilot.protocol, tasks: pilot.tasks.map(t => t.id), runs })
+  const report = assess()
+  assert.equal(report.arms.A.successes, 0)
+  assert.equal(report.arms.B.successes, 12)
+  assert.equal(assessScreen(pilot, report).eligible, true)
+  runs[1].caseId = "review-clean"
+  assert.equal(assessScreen(pilot, assess()).eligible, false)
+  input.tasks[0].caseId = "review-clean"
+  assert.notEqual(freezePilot(input).protocol.manifest, pilot.protocol.manifest)
+  input.tasks[0].caseId = "unknown"
+  assert.throws(() => freezePilot(input))
 })
