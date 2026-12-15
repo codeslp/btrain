@@ -8,7 +8,8 @@ const action = (verb, lane = "") => ({ verb, source: "operator", repo: repo.path
 function fixture(...statuses) {
   const calls = []
   const deps = { read: async () => ({ repos: [repo], features: { loop: true, pr_flow: true },
-    status: statuses.shift(), maxActive: 2, loops: [], maxRounds: 3 }),
+    maxActive: 2, loops: [], maxRounds: 3 }),
+    readLane: async (_, laneId) => ({ laneId, status: statuses.shift() }),
     cli: "/cli", slackDir: "/tmp", enteredByPrPoll: async () => false,
     short: async argv => { calls.push(argv); return { code: 0, stdout: "private" } },
     detach: async argv => { calls.push(argv); return { pid: 123, log: "file" } } }
@@ -35,7 +36,9 @@ test("typed actions use fixed argument arrays, never expose raw output", async (
   await assert.rejects(runCommand(action("merge"), deps))
 })
 test("children drop credentials and inherited agent scope", () => {
-  const names = ["BTRAIN_SLACK_BOT_TOKEN", "BTRAIN_AGENT", "BRAIN_TRAIN_AGENT", "BTRAIN_LANE", "BTRAIN_LANE_LOCKED", "BTRAIN_REPO", "BTRAIN_LOOP_ACTIVE"]
+  const names = [
+    "BTRAIN_SLACK_BOT_TOKEN",
+    "BTRAIN_AGENT", "BRAIN_TRAIN_AGENT", "BTRAIN_LANE", "BTRAIN_LANE_LOCKED", "BTRAIN_REPO", "BTRAIN_LOOP_ACTIVE"]
   const env = Object.fromEntries(names.map(k => [k, "private"]))
   assert.deepEqual(childEnvironment({ ...env, PATH: "ok" }), { PATH: "ok" })
 })
@@ -47,4 +50,53 @@ test("only PR-poll feedback qualifies and a canonical action cannot switch repos
   await assert.rejects(runCommand({ ...action("status"), repo: "/tmp/other" }, deps))
   await assert.rejects(runCommand({ ...action("flush"), canonical: "btrain> status" }, deps))
   assert.equal(calls.length, 1)
+})
+test("the listener supplies child home, lane-specific reads and a per-repository cap", async () => {
+  const { deps } = fixture()
+  const reads = []
+  deps.read = async () => ({ repos: [repo], loops: [{ repo: "/other" }], maxActive: 1, features: { loop: true } })
+  deps.readLane = async (root, id) => { reads.push([root, id]); return { laneId: id, status: "needs-review" } }
+  deps.env = { BRAIN_TRAIN_HOME: "/listener" }
+  deps.detach = async (_, options) => {
+    assert.equal(options.env.BRAIN_TRAIN_HOME, "/listener")
+    return { pid: 456 }
+  }
+  const { acceptCommand } = await import("../src/brain_train/slack/commands.mjs")
+  const accepted = await acceptCommand(action("retry-review", "a"), deps)
+  assert.equal(reads.length, 1)
+  await runCommand(accepted, deps)
+  await assert.rejects(runCommand(accepted, deps), /consumed/)
+  assert.deepEqual(reads, [[repo.path, "a"], [repo.path, "a"]])
+  deps.readLane = async () => ({ laneId: "other", status: "needs-review" })
+  await assert.rejects(runCommand(action("retry-review", "a"), deps))
+})
+
+test("real child observes only listener home and detached output stays in a private log", async t => {
+  const fs = await import("node:fs/promises")
+  const { tmpdir } = await import("node:os")
+  const path = await import("node:path")
+  const dir = await fs.mkdtemp(path.join(tmpdir(), "bt-child-"))
+  t.after(() => fs.rm(dir, { recursive: true, force: true }))
+  const cli = path.join(dir, "child.mjs")
+  await fs.writeFile(cli, `
+    if (process.env.BRAIN_TRAIN_HOME !== process.cwd() || process.env.BTRAIN_AGENT) process.exit(2)
+    console.log("private output")
+    console.log("handoff updated: pr-review")
+  `)
+  const root = await fs.realpath(dir)
+  const deps = {
+    cli, env: { BRAIN_TRAIN_HOME: root, BTRAIN_AGENT: "fixture" }, slackDir: root,
+    read: async () => ({ repos: [{ ...repo, path: root }], maxActive: 1, loops: [], features: { loop: true, pr_flow: true } }),
+    readLane: async (_, laneId) => ({ laneId, status: "pr-review" }),
+  }
+  const result = await runCommand({ ...action("poll-pr", "a"), repo: root }, deps)
+  assert.equal(result.code, 0)
+  assert.equal(result.status, "pr-review")
+  assert.doesNotMatch(JSON.stringify(result), /private output/)
+  deps.readLane = async (_, laneId) => ({ laneId, status: "needs-review" })
+  const { loop } = await runCommand({ ...action("retry-review", "a"), repo: root }, deps)
+  assert.ok(loop.pid > 0)
+  for (let i = 0; i < 200 && !(await fs.stat(loop.log)).size; i++) await new Promise(r => setTimeout(r, 25))
+  assert.match(await fs.readFile(loop.log, "utf8"), /private output/)
+  if (process.platform !== "win32") assert.equal((await fs.stat(loop.log)).mode & 0o777, 0o600)
 })

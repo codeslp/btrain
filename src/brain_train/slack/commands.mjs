@@ -5,11 +5,13 @@ import { randomUUID } from "node:crypto"
 import { mkdir, open } from "node:fs/promises"
 import path from "node:path"
 import { parseModelCommand } from "./grammar.mjs"
-import { buildChildArgs } from "./verbs.mjs"
+import { VERBS, buildChildArgs } from "./verbs.mjs"
 
 export function childEnvironment(env = process.env) {
   const clean = { ...env }
-  for (const key of ["BTRAIN_SLACK_BOT_TOKEN", "BTRAIN_AGENT", "BRAIN_TRAIN_AGENT", "BTRAIN_LANE",
+  for (const key of [
+    "BTRAIN_SLACK_BOT_TOKEN",
+    "BTRAIN_AGENT", "BRAIN_TRAIN_AGENT", "BTRAIN_LANE",
     "BTRAIN_LANE_LOCKED", "BTRAIN_REPO", "BTRAIN_LOOP_ACTIVE", "BTRAIN_PEER_REVIEW", "BTRAIN_PEER_REVIEW_ROUND"]) delete clean[key]
   return clean
 }
@@ -48,24 +50,40 @@ async function check(action, deps) {
     throw new Error("Command or repository changed")
   }
   const { verb, values } = command
-  if (verb === "poll-pr") {
-    if (!state.features.pr_flow || !(["pr-review", "ready-to-merge"].includes(state.status) ||
-      (state.status === "changes-requested" && await deps.enteredByPrPoll(action.repo, values.lane)))) {
-      throw new Error("Lane is outside PR review")
-    }
-  } else if (verb === "retry-review") {
-    if (!state.features.loop || state.status !== "needs-review" || !(state.loops.length < state.maxActive)) {
-      throw new Error("Review retry unavailable")
-    }
-  } else if (!["status", "flush"].includes(verb)) {
+  if (!["status", "flush", "poll-pr", "retry-review"].includes(verb)) {
     throw new Error("Command requires its dedicated approval or pause handler")
+  }
+  for (const rule of VERBS[verb].preChecks) {
+    if (rule.feature && state.features[rule.feature] !== true) throw new Error("Feature disabled")
+    if (rule.statuses) {
+      const lane = await deps.readLane(action.repo, values.lane)
+      if (!lane || lane.laneId !== values.lane) throw new Error("Unknown command lane")
+      if (!rule.statuses.includes(lane.status) && !(rule.orChangesRequestedEnteredByPrPoll &&
+        lane.status === "changes-requested" && await deps.enteredByPrPoll(action.repo, values.lane))) {
+        throw new Error("Lane status changed")
+      }
+    }
+    if (rule.limit === "max_active" && !(state.loops.filter(l => l.repo === action.repo).length < state.maxActive)) {
+      throw new Error("Repository loop limit reached")
+    }
   }
   return values
 }
 
-export async function runCommand(action, deps) {
-  await check(action, deps)
-  const options = { cli: deps.cli, cwd: action.repo, env: childEnvironment(), slackDir: deps.slackDir }
+const accepted = new WeakMap()
+
+export async function acceptCommand(action, deps) {
+  const copy = Object.freeze({ ...action })
+  await check(copy, deps)
+  accepted.set(copy, true)
+  return copy
+}
+
+export async function runCommand(input, deps) {
+  const action = accepted.has(input) ? input : await acceptCommand(input, deps)
+  if (!accepted.get(action)) throw new Error("Command already consumed")
+  accepted.set(action, false)
+  const options = { cli: deps.cli, cwd: action.repo, env: childEnvironment(deps.env), slackDir: deps.slackDir }
   const values = await check(action, deps)
   const [{ argv, detached }] = buildChildArgs(action.verb, values)
   const result = { verb: action.verb, repo: action.repo, lane: values.lane || "" }
