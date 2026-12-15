@@ -133,9 +133,15 @@ export function startLeaseTimer(lease, {
 async function writeFlag(slackDir, name) {
   await fsp.mkdir(slackDir, { recursive: true, mode: 0o700 })
   const target = path.join(slackDir, name)
-  await fsp.writeFile(target, "", { mode: 0o600 })
-  // The mode given to open is masked by the umask; set it outright.
-  await fsp.chmod(target, 0o600)
+  // The listener may consume this flag as soon as it appears. Apply the
+  // exact permissions to our descriptor even if the name is already gone.
+  const { O_WRONLY, O_CREAT, O_TRUNC, O_NOFOLLOW } = fs.constants
+  const flag = await fsp.open(target, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, 0o600)
+  try {
+    await flag.chmod(0o600)
+  } finally {
+    await flag.close()
+  }
 }
 
 async function flagExists(slackDir, name) {
