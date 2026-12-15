@@ -1331,4 +1331,128 @@ describe("spec 025 WS4 (T022): orchestrator turns", () => {
     assert.ok(!texts[0].includes("btrain> status"))
     await listener.stop()
   })
+
+  // FR-13: one answer per thread is in flight. A turn whose reply only made it
+  // into the retry queue was counted as done, so the next message in the
+  // thread ran at once: its input was read without the first answer, and the
+  // retry then posted that answer after the second one (independent review of
+  // aa6e67a, P2).
+  describe("a reply queued for a retry keeps its thread blocked (independent review P2)", () => {
+    const setTwoTurns = (fixture, first, second) => writeFakeOrchestratorControl(runnerOf(fixture), {
+      runs: [{ raw: "9.9.9 (Claude Code)\n" }, {}, first, second],
+    })
+    const delivered = (fake) => fake.posts.filter((post) => post.result?.kind === "ok")
+    // The turn's own read of the thread sends no `oldest`; the cycle's poll does.
+    const snapshotReads = (fake) => fake.calls.filter((call) => call.method === "conversations.replies" && !call.url.includes("oldest="))
+
+    // One thread with a second message waiting, and the turn's reply failing
+    // its first post. Leaves both turns settled after the cycle given.
+    async function blockedOnDelivery(fixture, fake, clock) {
+      const parent = message(OPERATOR, NOW, `${BOT_MENTION} first`)
+      fake.history(CHANNEL, [parent])
+      fake.replies(CHANNEL, parent.ts, [parent, message(OPERATOR, NOW + 100, "second")])
+      const made = await started(fixture, fake, clock)
+      await made.listener.cycle()
+      await made.listener.turnsSettled()
+      await made.listener.cycle() // posts the first answer; the post fails
+      await made.listener.turnsSettled()
+      return made
+    }
+
+    it("holds the second message until the retry delivers the first answer, in order", async () => {
+      const fixture = await createFixture({ orchestrator: { conversationMinutes: 30 } })
+      await setTwoTurns(fixture, { reply: "answer one" }, { reply: "answer two" })
+      const fake = createFakeSlack({ expectedToken: TOKEN })
+      fake.queue("chat.postMessage", { error: "internal_error" })
+      const clock = clockAt(NOW + 1000)
+      const { listener } = await blockedOnDelivery(fixture, fake, clock)
+      try {
+        assert.equal((await turnRecords(fixture)).length, 1, "the second message waits for the first answer to be delivered")
+        assert.deepEqual(delivered(fake).map((post) => post.body.text), [], "nothing was delivered in the thread yet")
+        clock.advance(31_000)
+        await listener.cycle() // the retry delivers the first answer and frees the thread
+        await listener.turnsSettled()
+        await listener.cycle() // posts the second answer
+        assert.equal((await turnRecords(fixture)).length, 2, "the second turn ran once the first answer was delivered")
+        assert.deepEqual(delivered(fake).map((post) => post.body.text), [
+          `${orchestratorHeader("test-dev")}\nanswer one`,
+          `${orchestratorHeader("test-dev")}\nanswer two`,
+        ])
+        const reads = snapshotReads(fake)
+        assert.equal(reads.length, 2)
+        assert.ok(reads[1].index > delivered(fake)[0].index, "the second turn's input was read only after the first answer was in the thread")
+      } finally {
+        await listener.stop()
+      }
+    })
+
+    it("frees the thread at once when the reply is dropped for good", async () => {
+      const fixture = await createFixture({ orchestrator: { conversationMinutes: 30 } })
+      await setTwoTurns(fixture, { reply: "answer one" }, { reply: "answer two" })
+      const fake = createFakeSlack({ expectedToken: TOKEN })
+      // Not a transient error: nothing is queued, so there is nothing to wait for.
+      fake.queue("chat.postMessage", { error: "channel_not_found" })
+      const { listener } = await blockedOnDelivery(fixture, fake, clockAt(NOW + 1000))
+      try {
+        assert.equal((await turnRecords(fixture)).length, 2, "a dropped reply does not block the thread")
+      } finally {
+        await listener.stop()
+      }
+    })
+
+    it("frees the thread once the retry gives up, so a queue that never drains does not strand it", async () => {
+      const fixture = await createFixture({ orchestrator: { conversationMinutes: 30 } })
+      await setTwoTurns(fixture, { reply: "answer one" }, { reply: "answer two" })
+      const fake = createFakeSlack({ expectedToken: TOKEN })
+      fake.setDefault("chat.postMessage", { error: "internal_error" })
+      const clock = clockAt(NOW + 1000)
+      const { listener } = await blockedOnDelivery(fixture, fake, clock)
+      try {
+        assert.equal((await turnRecords(fixture)).length, 1, "blocked while the reply is still queued")
+        // Through the five attempts of MAX_OUTGOING_ATTEMPTS and the cycle that
+        // finds the queue empty.
+        for (let index = 0; index < 8 && (await turnRecords(fixture)).length < 2; index += 1) {
+          clock.advance(10 * MINUTE)
+          await listener.cycle()
+          await listener.turnsSettled()
+        }
+        assert.equal((await turnRecords(fixture)).length, 2, "the thread is free again once the retry has given up")
+        const inbox = JSON.parse(await fs.readFile(path.join(fixture.slackDir, "inbox.json"), "utf8"))
+        assert.deepEqual(inbox.outgoing.filter((item) => item.text.includes("answer one")), [], "the first answer is no longer queued")
+      } finally {
+        await listener.stop()
+      }
+    })
+
+    it("blocks only its own thread: another thread keeps answering", async () => {
+      const fixture = await createFixture({ orchestrator: { conversationMinutes: 30 } })
+      await setTwoTurns(fixture, { reply: "answer one" }, { reply: "another answer" })
+      const fake = createFakeSlack({ expectedToken: TOKEN })
+      const blocked = message(OPERATOR, NOW, `${BOT_MENTION} blocked`)
+      const other = message(OPERATOR, NOW + 100, `${BOT_MENTION} other`)
+      fake.history(CHANNEL, [blocked])
+      fake.replies(CHANNEL, blocked.ts, [blocked])
+      fake.replies(CHANNEL, other.ts, [other, message(OPERATOR, NOW + 200, "and again")])
+      const { listener } = await started(fixture, fake, clockAt(NOW + 1000))
+      try {
+        await listener.cycle()
+        await listener.turnsSettled()
+        // The second cycle posts the first thread's answer, and only then
+        // reads the other thread: the one failure is the blocked thread's.
+        fake.queue("chat.postMessage", { error: "internal_error" })
+        fake.history(CHANNEL, [blocked, other])
+        await listener.cycle()
+        await listener.turnsSettled()
+        await listener.cycle()
+        await listener.turnsSettled()
+        const texts = delivered(fake).map((post) => post.body.text)
+        assert.ok(texts.every((text) => !text.includes("answer one")), "the blocked thread's answer is still queued")
+        assert.ok(texts.some((text) => text.includes("another answer")), JSON.stringify(texts))
+        const records = await turnRecords(fixture)
+        assert.equal(records.length, 3, "the other thread took its second message while the first thread waited")
+      } finally {
+        await listener.stop()
+      }
+    })
+  })
 })

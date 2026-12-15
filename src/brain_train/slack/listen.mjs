@@ -211,20 +211,28 @@ export async function createListener({
     return persist(next)
   }
 
+  // What became of a reply: it went out, it is queued for a later try, or it
+  // is gone for good (a dropped reply and a lost lease included).
+  const POSTED = Object.freeze({ sent: "sent", queued: "queued", dropped: "dropped" })
+
   const post = async (channel, thread, text) => {
     const result = await postMessage({ token, fetchImpl: guardedFetch, channel, text, threadTs: thread })
-    if (lost) return
+    if (lost) return POSTED.dropped
     if (result.ok) {
       log(`replied in ${channel} ${thread}`)
-      return
+      return POSTED.sent
     }
     const errorClass = result.errorClass || classifySlackError(result.error)
     if (errorClass === ERROR_CLASSES.TRANSIENT || errorClass === ERROR_CLASSES.UNKNOWN) {
       log(`reply in ${channel} ${thread} failed (${field(result.error)}); it will be tried again`)
-      change((next) => next.outgoing.push({ channel, thread, text, attempts: 1, nextTryAt: iso(now() + OUTGOING_BACKOFF_MS), proposal: null }))
-      return
+      // A queue the lease stopped from being written holds nothing to wait
+      // for, so the reply counts as gone rather than as queued.
+      return change((next) => next.outgoing.push({ channel, thread, text, attempts: 1, nextTryAt: iso(now() + OUTGOING_BACKOFF_MS), proposal: null }))
+        ? POSTED.queued
+        : POSTED.dropped
     }
     log(`reply in ${channel} ${thread} dropped (${field(result.error)})`)
+    return POSTED.dropped
   }
 
   // Carry out decide's actions, in order, after their state was written.
@@ -456,7 +464,9 @@ export async function createListener({
   // Spec 025 T022: orchestrator turns. A turn runs in the background, so the
   // cycle loop keeps reading while a run is in progress; a finished run's
   // reply is posted, and decide is told the turn is done, at the start of the
-  // next cycle, under the lease. `stop()` cancels running turns.
+  // next cycle, under the lease. A reply whose post failed is queued for a
+  // retry, and the turn is done only once that queue has settled. `stop()`
+  // cancels running turns.
   const label = developerLabel(credentials.settings)
   const running = new Map()
   const finished = []
@@ -616,11 +626,38 @@ export async function createListener({
     running.set(key, { controller, promise })
   }
 
+  // Threads whose run has ended but whose reply is still queued for a later
+  // try, as `channel:thread`. FR-13 lets one answer per thread be in flight:
+  // until the reply is delivered the thread stays busy, so the next message
+  // waits rather than being answered from a thread without that answer and
+  // ahead of it.
+  const awaitingDelivery = new Set()
+  const stillQueued = (channel, thread) => state.outgoing.some((item) => item.channel === channel && item.thread === thread)
+
+  // Free every thread whose queued reply has settled: the retry delivered it,
+  // or gave up on it (retryOutgoing logs which). False when the lease is gone.
+  const releaseDeliveredTurns = async () => {
+    for (const key of [...awaitingDelivery]) {
+      const split = key.indexOf(":")
+      const [channel, thread] = [key.slice(0, split), key.slice(split + 1)]
+      if (stillQueued(channel, thread)) continue
+      awaitingDelivery.delete(key)
+      log(`conversation turn in ${channel} ${thread}: its queued reply has settled`)
+      if (!(await finishTurn(channel, thread))) return false
+    }
+    return true
+  }
+
   const postFinishedTurns = async () => {
+    if (!(await releaseDeliveredTurns())) return
     while (finished.length > 0) {
       if (!stillMine()) return
       const item = finished.shift()
-      if (item.text !== null) await post(item.channel, item.thread, item.text)
+      if (item.text !== null && (await post(item.channel, item.thread, item.text)) === POSTED.queued) {
+        log(`conversation turn in ${item.channel} ${item.thread}: the thread waits until its reply is delivered`)
+        awaitingDelivery.add(`${item.channel}:${item.thread}`)
+        continue
+      }
       if (!(await finishTurn(item.channel, item.thread))) return
     }
   }
@@ -708,6 +745,9 @@ export async function createListener({
       await act(tick.actions)
       await retryOutgoing()
       if (lost) return { status: "lost-lease" }
+      // A reply the retry just delivered frees its thread in this cycle, so a
+      // message waiting behind it is not held for a whole poll interval more.
+      if (!(await releaseDeliveredTurns())) return { status: "lost-lease" }
       await drainOutboxes()
       if (lost) return { status: "lost-lease" }
       if (cycles % RELOAD_EVERY_CYCLES === 0) await loadServed()
