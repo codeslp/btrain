@@ -541,11 +541,11 @@ export async function createListener({
             break
           }
           log(`conversation turn in ${action.channel} ${action.thread}: the thread read was deferred; waiting for the next cycle`)
-          const woke = await Promise.race([nextCycle(), aborted])
-          if (woke === ABORTED) return
+          const pausedCycle = await Promise.race([nextCycle(), aborted])
+          if (pausedCycle === ABORTED) return
           // The cycle that woke this turn was paused, or a pause landed since:
           // no read, so nothing of the thread is read while paused.
-          if (woke === true || (await isPaused(slackDir))) return dropWhilePaused()
+          if (pausedCycle || (await isPaused(slackDir))) return dropWhilePaused()
           built = await buildTurnInput(action)
         }
         const { input, reason } = built
