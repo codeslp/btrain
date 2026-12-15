@@ -1,4 +1,5 @@
 // Spec 026 E. Offline planning only. No provider, approval or profile writes.
+import { isDeepStrictEqual } from "node:util"
 import { createHash } from "node:crypto"
 
 const groups = ["useful", "irrelevant", "misleading"]
@@ -59,20 +60,25 @@ export function assessScreen({ protocol, tasks }, report, dispositions = new Map
   const hold = reason => ({ eligible: false, reason })
   if (report.stop !== false || report.pairs.length !== tasks.length) return hold("invalid screen")
   const traces = new Set()
+  const successes = { A: 0, B: 0 }
   for (const { id } of tasks) {
     const pair = report.pairs.find(p => p.taskId === id)
     if (pair?.attempt !== 1 || !["win", "loss", "tie"].includes(pair.result)) return hold("incomplete pair")
     for (const arm of ["A", "B"]) {
       const run = pair[arm]
-      if (run?.protocol?.manifest !== protocol.manifest || run.arm !== arm || run.taskId !== id ||
-          run.attempt !== 1 || !label(run.traceId) || traces.has(run.traceId) || !run.matched || run.violation) {
+      if (!isDeepStrictEqual(run?.protocol, protocol) || run.arm !== arm || run.taskId !== id ||
+          run.attempt !== 1 || !label(run.traceId) || traces.has(run.traceId) || run.matched !== true || run.violation !== false || typeof run.verified !== "boolean") {
         return hold("incomparable run")
       }
+      if (run.verified) successes[arm]++
       traces.add(run.traceId)
     }
+    const expected = pair.A.verified === pair.B.verified ? "tie" : pair.B.verified ? "win" : "loss"
+    if (pair.result !== expected) return hold("inconsistent verdict")
     if (pair.result === "loss" && !label(dispositions.get(id))) return hold("unexplained loss")
   }
   const { A, B } = report.arms
+  if (A?.successes !== successes.A || B?.successes !== successes.B) return hold("inconsistent totals")
   if (![A, B].every(a => a.scheduled === 12 && a.missing === 0 && Number.isFinite(a.cost) && a.cost >= 0) ||
       Math.round((A.cost + B.cost) * 1e6) >= protocol.ceilingMicros) return hold("budget unavailable")
   if (!B.successes || A.successes > B.successes) return hold("no improvement")

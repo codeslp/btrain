@@ -48,6 +48,7 @@ test("reject future evidence, derived summaries, missing controls and duplicate 
 test("hold regressions, invalid comparisons, overspend and inconclusive results", () => {
   const pilot = freezePilot(fixture())
   const run = (taskId, arm) => ({
+    verified: arm === "A" ? !["t1", "t2"].includes(taskId) : taskId !== "t0",
     taskId, arm, attempt: 1, protocol: pilot.protocol, traceId: taskId + arm, matched: true, violation: false,
   })
   const pairs = pilot.tasks.map(({ id }, i) => ({
@@ -60,6 +61,16 @@ test("hold regressions, invalid comparisons, overspend and inconclusive results"
   const decisions = new Map([["t0", "checked by owner"]])
   const evaluate = () => assessScreen(pilot, report, decisions)
   assert.deepEqual(evaluate(), { eligible: true, reason: "owner decision required" })
+  for (const successes of [undefined, NaN, -1, 1.5, 13]) {
+    report.arms.A = arm(successes)
+    assert.equal(evaluate().eligible, false)
+  }
+  report.arms.A = arm(10)
+  for (const pair of pairs) {
+    pair.A.protocol = pair.B.protocol = { ...pilot.protocol, verifier: "changed", model: "other" }
+  }
+  assert.equal(evaluate().reason, "incomparable run")
+  for (const pair of pairs) pair.A.protocol = pair.B.protocol = pilot.protocol
   report.stop = true
   assert.equal(evaluate().eligible, false)
   report.stop = false
