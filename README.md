@@ -244,6 +244,29 @@ When Slack refuses the token or the channel, the publisher pauses: commands prin
 `btrain handoff --lane <id>` prints the lane's thread, so an agent with its own Slack access can post
 a question or a blocker for the operator there. btrain does not post for agents.
 
+### Optional Slack listener
+
+Use `docs/slack-app-manifest-listen.json` for an internal app in one Slack workspace. Enable both
+`slack` and `slack_listen` under `[features]` only in a repository you intend
+to serve. Map its channel with `btrain slack setup --channel <id>`. Run
+`btrain slack whois` and confirm the operator's Slack account before
+`btrain slack setup --operator <user-id>`. Store the token with Slack setup.
+The service definition copies only HOME and PATH from the installing shell.
+
+Test `btrain slack listen` in the foreground from a stable checkout.
+`btrain slack listen --stop` requests a stop. The operator can pause with
+`btrain> pause`. Run `btrain slack listen --resume` to ignore messages sent
+during the pause and resume listening.
+
+`btrain slack listen --install` writes a macOS LaunchAgent and prints the
+load command. On Linux it prints a systemd user unit for inspection. Neither
+action enables the service. Reinstall if the checkout or runtime path moves.
+
+The planned command set also includes `status`, `flush`, `poll-pr`,
+`retry-review` and `start`. Check listener support before relying on these
+verbs. An approved `start` runs an agent in the registered checkout. Verify
+the repository, owner and file list before approving any proposal.
+
 ---
 
 ## What's Included
