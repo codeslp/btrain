@@ -299,3 +299,24 @@ test("reject formatting controls in lesson text", async t => {
   const { input, author } = await fixture(t)
   await assert.rejects(author.propose({ ...input, check: "check\u202eunsafe" }))
 })
+
+test("expired evidence renews once as a fresh draft and requires independent review", async t => {
+  const { author, reviewer, input, query } = await fixture(t)
+  const original = await reviewer.change(await author.propose(input), "verify")
+  const pointer = await author.lookup(query)
+  assert.ok(pointer)
+  const now = Date.now
+  t.mock.method(Date, "now", () => now() + 200_000)
+  assert.equal(await author.lookup(query), null)
+  const renewal = { ...input, expires: Date.now() + 100_000 }
+  const renewed = await author.propose(renewal)
+  assert.equal(renewed.id, original.id)
+  assert.equal(renewed.version, original.version + 1)
+  assert.deepEqual(await author.propose(renewal), renewed)
+  await assert.rejects(author.change(renewed, "verify"))
+  await assert.rejects(reviewer.change(original, "verify"))
+  assert.equal(await author.lookup(query), null)
+  await reviewer.change(renewed, "verify")
+  assert.ok(await author.lookup(query))
+  assert.equal(await author.expand(pointer, query), null)
+})

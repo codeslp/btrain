@@ -134,14 +134,19 @@ export function lessonStore({ root, actor, claim, policy, canCapture, canVerify,
       const eventKey = eventKeyOf({ source: evidence, trigger, task: text(task), observation: text(observation, 1024),
         check, recheck: text(recheck) })
       const key = digest(JSON.stringify([eventKey, claim]))
-      const duplicate = notes.find(n => n.key === key)
+      const index = notes.findIndex(n => n.key === key)
+      const duplicate = notes[index]
       if (duplicate) {
         requireValid(duplicate.status !== "rejected" && (duplicate.actor === actor || duplicate.status === "verified"))
-        return token(duplicate)
+        if (duplicate.expires > Date.now()) return token(duplicate)
+        requireValid(duplicate.actor === actor)
       }
-      const note = { id: randomUUID(), version: 1, status: "draft", actor, claim, policy: version,
+      // Expiration permits a new nomination, never an extension of approval.
+      const note = { id: duplicate?.id ?? randomUUID(), version: (duplicate?.version ?? 0) + 1,
+        status: "draft", actor, claim, policy: version,
         key, source: evidence, trigger, task, check, observation, recheck, expires, created: Date.now() }
-      notes.push(note)
+      if (duplicate) notes[index] = note
+      else notes.push(note)
       return token(note)
     }, "capture")
   }
