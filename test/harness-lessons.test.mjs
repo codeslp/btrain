@@ -496,3 +496,18 @@ test("CLI upgrades keep owner data private from dashboard input, diagnostics, ca
   await scan(home)
   assert.doesNotMatch(outputs.join(""), /Check both roots|secret-example/)
 })
+
+test("final claim authorization cannot override revocation of owner policy", async t => {
+  const { author, input, opts, policy, query, reviewer } = await fixture(t)
+  await reviewer.change(await author.propose(input), "verify")
+  for (const patch of [{ mode: "off" }, { destinations: [] }, { version: "v2" }, { recall: false }]) {
+    let current = policy
+    let calls = 0
+    const receiver = lessonStore({ ...opts, policy: () => current, canRecall: () => {
+      if (++calls === 2) current = { ...policy, ...patch }
+      return true
+    } })
+    assert.equal(await receiver.lookup(query), null)
+    assert.equal(calls, 2)
+  }
+})

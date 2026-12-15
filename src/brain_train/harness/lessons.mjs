@@ -214,17 +214,21 @@ export function lessonStore({ root, actor, claim, policy, canCapture, canVerify,
 
   // The host supplies the receiving claim and classifies the exact file
   // under its current owner policy. A destination grant alone is insufficient.
-  function authorize(query) {
+  function recallVersion(query) {
     requireValid(root && actor && claim)
     const p = policy?.()
     requireValid(p?.mode === "recall" && p.recall === true && Array.isArray(p.destinations)
       && p.destinations.includes(text(query.destination)) && Number.isSafeInteger(query.budget) && query.budget > 0)
-    const version = text(p.version)
+    return text(p.version)
+  }
+
+  function authorize(query) {
+    const version = recallVersion(query)
     // Recall must be synchronous at delivery. An asynchronous predicate
     // cannot authorize a send and its failure must not crash the baseline.
     const permitted = canRecall?.({ root, actor, claim, version, query })
     if (permitted instanceof Promise) permitted.catch(() => {})
-    requireValid(permitted === true)
+    requireValid(permitted === true && recallVersion(query) === version)
     return version
   }
 
