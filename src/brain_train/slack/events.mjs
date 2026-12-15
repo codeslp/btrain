@@ -56,6 +56,7 @@ const becomes = (status) => (f) => f.statusChanged && f.to === status
  * request loop handles a failed dispatch.
  */
 export const KIND_TABLE = Object.freeze([
+  // Match FALLBACK_REASONS in review/request.mjs before ordinary assignments.
   { kind: "review-fallback", trigger: "same-lab fallback", mention: "never",
     matches: f => f.type === "review-attempt" && f.details.tier === "same-lab" && ["other-lab-unavailable", "no-other-lab-configured"].includes(f.details.reason) },
   { kind: "review-unresponsive", trigger: "reviewer silent", mention: "never",

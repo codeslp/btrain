@@ -36,13 +36,13 @@ export const CARD_FIELDS = Object.freeze(["repo", "lane", "status", "label", "ta
 // One reply template per kind. A ` · ` segment whose placeholders are all
 // empty is dropped, so a missing reason code leaves no empty segment.
 export const REPLY_TEMPLATES = Object.freeze({
-  "review-attempt": "review assigned to {reviewer}",
-  "review-pickup": "{actor} picked up the review",
+  "review-attempt": "review assigned · reviewer {reviewer}",
+  "review-pickup": "review picked up · by {actor}",
   "review-unresponsive": "review attempt ended without a response",
   "review-fallback": "same-lab fallback · reviewer {reviewer}",
-  "fix-applied": "{actor} applied a reviewer fix",
-  "fix-confirmed": "{actor} confirmed the fix",
-  "late-review": "late review by {actor} · {verdict}",
+  "fix-applied": "reviewer fix applied · by {actor}",
+  "fix-confirmed": "fix confirmed · by {actor}",
+  "late-review": "late review · by {actor} · {verdict}",
   claimed: "{actor} claimed lane {lane}",
   "sent-to-review": "sent to review · reviewer {reviewer}",
   "changes-requested": "{actor} requested changes · {reasonCode} · \"{summary}\"",

@@ -221,6 +221,13 @@ snapshots to one kind. The first matching row wins.
 
 | Kind | Trigger | Mention |
 | --- | --- | --- |
+| `review-fallback` | Same-lab `review-attempt` with reason `other-lab-unavailable` or `no-other-lab-configured` | No |
+| `review-unresponsive` | `review-attempt-ended` with outcome `unresponsive` | No |
+| `review-attempt` | Any other `review-attempt` | No |
+| `review-pickup` | `review-pickup` event | No |
+| `fix-applied` | `fix-applied` event | No |
+| `fix-confirmed` | `fix-confirmed` event | No |
+| `late-review` | `late-review` event | No |
 | `claimed` | `claim` event | No |
 | `sent-to-review` | status becomes `needs-review` | No |
 | `changes-requested` | status becomes `changes-requested` | No |

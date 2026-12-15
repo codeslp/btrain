@@ -1,6 +1,6 @@
 import test from "node:test"
 import assert from "node:assert/strict"
-import { classifyWorkflowEvent } from "../src/brain_train/slack/events.mjs"
+import { classifyWorkflowEvent, KIND_TABLE } from "../src/brain_train/slack/events.mjs"
 import { renderReply, buildCardFields } from "../src/brain_train/slack/render.mjs"
 
 test("render the review display without changing the stored status", () => {
@@ -58,4 +58,18 @@ test("delivery reads a real pickup for both the card and the board", async t => 
   assert.equal(lane.status, "needs-review")
   assert.equal(buildCardFields(lane).status, "in-review")
   assert.equal(boardLanes([lane])[0].status, "in-review")
+})
+
+test("review replies retain their meaning without an actor", () => {
+  for (const [type, expected] of [["review-attempt", /assigned/], ["review-pickup", /picked up/],
+    ["fix-applied", /applied/], ["fix-confirmed", /confirmed/], ["late-review", /late review/]]) {
+    assert.match(renderReply(classifyWorkflowEvent({ type })), expected)
+  }
+})
+
+test("published event table preserves first-match order", async () => {
+  const plan = await fs.readFile(new URL("../specs/024-slack-lane-publisher-implementation-plan.md", import.meta.url), "utf8")
+  const table = plan.split("### Event kinds")[1].split("Every row above")[0]
+  const kinds = [...table.matchAll(/^\| `([a-z-]+)` \|/gm)].map(match => match[1])
+  assert.deepEqual(kinds, KIND_TABLE.map(row => row.kind))
 })
