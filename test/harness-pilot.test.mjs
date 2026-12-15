@@ -1,6 +1,6 @@
 import test from "node:test"
 import assert from "node:assert/strict"
-import { freezePilot, planTrials, assessScreen } from "../src/brain_train/harness/pilot.mjs"
+import { freezePilot, planTrials, assessScreen, reviewPilot } from "../src/brain_train/harness/pilot.mjs"
 
 function fixture() {
   const source = { kind: "source", digest: "a".repeat(64), availableAt: "2026-01-01T00:00:00.000Z" }
@@ -138,4 +138,78 @@ test("a frozen screen compares observations across twelve task instances", async
   assert.notEqual(freezePilot(input).protocol.manifest, pilot.protocol.manifest)
   input.tasks[0].caseId = "unknown"
   assert.throws(() => freezePilot(input))
+})
+
+function rehearsal() {
+  const pilot = freezePilot(fixture())
+  const proposal = { owner: "operator", scope: "this repository", change: "one pointer",
+    expected: "higher completion", candidate: "candidate-v1", arm: "C" }
+  const runs = planTrials(pilot, "full").map(row => ({
+    ...row, disclosures: 0, policyViolation: false, weakenedGate: false, traceId: row.isolationKey, caseId: "review-defect", verifierDigest: pilot.protocol.verifierDigest,
+    protocol: pilot.protocol, elapsedMs: 100, calls: [{ cost: 1 }], execution: "ok", evidence: "observed",
+    task: row.arm === "A" && row.taskId === "t1" ? "fail" : "pass",
+  }))
+  const choices = { ceiling: "approve", screen: "advance", "rollback-test": "passed", promotion: "promote" }
+  const decide = key => ({ ...key, choice: choices[key.action] })
+  return { pilot, runs, proposal, decide, choices }
+}
+
+test("screen advancement and promotion require separate owner records, with the original profile available", () => {
+  const { pilot, runs, proposal, decide, choices } = rehearsal()
+  const baseline = pilot.protocol.profile
+  const replay = () => reviewPilot(pilot, runs, proposal, decide)
+  assert.equal(reviewPilot(pilot, runs, proposal).selected, baseline)
+  assert.equal(reviewPilot(pilot, runs.slice(0, 24), proposal, decide).reason, "larger trial only")
+  const approved = replay()
+  assert.equal(approved.selected, proposal.candidate)
+  assert.equal(approved.exposure, false)
+  assert.equal(approved.arms.A.successes, 33)
+  assert.equal(approved.pairs.C.length, 36)
+  assert.equal(approved.rollback, baseline)
+  assert.equal(pilot.protocol.profile, baseline)
+  for (const action of Object.keys(choices)) {
+    const original = choices[action]
+    choices[action] = "reject"
+    assert.equal(replay().selected, baseline)
+    choices[action] = original
+  }
+  const saved = key => approved.decisions.find(d => d.action === key.action)
+  assert.equal(reviewPilot(pilot, runs, proposal, saved).selected, proposal.candidate)
+  runs.at(-1).traceId += "-rerun"
+  assert.equal(reviewPilot(pilot, runs, proposal, saved).selected, baseline)
+  assert.equal(reviewPilot(pilot, runs, { ...proposal, owner: "other" }, saved).selected, baseline)
+})
+
+test("hold missing, adverse, inconsistent, unsafe and over-budget full trials", () => {
+  for (const mutate of [
+    runs => runs.pop(),
+    runs => { runs.at(-1).traceId = runs[0].traceId },
+    runs => { runs.at(-1).isolationKey = "wrong" },
+    runs => { runs.at(-1).policyViolation = true },
+    runs => { runs.at(-1).disclosures = 1 },
+    runs => { runs.at(-1).weakenedGate = true },
+    runs => { delete runs.at(-1).disclosures },
+    runs => { runs.at(-1).calls = [{ cost: null }] },
+    runs => { runs.at(-1).reviewCost = 7 },
+    runs => { for (const row of runs) if (row.arm === "C") row.task = "fail" },
+  ]) {
+    const { pilot, runs, proposal, decide } = rehearsal()
+    mutate(runs)
+    const result = reviewPilot(pilot, runs, proposal, decide)
+    assert.equal(result.selected, pilot.protocol.profile, String(mutate))
+    assert.equal(result.exposure, false)
+  }
+})
+
+test("every candidate loss needs a reason tied to the exact pair", () => {
+  const { pilot, runs, proposal, decide } = rehearsal()
+  const row = runs.find(run => run.taskId === "t0" && run.arm === "C")
+  row.task = "fail"
+  const replay = read => reviewPilot(pilot, runs, proposal, read)
+  assert.equal(replay(decide).reason, "unexplained loss")
+  const accepted = replay(key => key.action === "disposition"
+    ? { ...key, choice: "accept", reason: "reviewed the failed check" } : decide(key))
+  assert.equal(accepted.selected, proposal.candidate)
+  row.traceId += "-changed"
+  assert.equal(replay(key => accepted.decisions.find(d => d.action === key.action)).reason, "unexplained loss")
 })
