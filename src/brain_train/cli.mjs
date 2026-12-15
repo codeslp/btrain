@@ -185,7 +185,7 @@ Usage:
   btrain slack whois [--channel <id>]                                            Show the author fields (no text) of a channel's last ten messages
   btrain slack flush                                                             Deliver this repo's queued Slack entries now, with no time budget
   btrain slack refresh                                                           Re-render every active lane card and the board from current lane state
-  btrain slack listen [--stop|--resume]                                          Run the Slack listener in the foreground; --stop ends it, --resume clears a pause
+  btrain slack listen [--stop|--resume|--install]                                Run, stop or resume the optional listener, or stage its service definition
   btrain locks [--repo <path>]                                                   List all active file locks
   btrain locks release --path <path> [--repo <path>]                             Force-release a file lock
   btrain locks release-lane --lane <id> [--repo <path>]                          Release all locks for a lane
