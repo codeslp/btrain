@@ -146,13 +146,36 @@ export async function createListener({
     else log(`auth.test failed: ${field(auth.error)}`)
   }
 
+  // Threads whose run has ended but whose reply is still queued for a later
+  // try, as `channel:thread`. FR-13 lets one answer per thread be in flight:
+  // until the reply is delivered the thread stays busy, so the next message
+  // waits rather than being answered from a thread without that answer and
+  // ahead of it. The queue is in the state file, so a restart finds these
+  // waits again (`readState`) rather than starting a second answer.
+  const awaitingDelivery = new Map()
+  const turnReplyQueued = (outgoing, channel, thread) => outgoing
+    .some((item) => item.turnReply && item.channel === channel && item.thread === thread)
+
   // The state as the file holds it. No run survives the process that started
   // it, so a thread a crash left busy, or with messages queued for a run, is
-  // made idle again: its conversation then closes by its age.
+  // made idle again: its conversation then closes by its age. The one thread
+  // left waiting is the one whose answer is still in the outgoing queue: that
+  // answer outlives the process, so the wait for it is taken up again.
   const readState = () => {
     const loaded = loadInbox(slackDir)
     if (loaded.error) log(`inbox: ${loaded.error}; starting from an empty state`)
+    awaitingDelivery.clear()
     for (const [key, thread] of Object.entries(loaded.state.threads)) {
+      const channel = key.slice(0, key.indexOf(":"))
+      const threadTs = key.slice(key.indexOf(":") + 1)
+      if (turnReplyQueued(loaded.state.outgoing, channel, threadTs)) {
+        // Its messages stay queued too: they are the ones FR-13 holds behind
+        // the answer, and the retry's end starts the first of them.
+        loaded.state.threads[key] = { ...thread, busy: true }
+        awaitingDelivery.set(key, { channel, thread: threadTs })
+        log(`conversation ${channel} ${threadTs}: it waits until its queued reply is delivered`)
+        continue
+      }
       if (thread?.busy || thread?.queued?.length) {
         loaded.state.threads[key] = { ...thread, busy: false, queued: [] }
         log(`conversation ${key.replace(":", " ")}: its interrupted turn was dropped`)
@@ -215,7 +238,9 @@ export async function createListener({
   // is gone for good (a dropped reply and a lost lease included).
   const POSTED = Object.freeze({ sent: "sent", queued: "queued", dropped: "dropped" })
 
-  const post = async (channel, thread, text) => {
+  // `turnReply` marks the answer of an orchestrator turn: a queue entry so
+  // marked is what a thread's delivery wait is waiting for, across a restart.
+  const post = async (channel, thread, text, { turnReply = false } = {}) => {
     const result = await postMessage({ token, fetchImpl: guardedFetch, channel, text, threadTs: thread })
     if (lost) return POSTED.dropped
     if (result.ok) {
@@ -227,7 +252,7 @@ export async function createListener({
       log(`reply in ${channel} ${thread} failed (${field(result.error)}); it will be tried again`)
       // A queue the lease stopped from being written holds nothing to wait
       // for, so the reply counts as gone rather than as queued.
-      return change((next) => next.outgoing.push({ channel, thread, text, attempts: 1, nextTryAt: iso(now() + OUTGOING_BACKOFF_MS), proposal: null }))
+      return change((next) => next.outgoing.push({ channel, thread, text, attempts: 1, nextTryAt: iso(now() + OUTGOING_BACKOFF_MS), proposal: null, turnReply }))
         ? POSTED.queued
         : POSTED.dropped
     }
@@ -626,13 +651,7 @@ export async function createListener({
     running.set(key, { controller, promise })
   }
 
-  // Threads whose run has ended but whose reply is still queued for a later
-  // try, as `channel:thread`. FR-13 lets one answer per thread be in flight:
-  // until the reply is delivered the thread stays busy, so the next message
-  // waits rather than being answered from a thread without that answer and
-  // ahead of it.
-  const awaitingDelivery = new Map()
-  const stillQueued = (channel, thread) => state.outgoing.some((item) => item.channel === channel && item.thread === thread)
+  const stillQueued = (channel, thread) => turnReplyQueued(state.outgoing, channel, thread)
 
   // Free every thread whose queued reply has settled: the retry delivered it,
   // or gave up on it (retryOutgoing logs which). False when the lease is gone.
@@ -651,7 +670,7 @@ export async function createListener({
     while (finished.length > 0) {
       if (!stillMine()) return
       const item = finished.shift()
-      if (item.text !== null && (await post(item.channel, item.thread, item.text)) === POSTED.queued) {
+      if (item.text !== null && (await post(item.channel, item.thread, item.text, { turnReply: true })) === POSTED.queued) {
         log(`conversation turn in ${item.channel} ${item.thread}: the thread waits until its reply is delivered`)
         awaitingDelivery.set(`${item.channel}:${item.thread}`, item)
         continue

@@ -16,7 +16,7 @@ import { promisify } from "node:util"
 import { createFakeSlack, fakeSlackProcessEnv, FAKE_BOT_USER_ID } from "./helpers/fake-slack.mjs"
 import { createListener, LISTEN_NOTES } from "../src/brain_train/slack/listen.mjs"
 import { writeInbox, emptyInbox } from "../src/brain_train/slack/inbox.mjs"
-import { requestStop, clearPaused, isPaused, leasePath } from "../src/brain_train/slack/lease.mjs"
+import { requestStop, clearPaused, isPaused, leasePath, setPaused } from "../src/brain_train/slack/lease.mjs"
 import { writeEntry } from "../src/brain_train/slack/outbox.mjs"
 import { REPLIES } from "../src/brain_train/slack/decide.mjs"
 import { firstEventWith, installFakeOrchestratorRunner, readFakeOrchestratorRecords, writeFakeOrchestratorControl } from "./helpers/fake-orchestrator-runner.mjs"
@@ -1450,6 +1450,132 @@ describe("spec 025 WS4 (T022): orchestrator turns", () => {
         assert.ok(texts.some((text) => text.includes("another answer")), JSON.stringify(texts))
         const records = await turnRecords(fixture)
         assert.equal(records.length, 3, "the other thread took its second message while the first thread waited")
+      } finally {
+        await listener.stop()
+      }
+    })
+  })
+
+  // FR-13 again, across a restart: the wait for a queued answer was held in
+  // memory only, while the queue itself is in the state file. A listener that
+  // started over cleared the thread's busy flag and answered the next message
+  // at once, with the first answer still waiting to be posted (independent
+  // review of 0da74cd).
+  describe("a restart takes up a thread's delivery wait again (independent review of 0da74cd)", () => {
+    const VERSION = { raw: "9.9.9 (Claude Code)\n" }
+    // Each listener start runs `--version` and the profile check before any
+    // turn, so a restart's two runs stand between the two answers.
+    const setRestartTurns = (fixture) => writeFakeOrchestratorControl(runnerOf(fixture), {
+      runs: [VERSION, {}, { reply: "answer one" }, VERSION, {}, { reply: "answer two" }],
+    })
+    // Only the turns: a profile check's input carries no operator message.
+    const turnRuns = async (fixture) => (await readFakeOrchestratorRecords(runnerOf(fixture)))
+      .filter((record) => record.stdin.includes(PART_LABELS.message))
+    const delivered = (fake) => fake.posts.filter((post) => post.result?.kind === "ok")
+    const inboxOf = async (fixture) => JSON.parse(await fs.readFile(path.join(fixture.slackDir, "inbox.json"), "utf8"))
+    const parent = message(OPERATOR, NOW, `${BOT_MENTION} first`)
+
+    // One listener answers the thread's first message, its post fails, and the
+    // answer is left in the queue; it then stops and a second listener starts
+    // on the same home. Returns the second listener and its log lines.
+    async function restartWithQueuedAnswer(fixture, fake, clock) {
+      fake.history(CHANNEL, [parent])
+      fake.replies(CHANNEL, parent.ts, [parent])
+      const first = await started(fixture, fake, clock)
+      try {
+        await first.listener.cycle()
+        await first.listener.turnsSettled()
+        await first.listener.cycle() // posts the answer; the post fails
+        await first.listener.turnsSettled()
+      } finally {
+        await first.listener.stop()
+      }
+      const queued = (await inboxOf(fixture)).outgoing
+      assert.equal(queued.length, 1, "the answer is in the queue the state file holds")
+      assert.ok(queued[0].text.includes("answer one"), queued[0].text)
+      return started(fixture, fake, clock)
+    }
+
+    it("holds the next message behind the queued answer instead of answering it first", async () => {
+      const fixture = await createFixture({ orchestrator: { conversationMinutes: 30 } })
+      await setRestartTurns(fixture)
+      const fake = createFakeSlack({ expectedToken: TOKEN })
+      fake.queue("chat.postMessage", { error: "internal_error" })
+      const clock = clockAt(NOW + 1000)
+      const { listener, lines } = await restartWithQueuedAnswer(fixture, fake, clock)
+      try {
+        assert.ok(lines.some((line) => line.includes("waits until its queued reply is delivered")), lines.join("\n"))
+        // A second message in the thread, with the retry not yet due.
+        fake.replies(CHANNEL, parent.ts, [parent, message(OPERATOR, NOW + 2000, "second")])
+        clock.advance(5000)
+        await listener.cycle()
+        await listener.turnsSettled()
+        assert.equal((await turnRuns(fixture)).length, 1, "no second answer while the first one is still queued")
+        assert.deepEqual(delivered(fake).map((post) => post.body.text), [], "nothing was delivered in the thread yet")
+        assert.deepEqual((await inboxOf(fixture)).threads[`${CHANNEL}:${parent.ts}`].queued, [tsAt(NOW + 2000)], "it waits in the thread's queue")
+        // The retry delivers the first answer, which frees the thread.
+        clock.advance(31_000)
+        await listener.cycle()
+        await listener.turnsSettled()
+        await listener.cycle() // posts the second answer
+        assert.equal((await turnRuns(fixture)).length, 2, "the second turn ran once the first answer was delivered")
+        assert.deepEqual(delivered(fake).map((post) => post.body.text), [
+          `${orchestratorHeader("test-dev")}\nanswer one`,
+          `${orchestratorHeader("test-dev")}\nanswer two`,
+        ])
+      } finally {
+        await listener.stop()
+      }
+    })
+
+    it("delivers the queued answer and frees the thread while paused, and runs nothing", async () => {
+      const fixture = await createFixture({ orchestrator: { conversationMinutes: 30 } })
+      await setRestartTurns(fixture)
+      const fake = createFakeSlack({ expectedToken: TOKEN })
+      fake.queue("chat.postMessage", { error: "internal_error" })
+      const clock = clockAt(NOW + 1000)
+      const { listener } = await restartWithQueuedAnswer(fixture, fake, clock)
+      try {
+        await setPaused(fixture.slackDir)
+        fake.replies(CHANNEL, parent.ts, [parent, message(OPERATOR, NOW + 2000, "second")])
+        clock.advance(31_000)
+        await listener.cycle() // the retry runs while paused, as step 5 always does
+        await listener.turnsSettled()
+        assert.deepEqual(delivered(fake).map((post) => post.body.text), [`${orchestratorHeader("test-dev")}\nanswer one`])
+        assert.equal((await turnRuns(fixture)).length, 1, "a paused listener starts no run")
+        const thread = (await inboxOf(fixture)).threads[`${CHANNEL}:${parent.ts}`]
+        assert.equal(thread.busy, false, "the thread is free again, not left waiting for a reply that is gone")
+      } finally {
+        await listener.stop()
+      }
+    })
+
+    it("does not close the conversation while its answer is queued, and closes it once the retry gives up", async () => {
+      const fixture = await createFixture({ orchestrator: { conversationMinutes: 30 } })
+      await setRestartTurns(fixture)
+      const fake = createFakeSlack({ expectedToken: TOKEN })
+      fake.setDefault("chat.postMessage", { error: "internal_error" })
+      const clock = clockAt(NOW + 1000)
+      const { listener } = await restartWithQueuedAnswer(fixture, fake, clock)
+      const key = `${CHANNEL}:${parent.ts}`
+      try {
+        // Past conversationMinutes with the answer still queued: the tick
+        // leaves the conversation open, because the answer is still owed.
+        clock.advance(31 * MINUTE)
+        await listener.cycle()
+        await listener.turnsSettled()
+        assert.ok((await inboxOf(fixture)).threads[key], "the conversation is still open while its answer is queued")
+        assert.ok((await inboxOf(fixture)).outgoing.length > 0, "still queued")
+        // Through the five attempts of MAX_OUTGOING_ATTEMPTS, then the cycle
+        // that finds the queue empty, then the tick that closes the thread.
+        for (let index = 0; index < 8 && (await inboxOf(fixture)).threads[key]; index += 1) {
+          clock.advance(10 * MINUTE)
+          await listener.cycle()
+          await listener.turnsSettled()
+        }
+        assert.deepEqual((await inboxOf(fixture)).outgoing, [], "the retry gave up on the answer")
+        assert.equal((await inboxOf(fixture)).threads[key], undefined, "the conversation closed once nothing was owed")
+        assert.equal((await turnRuns(fixture)).length, 1, "no further run")
       } finally {
         await listener.stop()
       }
