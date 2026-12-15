@@ -578,10 +578,10 @@ export async function createListener({
             // Every run is held to the profile check: a failure stops later
             // runs. The profile is disabled first, so a verdict that cannot be
             // written (a full disk, a read-only home) still stops them.
-            const cliVersion = profile.cliVersion
+            const cliVersion = profile.cliVersion || ""
             profile = { ok: false, reason: result.reason, cliVersion }
             try {
-              saveVerdict(slackDir, { runner, cliVersion: cliVersion || "", ok: false, reason: result.reason })
+              saveVerdict(slackDir, { runner, cliVersion, ok: false, reason: result.reason })
             } catch (error) {
               log(`the failed profile check could not be saved (${field(error?.code || error?.name)})`)
             }
@@ -592,8 +592,8 @@ export async function createListener({
       } catch (error) {
         log(`conversation turn in ${action.channel} ${action.thread}: failed (${field(error?.code || error?.name)})`)
       }
-      // Nor does a listener without the lease leave a reply pending: the
-      // successor owns the thread and its state from the takeover on.
+      // A listener without the lease leaves no reply pending either: from the
+      // takeover on, the successor owns the thread and the state behind it.
       if (controller.signal.aborted || !stillMine()) return
       finished.push({ channel: action.channel, thread: action.thread, text: `${orchestratorHeader(label)}\n${text}` })
     })().finally(() => running.delete(key))
