@@ -174,6 +174,7 @@ if [ "$1" = "pr" ] && [ "$2" = "view" ]; then
 fi
 if [ "$1" = "pr" ] && [ "$2" = "comment" ]; then
   echo "$@" >> ${q(postedPath)}
+  if [ -f ${q(postedPath + ".lost-response")} ]; then exit 1; fi
   echo "https://${host}/pull/7#issuecomment-1"
   exit 0
 fi
@@ -184,6 +185,7 @@ exit 1
   )
   return {
     binDir,
+    loseResponse: () => fs.writeFile(postedPath + ".lost-response", ""),
     setPr: write,
     setAuthoritativePr: (next) => fs.writeFile(authoritativePath, JSON.stringify(next)),
     setReviews: (reviews) => fs.writeFile(reviewsPath, JSON.stringify(reviews)),
@@ -890,6 +892,7 @@ alpha = "lab_a"
       assert.equal((await poll()).overall, "waiting", "a failed follow-up cannot undo the poll")
       assert.doesNotMatch(await gh.posted(), /@backup/)
       await gh.setAuthoritativePr(prOn(base, headA))
+      await gh.loseResponse()
       await poll()
       await poll()
       assert.equal((await gh.posted()).match(/@backup/g)?.length, 1)

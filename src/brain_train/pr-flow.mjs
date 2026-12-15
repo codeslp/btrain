@@ -22,7 +22,7 @@ import {
   readWorkflowEvents,
   resolveHandoff,
 } from "./core.mjs"
-import { routeBots, nextBotAction } from "./review/bot-routing.mjs"
+import { botLab, routeBots, nextBotAction } from "./review/bot-routing.mjs"
 import { guardLateReviews } from "./review/late.mjs"
 import { applyTransition, mergeNextAction } from "./transitions.mjs"
 import { enforceLocalReview, requirePrOwner } from "./local_review.mjs"
@@ -1082,7 +1082,7 @@ async function getPrFlowConfig(repoRoot, config, laneId, lane) {
     if (!Object.hasOwn(bots, id)) throw new BtrainError({
       message: "Invalid PR bot id " + id, fix: "Rename the bot in [pr_flow.bots] and required_bots.",
     })
-    bots[id].lab = raw[id]?.lab
+    bots[id].lab = botLab(raw[id]?.lab)
   }
   // A single GitHub login cannot supply evidence for two different labs.
   const identities = new Map()
@@ -1731,13 +1731,14 @@ async function requestReviewComments(repoRoot, prNumber, botIds, prFlowConfig, c
     if (!Object.hasOwn(prFlowConfig.bots, botId)) continue
     const bot = prFlowConfig.bots[botId]
     const body = buildReviewRequestBody(bot, context)
-    await ghText(["pr", "comment", prNumber, ...ghRepoArgs(target), "--body", body], repoRoot)
+    // Reserve first. A lost GitHub response must not cause repeated posts.
     if (prFlowConfig.outside.includes(botId)) {
       await appendWorkflowEvent(repoRoot, await readProjectConfig(repoRoot), {
         type: "pr-bot-request", laneId, actor: lane.owner,
         details: { bot: botId, head: headRefOid, repo: prRepo, pr: String(prNumber) },
       })
     }
+    await ghText(["pr", "comment", prNumber, ...ghRepoArgs(target), "--body", body], repoRoot)
     posted.push({ bot: botId, body: bot.requestBody })
   }
   return posted
@@ -1852,11 +1853,14 @@ export async function applyPrStatusToHandoff(repoRoot, options, status) {
   return "pr-review"
 }
 
-// Serialize automatic retries across linked worktrees. Only successful local
-// posts start a timer, never an arbitrary GitHub comment with a copied marker.
+// Serialize automatic retries across linked worktrees. Only local request
+// reservations start a timer, never an arbitrary GitHub comment with a copied marker.
 async function followSilentBots(repoRoot, options, flow, status, claim) {
   const laneId = String(options.lane || "").trim()
   if (!claim) return
+  const repo = canonicalRepoIdentity(prRepoIdentityFromUrl(status.pr.url))
+  const head = status.pr.headSha
+  const pr = String(status.pr.number)
   const due = events => {
     const start = events.findLastIndex(event => event.type === "claim")
     if (events[start]?.recordedAt !== claim) return null
@@ -1869,9 +1873,6 @@ async function followSilentBots(repoRoot, options, flow, status, claim) {
       e.details.reason === action.reason && e.details.since === action.since)) return null
     return action
   }
-  const repo = canonicalRepoIdentity(prRepoIdentityFromUrl(status.pr.url))
-  const head = status.pr.headSha
-  const pr = String(status.pr.number)
   if (!due(await readLaneEvents(repoRoot, laneId))) return
   await withFileLock(laneEventLogPath(repoRoot, laneId) + ".bots.lock", async () => {
     const { lane, prRepo, prNumber } = await resolveLaneAndPr(repoRoot, options)

@@ -140,7 +140,7 @@ with a TLC run, then the gate.
 
 ## Phase 5: PR bot gate, visibility, rollout (WS8, WS9)
 
-WS8 uses the PR module’s lane-aware `getPrFlowConfig` wrapper around the core normalizer. Both PR entry points and polling use it. Only a successful request made by btrain starts the timer. Applying a poll can request a fallback or record an escalation. Reading status and polling without `--apply` never post. The core transition API and Slack settings stay unchanged.
+WS8 uses the PR module’s lane-aware `getPrFlowConfig` wrapper around the core normalizer. Both PR entry points and polling use it. After verifying the target, btrain reserves each outside request before posting. A lost response consumes one timeout window and cannot cause repeated automatic posts. Applying a poll can request a fallback or record an escalation. Reading status and polling without `--apply` never post. The core transition API and Slack settings stay unchanged.
 
 - [x] T040 [WS8] Make `getPrFlowConfig` load every `[pr_flow.bots.<id>]` with its `lab`, and read `bot_pending_timeout`. Starts when PR #112 has merged.
 - [x] T041 [WS8] In `classifyPrReviewState`, take the lane's author labs: `ready-to-merge` needs every required bot clear and, when an outside-lab bot is configured, at least one of them clear on the head. `btrain pr status` names the bot that satisfies the requirement. Test a `codex` lane with `gh-codex` clear and an `anthropic` bot pending, a bot with no `lab`, and a lane with authors from two labs.

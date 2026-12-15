@@ -12,7 +12,7 @@ import { stripTomlComment } from "./review-config.mjs"
 import { labOfExecutable, runnerExecutable } from "./runner-table.mjs"
 
 // A lab is a lowercase label (spec 023 "Terms"), such as `openai`.
-const LAB_LABEL = /^[a-z0-9][a-z0-9_-]*$/
+export const LAB_LABEL = /^[a-z0-9][a-z0-9_-]*$/
 
 export const TIERS = Object.freeze({
   OTHER_LAB: "other-lab",

@@ -1,15 +1,20 @@
 // Spec 023 FR-9. The current claim, including prior owners, defines the author set.
-import { authorLabs } from "./labs.mjs"
-import { getReviewPolicy } from "./review-config.mjs"
+import { authorLabs, LAB_LABEL } from "./labs.mjs"
+import { getReviewPolicy, stripTomlComment } from "./review-config.mjs"
 
-export function validBotLab(lab) {
-  return typeof lab === "string" && /^[a-z0-9][a-z0-9_-]*$/.test(lab)
+export function botLab(raw) {
+  if (typeof raw !== "string") return ""
+  const value = raw.trim()
+  const quoted = /^(['"])([^'"]*)\1\s*(?:#.*)?$/.exec(value)
+  const parsed = quoted ? quoted[2] : stripTomlComment(value)
+  const lab = typeof parsed === "string" ? parsed.trim().toLowerCase() : ""
+  return LAB_LABEL.test(lab) ? lab : ""
 }
 
 export function outsideBots(bots, labs) {
   return Object.keys(bots).filter(id => {
-    const lab = bots[id]?.lab
-    return id !== "__proto__" && validBotLab(lab) && !labs.includes(lab)
+    const lab = botLab(bots[id]?.lab)
+    return id !== "__proto__" && lab && !labs.includes(lab)
   })
 }
 

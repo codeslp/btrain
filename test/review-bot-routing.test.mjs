@@ -66,8 +66,14 @@ test("timers start at a successful outside request, give retries a full window a
 
 test("doctor distinguishes no fallback from no outside lab", () => {
   const warnings = bots => collectReviewDoctorFindings({ ...config, pr_flow: { enabled: true, bots } }).warnings.join(" ")
-  assert.match(warnings({ extra: { lab: "Anthropic" } }), /extra.*Anthropic/)
+  assert.match(warnings({ extra: { lab: "Bad Lab" } }), /extra.*Bad Lab/)
   assert.match(warnings(bots), /No outside-lab PR bot/)
   assert.match(warnings({ ...bots, other: configured.bots.other }), /Only one outside-lab PR bot/)
   assert.doesNotMatch(warnings(configured.bots), /outside-lab PR bot/)
+})
+
+test("quoted bot labs and trailing TOML comments cannot disable the gate", () => {
+  const normalized = { ...flow, bots: { ...bots, other: { id: "other", lab: '"Anthropic" # external' },
+    third: { id: "third", lab: "'xai' # extra" }, local: { id: "local", lab: "'OPENAI'" } } }
+  assert.deepEqual(routeBots(config, normalized, "writer", []).outside, ["other", "third"])
 })
