@@ -337,3 +337,35 @@ test("expansion abstains if HEAD switches to unrelated history with identical by
   assert.equal(await git("rev-parse", "HEAD"), other)
   assert.equal(result, null)
 })
+
+test("replacement accepts the canonical version only after this claim verifies it", async t => {
+  const { opts, author, reviewer, input, query } = await fixture(t)
+  const other = lessonStore({ ...opts, claim: "second" })
+  const peer = lessonStore({ ...opts, actor: "beta", claim: "second" })
+  const canonical = await reviewer.change(await author.propose(input), "verify")
+  const contrary = await peer.change(await other.propose({ ...input, check: "Contrary" }), "verify")
+  assert.equal(await other.lookup(query), null)
+  await assert.rejects(peer.change(contrary, "replace", canonical))
+  const approved = await peer.change(await other.propose(input), "verify")
+  assert.deepEqual(approved, canonical)
+  await assert.rejects(reviewer.change(contrary, "replace", approved))
+  await peer.change(contrary, "replace", approved)
+  assert.match((await other.lookup(query)).text, /Check both roots/)
+})
+
+test("expansion rechecks local edits during the final store read", async t => {
+  const { author, reviewer, input, query, root } = await fixture(t)
+  await reviewer.change(await author.propose(input), "verify")
+  const pointer = await author.lookup(query)
+  assert.ok(pointer)
+  let reads = 0
+  const read = fs.readFile
+  t.mock.method(fs, "readFile", async (target, ...args) => {
+    if (path.basename(target) === "records.json" && ++reads === 2) {
+      await fs.writeFile(path.join(root, "state.js"), "edited")
+    }
+    return read(target, ...args)
+  })
+  assert.equal(await author.expand(pointer, query), null)
+  assert.equal(reads, 2)
+})

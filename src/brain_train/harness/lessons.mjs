@@ -46,18 +46,22 @@ export function lessonStore({ root, actor, claim, policy, canCapture, canVerify,
       if (error.code === 1) return false
       throw error
     }
+    if (!await workingCopyMatches({ file, fingerprint })) return false
+    // A missing executable or unreadable Git object makes eligibility unknown.
+    return digest(await git("show", revision + ":" + file)) === fingerprint
+      && digest(await git("show", head + ":" + file)) === fingerprint
+  }
+
+  async function workingCopyMatches({ file, fingerprint }) {
     const absolute = path.resolve(await fs.realpath(root), file)
     try {
       if (await fs.realpath(absolute) !== absolute) return false
       requireValid((await fs.stat(absolute)).size <= 1024 * 1024)
-      if (digest(await fs.readFile(absolute)) !== fingerprint) return false
+      return digest(await fs.readFile(absolute)) === fingerprint
     } catch (error) {
       if (error.code === "ENOENT") return false
       throw error
     }
-    // A missing executable or unreadable Git object makes eligibility unknown.
-    return digest(await git("show", revision + ":" + file)) === fingerprint
-      && digest(await git("show", head + ":" + file)) === fingerprint
   }
 
   async function read({ dir, file }, purge = false) {
@@ -172,9 +176,13 @@ export function lessonStore({ root, actor, claim, policy, canCapture, canVerify,
         notes[idx] = action === "withdraw" ? { ...next, status: "withdrawn" } : { ...next, status: "rejected", key: note.key }
       } else if (action === "replace") {
         const replacement = notes.find(n => n.id === successor?.id && n.version === successor.version)
-        requireValid(replacement?.status === "verified" && replacement.claim === claim &&
+        requireValid(replacement?.status === "verified" &&
           replacement.id !== note.id && replacement.policy === version && replacement.expires > Date.now() &&
           await compatible(replacement.source, head))
+        // A duplicate approval is scoped to this claim and exact canonical version.
+        requireValid(replacement.claim === claim || notes.some(n =>
+          n.approvedClaim === claim && n.successor === replacement.id &&
+          n.successorVersion === replacement.version && n.expires > Date.now()))
         notes[idx] = { ...next, status: "superseded", successor: replacement.id }
       } else if (action === "suspend") {
         Object.assign(note, next, { status: "suspended" })
@@ -187,7 +195,8 @@ export function lessonStore({ root, actor, claim, policy, canCapture, canVerify,
         const existing = notes.find(n => n.status === "verified" && n.policy === version &&
           n.eventKey === eventKey && n.expires > Date.now())
         if (existing) {
-          notes[idx] = { ...next, status: "superseded", successor: existing.id }
+          notes[idx] = { ...next, status: "superseded", successor: existing.id,
+            successorVersion: existing.version, approvedClaim: claim, expires: note.expires }
           return token(existing)
         }
         Object.assign(note, next, { status: "verified", policy: version, eventKey })
@@ -217,7 +226,7 @@ export function lessonStore({ root, actor, claim, policy, canCapture, canVerify,
     }
     requireValid(note)
     const fresh = await read(loc)
-    requireValid(await currentHead() === head)
+    requireValid(await currentHead() === head && await workingCopyMatches(note.source))
     // A new competing note also invalidates this selection.
     requireValid(allowed() === version && note.expires > Date.now() && JSON.stringify(state) === JSON.stringify(fresh))
     return note
