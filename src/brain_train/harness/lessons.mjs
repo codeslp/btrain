@@ -205,7 +205,7 @@ export function lessonStore({ root, actor, claim, policy, canCapture, canVerify,
   // set from the source of truth, so there is no second copy to invalidate.
   async function purge() {
     return write(async notes => {
-      notes.push({ id: randomUUID(), version: 1, status: "purged", updated: Date.now() })
+      notes.push({ id: randomUUID(), version: 1, status: "purged", by: actor, updated: Date.now() })
     }, "purge")
   }
   return { propose, change, lookup, expand, purge }

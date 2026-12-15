@@ -167,3 +167,45 @@ test("suspend and reject remain available without capture, rejected accounts sta
   policy.capture = true
   await assert.rejects(author.propose(input))
 })
+
+test("byte-identical sources on a divergent branch are ineligible", async t => {
+  const { root, git, input, query, author, reviewer } = await fixture(t)
+  const fork = input.source.revision
+  const commit = message => git("-c", "user.name=fixture", "-c", "user.email=fixture@example.org",
+    "-c", "commit.gpgsign=false", "commit", "--allow-empty", "-qm", message)
+  await commit("observed only on primary")
+  input.source.revision = await git("rev-parse", "HEAD")
+  await reviewer.change(await author.propose(input), "verify")
+  assert.ok(await author.lookup(query))
+  await git("checkout", "-qb", "sibling", fork)
+  await commit("unrelated")
+  assert.equal(await fs.readFile(path.join(root, "state.js"), "utf8"), "initial")
+  assert.equal(await author.lookup(query), null)
+  await git("checkout", "-q", "primary")
+  assert.ok(await author.lookup(query))
+})
+
+for (const action of ["withdraw", "purge"]) {
+  test("lookup abstains when " + action + " occurs between store reads", async t => {
+    const { root, opts, input, query, author, reviewer } = await fixture(t)
+    const ref = await reviewer.change(await author.propose(input), "verify")
+    assert.ok(await author.lookup(query))
+    const file = path.join(root, ".git", "btrain-lessons", "records.json")
+    const read = fs.readFile
+    let changed = false
+    t.mock.method(fs, "readFile", async (target, ...args) => {
+      const bytes = await read(target, ...args)
+      if (target === file && !changed) {
+        changed = true
+        if (action === "withdraw") await author.change(ref, "withdraw")
+        else await lessonStore({ ...opts, canPurge: () => true }).purge()
+      }
+      return bytes
+    })
+    assert.equal(await author.lookup(query), null)
+    assert.equal(changed, true)
+    const state = JSON.parse(await read(file, "utf8"))
+    assert.equal(state.notes[0].status, action === "withdraw" ? "withdrawn" : "purged")
+    assert.equal(state.notes[0].by, opts.actor)
+  })
+}
