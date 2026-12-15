@@ -7,7 +7,7 @@ function fixture() {
   return {
     corpus: "v1", library: "v2", profile: "v3", model: "m", reviewerTier: "peer",
     rubric: "r", verifier: "v", runner: "local", quota: "1", gates: "all", scorer: "s",
-    cutoff: "2026-01-02T00:00:00.000Z", ceilingMicros: 30_000_000,
+    cutoff: "2026-01-02T00:00:00.000Z", ceilingMicros: 150_000_000,
     tasks: Array.from({ length: 12 }, (_, i) => ({
       id: "t" + i, group: ["useful", "irrelevant", "misleading"][i % 3],
       startsAt: "2026-01-03T00:00:00.000Z", evidence: [source],
@@ -58,9 +58,19 @@ test("hold regressions, invalid comparisons, overspend and inconclusive results"
   const arm = successes => ({ scheduled: 12, missing: 0, cost: 12, successes })
   const report = { stop: false, pairs, arms: { A: arm(10), B: arm(11) } }
   assert.equal(assessScreen(pilot, report).reason, "unexplained loss")
-  const decisions = new Map([["t0", "checked by owner"]])
+  const decisions = new Map([["t0", { manifest: pilot.protocol.manifest, attempt: 1,
+    baseline: "t0A", candidate: "t0B", reason: "checked by owner" }]])
   const evaluate = () => assessScreen(pilot, report, decisions)
   assert.deepEqual(evaluate(), { eligible: true, reason: "owner decision required" })
+  const changed = freezePilot({ ...fixture(), rubric: "other" })
+  const rerun = { ...report, pairs: pairs.map(p => ({ ...p,
+    A: { ...p.A, protocol: changed.protocol }, B: { ...p.B, protocol: changed.protocol },
+  })) }
+  assert.equal(assessScreen(changed, rerun, decisions).eligible, false)
+  pairs[0].B.traceId = "rerun"
+  assert.equal(evaluate().eligible, false)
+  pairs[0].B.traceId = "t0B"
+  assert.equal(assessScreen(pilot, {}).eligible, false)
   for (const successes of [undefined, NaN, -1, 1.5, 13]) {
     report.arms.A = arm(successes)
     assert.equal(evaluate().eligible, false)
@@ -74,7 +84,7 @@ test("hold regressions, invalid comparisons, overspend and inconclusive results"
   report.stop = true
   assert.equal(evaluate().eligible, false)
   report.stop = false
-  report.arms.B.cost = 18
+  report.arms.B.cost = 137
   assert.equal(evaluate().reason, "budget unavailable")
   report.arms.B = arm(10)
   assert.equal(evaluate().eligible, false)

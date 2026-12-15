@@ -7,7 +7,12 @@ const label = value => typeof value === "string" && value.trim().length > 0
 const timestamp = value => typeof value === "string" && Number.isFinite(Date.parse(value)) &&
   new Date(value).toISOString() === value
 
+function fingerprint(protocol, tasks) {
+  return createHash("sha256").update(JSON.stringify({ protocol, tasks })).digest("hex")
+}
+
 export function freezePilot(input) {
+  if (!Array.isArray(input?.tasks)) throw new Error("Missing held-out tasks")
   const protocol = {}
   for (const field of ["corpus", "library", "profile", "model", "reviewerTier", "rubric",
     "verifier", "runner", "quota", "gates", "scorer", "cutoff"]) {
@@ -32,7 +37,7 @@ export function freezePilot(input) {
   })
   if (tasks.length !== 12 || new Set(tasks.map(t => t.id)).size !== 12 ||
       groups.some(g => tasks.filter(t => t.group === g).length !== 4)) throw new Error("Unbalanced corpus")
-  protocol.manifest = createHash("sha256").update(JSON.stringify({ protocol, tasks })).digest("hex")
+  protocol.manifest = fingerprint(protocol, tasks)
   return Object.freeze({ protocol: Object.freeze(protocol), tasks: Object.freeze(tasks) })
 }
 
@@ -58,11 +63,14 @@ export function planTrials({ tasks, protocol }, stage = "screen") {
 // The owner still decides whether to advance. No path here promotes a profile.
 export function assessScreen({ protocol, tasks }, report, dispositions = new Map()) {
   const hold = reason => ({ eligible: false, reason })
-  if (report.stop !== false || report.pairs.length !== tasks.length) return hold("invalid screen")
+  const { manifest, ...controls } = protocol
+  if (!Array.isArray(tasks) || tasks.length !== 12 || manifest !== fingerprint(controls, tasks) ||
+      report?.stop !== false || !Array.isArray(report.pairs) || report.pairs.length !== tasks.length ||
+      !report.arms || !(dispositions instanceof Map)) return hold("invalid screen")
   const traces = new Set()
   const successes = { A: 0, B: 0 }
   for (const { id } of tasks) {
-    const pair = report.pairs.find(p => p.taskId === id)
+    const pair = report.pairs.find(p => p?.taskId === id)
     if (pair?.attempt !== 1 || !["win", "loss", "tie"].includes(pair.result)) return hold("incomplete pair")
     for (const arm of ["A", "B"]) {
       const run = pair[arm]
@@ -75,12 +83,19 @@ export function assessScreen({ protocol, tasks }, report, dispositions = new Map
     }
     const expected = pair.A.verified === pair.B.verified ? "tie" : pair.B.verified ? "win" : "loss"
     if (pair.result !== expected) return hold("inconsistent verdict")
-    if (pair.result === "loss" && !label(dispositions.get(id))) return hold("unexplained loss")
+    if (pair.result === "loss") {
+      const decision = dispositions.get(id)
+      if (decision?.manifest !== manifest || decision.attempt !== pair.attempt ||
+          decision.baseline !== pair.A.traceId || decision.candidate !== pair.B.traceId ||
+          !label(decision.reason)) return hold("unexplained loss")
+    }
   }
   const { A, B } = report.arms
   if (A?.successes !== successes.A || B?.successes !== successes.B) return hold("inconsistent totals")
+  // Report costs are USD. Project 144 executions at the observed 24-run
+  // average, including the screen. This estimate cannot authorize spending.
   if (![A, B].every(a => a.scheduled === 12 && a.missing === 0 && Number.isFinite(a.cost) && a.cost >= 0) ||
-      Math.round((A.cost + B.cost) * 1e6) >= protocol.ceilingMicros) return hold("budget unavailable")
+      Math.ceil((A.cost + B.cost) * 6 * 1e6) > protocol.ceilingMicros) return hold("budget unavailable")
   if (!B.successes || A.successes > B.successes) return hold("no improvement")
   if (A.successes) {
     const delta = B.cost / B.successes - A.cost / A.successes
