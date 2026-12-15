@@ -412,9 +412,10 @@ repository in its state, and they are part of the snapshot of FR-14.
   cursor is never moved back more than 24 hours, and `approvalMinutes` may
   not be set above 24 hours, so a message cannot be read again after its
   `ts` has been forgotten.
-- **Running it.** `btrain slack listen --install` writes a user launch agent
-  on macOS and prints a systemd user unit on Linux. Nothing is installed
-  unless that command is run.
+- **Running it.** `btrain slack listen --install` stages a user launch agent
+  in `~/.btrain/slack/services/` on macOS and prints a systemd user unit
+  on Linux. The operator inspects it and starts it separately. The printed
+  macOS bootstrap command loads it for the current login session.
 
 The listener relays messages and commands and drains the outbox. It does not
 watch lanes, repair state, or decide what should happen next.
@@ -758,7 +759,7 @@ Not checked live: the Tier 3 rate limit, which is from Slack's documentation.
 ## Defaults to confirm during implementation
 
 - The approval window is 15 minutes.
-- The listener runs at login only after `btrain slack listen --install`.
+- Login startup stays off. Staging a service leaves activation to the operator.
 - An unapproved `retry-review` is limited to 3 an hour for one lane.
 - Orchestrator runs are limited to 30 an hour and 180 seconds each.
 - The default orchestrator runner is `claude -p`.

@@ -211,13 +211,14 @@ Several repositories can share one channel: every card, reply, and board line na
 | Command | What it does |
 |---------|--------------|
 | `btrain slack setup [--channel <id>] [--operator <id>]` | Write or update `~/.btrain/slack.json` and map this repository to a channel |
-| `btrain slack listen --install` | Stage a macOS launch agent or print a Linux user unit without starting it |
 | `btrain slack status` | Show the toggle, where the token comes from, the channel, queued entries, a pause, the last error, and the board's pin |
 | `btrain slack channels` | Show which repositories map to which channel, and the catch-all |
 | `btrain slack test` | Check the token, post one test message, and clear a pause |
 | `btrain slack flush` | Send this repository's queued entries now, with no time limit |
 | `btrain slack refresh` | Rewrite every active lane card and the board from current lane state |
 | `btrain slack whois [--channel <id>]` | Show who wrote a channel's last ten messages (author fields only, no text). Optional: needs the read scopes below |
+| `btrain slack listen [--stop|--resume]` | Run in the foreground, request a stop, or resume after a pause |
+| `btrain slack listen --install` | Stage a macOS launch agent or print a Linux user unit without starting it |
 
 `btrain slack whois` reads a channel, so it needs the read scopes `channels:history` and
 `groups:history` (for a private channel), which the publisher's manifest does not ask for. To use it,
@@ -263,7 +264,16 @@ during the pause and resume listening.
 command to load it for the current login. This directory also holds the listener output and error logs.
 On Linux the command prints a systemd user unit for inspection. Neither action enables login startup.
 The service uses the default `~/.btrain` home even if you tested with a custom `BRAIN_TRAIN_HOME`.
-Use a stable checkout and regenerate the service definition if its paths change.
+Use a stable checkout. On macOS, restart a stopped job with
+`launchctl kickstart gui/$(id -u)/com.btrain.slack-listen`. Unload it with
+`launchctl bootout gui/$(id -u)/com.btrain.slack-listen` before changing paths.
+Move the old `com.btrain.slack-listen.plist` out of the services directory before regenerating
+it. The installer refuses to overwrite a different definition.
+
+On Linux, save the inspected unit as `~/.config/systemd/user/btrain-slack-listen.service`.
+Use `systemctl --user daemon-reload` after changes, then `systemctl --user start btrain-slack-listen`
+when ready. Inspect logs with `journalctl --user -u btrain-slack-listen`.
+Use `systemctl --user stop btrain-slack-listen` to stop it.
 
 The planned command set also includes `status`, `flush`, `poll-pr`,
 `retry-review` and `start`. Check listener support before relying on these

@@ -45,3 +45,16 @@ test("Linux prints only a user unit, refuses unsupported platforms or conflictin
   assert.equal((await install(t, "win32")).code, 1)
   assert.equal((await install(t, "darwin", { stop: true })).code, 1)
 })
+
+test("macOS refuses different files and nonprivate directories", async t => {
+  const { home, run } = await install(t, "darwin")
+  const dir = path.join(home, ".btrain", "slack", "services")
+  const file = path.join(dir, "com.btrain.slack-listen.plist")
+  await fs.writeFile(file, "custom")
+  assert.equal(await run(), 1)
+  assert.equal(await fs.readFile(file, "utf8"), "custom")
+  await fs.unlink(file)
+  await fs.chmod(dir, 0o755)
+  assert.equal(await run(), 1)
+  await assert.rejects(fs.access(file), { code: "ENOENT" })
+})
