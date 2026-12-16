@@ -332,13 +332,13 @@ export async function createListener({
     })),
   })
 
-  // False when the lease went while a thread that is gone was closed: this
-  // listener may read and write nothing more.
+  // False when the close `onThread` carried out lost the lease: this listener
+  // may read and write nothing more.
   const readFailed = async (result, where, onThread) => {
     log(`read of ${where} failed (${field(result.error)})`)
     if (result.action === "stop-all") readingStopped = true
     else if (result.action === "stop-channel") stoppedChannels.add(where.split(" ")[0])
-    else if (result.action === "close-thread" && onThread) return (await onThread()) !== false
+    else if (result.action === "close-thread" && onThread) return onThread()
     return true
   }
 
