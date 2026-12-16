@@ -586,6 +586,12 @@ export class LaneLockModel {
       return this.#reject("final-from-review-flow")
     }
 
+    // resolveHandoff checks requirePrOwner before a ready-to-merge
+    // resolve, even without a linked PR. Generated calls never delegate.
+    if (this.mode === "implementation" && this.prFlowEnabled && s.status === "ready-to-merge" && actor !== s.owner) {
+      return this.#reject("merge-requires-owner")
+    }
+
     if (this.mode === "contract" && s.status === "needs-review" && actor !== s.reviewer) {
       return this.#reject("ready-for-pr-entry-requires-reviewer")
     }

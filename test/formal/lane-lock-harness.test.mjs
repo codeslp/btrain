@@ -1779,3 +1779,26 @@ test(
     }
   },
 )
+
+// Seed 1812621964. The generator sends no --allow-merge delegation.
+// Exercise the normal path as well as the unlinked advisory entry.
+for (const [entry, steps] of Object.entries({
+  linked: sameStatusPaths["ready-to-merge"],
+  unlinked: [{ t: "update", lane: "x", actorSel: "owner", status: "ready-to-merge" }],
+})) {
+  for (const actorSel of ["reviewer", "third"]) {
+    test(`plain resolve from ready-to-merge requires the owner (${entry}, ${actorSel})`, { skip: !ENABLED }, async () => {
+      const { trace } = await executeSequence("implementation", [
+        { t: "claim", lane: "x", owner: "alpha", reviewer: "beta", files: ["src/a/"] },
+        ...steps,
+        { t: "resolve", lane: "x", actorSel, final: false },
+      ])
+      const step = trace.at(-1)
+      assert.equal(step.modelOk, false)
+      assert.equal(step.realOk, false)
+      assert.match(step.realError, /resolving the merged PR/)
+      assert.equal(step.realState.x.status, "ready-to-merge")
+      assert.deepEqual(step.realState.x.registry, ["src/a/"])
+    })
+  }
+}

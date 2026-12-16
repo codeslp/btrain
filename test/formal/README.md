@@ -490,6 +490,12 @@ JS
     possible feedback returns by non-owners. The latest L10 event changed
     the reviewer of a linked PR. That is a real enforcement conflict.
 
+    Seed `1812621964` exposed an omitted owner check in implementation
+    mode. A plain resolve from `ready-to-merge` runs `requirePrOwner`
+    even without a linked PR. The harness checks both paths for the
+    reviewer and a third agent. It never supplies `--allow-merge`.
+    Contract mode retains its stricter PR termination rule.
+
     The generated commands model ordinary PR links only. They never
     request `--allow-pr`. The delegate exception for initial linkage is
     exercised separately by `test/cli-internal-options.test.mjs` and
