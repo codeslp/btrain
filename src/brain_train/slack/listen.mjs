@@ -332,11 +332,11 @@ export async function createListener({
     })),
   })
 
-  const readFailed = (result, where, onThread) => {
+  const readFailed = async (result, where, onThread) => {
     log(`read of ${where} failed (${field(result.error)})`)
     if (result.action === "stop-all") readingStopped = true
     else if (result.action === "stop-channel") stoppedChannels.add(where.split(" ")[0])
-    else if (result.action === "close-thread") onThread?.()
+    else if (result.action === "close-thread") await onThread?.()
   }
 
   // A reply sent after an idle conversation expired: it is not answered, and
@@ -369,7 +369,7 @@ export async function createListener({
       return true
     }
     if (!result.ok) {
-      readFailed(result, channel)
+      await readFailed(result, channel)
       return true
     }
     const context = channelContext(channel)
@@ -403,7 +403,7 @@ export async function createListener({
       if (!result.ok) {
         // A token, scope, or channel error is the batch's last result
         // (read-client stops there), and the cycle reads nothing more of it.
-        readFailed(result, `${channel} ${threadTs}`, () => change((next) => { delete next.threads[key] }))
+        await readFailed(result, `${channel} ${threadTs}`, () => closeThread(channel, threadTs))
         continue
       }
       for (const message of result.messages) {
@@ -528,6 +528,34 @@ export async function createListener({
     if (!persist(done.state)) return false
     await act(done.actions)
     return !lost
+  }
+
+  // Close a thread the read says is gone (`thread_not_found`). A thread's
+  // `busy` is what holds its run's share of the three, so the run ends before
+  // the thread does: it is cancelled and waited for, and only then is the
+  // thread removed. Were it removed first, a mention arriving next would see
+  // capacity that three live runs still hold and start a fourth. An aborted
+  // turn writes nothing and queues no reply (`startTurn`), and an answer it
+  // had already finished with, or left queued, goes too: the thread it was
+  // for is gone, so no retry can deliver it.
+  const closeThread = async (channel, threadTs) => {
+    const key = `${channel}:${threadTs}`
+    const turn = running.get(key)
+    if (turn) {
+      turn.controller.abort()
+      // Its own failure is held here rather than left to reject: the turn is
+      // being abandoned, and the state write below must still happen.
+      await settled(turn.promise)
+      log(`conversation turn in ${channel} ${threadTs}: cancelled, the thread is gone`)
+    }
+    for (let index = finished.length - 1; index >= 0; index -= 1) {
+      if (finished[index].channel === channel && finished[index].thread === threadTs) finished.splice(index, 1)
+    }
+    awaitingDelivery.delete(key)
+    change((next) => {
+      delete next.threads[key]
+      next.outgoing = next.outgoing.filter((item) => !(item.channel === channel && item.thread === threadTs))
+    })
   }
 
   // The model's raw reply as posted: the prose (scrubbed, escaped, cut by

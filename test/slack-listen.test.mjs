@@ -1044,6 +1044,79 @@ describe("spec 025 WS4 (T022): orchestrator turns", () => {
     }
   })
 
+  // A thread Slack has lost is closed by the cycle's read (`thread_not_found`).
+  // Its `busy` is what holds a run's share of the three, so the run must be
+  // over before the thread goes, or a later mention starts a fourth alive run.
+  const alive = (pid) => {
+    try {
+      process.kill(pid, 0)
+      return true
+    } catch {
+      return false
+    }
+  }
+  const runFor = async (fixture, needle) => (await turnRecords(fixture)).find((record) => record.stdin.includes(needle))
+
+  it("a thread_not_found ends that thread's run before its share of the three is free (independent review of ba84ecc)", async () => {
+    const fixture = await createFixture()
+    // Long runs: all three are still in progress through the cycles below.
+    await setTurns(fixture, { reply: "OK", delayMs: 10_000 })
+    const fake = createFakeSlack({ expectedToken: TOKEN })
+    const parents = Array.from({ length: 3 }, (_, index) => message(OPERATOR, NOW + index * 100, `${BOT_MENTION} thread ${index}`))
+    fake.history(CHANNEL, parents)
+    for (const parent of parents) fake.replies(CHANNEL, parent.ts, [parent])
+    const { listener, lines } = await started(fixture, fake, clockAt(NOW + 1000))
+    try {
+      await listener.cycle()
+      // Each run has written its record and now waits out its delay.
+      await waitFor(async () => (await turnRecords(fixture)).length === 3)
+      // The oldest thread is gone from Slack while its run is in progress; it
+      // is the first of the batch, so its read is the one that fails.
+      fake.queue("conversations.replies", { error: "thread_not_found" })
+      await listener.cycle()
+      assert.equal(alive((await runFor(fixture, "thread 0")).pid), false, "the closed thread's run is over")
+      for (const index of [1, 2]) {
+        assert.equal(alive((await runFor(fixture, `thread ${index}`)).pid), true, `the run of thread ${index} keeps going`)
+      }
+      // A fourth mention arrives: two runs are alive, so it is the third.
+      const fourth = message(OPERATOR, NOW + 2000, `${BOT_MENTION} fourth`)
+      fake.history(CHANNEL, [...parents, fourth])
+      fake.replies(CHANNEL, fourth.ts, [fourth])
+      await listener.cycle()
+      await waitFor(async () => Boolean(await runFor(fixture, "fourth")))
+      const live = (await turnRecords(fixture)).filter((record) => alive(record.pid))
+      assert.equal(live.length, 3, "never more than three runs alive at once")
+      assert.ok(lines.some((line) => line.includes("thread_not_found")), lines.join("\n"))
+    } finally {
+      await listener.stop()
+    }
+  })
+
+  it("a thread_not_found while its answer is queued drops the wait and the reply (independent review of ba84ecc)", async () => {
+    const fixture = await createFixture()
+    const threadTs = tsAt(NOW)
+    const key = `${CHANNEL}:${threadTs}`
+    writeInbox(fixture.slackDir, {
+      ...emptyInbox(),
+      channels: { [CHANNEL]: { cursor: tsAt(NOW + 500) } },
+      threads: { [key]: { lastOperatorTs: threadTs, replyCursor: threadTs, busy: true, queued: [], pending: null } },
+      outgoing: [{ channel: CHANNEL, thread: threadTs, text: "an answer", attempts: 1, nextTryAt: new Date(NOW).toISOString(), proposal: null, turnReply: true }],
+    })
+    const fake = createFakeSlack({ expectedToken: TOKEN })
+    fake.history(CHANNEL, [])
+    // The thread is not scripted, so the fake answers `thread_not_found`.
+    const { listener } = await started(fixture, fake, clockAt(NOW + 1000))
+    try {
+      await listener.cycle()
+      const inbox = JSON.parse(await fs.readFile(path.join(fixture.slackDir, "inbox.json"), "utf8"))
+      assert.equal(inbox.threads[key], undefined, "the thread is closed")
+      assert.deepEqual(inbox.outgoing, [], "its answer has nowhere left to go")
+      assert.deepEqual(fake.posts, [], "nothing is posted into a thread that is gone")
+    } finally {
+      await listener.stop()
+    }
+  })
+
   it("a second message in one thread waits for the first reply", async () => {
     const fixture = await createFixture()
     await setTurns(fixture, { reply: "OK", delayMs: 300 })
