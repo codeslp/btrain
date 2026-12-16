@@ -548,13 +548,14 @@ export async function createListener({
       await settled(turn.promise)
       log(`conversation turn in ${channel} ${threadTs}: cancelled, the thread is gone`)
     }
-    for (let index = finished.length - 1; index >= 0; index -= 1) {
-      if (finished[index].channel === channel && finished[index].thread === threadTs) finished.splice(index, 1)
-    }
+    const elsewhere = (item) => item.channel !== channel || item.thread !== threadTs
+    const keep = finished.filter(elsewhere)
+    finished.length = 0
+    finished.push(...keep)
     awaitingDelivery.delete(key)
     change((next) => {
       delete next.threads[key]
-      next.outgoing = next.outgoing.filter((item) => !(item.channel === channel && item.thread === threadTs))
+      next.outgoing = next.outgoing.filter(elsewhere)
     })
   }
 
