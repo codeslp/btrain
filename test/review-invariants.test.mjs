@@ -641,7 +641,7 @@ describe("spec 023 invariants", () => {
       assert.doesNotMatch(body, /fallback reason|reviewer fix/i)
     })
 
-    it("shows an owner-confirmed fix on the published fix head without a second resolve", async () => {
+    it("renders a synthetic owner confirmation only after the fix head is pinned", async () => {
       const { buildPrBody } = await import("../src/brain_train/pr-flow.mjs")
       const head = "a".repeat(40)
       const fixHead = "b".repeat(40)
@@ -658,6 +658,10 @@ describe("spec 023 invariants", () => {
       const render = rows => buildPrBody(lane, { events: rows, head: fixHead })
       assert.match(render(events), /review tier: other-lab/i)
       assert.match(render(events), /reviewer fix: confirmed/i)
+      // Until WS7 repins the approved revision, the original review
+      // cannot authorize a new tip or supply its provenance.
+      const unpinned = buildPrBody({ ...lane, reviewHead: head }, { events, head: fixHead })
+      assert.doesNotMatch(unpinned, /review tier|reviewer fix/i)
       for (const [index, patch] of [[2, { tier: "same-lab" }], [3, { attemptId: "stale" }],
         [3, { fixBase: fixHead }], [4, { fixHead: head }], [4, { confirmedCommits: [] }], [4, { how: "amend" }]]) {
         const invalid = structuredClone(events)
