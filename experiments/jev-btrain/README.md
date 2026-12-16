@@ -355,3 +355,39 @@ it never searches a repository for secrets. No key value is printed or written t
 This default records the operator's activation instruction. Larger real-data evaluations and
 live hooks for the newer offline families remain separate work; test counts are not model
 accuracy claims. Runtime composition is covered by `test/jev-runtime.test.mjs`.
+
+### Paired handoff and verification measurements (G4 and G5)
+
+Use `compareEvidence({ json, digest, providers })` from `paired-evidence.mjs` in a
+trusted local experiment. Supply an exact JSON string and its separately retained
+SHA-256 digest. Freeze the test split, expected checks and model order before
+running either model. Record any reviewer times independently for that same
+pair and pin the complete experiment artifact before replay. The host must
+verify independent labels, origin, split isolation, model eligibility, access
+and the integrity of the digest. The evaluator cannot authenticate them.
+
+- Set `family` to `G4` or `G5`, `policyHash` to the corresponding family hash,
+  `codeRevision` to the full lower-case commit hash and `models` to two distinct
+  pinned model IDs. Pass two trusted local-only decision adapters in that order.
+  Only the bounded family inputs reach an adapter. Keep the artifact private.
+- Each entry in `cases` carries a `source` with ID, sourceRef and serialized
+  content, its single-source `sourceProof`, `origin` (real or synthetic),
+  `split` (test), and a distinct list of `expected` defects or missing checks.
+  Keep synthetic test rows in a separate experiment. Duplicate IDs, references
+  or identical source bytes fail validation.
+- G4 test cases include a boolean `placeholderFailed` and `minutes` in order
+  of baseline, first model and second model. Packet metrics measure any flag
+  on a defective packet. Defect recall and warning precision require exact
+  check matches. Supply separate negative-path examples with `split` set to
+  `control` and at least one required warning. A control misses if any required
+  warning is absent. Control calls are excluded from all test metrics.
+- G5 records contain `changedPaths` and `contractTags`. Include all missing
+  checks in the labels, including mandatory checks. Recall compares the
+  deterministic catalog against its union with suggestions. Precision counts
+  suggestions alone.
+
+Coverage counts eligible packets or changes with at least one actionable
+decision. Failures and abstentions are separate call counts. Missing costs
+and undefined ratios return null. The report contains aggregate measurements
+and hashes. It always leaves promotion disabled. See `paired-evidence.test.mjs`
+for runnable synthetic examples.
