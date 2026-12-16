@@ -140,7 +140,9 @@ export async function createListener({
     const repos = []
     for (const repo of await readRegistry(home, Boolean(requiredRepo))) {
       try {
-        repos.push({ path: repo.path, name: repo.name, config: await reading.readConfig(repo.path) })
+        const config = await reading.readConfig(repo.path)
+        if (repo.path === requiredRepo && !config) throw new Error("Missing project settings")
+        repos.push({ path: repo.path, name: repo.name, config })
       } catch (error) {
         if (requiredRepo === repo.path) throw error
         // A repository whose config cannot be read is not served this time.
@@ -354,33 +356,23 @@ export async function createListener({
     if (active.length !== state.loops.length) {
       // Remove completed jobs, record results and queue delivery together.
       // A restart between persistence and the network call keeps the reply.
-      let next = { ...state, loops: [...active] }
-      const deferred = new Set()
+      let next = { ...state, loops: active }
       for (const { loop, result } of ended) {
         const { repo, channel, thread, verb, lane, source } = loop
-        if (loop.operator !== operator || !["start", "retry-review"].includes(verb) ||
+        if (typeof repo !== "string" || !path.isAbsolute(repo) || loop.operator !== operator || !["start", "retry-review"].includes(verb) ||
             !["operator", "orchestrator"].includes(source) || typeof lane !== "string" ||
             (!(verb === "start" && lane === "") && !SAFE_FIELD.test(lane)) ||
             typeof thread !== "string" || !/^\d+\.\d+$/.test(thread)) continue
-        let context
-        try {
-          context = await commandContext(loop, true)
-        } catch {
-          next.loops.push(loop)
-          deferred.add(loop)
-          continue
-        }
-        if (!context) continue
         const outcome = result.signal ? "failed" : result.code === null ? "unknown" : result.code === 0 ? "ok" : "failed"
         const detail = result.signal ? `signal ${field(result.signal)}` :
           result.code === null ? "exit code unknown" : `exit ${result.code}`
-        const text = [verb, field(context.target.name), lane && `lane ${lane}`, detail].filter(Boolean).join(" ")
+        const text = lane ? `lane ${lane} ${detail}` : detail
         next = recordResult(next, repo, { at: iso(now()), verb, lane, source, outcome, detail })
-        next.outgoing.push({ channel, thread, text, attempts: 0, nextTryAt: iso(now()), proposal: null,
+        next.outgoing.push({ channel, thread, text, loopVerb: verb, attempts: 0, nextTryAt: iso(now()), proposal: null,
           commandRepo: repo, operator })
       }
       if (!stillMine() || !persist(next)) return
-      for (const { loop } of ended) if (!deferred.has(loop)) loopTracker.forget(loop)
+      for (const { loop } of ended) loopTracker.forget(loop)
     }
     if (now() >= nextCleanup) {
       nextCleanup = now() + 3600000
@@ -580,19 +572,27 @@ export async function createListener({
     for (const item of due) {
       if (!stillMine()) return
       let revoked = false
+      let unavailable = false
+      let text = item.text
       if (item.commandRepo) {
         try {
-          revoked = item.operator !== operator ||
-            !await commandContext({ repo: item.commandRepo, channel: item.channel }, true)
+          const context = item.operator === operator &&
+            await commandContext({ repo: item.commandRepo, channel: item.channel }, true)
+          revoked = !context
+          if (context && item.loopVerb) text = `${field(item.loopVerb)} ${field(context.target.name)} ${text}`
         } catch {
-          continue // An unreadable destination is neither authorized nor revoked.
+          // Retry a transient read through the same bounded backoff as a
+          // failed post. The exit code is already in the local results.
+          unavailable = true
         }
       }
       if (!stillMine()) return
       const result = revoked ? { ok: false, error: "permission-changed" }
-        : await postMessage({ token, fetchImpl: guardedFetch, channel: item.channel, text: item.text, threadTs: item.thread })
+        : unavailable ? { ok: false, error: "settings-unavailable" }
+        : await postMessage({ token, fetchImpl: guardedFetch, channel: item.channel, text, threadTs: item.thread })
       change((next) => {
-        const index = next.outgoing.findIndex((entry) => entry.channel === item.channel && entry.thread === item.thread && entry.text === item.text && entry.nextTryAt === item.nextTryAt)
+        const index = next.outgoing.findIndex((entry) => entry.channel === item.channel && entry.thread === item.thread && entry.text === item.text && entry.nextTryAt === item.nextTryAt &&
+          entry.commandRepo === item.commandRepo && entry.loopVerb === item.loopVerb)
         if (index < 0) return
         const attempts = (Number(item.attempts) || 0) + 1
         if (revoked || result.ok || attempts >= MAX_OUTGOING_ATTEMPTS) next.outgoing.splice(index, 1)

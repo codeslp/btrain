@@ -272,11 +272,12 @@ test("reaping never posts for another operator or a revoked destination", async 
   }
 })
 
-test("temporary settings failures preserve the pending code for a later cycle", async t => {
+for (const failure of ["missing", "throws"]) test("queue exit off the live list when settings " + failure, async t => {
   let unreadable = false
   let forgotten = 0
   const f = await fixture(t, "not-a-command", {
     readConfig() {
+      if (unreadable && failure === "missing") return null
       if (unreadable) throw Error("temporarily busy")
       return { features: { slack: true, slack_listen: true } }
     },
@@ -285,10 +286,19 @@ test("temporary settings failures preserve the pending code for a later cycle", 
   const listener = await seedLoop(f)
   unreadable = true
   await listener.cycle()
-  assert.equal(forgotten, 0)
+  assert.equal(forgotten, 1)
   assert.equal(f.posts.length, 0)
+  const { state } = loadInbox(f.slackDir)
+  assert.deepEqual(state.loops, [])
+  assert.equal(state.outgoing[0].attempts, 1)
+  assert.equal(f.results()[0].detail, "exit 8")
+  await listener.stop()
   unreadable = false
-  await listener.cycle()
+  const next = await f.start()
+  await next.cycle()
+  assert.equal(f.posts.length, 0)
+  f.advance(31000)
+  await next.cycle()
   assert.equal(forgotten, 1)
   assert.equal(f.posts[0].body.text, "retry-review test lane a exit 8")
 })
