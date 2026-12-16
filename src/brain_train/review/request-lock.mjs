@@ -68,14 +68,20 @@ function processStat(proc, id) {
   return { state, group: Number(group) }
 }
 
+function trackedGroup(worker) {
+  return process.platform !== "win32" && Number.isSafeInteger(worker) && worker > 1
+}
+
 // Age alone cannot prove that a detached worker stopped. Only recover a
 // generation we know was running here, with both process identities gone.
 function abandoned(owner) {
   if (owner?.host !== host || !owner.nonce || !Number.isSafeInteger(owner.pid)
-    || owner.pid <= 1 || !exited(owner.pid)) return false
-  if (owner.worker === "idle") return true
-  return process.platform !== "win32" && Number.isSafeInteger(owner.worker)
-    && owner.worker > 1 && exited(-owner.worker)
+    || owner.pid <= 1) return false
+  // A voluntary release ends this dispatch even if its parent CLI remains
+  // alive. The original group must still be proven gone.
+  if (owner.retired === true) return trackedGroup(owner.worker) && exited(-owner.worker)
+  if (!exited(owner.pid)) return false
+  return owner.worker === "idle" || trackedGroup(owner.worker) && exited(-owner.worker)
 }
 
 export function requestLockPath(reviewsDir, laneId) {
@@ -123,12 +129,15 @@ async function createLock(lockPath, owner) {
  *
  * `stillHeld()` reads the nonce again; call it before every dispatch.
  * `release()` stops the heartbeat and removes the file only if it still holds
- * this holder's nonce.
+ * this holder's nonce. With guardReviewGroup, a surviving POSIX reviewer
+ * group retains the reservation. Serialized acquisition returns draining
+ * until it verifies group exit, then recovers the retired nonce.
  */
 export async function acquireRequestLock(lockPath, {
   staleMs = REQUEST_LOCK_STALE_MS,
   heartbeatMs = REQUEST_LOCK_HEARTBEAT_MS,
   recoverStale = true,
+  guardReviewGroup = false,
   serialize,
   now = Date.now,
 } = {}) {
@@ -139,7 +148,8 @@ export async function acquireRequestLock(lockPath, {
       const previous = await fs.readFile(lockPath, "utf8").then(JSON.parse).catch(() => null)
       const recover = abandoned(previous)
       if (recover) await fs.unlink(lockPath)
-      const result = await acquireRequestLock(lockPath, { staleMs, heartbeatMs, now, recoverStale: false })
+      else if (previous?.retired === true) return { acquired: false, reason: "draining" }
+      const result = await acquireRequestLock(lockPath, { staleMs, heartbeatMs, now, guardReviewGroup, recoverStale: false })
       if (recover && result.acquired) result.recoveredNonce = previous.nonce
       return result
     })
@@ -163,7 +173,11 @@ export async function acquireRequestLock(lockPath, {
     // A detached child can outlive its dispatcher. Never unlink a possibly
     // live generation, even if stat raced a release and found no file.
     if (!recoverStale) return { acquired: false, reason: stat ? "uncertain" : "contended" }
+    // Legacy callers have no serializer. They may recover idle leases by
+    // age, but may never retire a registered process group on that basis.
     try {
+      const previous = JSON.parse(await fs.readFile(lockPath, "utf8"))
+      if (previous?.retired || (previous?.worker !== undefined && previous.worker !== "idle")) return { acquired: false, reason: "uncertain" }
       await fs.rm(lockPath, { force: true })
       await createLock(lockPath, owner)
     } catch {
@@ -172,6 +186,14 @@ export async function acquireRequestLock(lockPath, {
   }
 
   let released = false
+  const groupPending = () => guardReviewGroup && trackedGroup(owner.worker) && !exited(-owner.worker)
+  const publish = async fields => {
+    const pending = lockPath + "." + nonce
+    const next = { ...owner, ...fields }
+    await fs.writeFile(pending, JSON.stringify(next) + "\n", { mode: 0o600, flag: "wx" })
+    await fs.rename(pending, lockPath)
+    Object.assign(owner, fields)
+  }
   const touch = async () => {
     if (released) return false
     const date = new Date(now())
@@ -191,9 +213,8 @@ export async function acquireRequestLock(lockPath, {
     touch,
     async setWorker(worker) {
       if (!await this.stillHeld()) throw new Error("Lost review dispatch lock.")
-      const pending = lockPath + "." + nonce
-      await fs.writeFile(pending, JSON.stringify({ ...owner, worker }) + "\n", { mode: 0o600, flag: "wx" })
-      await fs.rename(pending, lockPath)
+      if (groupPending()) throw new Error("Previous reviewer process group has not stopped.")
+      await publish({ worker })
     },
     async stillHeld() {
       if (released) return false
@@ -204,7 +225,8 @@ export async function acquireRequestLock(lockPath, {
       released = true
       if (timer) clearInterval(timer)
       if ((await readNonce(lockPath)) === nonce) {
-        await fs.rm(lockPath, { force: true })
+        if (groupPending()) await publish({ retired: true })
+        else await fs.rm(lockPath, { force: true })
       }
     },
   }
