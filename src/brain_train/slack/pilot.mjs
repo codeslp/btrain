@@ -51,8 +51,15 @@ export function pilotBatch(dir, root, now) {
     },
     async flush() {
       if (!rows.length) return
+      const lock = path.join(dir, "pilot.jsonl.lock")
+      let acquired = false
       let handle
       try {
+        if (await fs.realpath(dir) !== dir) return
+        // One nonblocking claim for both delivery and command writers. A
+        // suspended writer must never have its size reservation stolen.
+        await fs.mkdir(lock, { mode: 0o700 })
+        acquired = true
         const body = rows.map(row => JSON.stringify(row)).join("\n") + "\n"
         handle = await openJournal(dir, true)
         if (handle.size + Buffer.byteLength(body) <= limit) await handle.file.write(body)
@@ -60,6 +67,7 @@ export function pilotBatch(dir, root, now) {
         // A missing observation does not authorize a retry of a post.
       } finally {
         await handle?.file.close().catch(() => {})
+        if (acquired) await fs.rmdir(lock).catch(() => {})
       }
     },
   }

@@ -148,3 +148,38 @@ test("duplicate IDs count once per extra reply and latency uses nearest rank", a
   assert.equal(report.mentionsByDay["1970-01-01"], 40)
   assert.throws(() => pilotReport(log.replace('"a"', '"__proto__"')), /Invalid pilot row/)
 })
+
+test("concurrent pilot batches with room for only one preserve the readable journal", async t => {
+  const f = await fixture(t)
+  const { pilotBatch, readPilot } = await import("../src/brain_train/slack/pilot.mjs")
+  const dir = path.dirname(f.log)
+  await fs.mkdir(dir, { recursive: true })
+  const line = JSON.stringify({ kind: "command", at: f.now(), lane: "other", key: null, mentions: 0, ms: 10 }) + "\n"
+  const limit = 8 * 1024 * 1024
+  const size = limit - Buffer.byteLength(line)
+  await fs.writeFile(f.log, line.padStart(size), { mode: 0o600 })
+  const write = () => {
+    const batch = pilotBatch(dir, f.root, f.now)
+    batch.record("command", null, null, { start: f.now() - 10 })
+    return batch.flush()
+  }
+  await Promise.all(Array.from({ length: 16 }, write))
+  assert.equal((await fs.stat(f.log)).size, limit)
+  assert.equal((await readPilot(dir)).commandMs.samples, 2)
+  await write()
+  assert.equal((await readPilot(dir)).commandMs.samples, 2)
+})
+
+test("a busy journal skips the sample without delaying or replaying delivery", async t => {
+  const f = await fixture(t)
+  await f.queue()
+  const lock = f.log + ".lock"
+  await fs.mkdir(lock)
+  assert.equal((await f.run()).sent, 1)
+  await assert.rejects(fs.stat(f.log), { code: "ENOENT" })
+  await fs.rmdir(lock)
+  assert.equal((await f.run()).sent, 0)
+  await f.queue()
+  assert.equal((await f.run()).sent, 1)
+  await fs.access(f.log)
+})

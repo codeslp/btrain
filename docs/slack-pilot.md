@@ -27,7 +27,10 @@ The report summarizes all rows in the local `.btrain/slack/pilot.jsonl`.
 Use a fresh journal for each sample and retain previous results privately.
 The file is created with mode 0600. Each append checks the destination type,
 permissions, owner, link count and an 8 MiB size budget. The publisher skips
-unavailable storage and never retries a Slack operation because of logging.
+unavailable storage or a busy journal and never retries a Slack operation
+because of logging. A writer holds the `pilot.jsonl.lock` directory across
+the size check and append. If a crash leaves this directory behind, stop all
+pilot writers before removing the empty directory and resuming measurement.
 No text, channel IDs, user IDs, token, paths or raw queue IDs enter the rows.
 Only short lane IDs such as `a` and `a2` are retained. Others appear as `other`.
 
