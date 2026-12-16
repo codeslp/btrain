@@ -23,6 +23,8 @@ import {
   resolveHandoff,
 } from "./core.mjs"
 import { botLab, routeBots, nextBotAction } from "./review/bot-routing.mjs"
+import { eventsSinceLastClaim, foldReviewRecord } from "./review/record.mjs"
+import { FALLBACK_REASONS } from "./review/request.mjs"
 import { guardLateReviews } from "./review/late.mjs"
 import { applyTransition, mergeNextAction } from "./transitions.mjs"
 import { enforceLocalReview, requirePrOwner } from "./local_review.mjs"
@@ -2000,7 +2002,49 @@ export async function runPrRequestReview(repoRoot, options = {}) {
   return posted
 }
 
-export function buildPrBody(lane) {
+// A failed attempt, a report, or a review of an earlier head says nothing
+// about the tier that approved the commit being published.
+function approvedReview(lane, { events, head }) {
+  if (!head || lane.reviewHead !== head) return null
+  const claim = eventsSinceLastClaim(events)
+  const verdict = claim.findLast(event => ["resolve", "review-request", "request-changes", "review-attempt",
+    "fix-applied", "fix-confirmed"].includes(event.type))
+  if (verdict?.after?.status !== "ready-for-pr") return null
+  // Older manual approvals have no attempt. Today's roster cannot tell us
+  // which labs were present when the reviewer approved the patch.
+  if (verdict.type === "resolve" && verdict.actor === lane.reviewer && verdict.after.reviewHead === head &&
+      verdict.details?.localReviewApproved === true && !verdict.details.attemptId) return { tier: "unrecorded" }
+  const record = foldReviewRecord(claim)
+  const attempt = record.attempts.at(-1)
+  if (!attempt?.id || attempt.reviewer !== lane.reviewer ||
+      !record.request?.id || attempt.requestId !== record.request.id || attempt.head !== record.request.head) return null
+
+  const confirmation = claim.findLast(event => event.type === "fix-confirmed")
+  const fix = record.fix
+  const author = fix?.attemptId && record.attempts.find(item => item.id === fix.attemptId)
+  const confirmed = fix?.confirmed && confirmation?.actor === lane.owner &&
+    confirmation.details?.fixHead === fix.head && author?.tier === "other-lab" &&
+    author.verdict === "fix" && author.reviewer === fix.author && author.head === fix.base
+
+  const commits = confirmation?.details?.confirmedCommits
+  const retained = confirmed && Array.isArray(commits) && commits.some(commit => fix.commits.includes(commit))
+  if (verdict.type === "fix-confirmed") {
+    // Direct confirmation approves the fix head, not the original request head.
+    if (!retained || !commits.includes(head) || fix.how !== "confirm-fix" || author !== attempt || fix.head !== head) return null
+  } else if (verdict.type !== "resolve" || verdict.actor !== lane.reviewer ||
+      attempt.id !== verdict.details?.attemptId || attempt.verdict !== "resolve" || attempt.head !== head) {
+    return null
+  }
+  const showFix = retained && (verdict.type === "fix-confirmed" || fix.how === "amend")
+  return { tier: record.tier, fallbackReason: record.fallbackReason, fix: showFix ? fix : null }
+}
+
+export function buildPrBody(lane, evidence) {
+  const review = evidence ? approvedReview(lane, evidence) : lane.reviewRecord
+  const tier = review?.tier
+  const reason = review?.fallbackReason
+  const fixLine = review?.fix?.how === "amend"
+    ? "- Reviewer fix: confirmed by owner at an earlier handoff" : "- Reviewer fix: confirmed by owner"
   const packet = lane.delegationPacket || {}
   const lines = [
     "## Summary",
@@ -2012,6 +2056,9 @@ export function buildPrBody(lane) {
     `- Lane: ${lane._laneId || lane.lane || "(single)"}`,
     `- Owner: ${lane.owner || "(unknown)"}`,
     `- Reviewer: ${lane.reviewer || "(unknown)"}`,
+    ["same-lab", "other-lab", "unrecorded"].includes(tier) ? `- Review tier: ${tier}` : "",
+    tier === "same-lab" && Object.values(FALLBACK_REASONS).includes(reason) ? `- Fallback reason: ${reason}` : "",
+    review?.fix?.confirmed === true ? fixLine : "",
     packet.objective ? `- Objective: ${packet.objective}` : "",
     "",
     "## Verification",
@@ -2221,7 +2268,6 @@ export async function runPrCreate(repoRoot, options = {}) {
   }
 
   const title = typeof options.title === "string" && options.title.trim() ? options.title.trim() : lane.task || branch
-  const body = typeof options.body === "string" && options.body.trim() ? options.body.trim() : buildPrBody(lane)
   const currentBase = await resolveTargetBase(repoRoot, baseRemote, base)
   if (!currentBase || currentBase.repo !== targetBase.repo || !shaMatches(currentBase.sha, targetBase.sha)) {
     throw new Error(`The base ${base} changed before PR creation. Read the updated target and try again.`)
@@ -2234,6 +2280,10 @@ export async function runPrCreate(repoRoot, options = {}) {
     await gitText(["remote", "get-url", "--push", headRemote], repoRoot).catch(() => ""),
   )
   const head = repoFlag ? prCreateHeadSpec(branch, headIdentity, targetBase?.repo) : branch
+  const events = await readWorkflowEvents(repoRoot, config, laneId)
+  guardLateReviews(events, lane, laneId)
+  const body = typeof options.body === "string" && options.body.trim()
+    ? options.body.trim() : buildPrBody(lane, { events, head: headSha })
   const args = ["pr", "create", "--base", base, "--head", head, "--title", title, "--body", body]
   if (repoFlag) {
     args.push("--repo", repoFlag)
@@ -2241,7 +2291,6 @@ export async function runPrCreate(repoRoot, options = {}) {
   if (options.draft) {
     args.push("--draft")
   }
-  guardLateReviews(await readWorkflowEvents(repoRoot, config, laneId), lane, laneId)
   const url = await ghText(args, repoRoot)
   const number = normalizePrNumber(url)
   if (!number) throw new Error("GitHub did not return a PR number after creation.")
