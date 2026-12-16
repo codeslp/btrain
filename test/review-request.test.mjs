@@ -10,6 +10,7 @@ import os from "node:os"
 import path from "node:path"
 import { spawn } from "node:child_process"
 import { runReviewRequest } from "../src/brain_train/review/request.mjs"
+import { checkReviewerLab, orderCandidates } from "../src/brain_train/review/labs.mjs"
 import { foldReviewRecord } from "../src/brain_train/review/record.mjs"
 import { createFakeClock } from "./helpers/fake-clock.mjs"
 import { fakeRunnerEnv, installFakeRunner, readFakeRunnerLog, writeFakeRunnerScenario } from "./helpers/fake-runner.mjs"
@@ -131,12 +132,221 @@ const ended = (world) => world.events.filter((event) => event.type === "review-a
 const TIMEOUT = { timeout: 20_000 }
 
 describe("runReviewRequest", TIMEOUT, () => {
+  it("waits for confirmed exit before replacing a silent reviewer or returning on cancellation", async () => {
+    for (const cancel of [false, true]) {
+      const clock = createFakeClock()
+      const world = createWorld({ clock, behaviors: { [B]: "exit0" } })
+      const launch = world.runAttempt
+      let alive = false
+      world.runAttempt = async args => {
+        assert.equal(alive, false, "no overlapping reviewers")
+        if (args.reviewer !== A) return launch(args)
+        alive = true
+        const exit = new Promise(resolve => args.signal.addEventListener("abort", () => {
+          clock.at(clock.elapsed() + 500, () => { alive = false; resolve({ exitCode: null }) })
+        }))
+        return { exit }
+      }
+      if (cancel) clock.at(MIN, () => { world.lane.status = "in-progress" })
+      await run(world, { maxAttempts: 2 })
+      assert.equal(alive, false)
+      assert.equal(world.starts.length, cancel ? 1 : 2)
+      assert.equal(world.dispatched.length, cancel ? 0 : 1)
+    }
+  })
+
+  it("does not replace a worker of uncertain ownership, even on reattach", async () => {
+    const clock = createFakeClock()
+    const world = createWorld({ clock })
+    world.runAttempt = async () => ({ exit: new Promise(() => {}) })
+    const options = { maxAttempts: 2 }
+    for (let i = 0; i < 2; i++) {
+      assert.deepEqual(await run(world, options), { outcome: "escalation", reason: "stop-unconfirmed" })
+      assert.equal(world.starts.length, 1)
+    }
+    assert.equal(world.events.filter(event => event.type === "review-escalation").length, 1)
+    assert.deepEqual(ended(world), [])
+    assert.ok(clock.elapsed() < 6 * MIN)
+  })
+
+  it("requires shutdown evidence for the held attempt before resuming", async () => {
+    const clock = createFakeClock()
+    const world = createWorld({ clock, behaviors: { [A]: "exit0" } })
+    const endedEvent = attemptId => world.writeEvent({ type: "review-attempt-ended",
+      details: { attemptId, outcome: "failed", detail: "operator-confirmed-stop", reason: "verified worker exit" } })
+    await endedEvent("old")
+    await world.writeEvent({ type: "review-escalation",
+      details: { requestId: "r1", attemptId: "old", reason: "stop-unconfirmed" } })
+    await endedEvent("different")
+    assert.equal((await run(world, { maxAttempts: 1 })).reason, "stop-unconfirmed")
+    assert.equal(world.starts.length, 0)
+    await endedEvent("old")
+    assert.equal((await run(world, { maxAttempts: 1 })).outcome, "attempts-done")
+    assert.equal(world.starts.length, 1)
+  })
+
+  it("can verify a retired worker after cancellation or reassignment without reopening its verdict", async () => {
+    for (const cancel of [true, false]) {
+      const clock = createFakeClock()
+      const world = createWorld({ clock, behaviors: { [B]: { verdictAtMs: MIN } } })
+      const launch = world.runAttempt
+      world.runAttempt = args => args.reviewer === A ? { exit: new Promise(() => {}) } : launch(args)
+      clock.at(MIN, () => {
+        const before = { ...world.lane }
+        world.lane.reviewer = B
+        if (cancel) world.lane.status = "in-progress"
+        world.events.push({ type: "update", before, after: { ...world.lane }, actor: OWNER, recordedAt: clock.iso() })
+      })
+      await run(world, { maxAttempts: 1 })
+      assert.equal(foldReviewRecord(world.events).activeAttemptId, "")
+      const held = world.starts[0].attemptId
+      world.lane.status = "needs-review"
+      const resume = confirmStopped => run(world, { confirmStopped, candidates: { otherLab: [B] }, maxAttempts: 1 })
+      assert.equal((await resume(() => false)).reason, "stop-unconfirmed")
+      assert.equal(world.starts.length, 1)
+      const result = await resume(async ({ requestId, attemptId }) => requestId === "r1" && attemptId === held)
+      assert.equal(result.outcome, "verdict")
+      assert.deepEqual(world.starts.map(start => start.reviewer), [A, B])
+    }
+  })
+
+  it("does not resume or spin when the termination receipt cannot be saved", async () => {
+    const world = createWorld({ clock: createFakeClock() })
+    await world.writeEvent({ type: "review-escalation",
+      details: { requestId: "r1", attemptId: "old", reason: "stop-unconfirmed" } })
+    let confirmations = 0
+    const result = await run(world, {
+      confirmStopped: () => { assert.equal(++confirmations, 1); return true },
+      writeEvent: async () => {},
+    })
+    assert.equal(result.reason, "stop-unconfirmed")
+    assert.equal(confirmations, 1)
+    assert.equal(world.starts.length, 0)
+  })
+
+  it("keeps a committed verdict that races with shutdown", async () => {
+    const clock = createFakeClock()
+    const world = createWorld({ clock })
+    world.runAttempt = async ({ signal, attemptId }) => ({
+      exit: new Promise(resolve => signal.addEventListener("abort", () => {
+        clock.at(clock.elapsed() + 50, () => {
+          world.lane.status = "ready-for-pr"
+          world.events.push({ type: "resolve", actor: A, recordedAt: clock.iso(), details: { attemptId } })
+          resolve({ exitCode: 0 })
+        })
+      })),
+    })
+    assert.deepEqual(await run(world, { maxAttempts: 1 }), { outcome: "verdict", status: "ready-for-pr" })
+    assert.deepEqual(ended(world), [])
+    assert.equal(world.starts.length, 1)
+  })
+
+  it("does not reset the hard deadline when observing an attempt with recent progress", async () => {
+    const clock = createFakeClock()
+    const startedAt = clock.iso()
+    const world = createWorld({ clock, events: [
+      { type: "review-attempt", recordedAt: startedAt, details: {
+        requestId: "r1", attemptId: "prior", reviewer: A, tier: "other-lab", startedAt,
+      } },
+      { type: "review-pickup", recordedAt: startedAt, details: { attemptId: "prior" } },
+    ] })
+    await clock.sleep(44 * MIN)
+    await world.writeEvent({ type: "review-progress", details: { attemptId: "prior", at: clock.iso() } })
+    await run(world, { maxAttempts: 0 })
+    assert.deepEqual(ended(world), [["stopped-at-max", "attempt_max"]])
+    assert.equal(clock.elapsed(), 45 * MIN)
+    assert.equal(world.starts.length, 0)
+  })
+
+  it("honors the original deadline across 13 quiet minutes of supervised test progress", async () => {
+    const clock = createFakeClock()
+    const world = createWorld({ clock, behaviors: { [A]: { pickupAtMs: 1000 } } })
+    for (const minute of [4, 8, 12]) {
+      clock.at(minute * MIN, () => world.writeEvent({ type: "review-progress", actor: A,
+        details: { attemptId: world.starts[0].attemptId, at: clock.iso() } }))
+    }
+    await run(world, { maxAttempts: 1, policy: { ...POLICY, attemptMaxMs: 13 * MIN } })
+    assert.deepEqual(ended(world), [["stopped-at-max", "attempt_max"]])
+    assert.equal(clock.elapsed(), 13 * MIN)
+    assert.equal(world.aborted.length, 1)
+  })
+
   it("returns the new status once a verdict arrives, without dispatching again", async () => {
     const clock = createFakeClock()
     const world = createWorld({ clock, behaviors: { [A]: { pickupAtMs: 30_000, outputUntilMs: 3 * MIN, verdictAtMs: 3 * MIN } } })
     assert.deepEqual(await run(world), { outcome: "verdict", status: "ready-for-pr" })
     assert.deepEqual(world.dispatched.map((item) => item.reviewer), [A])
     assert.equal(world.starts[0].reason, "", "a review-attempt that keeps the reviewer has no reason")
+  })
+
+  it("tries a healthy independent reviewer after a missing executable without holding the lane", async () => {
+    const clock = createFakeClock()
+    const world = createWorld({ clock, behaviors: { [B]: { verdictAtMs: MIN } } })
+    const launch = world.runAttempt
+    world.runAttempt = async args => {
+      if (args.reviewer === A) throw Object.assign(new Error("spawn ENOENT"), { code: "ENOENT" })
+      return launch(args)
+    }
+    assert.equal((await run(world)).outcome, "verdict")
+    assert.deepEqual(world.starts.map(item => item.reviewer), [A, B])
+    assert.deepEqual(ended(world), [["failed", "launch-failed"]])
+  })
+
+  it("handles a resolved spawn failure from the CLI launcher", async () => {
+    const world = createWorld({ clock: createFakeClock(), behaviors: { [B]: { verdictAtMs: MIN } } })
+    const launch = world.runAttempt
+    world.runAttempt = args => args.reviewer === A
+      ? { exit: Promise.resolve({ status: "failed", exitCode: 1, error: "spawn codex ENOENT" }) }
+      : launch(args)
+    assert.equal((await run(world)).outcome, "verdict")
+    assert.deepEqual(ended(world), [["failed", "launch-failed"]])
+  })
+
+  it("holds when exit reporting fails after a handle was returned", async () => {
+    const world = createWorld({ clock: createFakeClock() })
+    world.runAttempt = async () => ({ exit: Promise.reject(Object.assign(new Error("lost observer"), { code: "ENOENT" })) })
+    assert.equal((await run(world, { maxAttempts: 2 })).reason, "stop-unconfirmed")
+    assert.equal(world.starts.length, 1)
+  })
+
+  it("does not infer worker exit from a missing exit promise or an empty rejection", async () => {
+    for (const handle of [() => ({}), () => ({ exit: Promise.reject() })]) {
+      const world = createWorld({ clock: createFakeClock() })
+      world.runAttempt = handle
+      assert.equal((await run(world, { maxAttempts: 2 })).reason, "stop-unconfirmed")
+      assert.equal(world.starts.length, 1)
+    }
+  })
+
+  it("never treats a timeout with stale quota output as a quota exit", async () => {
+    for (const timeout of [{ status: "timed-out" }, { timedOut: true }]) {
+      const world = createWorld({ clock: createFakeClock() })
+      world.runAttempt = async () => ({
+        executable: "codex", exit: Promise.resolve({ ...timeout, exitCode: 1 }), tail: () => QUOTA_TAIL,
+      })
+      await run(world, { maxAttempts: 1 })
+      assert.deepEqual(ended(world), [["stopped-at-max", "attempt_max"]])
+    }
+  })
+
+  it("excludes prior authors and records the fallback only after exhausting independent options", async () => {
+    const config = { agents: { runners: {
+      [OWNER]: "claude -p", prior: "claude -p", [A]: "codex exec", [SAME]: "claude -p",
+    } } }
+    const scope = { owner: OWNER, authorHistory: ["PRIOR"] }
+    const candidates = orderCandidates(config, scope)
+    assert.equal(checkReviewerLab(config, { ...scope, reviewer: SAME }).allowed, false)
+    const world = createWorld({ clock: createFakeClock(), behaviors: { [A]: "quota", [SAME]: { verdictAtMs: MIN } } })
+    assert.equal((await run(world, { candidates })).outcome, "verdict")
+    const record = foldReviewRecord(world.events)
+    assert.deepEqual([...new Set(world.dispatched.map(item => item.reviewer))], [A, SAME])
+    assert.ok(world.dispatched.at(-1).at >= POLICY.otherLabWindowMs)
+    assert.equal(world.dispatched.at(-1).sameLab, true)
+    assert.equal(record.fallbackReason, "other-lab-unavailable")
+    const none = orderCandidates(config, { owner: OWNER, authorHistory: ["prior", A, SAME] })
+    const pending = createWorld({ clock: createFakeClock() })
+    assert.deepEqual(await run(pending, { candidates: none }), { outcome: "escalation", reason: "no-reviewer" })
+    assert.equal(pending.starts.length, 0)
   })
 
   it("ends a quota exit as tool_unavailable and dispatches the next other-lab reviewer at once", async () => {
@@ -359,8 +569,8 @@ describe("runReviewRequest with a real runner process", TIMEOUT, () => {
       now: () => Date.now(),
       newId,
     })
-    assert.equal(result.outcome, "escalation")
-    await Promise.all(children.map((child) => new Promise((resolve) => (child.exitCode !== null || child.signalCode ? resolve() : child.on("close", resolve)))))
+    assert.deepEqual(result, { outcome: "escalation", reason: "no-reviewer" })
+    assert.ok(children.every(child => child.exitCode !== null || child.signalCode), "all children stopped before return")
     assert.ok(children.length >= 2, `re-probed at the silence limit: ${children.length} starts`)
     // Each runner ended by the abort's SIGTERM: a slow machine may kill it
     // before node has installed its handler (signal SIGTERM) or after (the
