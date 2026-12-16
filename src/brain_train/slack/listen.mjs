@@ -24,10 +24,10 @@
 // nothing here imports core.mjs.
 
 import { existsSync } from "node:fs"
-import { isFeatureEnabled } from "../repo_mode.mjs"
-import { runCommand } from "./commands.mjs"
 import fs from "node:fs/promises"
 import path from "node:path"
+import { isFeatureEnabled } from "../repo_mode.mjs"
+import { runCommand } from "./commands.mjs"
 import { authTest, classifySlackError, ERROR_CLASSES, postMessage } from "./client.mjs"
 import { developerLabel, getListenerSettings, servedRepositories } from "./config.mjs"
 import { loadSlackCredentials } from "./credentials.mjs"
@@ -201,13 +201,18 @@ export async function createListener({
   let lease = null
   let stopTimer = () => {}
   let lost = false
+  const commandAbort = new AbortController()
+  const loseLease = () => {
+    lost = true
+    commandAbort.abort()
+  }
 
   // True while this listener may act: its lease file still holds its
   // record. Read synchronously, so nothing runs between the check and the
   // call that follows it.
   const stillMine = () => {
     if (lost) return false
-    if (lease && !lease.isMineSync()) lost = true
+    if (lease && !lease.isMineSync()) loseLease()
     return !lost
   }
   // Every Slack call the listener makes goes through here: its reads, its
@@ -235,7 +240,7 @@ export async function createListener({
     if (lost) return false
     const written = writeInbox(slackDir, next, { beforeRename: () => !lease || lease.isMineSync() })
     if (!written) {
-      lost = true
+      loseLease()
       return false
     }
     state = next
@@ -293,25 +298,33 @@ export async function createListener({
     return context
   }
 
-  const pendingCommands = new Set()
+  // Serialize commands per repository, without blocking the polling cycle.
+  // Each tail includes all earlier work and rechecks authority at dispatch.
+  const pendingCommands = new Map()
   const finishedCommands = []
+  const dispatchCommand = action => runCommand(action, {
+    cli: cliPath, env: homeEnv, slackDir, short, signal: commandAbort.signal,
+    async read() {
+      const roster = await reading.readRoster(action.repo)
+      const context = await authorized(action)
+      Object.assign(context.target, roster)
+      return context
+    },
+    readLane: async (repo, lane) => (await reading.readLanes(repo, { includeArchived: false })).find(item => item.laneId === lane),
+    enteredByPrPoll: reading.enteredByPrPoll,
+    authorize: action.verb === "poll-pr" ? authorized : undefined,
+    canStart: () => lease && stillMine() && !profileAbort.signal.aborted && !pausedThisCycle &&
+      !existsSync(path.join(slackDir, PAUSE_FILE)) && !existsSync(path.join(slackDir, STOP_FILE)),
+  }).then(result => finishedCommands.push({ action, result }), () => finishedCommands.push({ action }))
+
   const startCommand = action => {
-    const work = runCommand(action, {
-      cli: cliPath, env: homeEnv, slackDir, short,
-      async read() {
-        const roster = await reading.readRoster(action.repo)
-        const context = await authorized(action)
-        Object.assign(context.target, roster)
-        return context
-      },
-      readLane: async (repo, lane) => (await reading.readLanes(repo, { includeArchived: false })).find(item => item.laneId === lane),
-      enteredByPrPoll: reading.enteredByPrPoll,
-      authorize: action.verb === "poll-pr" ? authorized : undefined,
-      canStart: () => lease && stillMine() && !profileAbort.signal.aborted && !pausedThisCycle &&
-        !existsSync(path.join(slackDir, PAUSE_FILE)) && !existsSync(path.join(slackDir, STOP_FILE)),
-    }).then(result => finishedCommands.push({ action, result }), () => finishedCommands.push({ action }))
-      .finally(() => pendingCommands.delete(work))
-    pendingCommands.add(work)
+    const previous = pendingCommands.get(action.repo) || Promise.resolve()
+    const work = previous.then(() => {
+      if (!commandAbort.signal.aborted) return dispatchCommand(action)
+    }).finally(() => {
+      if (pendingCommands.get(action.repo) === work) pendingCommands.delete(action.repo)
+    })
+    pendingCommands.set(action.repo, work)
   }
 
   const postFinishedCommands = async () => {
@@ -343,7 +356,7 @@ export async function createListener({
             startCommand(action)
             break
           }
-          log(`command ${field(action.verb)} from ${action.channel} ${action.ts}: not built yet`)
+          log(`command ${field(action.verb)} from ${action.channel} ${action.ts}: unavailable`)
           await post(action.channel, action.thread, LISTEN_NOTES.commandsNotBuilt)
           break
         case "turn": {
@@ -839,7 +852,7 @@ export async function createListener({
       lease = taken.lease
       // Another listener may have written the state since this one was built.
       state = readState()
-      stopTimer = startLeaseTimer(lease, { onLost: () => { lost = true } })
+      stopTimer = startLeaseTimer(lease, { onLost: loseLease })
       profile = { ok: false, reason: "the profile check is running" }
       profileReady = checkProfileAtStart()
         .catch((error) => ({ ok: false, reason: `the profile check failed to run (${field(error?.code || error?.message)})` }))
@@ -863,7 +876,7 @@ export async function createListener({
     },
 
     commandsSettled() {
-      return Promise.all([...pendingCommands])
+      return Promise.all([...pendingCommands.values()])
     },
 
     /** Resolves when the start-up profile check has finished or was cancelled. */
@@ -874,7 +887,7 @@ export async function createListener({
     /** One cycle of the plan's seven steps. */
     async cycle() {
       if (lost || (lease && !lease.isMineSync())) {
-        lost = true
+        loseLease()
         stopTimer()
         return { status: "lost-lease" }
       }
@@ -921,9 +934,10 @@ export async function createListener({
 
     /** Stop the lease timer and release the lease. */
     async stop() {
+      commandAbort.abort()
       profileAbort.abort()
       for (const turn of running.values()) turn.controller.abort()
-      await Promise.all([profileReady, ...[...running.values()].map((turn) => turn.promise)])
+      await Promise.all([profileReady, listener.commandsSettled(), ...[...running.values()].map((turn) => turn.promise)])
       stopTimer()
       if (lease && !lost) await lease.release()
       lease = null

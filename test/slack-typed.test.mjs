@@ -1,6 +1,7 @@
 import test from "node:test"
 import assert from "node:assert/strict"
 import fs from "node:fs/promises"
+import { setTimeout as delay } from "node:timers/promises"
 import os from "node:os"
 import path from "node:path"
 import { createFakeSlack } from "./helpers/fake-slack.mjs"
@@ -27,8 +28,10 @@ async function fixture(t, command, options = {}) {
   const slackDir = path.join(home, "slack")
   const features = { slack: true, slack_listen: true, pr_flow: true }
   const calls = []
+  const cliPath = path.join(home, "fake-cli.cjs")
+  if (options.script) await fs.writeFile(cliPath, options.script)
   const readers = {
-    readConfig: () => ({ features, pr_flow: { enabled: true }, slack: { orchestrator: { max_commands_per_hour: 1 } } }),
+    readConfig: () => ({ features, pr_flow: { enabled: true }, slack: { orchestrator: { max_commands_per_hour: options.limit || 1 } } }),
     readRoster: () => ({ laneIds: ["a"], agents: [] }),
     readLanes: () => [{ laneId: "a", status: "pr-review" }],
     ...options,
@@ -37,8 +40,8 @@ async function fixture(t, command, options = {}) {
   async function start() {
     const listener = await createListener({
       home, env: { PATH: process.env.PATH, BTRAIN_AGENT: "codex" }, readers,
-      cliPath: path.join(home, "fake-cli"), fetch: fake.fetch, now: () => now,
-      short: async (argv, opts) => {
+      cliPath, fetch: fake.fetch, now: () => now,
+      short: options.script ? undefined : async (argv, opts) => {
         options.started?.()
         calls.push({ argv, opts })
         return options.result || { code: 0, stdout: "private-output\nhandoff updated: ready-to-merge\n" }
@@ -96,13 +99,13 @@ test("a slow command never holds the cycle and a revoked operator gets no result
 
 for (const reason of ["status", "feature", "pause", "stop", "unconfirmed", "revoked", "lease"]) {
   test("poll-pr fails closed on " + reason, async t => {
-    let reads = 0
+    let reads = 0, stopping
     const f = await fixture(t, "poll-pr lane=a", {
       readLanes: async () => {
         if (++reads === 1) {
           if (reason === "feature") f.features.pr_flow = false
           if (reason === "pause") await setPaused(f.slackDir)
-          if (reason === "stop") await f.listener.stop()
+          if (reason === "stop") stopping = f.listener.stop()
         }
         const status = reason === "unconfirmed" ? "changes-requested" : reason === "status" && reads > 1 ? "needs-review" : "pr-review"
         if (reads === 2 && reason === "revoked") f.features.slack_listen = false
@@ -113,6 +116,7 @@ for (const reason of ["status", "feature", "pause", "stop", "unconfirmed", "revo
     })
     await f.listener.cycle()
     await f.listener.commandsSettled()
+    await stopping
     assert.ok(reads)
     assert.equal(f.calls.length, 0)
     if (!["stop", "lease", "revoked"].includes(reason)) {
@@ -170,4 +174,51 @@ test("retry-review cannot launch a child without a loop status guard", async t =
   await f.listener.commandsSettled()
   assert.equal(f.calls.length, 0)
   assert.equal(f.posts.length, 1)
+})
+
+for (const reason of ["stop", "lease loss"]) {
+  test(reason + " cancels an active child and orderly stop holds the lease until exit", async t => {
+    let started, finish
+    const launched = new Promise(resolve => { started = resolve })
+    const result = new Promise(resolve => { finish = resolve })
+    const f = await fixture(t, "flush", { result, started })
+    await f.listener.cycle()
+    await launched
+    const lock = path.join(f.slackDir, "listen.lock")
+    let stopping
+    try {
+      if (reason === "stop") {
+        stopping = f.listener.stop()
+        await new Promise(resolve => setImmediate(resolve))
+        await fs.access(lock)
+      } else {
+        await fs.unlink(lock)
+        assert.equal((await f.listener.cycle()).status, "lost-lease")
+      }
+      assert.equal(f.calls[0].opts.signal?.aborted, true)
+    } finally {
+      finish({ code: 1 })
+      await stopping
+    }
+    if (reason === "stop") await assert.rejects(fs.access(lock), { code: "ENOENT" })
+    assert.equal(f.posts.length, 0)
+  })
+}
+
+test("stop reaps the executable before releasing its lease and cancels queued work", async t => {
+  const f = await fixture(t, "flush", {
+    limit: 2,
+    script: 'require("node:fs").appendFileSync("started", process.pid + "\\n"); setInterval(() => {}, 1000)',
+  })
+  f.fake.history("C0000FAKE", ["flush", "status"].map((verb, index) => ({
+    type: "message", user: "U0000OPER", ts: "170000000" + index + ".000000", text: "btrain> " + verb,
+  })))
+  await f.listener.cycle()
+  const started = () => fs.readFile(path.join(f.repo, "started"), "utf8").catch(() => "")
+  for (let i = 0; i < 250 && !await started(); i++) await delay(20)
+  assert.ok(await started())
+  await f.listener.stop()
+  const ids = (await started()).trim().split("\n")
+  assert.equal(ids.length, 1)
+  assert.throws(() => process.kill(Number(ids[0]), 0), { code: "ESRCH" })
 })

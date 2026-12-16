@@ -13,11 +13,16 @@ export function childEnvironment(env = process.env) {
   return clean
 }
 
-function short(argv, { cli, cwd, env }) {
+function short(argv, { cli, cwd, env, signal }) {
   return new Promise(resolve => {
-    execFile(process.execPath, [cli, ...argv], { cwd, env, timeout: 60_000 }, (error, stdout) => {
+    // AbortSignal on execFile can call back with AbortError before exit.
+    // Kill explicitly and wait for the normal close callback before release.
+    const kill = () => child.kill("SIGKILL")
+    const child = execFile(process.execPath, [cli, ...argv], { cwd, env, timeout: 60_000, killSignal: "SIGKILL" }, (error, stdout) => {
+      signal?.removeEventListener("abort", kill)
       resolve({ code: error ? Number.isInteger(error.code) ? error.code : 1 : 0, stdout })
     })
+    signal?.addEventListener("abort", kill, { once: true })
   })
 }
 
@@ -79,13 +84,14 @@ export async function runCommand(input, deps) {
   if (children.length !== 1) throw new Error("Expected one command")
   const [{ argv, detached }] = children
   const result = { verb: action.verb, repo: action.repo, lane: values.lane || "" }
+  if (deps.authorize) await deps.authorize(action)
+  if (deps.canStart && !deps.canStart()) throw new Error("Listener no longer active")
+  if (deps.signal?.aborted) throw new Error("Listener stopped")
   if (detached) {
     const child = await deps.detachWithStatusGuard(argv, options)
     return { loop: { ...result, ...child, startedAt: new Date().toISOString(), channel: action.channel, thread: action.thread } }
   }
-  if (deps.authorize) await deps.authorize(action)
-  if (deps.canStart && !deps.canStart()) throw new Error("Listener no longer active")
-  const { code, stdout } = await (deps.short || short)(argv, options)
+  const { code, stdout } = await (deps.short || short)(argv, { ...options, signal: deps.signal })
   const status = action.verb === "poll-pr" && /^handoff updated:\s*(ready-to-merge|pr-review|changes-requested|resolved)\s*$/m.exec(stdout)?.[1]
   return { ...result, code, ...(status ? { status } : {}) }
 }
