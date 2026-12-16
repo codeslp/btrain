@@ -67,3 +67,27 @@ whether the channel was readable. Check separately for commands blocked or
 failed by publishing and for secrets or agent-generated mentions. The
 report leaves human judgments unset and cannot authorize a rollout.
 Publishing to any further repository requires its own opt-in.
+
+## Separate listener pilot for btrain
+
+On 2026-12-16 the owner opted btrain into listening. The existing publisher
+had recorded more than a week of lane activity. Earlier timings and operator
+ratings are still missing. This opt-in does not certify either pilot.
+
+The repository enables both Slack features. Other repositories retain their
+own settings. Listening also requires a registered checkout, local Slack
+credentials, an operator, a mapped channel and a running listener. Core
+commands work without this setup.
+
+Start one listener with `btrain slack listen`. It serves all eligible mappings
+in that btrain home. Only the configured operator can issue a typed command.
+Use `btrain> status` to refresh cards or mention the bot to ask a question.
+Conversation replies require a passing runner profile and consume the
+configured runner's usage. The offline evaluation simulator is separate.
+
+Use `btrain> pause` to suspend input across the home and
+`btrain slack listen --resume` to discard the paused interval and resume.
+Use `btrain slack listen --stop` for a foreground listener. Stop any service
+manager that would restart it. To keep only publishing in this repository,
+set `slack_listen = false` under `[features]`. Setting `slack = false`
+disables both features here.
