@@ -2007,16 +2007,31 @@ export async function runPrRequestReview(repoRoot, options = {}) {
 function approvedReview(lane, { events, head }) {
   if (!head || lane.reviewHead !== head) return null
   const claim = eventsSinceLastClaim(events)
-  const verdict = claim.findLast(event => ["resolve", "review-request", "request-changes", "review-attempt", "fix-applied"].includes(event.type))
+  const verdict = claim.findLast(event => ["resolve", "review-request", "request-changes", "review-attempt",
+    "fix-applied", "fix-confirmed"].includes(event.type))
   const record = foldReviewRecord(claim)
   const attempt = record.attempts.at(-1)
-  if (verdict?.type !== "resolve" || verdict.after?.status !== "ready-for-pr" || verdict.actor !== lane.reviewer ||
-      !attempt?.id || attempt.id !== verdict.details?.attemptId || attempt.reviewer !== lane.reviewer ||
-      attempt.verdict !== "resolve" || attempt.head !== head || !record.request?.id ||
-      attempt.requestId !== record.request.id || record.request.head !== head) return null
+  if (verdict?.after?.status !== "ready-for-pr" || !attempt?.id || attempt.reviewer !== lane.reviewer ||
+      !record.request?.id || attempt.requestId !== record.request.id || attempt.head !== record.request.head) return null
+
   const confirmation = claim.findLast(event => event.type === "fix-confirmed")
-  return { tier: record.tier, fallbackReason: record.fallbackReason,
-    fix: confirmation?.actor === lane.owner ? record.fix : null }
+  const fix = record.fix
+  const author = fix?.attemptId && record.attempts.find(item => item.id === fix.attemptId)
+  const confirmed = fix?.confirmed && confirmation?.actor === lane.owner &&
+    confirmation.details?.fixHead === fix.head && author?.tier === "other-lab" &&
+    author.verdict === "fix" && author.reviewer === fix.author && author.head === fix.base
+
+  const commits = confirmation?.details?.confirmedCommits
+  const retained = confirmed && Array.isArray(commits) && commits.some(commit => fix.commits.includes(commit))
+  if (verdict.type === "fix-confirmed") {
+    // Direct confirmation approves the fix head, not the original request head.
+    if (!retained || !commits.includes(head) || fix.how !== "confirm-fix" || author !== attempt || fix.head !== head) return null
+  } else if (verdict.type !== "resolve" || verdict.actor !== lane.reviewer ||
+      attempt.id !== verdict.details?.attemptId || attempt.verdict !== "resolve" || attempt.head !== head) {
+    return null
+  }
+  const showFix = retained && (verdict.type === "fix-confirmed" || fix.how === "amend")
+  return { tier: record.tier, fallbackReason: record.fallbackReason, fix: showFix ? fix : null }
 }
 
 export function buildPrBody(lane, evidence) {

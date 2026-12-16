@@ -594,8 +594,13 @@ describe("spec 023 invariants", () => {
       const lane = { reviewer, owner: "first", reviewHead: head }
       const events = [
         { type: "claim" },
-        { type: "fix-applied", actor: "third", details: { fixHead: "a".repeat(40) } },
-        { type: "fix-confirmed", actor: "first", details: { how: "amended" } },
+        { type: "review-request", details: { requestId: "old", head: "0".repeat(40) } },
+        { type: "review-attempt", details: { requestId: "old", attemptId: "fix", head: "0".repeat(40),
+          reviewer: "third", tier: "other-lab" } },
+        { type: "fix-applied", actor: "third", details: { attemptId: "fix", fixBase: "0".repeat(40),
+          fixHead: "a".repeat(40), commits: ["a".repeat(40)] } },
+        { type: "fix-confirmed", actor: "first", details: { how: "amend", fixHead: "a".repeat(40),
+          confirmedCommits: ["a".repeat(40)] } },
         { type: "review-request", details: { requestId: "one", head } },
         { type: "review-attempt", details: { requestId: "one", attemptId: "two", head, reviewer,
           tier: "same-lab", reason: "other-lab-unavailable" } },
@@ -606,16 +611,43 @@ describe("spec 023 invariants", () => {
       assert.match(render(events), /other-lab-unavailable/)
       assert.match(render(events), /reviewer fix: confirmed/i)
       assert.doesNotMatch(render(events.filter(e => e.type !== "fix-confirmed")), /reviewer fix/i)
-      for (const rows of [events.slice(0, -1), [...events, { type: "claim" }], [...events, events[3]],
+      for (const rows of [events.slice(0, -1), [...events, { type: "claim" }], [...events, events[5]],
         [...events.slice(0, -1), { ...events.at(-1), actor: "someone-else" }]]) {
         assert.doesNotMatch(render(rows), /review tier|reviewer fix/i)
       }
       assert.doesNotMatch(buildPrBody(lane, { events, head: "c".repeat(40) }), /review tier/i)
-      events[4].details.reason = "@private"
+      events[6].details.reason = "@private"
       assert.doesNotMatch(render(events), /@private/)
-      events[4].details.tier = "other-lab"
+      events[6].details.tier = "other-lab"
       assert.match(render(events), /review tier: other-lab/i)
       assert.doesNotMatch(render(events), /fallback/i)
+    })
+
+    it("shows an owner-confirmed fix on the published fix head without a second resolve", async () => {
+      const { buildPrBody } = await import("../src/brain_train/pr-flow.mjs")
+      const head = "a".repeat(40)
+      const fixHead = "b".repeat(40)
+      const lane = { owner: "first", reviewer: "second", reviewHead: fixHead }
+      const events = [
+        { type: "claim" },
+        { type: "review-request", details: { requestId: "r", head } },
+        { type: "review-attempt", details: { requestId: "r", attemptId: "t", head,
+          reviewer: lane.reviewer, tier: "other-lab" } },
+        { type: "fix-applied", actor: lane.reviewer, details: { attemptId: "t", fixBase: head, fixHead, commits: [fixHead] } },
+        { type: "fix-confirmed", actor: lane.owner, after: { status: "ready-for-pr" },
+          details: { how: "confirm-fix", fixHead, confirmedCommits: [fixHead] } },
+      ]
+      const render = rows => buildPrBody(lane, { events: rows, head: fixHead })
+      assert.match(render(events), /review tier: other-lab/i)
+      assert.match(render(events), /reviewer fix: confirmed/i)
+      for (const [index, patch] of [[2, { tier: "same-lab" }], [3, { attemptId: "stale" }],
+        [3, { fixBase: fixHead }], [4, { fixHead: head }], [4, { confirmedCommits: [] }], [4, { how: "amend" }]]) {
+        const invalid = structuredClone(events)
+        Object.assign(invalid[index].details, patch)
+        assert.doesNotMatch(render(invalid), /review tier|reviewer fix/i)
+      }
+      events.at(-1).actor = lane.reviewer
+      assert.doesNotMatch(render(events), /review tier|reviewer fix/i)
     })
   })
 
