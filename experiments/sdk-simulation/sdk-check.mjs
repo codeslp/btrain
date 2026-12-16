@@ -3,13 +3,17 @@ import assert from "node:assert/strict"
 import net from "node:net"
 import { simulate, invoke } from "./simulate.mjs"
 
-test("both schedules and both comparison families run through the SDK with no sockets", async t => {
+function denyNetwork(t) {
   let network = 0
   const deny = () => { network++; throw Error("Unexpected network access") }
   t.mock.method(net.Socket.prototype, "connect", deny)
   t.mock.method(globalThis, "fetch", deny)
+  t.after(() => assert.equal(network, 0))
+}
+
+test("both schedules and both comparison families run through the SDK with no sockets", async t => {
+  denyNetwork(t)
   const report = await simulate()
-  assert.equal(network, 0)
   assert.equal(report.simulated, true)
   assert.equal(report.spendUSD, 0)
   assert.equal(report.promotionAllowed, false)
@@ -28,7 +32,8 @@ test("both schedules and both comparison families run through the SDK with no so
   }
 })
 
-test("API errors, invalid output and cancellation cannot trigger live fallback", async () => {
+test("API errors, invalid output and cancellation cannot trigger live fallback", async t => {
+  denyNetwork(t)
   await assert.rejects(invoke("rate-limit"), error => error.status === 429)
   await assert.rejects(invoke("invalid"), /Malformed simulated output/)
   const controller = new AbortController()

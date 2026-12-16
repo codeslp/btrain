@@ -10,6 +10,9 @@ npm test
 npm run simulate
 ```
 
+The dedicated test command runs `sdk-check.mjs`. The root experiment suite
+can run without installing this optional package.
+
 The SDK serializes Responses API calls and parses in-memory HTTP responses.
 A random disposable string satisfies the client constructor. No API key,
 account, endpoint configuration, Slack setup or live access is needed.
