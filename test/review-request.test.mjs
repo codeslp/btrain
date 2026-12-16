@@ -173,7 +173,7 @@ describe("runReviewRequest", TIMEOUT, () => {
     const clock = createFakeClock()
     const world = createWorld({ clock, behaviors: { [A]: "exit0" } })
     const endedEvent = attemptId => world.writeEvent({ type: "review-attempt-ended",
-      details: { attemptId, outcome: "failed", detail: "operator-confirmed-stop" } })
+      details: { attemptId, outcome: "failed", detail: "operator-confirmed-stop", reason: "verified worker exit" } })
     await endedEvent("old")
     await world.writeEvent({ type: "review-escalation",
       details: { requestId: "r1", attemptId: "old", reason: "stop-unconfirmed" } })
@@ -183,6 +183,45 @@ describe("runReviewRequest", TIMEOUT, () => {
     await endedEvent("old")
     assert.equal((await run(world, { maxAttempts: 1 })).outcome, "attempts-done")
     assert.equal(world.starts.length, 1)
+  })
+
+  it("can verify a retired worker after cancellation or reassignment without reopening its verdict", async () => {
+    for (const cancel of [true, false]) {
+      const clock = createFakeClock()
+      const world = createWorld({ clock, behaviors: { [B]: { verdictAtMs: MIN } } })
+      const launch = world.runAttempt
+      world.runAttempt = args => args.reviewer === A ? { exit: new Promise(() => {}) } : launch(args)
+      clock.at(MIN, () => {
+        const before = { ...world.lane }
+        world.lane.reviewer = B
+        if (cancel) world.lane.status = "in-progress"
+        world.events.push({ type: "update", before, after: { ...world.lane }, actor: OWNER, recordedAt: clock.iso() })
+      })
+      await run(world, { maxAttempts: 1 })
+      assert.equal(foldReviewRecord(world.events).activeAttemptId, "")
+      const held = world.starts[0].attemptId
+      world.lane.status = "needs-review"
+      const resume = confirmStopped => run(world, { confirmStopped, candidates: { otherLab: [B] }, maxAttempts: 1 })
+      assert.equal((await resume(() => false)).reason, "stop-unconfirmed")
+      assert.equal(world.starts.length, 1)
+      const result = await resume(async ({ requestId, attemptId }) => requestId === "r1" && attemptId === held)
+      assert.equal(result.outcome, "verdict")
+      assert.deepEqual(world.starts.map(start => start.reviewer), [A, B])
+    }
+  })
+
+  it("does not resume or spin when the termination receipt cannot be saved", async () => {
+    const world = createWorld({ clock: createFakeClock() })
+    await world.writeEvent({ type: "review-escalation",
+      details: { requestId: "r1", attemptId: "old", reason: "stop-unconfirmed" } })
+    let confirmations = 0
+    const result = await run(world, {
+      confirmStopped: () => { assert.equal(++confirmations, 1); return true },
+      writeEvent: async () => {},
+    })
+    assert.equal(result.reason, "stop-unconfirmed")
+    assert.equal(confirmations, 1)
+    assert.equal(world.starts.length, 0)
   })
 
   it("keeps a committed verdict that races with shutdown", async () => {
@@ -250,6 +289,16 @@ describe("runReviewRequest", TIMEOUT, () => {
     }
     assert.equal((await run(world)).outcome, "verdict")
     assert.deepEqual(world.starts.map(item => item.reviewer), [A, B])
+    assert.deepEqual(ended(world), [["failed", "launch-failed"]])
+  })
+
+  it("handles a resolved spawn failure from the CLI launcher", async () => {
+    const world = createWorld({ clock: createFakeClock(), behaviors: { [B]: { verdictAtMs: MIN } } })
+    const launch = world.runAttempt
+    world.runAttempt = args => args.reviewer === A
+      ? { exit: Promise.resolve({ status: "failed", exitCode: 1, error: "spawn codex ENOENT" }) }
+      : launch(args)
+    assert.equal((await run(world)).outcome, "verdict")
     assert.deepEqual(ended(world), [["failed", "launch-failed"]])
   })
 
@@ -520,7 +569,7 @@ describe("runReviewRequest with a real runner process", TIMEOUT, () => {
       now: () => Date.now(),
       newId,
     })
-    assert.equal(result.outcome, "escalation")
+    assert.deepEqual(result, { outcome: "escalation", reason: "no-reviewer" })
     assert.ok(children.every(child => child.exitCode !== null || child.signalCode), "all children stopped before return")
     assert.ok(children.length >= 2, `re-probed at the silence limit: ${children.length} starts`)
     // Each runner ended by the abort's SIGTERM: a slow machine may kill it

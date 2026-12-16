@@ -15,7 +15,12 @@
 //                           executable? }
 //   now(), sleep(ms)      time, so a test runs a 15-minute window in milliseconds
 //
-// and, optionally, `probe(reviewer)` (the runner table's presence probe),
+// A resolved exit confirms termination, including CLI spawn failures. Reject
+// the exit promise if termination is uncertain. The optional trusted host
+// confirmStopped({ requestId, attemptId }) must verify the original process
+// group is gone, even after ownership changes, before returning true.
+//
+// Other optional inputs are `probe(reviewer)` (the runner table's presence probe),
 // `lock` (a holder from request-lock.mjs, checked before every dispatch),
 // `newId()`, `executableOf(reviewer)`, and `extraSignals` per executable.
 //
@@ -116,16 +121,23 @@ function includesName(list, name) {
 
 // A new request, head or reviewer cannot prove an earlier worker stopped.
 // Clear a hold only with a subsequent end event for that attempt.
-function shutdownPending(events) {
-  const pending = new Set()
+function pendingShutdown(events) {
+  const pending = new Map()
   for (const event of eventsSinceLastClaim(events)) {
-    if (event.type === "review-escalation" && event.details?.reason === ESCALATION_REASONS.STOP_UNCONFIRMED) {
-      pending.add(event.details.attemptId)
-    } else if (event.type === "review-attempt-ended" && event.details?.attemptId) {
-      pending.delete(event.details.attemptId)
+    const { attemptId, requestId, reason, detail } = event.details || {}
+    if (event.type === "review-escalation" && reason === ESCALATION_REASONS.STOP_UNCONFIRMED) {
+      pending.set(attemptId, { requestId, attemptId })
+    } else if (event.type === "review-attempt-ended" && attemptId &&
+        ((detail === "operator-confirmed-stop" && typeof reason === "string" && reason.trim()) ||
+         (detail === "worker-exit-verified" && requestId && pending.get(attemptId)?.requestId === requestId))) {
+      pending.delete(attemptId)
     }
   }
-  return pending.size > 0
+  return pending.values().next().value
+}
+
+function timedOut(result) {
+  return result?.status === "timed-out" || result?.timedOut === true
 }
 
 /**
@@ -148,6 +160,7 @@ export async function runReviewRequest({
   readLane,
   startAttempt,
   runAttempt,
+  confirmStopped,
   now,
   sleep,
   probe = async () => true,
@@ -174,6 +187,7 @@ export async function runReviewRequest({
   // candidate is visited again, not only the one tried longest ago.
   let passStart = -Infinity
   let started = 0
+  const confirmations = new Set()
 
   const iso = () => new Date(now()).toISOString()
 
@@ -198,7 +212,7 @@ export async function runReviewRequest({
       // Let a synchronous abort handler settle without advancing the clock.
       await Promise.resolve()
       for (let ticks = 0; !entry.exited && ticks < 50; ticks++) await sleep(100)
-      if (!entry.exited || entry.exited.error) {
+      if (!entry.exited || entry.exitUnknown) {
         const lane = await readLane()
         await writeEvent(systemEvent(lane, "review-escalation", {
           requestId: entry.requestId, attemptId, reason: stopUnconfirmed.reason,
@@ -280,9 +294,9 @@ export async function runReviewRequest({
       const latest = await readLane()
       if (latest.status !== "needs-review") return verdict(latest.status)
       if (entry.launchFailed) return { ended: await endAttempt(lane, attempt, "failed", "launch-failed") }
-      if (entry.exited.error) return { ended: await endAttempt(lane, attempt, "failed", "exit-unavailable") }
+      if (entry.exitUnknown) return { ended: await endAttempt(lane, attempt, "failed", "exit-unavailable") }
       // A timeout can retain an old usage banner. Only classify genuine exits.
-      if (entry.exited.status === "timed-out" || entry.exited.timedOut === true) {
+      if (timedOut(entry.exited)) {
         return { ended: await endAttempt(lane, attempt, "stopped-at-max", "attempt_max") }
       }
       const executable = entry.handle.executable || executableOf(attempt.reviewer) || ""
@@ -340,13 +354,20 @@ export async function runReviewRequest({
       entry.handle = await runAttempt({ attemptId, reviewer, tier, sameLab: tier === "same-lab", head: record.request.head, signal: controller.signal })
       if (typeof entry.handle?.exit?.then !== "function") throw new Error("Missing runner exit promise")
       Promise.resolve(entry.handle.exit).then(
-        (value) => { entry.exited = value || { exitCode: null } },
-        (error) => { entry.exited = { exitCode: null, error: error || new Error("Runner exit unavailable") } },
+        (value) => {
+          entry.exited = value || { exitCode: null }
+          entry.launchFailed = value?.status === "failed" && Boolean(value.error) && !timedOut(value)
+        },
+        () => {
+          entry.exitUnknown = true
+          entry.exited = { exitCode: null }
+        },
       )
     } catch (error) {
       // A failed exec has no process to reap. A rejected exit from an
       // already returned handle still leaves worker ownership uncertain.
       entry.launchFailed = !entry.handle && ["ENOENT", "EACCES", "ENOEXEC", "ENOTDIR"].includes(error?.code)
+      entry.exitUnknown = !entry.launchFailed
       entry.handle ??= {}
       entry.exited = { exitCode: null, error: error || new Error("Runner launch unavailable") }
     }
@@ -363,7 +384,18 @@ export async function runReviewRequest({
       }
       const events = await readEvents()
       const record = foldReviewRecord(events, { status: lane.status })
-      if (shutdownPending(events)) return stopUnconfirmed
+      const held = pendingShutdown(events)
+      if (held) {
+        if (!held.attemptId || !held.requestId || confirmations.has(held.attemptId) || !confirmStopped ||
+            await confirmStopped({ ...held }) !== true) return stopUnconfirmed
+        if (lock && !await lock.stillHeld()) return { outcome: "lock-lost" }
+        // A writer can decline a stale append. Never spin or dispatch on a lost receipt.
+        confirmations.add(held.attemptId)
+        await writeEvent(systemEvent(lane, "review-attempt-ended", {
+          ...held, outcome: "failed", detail: "worker-exit-verified",
+        }))
+        continue
+      }
       const retired = await reconcile(record)
       if (retired === stopUnconfirmed) return stopUnconfirmed
       if (retired) continue // Lane and verdict may have changed during shutdown.
@@ -393,7 +425,7 @@ export async function runReviewRequest({
         } finally {
           const latest = activeAttempt(foldReviewRecord(await readEvents()))
           if (latest?.id === id) {
-            const timeout = result?.status === "timed-out"
+            const timeout = timedOut(result)
             await endAttempt(lane, latest, timeout ? "stopped-at-max" : "failed",
               timeout ? "attempt_max" : "exited without a verdict")
           }
