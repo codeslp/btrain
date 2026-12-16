@@ -145,9 +145,11 @@ WS8 uses the PR module’s lane-aware `getPrFlowConfig` wrapper around the core 
 - [x] T040 [WS8] Make `getPrFlowConfig` load every `[pr_flow.bots.<id>]` with its `lab`, and read `bot_pending_timeout`. Starts when PR #112 has merged.
 - [x] T041 [WS8] In `classifyPrReviewState`, take the lane's author labs: `ready-to-merge` needs every required bot clear and, when an outside-lab bot is configured, at least one of them clear on the head. `btrain pr status` names the bot that satisfies the requirement. Test a `codex` lane with `gh-codex` clear and an `anthropic` bot pending, a bot with no `lab`, and a lane with authors from two labs.
 - [x] T042 [WS8] In `runPrPoll`, request the next outside-lab bot once after `bot_pending_timeout`, and write `review-escalation` with reason `bots-silent` when every one is silent past its window. Add the two bot warnings to `review/doctor.mjs`.
-- [ ] T043 [WS9] Add the review tier, the fallback reason, and a line for a confirmed reviewer fix to `buildPrBody`. Test a PR body for a same-lab review.
+The generated body uses the existing review fold for the approved head only. It shows known tiers, catalogued fallback reasons and a confirmed reviewer fix when the owner confirmed it. The confirmation case is tested with synthetic events pending WS7. Custom PR text stays unchanged.
+
+- [x] T043 [WS9] Add the review tier, the fallback reason, and a line for a confirmed reviewer fix to `buildPrBody`. Test a PR body for a same-lab review.
 - [ ] T044 [WS9] Change the managed block template to "one lab writes, another lab reviews" with the two exceptions, update the `pre-handoff` skill and reviewer guidance, and document `[agents.labs]`, `[review]`, `[review.fixes]`, the two commands, and the override action in `README.md`. Call out in the PR that `btrain sync-templates` changes `CLAUDE.md` and `AGENTS.md` in every consuming repository.
-- [ ] T045 [WS9] In this repository's `.btrain/project.toml`, add `[agents.labs]` and an other-lab agent that is not Codex.
+- [x] T045 [WS9] In this repository's `.btrain/project.toml`, add `[agents.labs]` and an other-lab agent that is not Codex.
 - [ ] T046 [WS9] After two weeks of lanes, report the spec's measures: time from `needs-review` to the first verdict, the share of lanes at each tier, the share closed by `handoff fix`, and how often an owner amended a fix.
 
 **Independent check:** a lane authored by `codex` does not reach `ready-to-merge` on `gh-codex` alone when another lab's bot is configured, and a PR body names the tier of its local review.

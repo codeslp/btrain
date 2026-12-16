@@ -577,7 +577,7 @@ describe("spec 023 invariants", () => {
       }
     })
 
-    it("in the PR body", { skip: "WS9: the tier in PR bodies (T043)" }, async () => { // btrain-allow: skipped-test
+    it("in the PR body", async () => {
       const { buildPrBody } = await import(new URL("../src/brain_train/pr-flow.mjs", import.meta.url))
       const body = buildPrBody({
         laneId: "a", owner: AGENTS.owner.name, reviewer: AGENTS.sameLab.name, objective: "Change the feature",
@@ -585,6 +585,37 @@ describe("spec 023 invariants", () => {
       })
       assert.match(body, /review tier: same-lab/i)
       assert.match(body, /other-lab-unavailable/)
+    })
+
+    it("publishes only a current verdict and fixed labels from this claim", async () => {
+      const { buildPrBody } = await import("../src/brain_train/pr-flow.mjs")
+      const head = "b".repeat(40)
+      const reviewer = "second"
+      const lane = { reviewer, owner: "first", reviewHead: head }
+      const events = [
+        { type: "claim" },
+        { type: "fix-applied", actor: "third", details: { fixHead: "a".repeat(40) } },
+        { type: "fix-confirmed", actor: "first", details: { how: "amended" } },
+        { type: "review-request", details: { requestId: "one", head } },
+        { type: "review-attempt", details: { requestId: "one", attemptId: "two", head, reviewer,
+          tier: "same-lab", reason: "other-lab-unavailable" } },
+        { type: "resolve", actor: reviewer, details: { attemptId: "two" }, after: { status: "ready-for-pr" } },
+      ]
+      const render = rows => buildPrBody(lane, { events: rows, head })
+      assert.match(render(events), /review tier: same-lab/i)
+      assert.match(render(events), /other-lab-unavailable/)
+      assert.match(render(events), /reviewer fix: confirmed/i)
+      assert.doesNotMatch(render(events.filter(e => e.type !== "fix-confirmed")), /reviewer fix/i)
+      for (const rows of [events.slice(0, -1), [...events, { type: "claim" }], [...events, events[3]],
+        [...events.slice(0, -1), { ...events.at(-1), actor: "someone-else" }]]) {
+        assert.doesNotMatch(render(rows), /review tier|reviewer fix/i)
+      }
+      assert.doesNotMatch(buildPrBody(lane, { events, head: "c".repeat(40) }), /review tier/i)
+      events[4].details.reason = "@private"
+      assert.doesNotMatch(render(events), /@private/)
+      events[4].details.tier = "other-lab"
+      assert.match(render(events), /review tier: other-lab/i)
+      assert.doesNotMatch(render(events), /fallback/i)
     })
   })
 
