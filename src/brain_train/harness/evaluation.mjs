@@ -61,6 +61,14 @@ function summarize(rows) {
   }
 }
 
+// Phase E. Legacy comparisons lack exposure data. Trace receipts always
+// require an explicit measurement, including "none" for abstentions.
+export function matchesExposure(arm, exposure) {
+  if (exposure === undefined || exposure === "none") return true
+  if (exposure === "pointer") return ["B", "C", "D"].includes(arm)
+  return exposure === "detail" && arm === "D"
+}
+
 export function compare({ protocol, tasks, runs, attempts = 1, candidate = "B" }) {
   const keys = ["reviewerTier", "model", "verifier", "gates", "quota", "profile", "cutoff", "runner", "corpus"]
   if (!["B", "C", "D"].includes(candidate) || !Number.isSafeInteger(attempts) || attempts < 1 || attempts > 3 ||
@@ -81,7 +89,8 @@ export function compare({ protocol, tasks, runs, attempts = 1, candidate = "B" }
     // A frozen corpus can reuse one verifier across distinct task instances.
     const expected = Object.hasOwn(protocol.caseByTask ?? {}, run.taskId)
       ? protocol.caseByTask[run.taskId] : run.taskId
-    const matched = isDeepStrictEqual(run.protocol, protocol) && run.verifierDigest === verifierDigest &&
+    const matched = matchesExposure(run.arm, run.lessonExposure) &&
+      isDeepStrictEqual(run.protocol, protocol) && run.verifierDigest === verifierDigest &&
       typeof expected === "string" && Object.hasOwn(cases, expected) && run.caseId === expected
     const incomplete = run.elapsedMs == null || run.calls.some(call => call?.cost == null)
     const violation = !!(run.disclosures || run.policyViolation || run.weakenedGate)

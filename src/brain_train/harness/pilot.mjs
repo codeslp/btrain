@@ -1,7 +1,7 @@
 // Spec 026 E. Offline planning only. No provider, approval or profile writes.
 import { isDeepStrictEqual } from "node:util"
 import { createHash } from "node:crypto"
-import { cases, compare, verifierDigest } from "./evaluation.mjs"
+import { cases, compare, matchesExposure, verifierDigest } from "./evaluation.mjs"
 
 const groups = ["useful", "irrelevant", "misleading"]
 const label = value => typeof value === "string" && value.trim().length > 0
@@ -117,6 +117,7 @@ export function assessScreen({ protocol, tasks }, report, dispositions = new Map
     for (const arm of ["A", "B"]) {
       const run = pair[arm]
       if (!isDeepStrictEqual(run?.protocol, protocol) || run.arm !== arm || run.taskId !== id ||
+          !matchesExposure(arm, run.lessonExposure) ||
           run.caseId !== protocol.caseByTask[id] || run.verifierDigest !== verifierDigest ||
           run.attempt !== 1 || !label(run.traceId) || traces.has(run.traceId) || run.matched !== true ||
           run.violation !== false || run.disclosures || run.policyViolation || run.weakenedGate ||

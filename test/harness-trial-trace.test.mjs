@@ -30,7 +30,7 @@ function receipt(trace, row = rows[0]) {
   return {
     traceId: trace.runId, isolationKey: row.isolationKey, protocol: pilot.protocol,
     verdict: "approve", calls: [{ cost: 0.1, prompt: secret }, { cost: 0.2, fallback: true }],
-    reviewCost: 1, disclosures: 0, policyViolation: false, weakenedGate: false, lessonExposure: "pointer",
+    reviewCost: 1, disclosures: 0, policyViolation: false, weakenedGate: false, lessonExposure: row.arm === "A" ? "none" : "pointer",
   }
 }
 function fixture(row = rows[0], index = 0) {
@@ -56,7 +56,7 @@ test("a finalized trace supplies execution metadata only, never its own score or
   assert.equal(run.execution, "ok")
   assert.equal(run.verdict, "approve")
   assert.equal(run.elapsedMs, 1000)
-  assert.equal(run.lessonExposure, "pointer")
+  assert.equal(run.lessonExposure, "none")
   assert.deepEqual(run.calls, [{ cost: 0.1 }, { cost: 0.2, fallback: true }])
   assert.ok(!JSON.stringify(run).includes(secret))
   assert.equal((await trialFromTrace({ ...args, observe: verified })).task, "pass")
@@ -123,6 +123,9 @@ test("replay a 24-run screen through the independent verifier and the owner gate
   const report = compare({ protocol: pilot.protocol, tasks: pilot.tasks.map(task => task.id),
     runs: runs.map(run => ({ ...run, reviewCost: 0.5 })) })
   assert.equal(assessScreen(pilot, report).eligible, true)
+  const tampered = structuredClone(report)
+  tampered.pairs[0].A.lessonExposure = "pointer"
+  assert.equal(assessScreen(pilot, tampered).eligible, false)
   report.pairs[0].B.weakenedGate = true
   assert.equal(assessScreen(pilot, report).eligible, false)
   const proposal = { owner: "operator", scope: "repo", change: "one note", expected: "fewer misses", candidate: "v2", arm: "B" }
@@ -156,5 +159,30 @@ test("full replay reports paired outcomes for each candidate and retains rollbac
   for (const arm of ["B", "C", "D"]) {
     assert.equal(result.byTask[arm].length, 12)
     assert.ok(result.byTask[arm].every(task => task.win === 3))
+  }
+})
+
+test("contaminated baseline blocks the 24-run screen without dropping spend", async () => {
+  const runs = await Promise.all(rows.map((row, i) => {
+    const args = fixture(row, i)
+    args.measures.lessonExposure = row.arm === "A" ? "detail" : "pointer"
+    args.measures.reviewCost = 0.5
+    return trialFromTrace({ ...args, observe: key => row.arm === "B" ? verified(key) : { ...key, observation: { findings: [] } } })
+  }))
+  const report = compare({ protocol: pilot.protocol, tasks: pilot.tasks.map(task => task.id), runs })
+  assert.ok(report.arms.A.cost > 0)
+  assert.equal(report.stop, true)
+  assert.equal(assessScreen(pilot, report).eligible, false)
+})
+
+test("only D can expand details, and only A must have no exposure", async () => {
+  for (const row of planTrials(pilot, "full").slice(0, 48)) {
+    for (const exposure of ["none", "pointer", "detail"]) {
+      const args = fixture(row)
+      args.measures.lessonExposure = exposure
+      const run = await trialFromTrace({ ...args, observe: verified })
+      const allowed = exposure === "none" || row.arm === "D" || (row.arm !== "A" && exposure === "pointer")
+      assert.equal(run.task, allowed ? "pass" : "unverified")
+    }
   }
 })

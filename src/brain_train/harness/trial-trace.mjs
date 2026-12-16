@@ -2,7 +2,7 @@
 // frozen pilot, a readTraceBundleSummary result, measured settings and costs,
 // and an independent observer. Nothing reads worker prose or starts a trial.
 import { isDeepStrictEqual } from "node:util"
-import { score } from "./evaluation.mjs"
+import { matchesExposure, score } from "./evaluation.mjs"
 import { matchesManifest, planTrials } from "./pilot.mjs"
 import { TRACE_BUNDLE_VERSION, isValidTraceRunId } from "./trace-bundle.mjs"
 
@@ -64,7 +64,7 @@ export async function trialFromTrace({ pilot, trace, measures, observe }) {
 
   // Preserve a mismatch in the denominator without copying arbitrary settings
   // or context into the report. Only the matched frozen protocol is exported.
-  const matched = isDeepStrictEqual(measures.protocol, protocol)
+  const matched = matchesExposure(row.arm, data.lessonExposure) && isDeepStrictEqual(measures.protocol, protocol)
   const key = Object.freeze({ traceId, isolationKey: row.isolationKey })
   const scored = await score(task.caseId, async () => {
     if (!matched || !observe || execution !== "ok" || data.disclosures || data.policyViolation ||
