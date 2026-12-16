@@ -165,9 +165,15 @@ export async function runCheck({ repoRoot, home, argv, actor, fresh, transaction
   const { head } = await transaction(({ lane }) => ({ head: lane.reviewHead }))
   const source = await readSource(head)
   const runId = randomUUID()
+  const latestCheck = (events, requestId) => events.findLast(e => e.details?.checkId === checkId
+    && e.details.requestId === requestId && (e.type === "review-check-started" || e.type === "review-check-finished"))
   const start = await transaction(async ({ events, append, attempt }) => {
-    const previous = events.findLast(e => ["review-check-started", "review-check-finished"].includes(e.type)
-      && e.details?.checkId === checkId && e.details.requestId === attempt.requestId)
+    const previous = latestCheck(events, attempt.requestId)
+    // The start is the reservation. A fresh check skips the cache, but
+    // cannot replace an unfinished run within this authorized attempt.
+    if (previous?.type === "review-check-started" && previous.details.attemptId === attempt.attemptId) {
+      throw new Error("Check already started in this attempt. Wait for it to finish. If interrupted, resume the review in a new attempt.")
+    }
     if (!fresh && await reusable({ previous, source, directory, requestId: attempt.requestId, actor })) {
       await append("review-check-reused", { checkId, evidence: previous.details.evidence })
       return null
@@ -180,26 +186,42 @@ export async function runCheck({ repoRoot, home, argv, actor, fresh, transaction
     console.log("Reused verified check: " + argv.join(" "))
     return 0
   }
-  const result = await execute(binary, command.slice(1), cwd, env, start.deadline)
-  const finishedAt = new Date().toISOString()
-  const stable = source && digest(source) === digest(await readSource(head))
-  const receipt = JSON.stringify({
-    schema, ...start, checkId, actor, runId, source: stable ? source : null, ...result, finishedAt,
-  })
-  const evidence = hash(receipt)
-  await fs.mkdir(directory, { recursive: true, mode: 0o700 })
-  await transaction(async ({ events, append, attempt }) => {
-    const latest = events.findLast(e => e.type === "review-check-started" && e.details?.checkId === checkId)
-    if (attempt.attemptId !== start.attemptId || latest?.details?.runId !== runId) throw new Error("Check was superseded.")
-    const file = path.join(directory, evidence + ".json")
-    await fs.writeFile(file, receipt, { flag: "wx", mode: 0o600 })
-    try {
-      await append("review-check-finished", { runId, checkId, finishedAt, code: result.code, evidence })
-    } catch (error) {
-      await fs.rm(file, { force: true })
-      throw error
-    }
-  })
+  // A failed launch or evidence write must not leave this attempt blocked.
+  // If the attempt itself is gone, only its successor can retry the check.
+  const current = ({ events, attempt }) => {
+    const latest = latestCheck(events, attempt.requestId)
+    return attempt.attemptId === start.attemptId && latest?.type === "review-check-started"
+      && latest.details.runId === runId
+  }
+  let result, stable
+  try {
+    result = await execute(binary, command.slice(1), cwd, env, start.deadline)
+    const finishedAt = new Date().toISOString()
+    stable = source && digest(source) === digest(await readSource(head))
+    const receipt = JSON.stringify({
+      schema, ...start, checkId, actor, runId, source: stable ? source : null, ...result, finishedAt,
+    })
+    const evidence = hash(receipt)
+    await fs.mkdir(directory, { recursive: true, mode: 0o700 })
+    await transaction(async context => {
+      if (!current(context)) throw new Error("Check was superseded.")
+      const file = path.join(directory, evidence + ".json")
+      await fs.writeFile(file, receipt, { flag: "wx", mode: 0o600 })
+      try {
+        await context.append("review-check-finished", { runId, checkId, finishedAt, code: result.code, evidence })
+      } catch (error) {
+        await fs.rm(file, { force: true })
+        throw error
+      }
+    })
+  } catch (error) {
+    await transaction(async context => {
+      if (current(context)) {
+        await context.append("review-check-finished", { runId, checkId, finishedAt: new Date().toISOString(), code: 1 })
+      }
+    }).catch(() => {})
+    throw error
+  }
   console.log((stable && result.code === 0 ? "Saved verified check: " : "Check not reusable: ") + argv.join(" "))
   return result.code
 }
