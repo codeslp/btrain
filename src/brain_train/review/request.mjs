@@ -43,7 +43,7 @@
 
 import { randomUUID } from "node:crypto"
 import { acquireRequestLock, requestLockPath } from "./request-lock.mjs"
-import { activeAttempt, attemptsForCurrentRequest, foldReviewRecord } from "./record.mjs"
+import { activeAttempt, attemptsForCurrentRequest, eventsSinceLastClaim, foldReviewRecord } from "./record.mjs"
 import { getReviewPolicy } from "./review-config.mjs"
 import { classifyExit } from "./runner-table.mjs"
 
@@ -90,6 +90,7 @@ export const FALLBACK_REASONS = Object.freeze({
 })
 
 export const ESCALATION_REASONS = Object.freeze({
+  STOP_UNCONFIRMED: "stop-unconfirmed",
   NO_REVIEWER: "no-reviewer",
   SAME_LAB_LIMIT: "same-lab-limit",
   PR_LINKED: "pr-linked",
@@ -111,6 +112,20 @@ function keyOf(value) {
 
 function includesName(list, name) {
   return (list || []).some((item) => keyOf(item) === keyOf(name))
+}
+
+// A new request, head or reviewer cannot prove an earlier worker stopped.
+// Clear a hold only with a subsequent end event for that attempt.
+function shutdownPending(events) {
+  const pending = new Set()
+  for (const event of eventsSinceLastClaim(events)) {
+    if (event.type === "review-escalation" && event.details?.reason === ESCALATION_REASONS.STOP_UNCONFIRMED) {
+      pending.add(event.details.attemptId)
+    } else if (event.type === "review-attempt-ended" && event.details?.attemptId) {
+      pending.delete(event.details.attemptId)
+    }
+  }
+  return pending.size > 0
 }
 
 /**
@@ -168,15 +183,29 @@ export async function runReviewRequest({
     details: { ...details, by: "btrain-system" },
   })
 
-  // Stop a runner this process started and forget its handle, keeping its
-  // last output time.
-  const stopRunner = (attemptId) => {
+  // Aborting sends a request. Only the runner's exit confirms shutdown.
+  // Give an adapter up to five seconds to terminate its process group.
+  const stopUnconfirmed = { outcome: "escalation", reason: ESCALATION_REASONS.STOP_UNCONFIRMED }
+  const stopRunner = async (attemptId) => {
     const entry = running.get(attemptId)
     if (!entry) return null
     const outputAt = toMs(entry.handle?.lastOutputAt?.())
     if (outputAt !== null) lastOutputAt.set(attemptId, outputAt)
     entry.controller.abort()
     running.delete(attemptId)
+    // The assigned CLI path already awaited launch, including process cleanup.
+    if (!assigned) {
+      // Let a synchronous abort handler settle without advancing the clock.
+      await Promise.resolve()
+      for (let ticks = 0; !entry.exited && ticks < 50; ticks++) await sleep(100)
+      if (!entry.exited || entry.exited.error) {
+        const lane = await readLane()
+        await writeEvent(systemEvent(lane, "review-escalation", {
+          requestId: entry.requestId, attemptId, reason: stopUnconfirmed.reason,
+        }))
+        return stopUnconfirmed
+      }
+    }
     return entry
   }
 
@@ -184,15 +213,17 @@ export async function runReviewRequest({
   // changed the reviewer or a verdict ended it, are stopped before anything
   // else is watched or dispatched, so a superseded reviewer never works
   // alongside its replacement.
-  const reconcile = (record) => {
+  const reconcile = async (record) => {
     const activeId = activeAttempt(record)?.id || ""
-    for (const attemptId of [...running.keys()]) {
-      if (attemptId !== activeId) stopRunner(attemptId)
+    for (const attemptId of running.keys()) {
+      if (attemptId !== activeId) return stopRunner(attemptId)
     }
   }
 
   const endAttempt = async (lane, attempt, outcome, detail = "") => {
-    const entry = stopRunner(attempt.id)
+    const entry = await stopRunner(attempt.id)
+    if (entry === stopUnconfirmed) return stopUnconfirmed
+    if (entry && !assigned && (await readLane()).status !== "needs-review") return null
     await writeEvent(systemEvent(lane, "review-attempt-ended", { attemptId: attempt.id, outcome, detail }))
     return { mine: Boolean(entry), tier: attempt.tier }
   }
@@ -297,7 +328,7 @@ export async function runReviewRequest({
     }
     started += 1
     const controller = new AbortController()
-    const entry = { controller, handle: null, exited: null, reviewer }
+    const entry = { controller, requestId: record.request.id, handle: null, exited: null, reviewer }
     running.set(attemptId, entry)
     try {
       entry.handle = await runAttempt({ attemptId, reviewer, tier, sameLab: tier === "same-lab", head: record.request.head, signal: controller.signal })
@@ -322,7 +353,10 @@ export async function runReviewRequest({
       }
       const events = await readEvents()
       const record = foldReviewRecord(events, { status: lane.status })
-      reconcile(record)
+      if (shutdownPending(events)) return stopUnconfirmed
+      const retired = await reconcile(record)
+      if (retired === stopUnconfirmed) return stopUnconfirmed
+      if (retired) continue // Lane and verdict may have changed during shutdown.
       // The live CLI supplies a reviewer already authorized by the lane.
       // Use the same request/attempt protocol without granting this loop
       // authority to reassign a reviewer or accept a verdict.
@@ -363,7 +397,11 @@ export async function runReviewRequest({
       // Rule 2: the owner moved the head.
       if (lane.head && record.request.head && lane.head !== record.request.head && !lane.headMovedByReviewer) {
         const open = activeAttempt(record)
-        if (open) await endAttempt(lane, open, "superseded", "new-head")
+        if (open) {
+          const ended = await endAttempt(lane, open, "superseded", "new-head")
+          if (ended === stopUnconfirmed) return stopUnconfirmed
+          continue
+        }
         probeFailedAt.clear()
         passStart = -Infinity
         await writeRequest(lane)
@@ -375,6 +413,8 @@ export async function runReviewRequest({
       if (open) {
         const result = await watch(lane, record, open)
         if (result?.outcome) return result
+        if (result?.ended === stopUnconfirmed) return stopUnconfirmed
+        if (result?.ended === null) continue
         if (result?.ended) {
           if (result.ended.mine && result.ended.tier === "same-lab") return { outcome: "same-lab-ended" }
           if (result.ended.mine && started >= maxAttempts) return { outcome: "attempts-done" }
@@ -511,7 +551,7 @@ export async function runReviewRequest({
     // takes the lane back. The one exception is the runner of the reviewer
     // that gave the verdict, which may still be finishing its own steps.
     for (const [attemptId, entry] of [...running.entries()]) {
-      if (keyOf(entry.reviewer) !== verdictBy) stopRunner(attemptId)
+      if (keyOf(entry.reviewer) !== verdictBy) await stopRunner(attemptId)
     }
   }
 }
