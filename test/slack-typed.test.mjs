@@ -7,7 +7,7 @@ import path from "node:path"
 import { createFakeSlack } from "./helpers/fake-slack.mjs"
 import { installFakeOrchestratorRunner } from "./helpers/fake-orchestrator-runner.mjs"
 import { createListener } from "../src/brain_train/slack/listen.mjs"
-import { loadInbox } from "../src/brain_train/slack/inbox.mjs"
+import { loadInbox, writeInbox } from "../src/brain_train/slack/inbox.mjs"
 import { setPaused } from "../src/brain_train/slack/lease.mjs"
 
 async function fixture(t, command, options = {}) {
@@ -40,7 +40,7 @@ async function fixture(t, command, options = {}) {
   async function start() {
     const listener = await createListener({
       home, env: { PATH: process.env.PATH, BTRAIN_AGENT: "codex" }, readers,
-      cliPath, fetch: fake.fetch, now: () => now,
+      loopTracker: options.loopTracker, cliPath, fetch: fake.fetch, now: () => now,
       short: options.script ? undefined : async (argv, opts) => {
         options.started?.()
         calls.push({ argv, opts })
@@ -221,4 +221,53 @@ test("stop reaps the executable before releasing its lease and cancels queued wo
   const ids = (await started()).trim().split("\n")
   assert.equal(ids.length, 1)
   assert.throws(() => process.kill(Number(ids[0]), 0), { code: "ESRCH" })
+})
+
+async function seedLoop(f, extra = {}) {
+  f.fake.history("C0000FAKE", [])
+  await f.listener.stop()
+  const { state } = loadInbox(f.slackDir)
+  state.loops.push({
+    repo: f.repo, lane: "a", verb: "retry-review", pid: 2147483647,
+    channel: "C0000FAKE", thread: "1700000000.000000", operator: "U0000OPER",
+    source: "operator", log: "/private-output", ...extra,
+  })
+  writeInbox(f.slackDir, state)
+  return f.start()
+}
+
+test("restart reports a dead loop once without private details", async t => {
+  const f = await fixture(t, "not-a-command")
+  const listener = await seedLoop(f)
+  await listener.cycle()
+  await listener.cycle()
+  assert.equal(f.posts.length, 1)
+  assert.equal(f.posts[0].body.text, "retry-review test lane a exit code unknown")
+  assert.equal(f.results()[0].detail, "exit code unknown")
+  assert.deepEqual(loadInbox(f.slackDir).state.loops, [])
+  assert.doesNotMatch(JSON.stringify([f.posts, f.results()]), /private-output/)
+})
+
+test("live loops keep their slots and completion uses the tracked code", async t => {
+  let exit
+  const f = await fixture(t, "not-a-command", { loopTracker: { completed: () => exit, forget() {} } })
+  const listener = await seedLoop(f)
+  await listener.cycle()
+  assert.equal(f.posts.length, 0)
+  assert.equal(loadInbox(f.slackDir).state.loops.length, 1)
+  exit = { code: 7 }
+  await listener.cycle()
+  assert.equal(f.posts[0].body.text, "retry-review test lane a exit 7")
+  assert.equal(f.results()[0].outcome, "failed")
+})
+
+test("reaping never posts for another operator or a revoked destination", async t => {
+  for (const extra of [{ operator: "UOTHER" }, { channel: "COTHER" }, { verb: "unknown" }]) {
+    const f = await fixture(t, "not-a-command")
+    const listener = await seedLoop(f, extra)
+    await listener.cycle()
+    assert.equal(f.posts.length, 0)
+    assert.deepEqual(loadInbox(f.slackDir).state.loops, [])
+    await listener.stop()
+  }
 })

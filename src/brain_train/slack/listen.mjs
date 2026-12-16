@@ -36,6 +36,7 @@ import { parseCanonical, parseOperatorCommand } from "./grammar.mjs"
 import { classifyInbound, HEARD, SOURCES } from "./inbound.mjs"
 import { checkApprovalMinutes, loadInbox, recordResult, writeInbox } from "./inbox.mjs"
 import { PAUSE_FILE, STOP_FILE, consumeStop, isPaused, setPaused, startLeaseTimer, stopRequested, takeLease } from "./lease.mjs"
+import { createLoopTracker, pruneLoopLogs } from "./loops.mjs"
 import { createReader } from "./read-client.mjs"
 import { runProfileCheck, saveVerdict } from "./profile-check.mjs"
 import { splitModelReply } from "./reply.mjs"
@@ -117,6 +118,7 @@ export async function createListener({
   readers,
   cliPath = "",
   short,
+  loopTracker = createLoopTracker(),
   now = Date.now,
   log = () => {},
 } = {}) {
@@ -325,6 +327,46 @@ export async function createListener({
       if (pendingCommands.get(action.repo) === work) pendingCommands.delete(action.repo)
     })
     pendingCommands.set(action.repo, work)
+  }
+
+  // A restarted listener knows only that the PID disappeared. Never read
+  // a stored log path or forward a result to a replacement operator.
+  let nextCleanup = 0
+  const reapLoops = async () => {
+    if (!lease || !stillMine()) return
+    const active = []
+    const ended = []
+    for (const loop of state.loops) {
+      if (!Number.isInteger(loop?.pid) || loop.pid <= 0 || loop.pid > 2147483647) continue
+      const result = loopTracker.completed(loop)
+      if (!result) active.push(loop)
+      else ended.push({ loop, result })
+    }
+    if (active.length !== state.loops.length) {
+      // Remove completed jobs, record results and queue delivery together.
+      // A restart between persistence and the network call keeps the reply.
+      let next = { ...state, loops: active }
+      for (const { loop, result } of ended) {
+        const { repo, channel, thread, verb, lane, source } = loop
+        if (loop.operator !== operator || !["start", "retry-review"].includes(verb) ||
+            !["operator", "orchestrator"].includes(source) || typeof lane !== "string" || !SAFE_FIELD.test(lane) ||
+            typeof thread !== "string" || !/^\d+\.\d+$/.test(thread)) continue
+        const context = await commandContext(loop).catch(() => null)
+        if (!context) continue
+        const outcome = result.code === null ? "unknown" : result.code === 0 ? "ok" : "failed"
+        const detail = result.code === null ? "exit code unknown" : `exit ${result.code}`
+        const text = `${verb} ${field(context.target.name)} lane ${lane} ${detail}`
+        next = recordResult(next, repo, { at: iso(now()), verb, lane, source, outcome, detail })
+        next.outgoing.push({ channel, thread, text, attempts: 0, nextTryAt: iso(now()), proposal: null,
+          commandRepo: repo, operator })
+      }
+      if (!stillMine() || !persist(next)) return
+      for (const { loop } of ended) loopTracker.forget(loop)
+    }
+    if (now() >= nextCleanup) {
+      nextCleanup = now() + 3600000
+      await pruneLoopLogs(slackDir, active, now()).catch(() => log("loop log cleanup failed"))
+    }
   }
 
   const postFinishedCommands = async () => {
@@ -898,6 +940,7 @@ export async function createListener({
       }
       cycles += 1
       pausedThisCycle = false
+      await reapLoops()
       await postFinishedCommands()
       await postFinishedTurns()
       if (lost) return { status: "lost-lease" }
