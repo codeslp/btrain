@@ -2009,9 +2009,14 @@ function approvedReview(lane, { events, head }) {
   const claim = eventsSinceLastClaim(events)
   const verdict = claim.findLast(event => ["resolve", "review-request", "request-changes", "review-attempt",
     "fix-applied", "fix-confirmed"].includes(event.type))
+  if (verdict?.after?.status !== "ready-for-pr") return null
+  // Older manual approvals have no attempt. Today's roster cannot tell us
+  // which labs were present when the reviewer approved the patch.
+  if (verdict.type === "resolve" && verdict.actor === lane.reviewer && verdict.after.reviewHead === head &&
+      verdict.details?.localReviewApproved === true && !verdict.details.attemptId) return { tier: "unrecorded" }
   const record = foldReviewRecord(claim)
   const attempt = record.attempts.at(-1)
-  if (verdict?.after?.status !== "ready-for-pr" || !attempt?.id || attempt.reviewer !== lane.reviewer ||
+  if (!attempt?.id || attempt.reviewer !== lane.reviewer ||
       !record.request?.id || attempt.requestId !== record.request.id || attempt.head !== record.request.head) return null
 
   const confirmation = claim.findLast(event => event.type === "fix-confirmed")
@@ -2038,6 +2043,8 @@ export function buildPrBody(lane, evidence) {
   const review = evidence ? approvedReview(lane, evidence) : lane.reviewRecord
   const tier = review?.tier
   const reason = review?.fallbackReason
+  const fixLine = review?.fix?.how === "amend"
+    ? "- Reviewer fix: confirmed by owner at an earlier handoff" : "- Reviewer fix: confirmed by owner"
   const packet = lane.delegationPacket || {}
   const lines = [
     "## Summary",
@@ -2049,9 +2056,9 @@ export function buildPrBody(lane, evidence) {
     `- Lane: ${lane._laneId || lane.lane || "(single)"}`,
     `- Owner: ${lane.owner || "(unknown)"}`,
     `- Reviewer: ${lane.reviewer || "(unknown)"}`,
-    ["same-lab", "other-lab"].includes(tier) ? `- Review tier: ${tier}` : "",
+    ["same-lab", "other-lab", "unrecorded"].includes(tier) ? `- Review tier: ${tier}` : "",
     tier === "same-lab" && Object.values(FALLBACK_REASONS).includes(reason) ? `- Fallback reason: ${reason}` : "",
-    review?.fix?.confirmed === true ? "- Reviewer fix: confirmed by owner" : "",
+    review?.fix?.confirmed === true ? fixLine : "",
     packet.objective ? `- Objective: ${packet.objective}` : "",
     "",
     "## Verification",

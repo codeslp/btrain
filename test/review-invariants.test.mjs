@@ -609,7 +609,7 @@ describe("spec 023 invariants", () => {
       const render = rows => buildPrBody(lane, { events: rows, head })
       assert.match(render(events), /review tier: same-lab/i)
       assert.match(render(events), /other-lab-unavailable/)
-      assert.match(render(events), /reviewer fix: confirmed/i)
+      assert.match(render(events), /reviewer fix: confirmed by owner at an earlier handoff/i)
       assert.doesNotMatch(render(events.filter(e => e.type !== "fix-confirmed")), /reviewer fix/i)
       for (const rows of [events.slice(0, -1), [...events, { type: "claim" }], [...events, events[5]],
         [...events.slice(0, -1), { ...events.at(-1), actor: "someone-else" }]]) {
@@ -621,6 +621,24 @@ describe("spec 023 invariants", () => {
       events[6].details.tier = "other-lab"
       assert.match(render(events), /review tier: other-lab/i)
       assert.doesNotMatch(render(events), /fallback/i)
+    })
+
+    it("distinguishes a manual peer resolve with no recorded attempt", async () => {
+      const { buildPrBody } = await import("../src/brain_train/pr-flow.mjs")
+      const repo = await createReviewRepo({ prFlow: true, reviewers: ["otherLabA"] })
+      const head = await repo.head()
+      const update = await repo.btrain([...needsReviewArgs({ dispatch: false }), "--head", head])
+      assert.equal(update.code, 0, update.stderr)
+      const agent = AGENTS.otherLabA.name
+      const result = await repo.btrain(["handoff", "resolve", "--lane", "a", "--actor", agent,
+        "--summary", "Checked the change"], { agent })
+      assert.equal(result.code, 0, result.stderr)
+      const events = await repo.events()
+      const lane = events.findLast(event => event.type === "resolve").after
+      assert.equal(lane.status, "ready-for-pr")
+      const body = buildPrBody(lane, { events, head })
+      assert.match(body, /review tier: unrecorded/i)
+      assert.doesNotMatch(body, /fallback reason|reviewer fix/i)
     })
 
     it("shows an owner-confirmed fix on the published fix head without a second resolve", async () => {
