@@ -1117,6 +1117,101 @@ describe("spec 025 WS4 (T022): orchestrator turns", () => {
     }
   })
 
+  // A closed thread's share of the three is freed by the closure itself: no
+  // run of a thread that is gone can end, so no `turn-done` is coming for it.
+  // A fetch that answers `thread_not_found` for the threads named, whatever
+  // order the reads come in: the cycle's batch and a turn's own snapshot read
+  // of another thread run at the same time, and a queued outcome would go to
+  // whichever asked first.
+  const goneThreads = (fake, gone) => (input, init) => {
+    const url = new URL(String(input))
+    if (url.pathname.endsWith("/conversations.replies") && gone.has(url.searchParams.get("ts"))) {
+      return Promise.resolve(new Response(JSON.stringify({ ok: false, error: "thread_not_found" }), { status: 200, headers: { "content-type": "application/json" } }))
+    }
+    return fake.fetch(input, init)
+  }
+
+  // Four conversations, three runs, the fourth message queued for capacity.
+  // Returns the listener after the cycle that started the three.
+  async function fourConversations(fixture, fake, extra = {}) {
+    const parents = Array.from({ length: 4 }, (_, index) => message(OPERATOR, NOW + index * 100, `${BOT_MENTION} thread ${index}`))
+    fake.history(CHANNEL, parents)
+    for (const parent of parents) fake.replies(CHANNEL, parent.ts, [parent])
+    const made = await started(fixture, fake, clockAt(NOW + 1000), extra)
+    await made.listener.cycle()
+    await waitFor(async () => (await turnRecords(fixture)).length === 3)
+    assert.equal(await runFor(fixture, "thread 3"), undefined, "the fourth message waits for capacity")
+    return { ...made, parents }
+  }
+
+  const threadOf = async (fixture, threadTs) => JSON.parse(await fs.readFile(path.join(fixture.slackDir, "inbox.json"), "utf8")).threads[`${CHANNEL}:${threadTs}`]
+
+  it("a closed thread hands its freed share of the three to a message another thread queued (independent review P2)", async () => {
+    const fixture = await createFixture()
+    // Long runs: every run started below is still in progress at the end.
+    await setTurns(fixture, { reply: "OK", delayMs: 10_000 })
+    const fake = createFakeSlack({ expectedToken: TOKEN })
+    const gone = new Set()
+    const { listener, parents } = await fourConversations(fixture, fake, { fetch: goneThreads(fake, gone) })
+    try {
+      // All three threads with a run are gone from Slack at once.
+      for (const parent of parents.slice(0, 3)) gone.add(parent.ts)
+      await listener.cycle()
+      for (const index of [0, 1, 2]) {
+        assert.equal(alive((await runFor(fixture, `thread ${index}`)).pid), false, `the run of the closed thread ${index} is over`)
+      }
+      await waitFor(async () => Boolean(await runFor(fixture, "thread 3")))
+      const live = (await turnRecords(fixture)).filter((record) => alive(record.pid))
+      assert.equal(live.length, 1, "the freed capacity carries one run, and never more than three are alive")
+      assert.match(live[0].stdin, /thread 3/)
+      const fourth = await threadOf(fixture, parents[3].ts)
+      assert.deepEqual(fourth.queued, [], "its queued message was taken up")
+      assert.equal(fourth.busy, true, "and is running")
+      // Two more cycles: the lane of the closure is settled, not merely late.
+      await listener.cycle()
+      await listener.cycle()
+      assert.equal((await turnRecords(fixture)).length, 4, "no later cycle starts the fourth run again")
+    } finally {
+      await listener.stop()
+    }
+  })
+
+  it("a closed thread's freed capacity starts no run while the listener is paused (independent review P2)", async () => {
+    const fixture = await createFixture()
+    await setTurns(fixture, { reply: "OK", delayMs: 10_000 })
+    const fake = createFakeSlack({ expectedToken: TOKEN })
+    const gone = new Set()
+    const answer = goneThreads(fake, gone)
+    // The pause lands inside the cycle, as the first closing read is made: the
+    // cycle read the flag before it, so its reads go on and the freed capacity
+    // is handed on under a pause the turn itself must see.
+    let pauseNext = false
+    const fetchImpl = async (input, init) => {
+      if (pauseNext && gone.has(new URL(String(input)).searchParams.get("ts"))) {
+        pauseNext = false
+        await setPaused(fixture.slackDir)
+      }
+      return answer(input, init)
+    }
+    const { listener, lines, parents } = await fourConversations(fixture, fake, { fetch: fetchImpl })
+    try {
+      for (const parent of parents.slice(0, 3)) gone.add(parent.ts)
+      pauseNext = true
+      await listener.cycle()
+      await listener.turnsSettled()
+      assert.equal(await isPaused(fixture.slackDir), true)
+      assert.equal((await turnRecords(fixture)).length, 3, "the queued message does not run under the pause")
+      assert.ok(lines.some((line) => line.includes(`${CHANNEL} ${parents[3].ts}: dropped, the listener is paused`)), lines.join("\n"))
+      const fourth = await threadOf(fixture, parents[3].ts)
+      assert.deepEqual(fourth.queued, [], "the dropped message is not left queued")
+      assert.equal(fourth.busy, false, "and its thread is free again")
+      await listener.cycle()
+      assert.equal((await turnRecords(fixture)).length, 3, "a paused cycle starts nothing either")
+    } finally {
+      await listener.stop()
+    }
+  })
+
   it("a second message in one thread waits for the first reply", async () => {
     const fixture = await createFixture()
     await setTurns(fixture, { reply: "OK", delayMs: 300 })

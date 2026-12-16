@@ -332,11 +332,14 @@ export async function createListener({
     })),
   })
 
+  // False when the lease went while a thread that is gone was closed: this
+  // listener may read and write nothing more.
   const readFailed = async (result, where, onThread) => {
     log(`read of ${where} failed (${field(result.error)})`)
     if (result.action === "stop-all") readingStopped = true
     else if (result.action === "stop-channel") stoppedChannels.add(where.split(" ")[0])
-    else if (result.action === "close-thread") await onThread?.()
+    else if (result.action === "close-thread" && onThread) return (await onThread()) !== false
+    return true
   }
 
   // A reply sent after an idle conversation expired: it is not answered, and
@@ -403,7 +406,7 @@ export async function createListener({
       if (!result.ok) {
         // A token, scope, or channel error is the batch's last result
         // (read-client stops there), and the cycle reads nothing more of it.
-        await readFailed(result, `${channel} ${threadTs}`, () => closeThread(channel, threadTs))
+        if (!(await readFailed(result, `${channel} ${threadTs}`, () => closeThread(channel, threadTs)))) return false
         continue
       }
       for (const message of result.messages) {
@@ -538,6 +541,14 @@ export async function createListener({
   // turn writes nothing and queues no reply (`startTurn`), and an answer it
   // had already finished with, or left queued, goes too: the thread it was
   // for is gone, so no retry can deliver it.
+  //
+  // Removing the thread is what frees its share of the three, and nothing
+  // else will: no run of a thread that is gone can end, so no later
+  // `turn-done` is coming for it. The share is handed on here, the way the
+  // end of a run hands one on, or a message another thread queued for
+  // capacity waits for a cycle that never comes. False when the lease is
+  // gone. Capacity is given away only after the state holds the thread's
+  // removal, so the count the dispatch reads is the count the file holds.
   const closeThread = async (channel, threadTs) => {
     const key = `${channel}:${threadTs}`
     const turn = running.get(key)
@@ -553,10 +564,12 @@ export async function createListener({
     finished.length = 0
     finished.push(...keep)
     awaitingDelivery.delete(key)
-    change((next) => {
+    const removed = change((next) => {
       delete next.threads[key]
       next.outgoing = next.outgoing.filter(elsewhere)
     })
+    if (!removed) return false
+    return finishTurn(channel, threadTs)
   }
 
   // The model's raw reply as posted: the prose (scrubbed, escaped, cut by
