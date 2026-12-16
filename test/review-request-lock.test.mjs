@@ -8,7 +8,7 @@ import { once } from "node:events"
 import { setTimeout as delay } from "node:timers/promises"
 import os from "node:os"
 import path from "node:path"
-import { acquireRequestLock, exited, REQUEST_LOCK_HEARTBEAT_MS, REQUEST_LOCK_STALE_MS } from "../src/brain_train/review/request-lock.mjs"
+import { acquireRequestLock, exited, reconcileStopped, REQUEST_LOCK_HEARTBEAT_MS, REQUEST_LOCK_STALE_MS } from "../src/brain_train/review/request-lock.mjs"
 import { withReviewDispatch } from "../src/brain_train/review/request.mjs"
 
 const roots = []
@@ -150,6 +150,41 @@ describe("acquireRequestLock", () => {
       assert.equal(await holder.stillHeld(), true)
     }
     await holder.release()
+  })
+
+  it("does not advise waiting on a foreign or malformed retired group", async () => {
+    const file = await lockPath()
+    const serialize = (_path, fn) => fn()
+    const lock = await acquireRequestLock(file, { serialize, heartbeatMs: 0 })
+    const original = JSON.parse(await fs.readFile(file, "utf8"))
+    for (const changed of [{ host: "remote" }, { pid: 0 }, { worker: "starting" }, { nonce: "" }]) {
+      const entry = { ...original, retired: true, worker: 2147483647, ...changed }
+      await fs.writeFile(file, JSON.stringify(entry))
+      assert.deepEqual(await acquireRequestLock(file, { serialize }), { acquired: false, reason: "uncertain" })
+      assert.deepEqual(JSON.parse(await fs.readFile(file, "utf8")), entry)
+    }
+    await lock.release()
+  })
+
+  if (process.platform !== "win32") it("manual recovery checks the retired group even with a live parent", async () => {
+    const file = await lockPath()
+    const child = spawn(process.execPath, ["-e", "setTimeout(() => {}, 30000)"], { detached: true, stdio: "ignore" })
+    const closed = once(child, "close")
+    const lock = await acquireRequestLock(file, { guardReviewGroup: true, heartbeatMs: 0 })
+    let ended = 0
+    const reconcile = () => reconcileStopped(file, lock.nonce, () => { ended++ })
+    try {
+      await lock.setWorker(child.pid)
+      await lock.release()
+      await assert.rejects(reconcile(), /still running/)
+      assert.equal(ended, 0)
+    } finally {
+      child.kill()
+      await closed
+    }
+    await reconcile()
+    assert.equal(ended, 1)
+    await assert.rejects(fs.stat(file), { code: "ENOENT" })
   })
 
   it("recovers Linux zombies only when the whole reviewer group has stopped", async () => {

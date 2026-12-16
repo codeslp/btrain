@@ -72,16 +72,18 @@ function trackedGroup(worker) {
   return process.platform !== "win32" && Number.isSafeInteger(worker) && worker > 1
 }
 
-// Age alone cannot prove that a detached worker stopped. Only recover a
-// generation we know was running here, with both process identities gone.
-function abandoned(owner) {
-  if (owner?.host !== host || !owner.nonce || !Number.isSafeInteger(owner.pid)
-    || owner.pid <= 1) return false
-  // A voluntary release ends this dispatch even if its parent CLI remains
-  // alive. The original group must still be proven gone.
-  if (owner.retired === true) return trackedGroup(owner.worker) && exited(-owner.worker)
-  if (!exited(owner.pid)) return false
-  return owner.worker === "idle" || trackedGroup(owner.worker) && exited(-owner.worker)
+// A voluntary release ends this dispatch even if the CLI remains alive.
+// Recovery still requires local proof that the tracked group stopped.
+function recoveryState(owner) {
+  const local = owner?.host === host && typeof owner.nonce === "string" && owner.nonce.length > 0
+    && Number.isSafeInteger(owner.pid) && owner.pid > 1
+  if (owner?.retired === true) {
+    if (!local || !trackedGroup(owner.worker)) return "uncertain"
+    return exited(-owner.worker) ? "stopped" : "draining"
+  }
+  if (local && exited(owner.pid) && (owner.worker === "idle" ||
+      trackedGroup(owner.worker) && exited(-owner.worker))) return "stopped"
+  return "observe"
 }
 
 export function requestLockPath(reviewsDir, laneId) {
@@ -98,9 +100,11 @@ export async function reconcileStopped(lockPath, nonce, endAttempt) {
   })
   if (owner) {
     if (owner.nonce !== nonce) throw new Error("The review lock belongs to a different attempt.")
-    if (owner.host === host && (!exited(owner.pid)
-      || (Number.isSafeInteger(owner.worker) && !exited(-owner.worker)))) {
-      throw new Error("The dispatcher or its reviewer group is still running.")
+    if (owner.host === host) {
+      const running = owner.retired === true
+        ? recoveryState(owner) !== "stopped"
+        : !exited(owner.pid) || (Number.isSafeInteger(owner.worker) && !exited(-owner.worker))
+      if (running) throw new Error("The dispatcher or its reviewer group is still running.")
     }
   }
   await endAttempt()
@@ -146,11 +150,11 @@ export async function acquireRequestLock(lockPath, {
   if (serialize) {
     return serialize(lockPath + ".reconcile", async () => {
       const previous = await fs.readFile(lockPath, "utf8").then(JSON.parse).catch(() => null)
-      const recover = abandoned(previous)
-      if (recover) await fs.unlink(lockPath)
-      else if (previous?.retired === true) return { acquired: false, reason: "draining" }
+      const state = recoveryState(previous)
+      if (state === "stopped") await fs.unlink(lockPath)
+      else if (state !== "observe") return { acquired: false, reason: state }
       const result = await acquireRequestLock(lockPath, { staleMs, heartbeatMs, now, guardReviewGroup, recoverStale: false })
-      if (recover && result.acquired) result.recoveredNonce = previous.nonce
+      if (state === "stopped" && result.acquired) result.recoveredNonce = previous.nonce
       return result
     })
   }
