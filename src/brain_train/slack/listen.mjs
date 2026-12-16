@@ -341,7 +341,12 @@ export async function createListener({
     const active = []
     const ended = []
     for (const loop of state.loops) {
-      if (!Number.isInteger(loop?.pid) || loop.pid <= 0 || loop.pid > 2147483647) continue
+      if (!Number.isInteger(loop?.pid) || loop.pid <= 0 || loop.pid > 2147483647) {
+        // An unprobeable job is not evidence of free capacity. Keep its
+        // repository slot until the operator can reconcile the inbox.
+        if (typeof loop?.repo === "string" && loop.repo) active.push(loop)
+        continue
+      }
       const result = loopTracker.completed(loop)
       if (!result) active.push(loop)
       else ended.push({ loop, result })

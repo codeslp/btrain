@@ -302,3 +302,19 @@ test("a start without lanes reports known signal termination", async t => {
   assert.equal(f.results()[0].outcome, "failed")
   assert.equal(f.posts[0].body.text, "start test signal SIGTERM")
 })
+
+test("an uncertain PID keeps its slot even when a sibling finishes", async t => {
+  const f = await fixture(t, "not-a-command")
+  await f.listener.stop()
+  f.fake.history("C0000FAKE", [])
+  const { state } = loadInbox(f.slackDir)
+  const loop = { repo: f.repo, lane: "a", verb: "start", channel: "C0000FAKE", thread: "1700000000.000000",
+    source: "operator", operator: "U0000OPER", pid: "12345" }
+  state.loops.push(loop, { ...loop, pid: 2147483647, lane: "b" })
+  writeInbox(f.slackDir, state)
+  const listener = await f.start()
+  await listener.cycle()
+  assert.deepEqual(loadInbox(f.slackDir).state.loops, [loop])
+  assert.equal(f.posts.length, 1)
+  assert.match(f.posts[0].body.text, /lane b/)
+})

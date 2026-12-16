@@ -63,3 +63,9 @@ test("a tracked child that receives a signal has a known termination", async t =
   for (let i = 0; i < 200 && tracker.completed(child) === undefined; i++) await delay(20)
   assert.deepEqual(tracker.completed(child), { code: null, signal: "SIGTERM" })
 })
+
+test("a missing cwd rejects launch without an uncaught child error", async t => {
+  const options = await fixture(t)
+  options.cwd = path.join(options.slackDir, "missing")
+  await assert.rejects(createLoopTracker().launch(["loop"], options), { code: "ENOENT" })
+})

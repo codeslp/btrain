@@ -43,6 +43,7 @@ export function createLoopTracker() {
         const child = spawn(process.execPath, [cli, ...argv], {
           cwd, env: childEnvironment(env), detached: true, stdio: ["ignore", file.fd, file.fd],
         })
+        // node:events.once rejects on an error before spawn.
         await once(child, "spawn")
         children.set(log, child)
         child.unref()
