@@ -129,7 +129,7 @@ async function conversation(reply) {
 
 describe("the listener invariant harness itself", () => {
   // Not an invariant: proves on main that the fixture helper builds a btrain
-  // home and a repository the way the skipped tests expect.
+  // home and a repository the way the listener tests expect.
   it("creates a temporary home with the operator's slack.json and a repository with both toggles", async () => {
     const fixture = await createListenFixture()
     const config = JSON.parse(await fs.readFile(path.join(fixture.home, "slack.json"), "utf8"))
