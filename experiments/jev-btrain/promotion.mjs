@@ -26,22 +26,30 @@ function checkEvaluation(run, trusted) {
   const { decisions, eligible, attempted, failures } = run
   if (![decisions, eligible, attempted, failures].every(count) || !eligible || !attempted ||
       decisions > eligible || decisions > attempted - failures ||
-      (pins.family !== "pr-signal" && (failures / attempted >= 0.01 || decisions / eligible < 0.8))) {
+      failures / attempted >= 0.01 || (pins.family !== "pr-signal" && decisions / eligible < 0.8)) {
     throw Error("Invalid offline decision coverage or failure rate")
   }
+}
+
+// Compare the JSON decimal values without an epsilon that could admit a
+// smaller gain. The smallest positive Number is 5e-324.
+function units(rate) {
+  const [coefficient, exponent = "0"] = String(rate).split("e")
+  const [whole, fraction = ""] = coefficient.split(".")
+  return BigInt(whole + fraction) * 10n ** BigInt(324 + Number(exponent) - fraction.length)
 }
 
 function checkShadow(plan, run, family) {
   const { days, minimumCases, minimumGain, maxHarm, maxFailureRate } = plan
   if (!ref(plan.id) || !ref(plan.privacyApproval) || !count(days) || days < (family === "pr-signal" ? 14 : 7) ||
-      !count(minimumCases) || minimumCases < (family === "pr-signal" ? 1 : 30) || !rate(minimumGain) || minimumGain <= 0 ||
+      !count(minimumCases) || minimumCases < 30 || !rate(minimumGain) || minimumGain <= 0 ||
       !count(maxHarm) || !rate(maxFailureRate)) throw Error("Invalid preregistration")
   const { eligible, attempted, failures, harm, candidate, baseline } = run
   if (!ref(run.id) || run.provenance !== "live" || run.continuous !== true || run.verdict !== "pass" ||
       !ref(run.adjudication) || run.end - run.start < days * 86400000 ||
-      ![eligible, attempted, failures, harm].every(count) || eligible < minimumCases || !attempted ||
+      ![eligible, attempted, failures, harm].every(count) || eligible < minimumCases || attempted < eligible ||
       failures > attempted || failures / attempted > maxFailureRate || harm > eligible || harm > maxHarm ||
-      !rate(candidate) || !rate(baseline) || candidate <= baseline || candidate - baseline < minimumGain) {
+      !rate(candidate) || !rate(baseline) || units(candidate) - units(baseline) < units(minimumGain)) {
     throw Error("Incomplete or unsuccessful shadow run")
   }
 }
@@ -63,5 +71,5 @@ export function inspectPromotion({ version, evaluation, registration, shadow, ap
     throw Error("Missing sign-off or rollback")
   }
   return { consistent: true, promotionAllowed: false, eligible: shadow.eligible,
-    gain: shadow.candidate - shadow.baseline, failureRate: shadow.failures / shadow.attempted, harm: shadow.harm }
+    gain: Number(`${units(shadow.candidate) - units(shadow.baseline)}e-324`), failureRate: shadow.failures / shadow.attempted, harm: shadow.harm }
 }

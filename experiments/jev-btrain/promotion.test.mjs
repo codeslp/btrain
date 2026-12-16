@@ -79,3 +79,29 @@ test("PR evidence needs fourteen days even with a seven-day record", () => {
   record.shadow.end += 7 * 86400000
   assert.equal(inspect(record).consistent, true)
 })
+
+test("PR runs enforce failure rate and case floors", () => {
+  const record = fixture("pr-signal")
+  record.registration.days = 14
+  record.shadow.end += 7 * 86400000
+  record.registration.minimumCases = 1
+  assert.throws(() => inspect(record))
+  record.registration.minimumCases = 30
+  record.evaluation.failures = 1
+  assert.throws(() => inspect(record))
+})
+
+test("require live call volume for the eligible cohort", () => {
+  const record = fixture()
+  record.shadow.attempted = 1
+  record.shadow.failures = 0
+  assert.throws(() => inspect(record))
+})
+
+test("compare the registered gain at the exact decimal boundary", () => {
+  const record = fixture()
+  record.shadow.candidate = 0.6
+  assert.equal(inspect(record).gain, 0.1)
+  record.shadow.candidate = 0.5999999999999999
+  assert.throws(() => inspect(record))
+})
