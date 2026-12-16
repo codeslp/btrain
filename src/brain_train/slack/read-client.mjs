@@ -142,6 +142,7 @@ export function createReader({
   timeoutMs = DEFAULT_CALL_TIMEOUT_MS,
   budget = createReadBudget({ now }),
   channelReserve = CHANNEL_READ_RESERVE,
+  observeRead,
   signal,
 } = {}) {
   // Where each channel's thread reads start next time, so every open thread
@@ -210,6 +211,7 @@ export function createReader({
         return { ok: false, deferred: true }
       }
       budget.spend(channel, method)
+      const startedAt = observeRead ? now() : undefined
       const result = await callSlack({
         method,
         token,
@@ -219,6 +221,15 @@ export function createReader({
         timeoutMs,
         signal: mergeSignals(signal, callSignal),
       })
+      // Observers receive only timing and throttling, never a token or payload.
+      if (observeRead) {
+        try {
+          const limited = result.status === 429 || result.error === "ratelimited"
+          Promise.resolve(observeRead(startedAt, limited)).catch(() => {})
+        } catch {
+          // Optional measurement cannot interrupt the read or its rate-limit hold.
+        }
+      }
       // The call the abort ended returns a timeout; a cancelled read says so
       // rather than reading like a read that failed on its own.
       if (cancelled()) return CANCELLED
