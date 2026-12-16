@@ -37,7 +37,9 @@ Checked items have implementation and targeted tests. Release requires independe
 
 ## C · Measure task correctness
 
-The offline checks in `test/harness-evaluation.test.mjs` and `test/harness-pilot.test.mjs` use synthetic observations. Live trial approval, a trace adapter and real held-out results remain separate.
+The offline checks in `test/harness-evaluation.test.mjs` and `test/harness-pilot.test.mjs` use synthetic observations. The offline adapter in [trial-trace.mjs](../src/brain_train/harness/trial-trace.mjs) is opt-in. Live trial approval and real held-out results remain separate.
+
+For a replay, the trusted host creates a bundle with the task ID as `scenarioId`, the frozen profile as `profileId` and the row from `planTrials` as `context.trial`. Pass the finalized `readTraceBundleSummary` result, the frozen pilot and independent measurements to `trialFromTrace`. The measurements identify the run and isolation key, actual protocol, review verdict, lesson exposure, calls, overhead and safety checks. The observer must return the same run and isolation key with its observation. A bundle cannot certify its own task result. Pass the complete scheduled task list to `compare` even when a bundle is missing or rejected. See [the replay tests](../test/harness-trial-trace.test.mjs).
 
 - [x] T13 · FR-10 · Add a linked-worktree scenario, an irrelevant twin, two same-name repositories, a seeded review defect, a clean twin and a missing-evidence case to the existing benchmark registry. Freeze inputs and deterministic verifier expectations.
 - [x] T14 · FR-10 · Run synthetic fixtures without network or hosted models. Prove a successful no-op and a delivered review that misses a defect both fail task scoring. Preserve failed attempts and distinguish a verifier error from a task failure.
@@ -57,6 +59,7 @@ The CLI reinitialization test checks the dashboard’s status JSON, handoff outp
 
 ## E · Experiment and promotion
 
+- [x] Offline rehearsal only · Replay 24 and 144 synthetic traces. Show paired results by task and separate extraction, review and upkeep costs. Exercise the budget stop, owner decision and rollback without changing defaults.
 - [ ] T20 · FR-10–11 · Freeze the corpus, cutoff, source library, profile, model, reviewer tier, rubric, scorer and spend ceiling. Record owner approval separately. Do not schedule live runs from this checklist.
 - [ ] T21 · FR-11 · Run 24 A/B screening trials. Inspect paired regressions and stop conditions before expanding to 144 total. Exclude future knowledge and keep mismatched or incomplete trials visible.
 - [ ] T22 · FR-12 · Require the owner to compare the candidate with the baseline and choose reject, revise or advance to a larger held-out trial. Rehearse rollback and test that an adverse result leaves the baseline selected.

@@ -1,7 +1,7 @@
 // Spec 026 E. Offline planning only. No provider, approval or profile writes.
 import { isDeepStrictEqual } from "node:util"
 import { createHash } from "node:crypto"
-import { cases, compare, verifierDigest } from "./evaluation.mjs"
+import { cases, compare, matchesExposure, verifierDigest } from "./evaluation.mjs"
 
 const groups = ["useful", "irrelevant", "misleading"]
 const label = value => typeof value === "string" && value.trim().length > 0
@@ -95,12 +95,18 @@ function scaledCosts(ceilingMicros, order, runs, summary) {
   return [...totals, BigInt(ceilingMicros) * 10n ** BigInt(scale - 6)]
 }
 
+export function matchesManifest({ protocol, tasks }) {
+  const { manifest, ...controls } = protocol
+  return protocol.verifierDigest === verifierDigest && Array.isArray(tasks) && tasks.length === 12 &&
+    manifest === fingerprint(controls, tasks)
+}
+
 // Consume the independent evaluator's A/B report. Eligibility is advisory only.
 // The owner still decides whether to advance. No path here promotes a profile.
 export function assessScreen({ protocol, tasks }, report, dispositions = new Map()) {
   const hold = reason => ({ eligible: false, reason })
-  const { manifest, ...controls } = protocol
-  if (protocol.verifierDigest !== verifierDigest || !Array.isArray(tasks) || tasks.length !== 12 || manifest !== fingerprint(controls, tasks) ||
+  const { manifest } = protocol
+  if (!matchesManifest({ protocol, tasks }) ||
       report?.stop !== false || !Array.isArray(report.pairs) || report.pairs.length !== tasks.length ||
       !report.arms || !(dispositions instanceof Map)) return hold("invalid screen")
   const traces = new Set()
@@ -111,8 +117,11 @@ export function assessScreen({ protocol, tasks }, report, dispositions = new Map
     for (const arm of ["A", "B"]) {
       const run = pair[arm]
       if (!isDeepStrictEqual(run?.protocol, protocol) || run.arm !== arm || run.taskId !== id ||
+          !matchesExposure(arm, run.lessonExposure) ||
           run.caseId !== protocol.caseByTask[id] || run.verifierDigest !== verifierDigest ||
-          run.attempt !== 1 || !label(run.traceId) || traces.has(run.traceId) || run.matched !== true || run.violation !== false || typeof run.verified !== "boolean") {
+          run.attempt !== 1 || !label(run.traceId) || traces.has(run.traceId) || run.matched !== true ||
+          run.violation !== false || run.disclosures || run.policyViolation || run.weakenedGate ||
+          typeof run.verified !== "boolean") {
         return hold("incomparable run")
       }
       if (run.verified) successes[arm]++
@@ -201,6 +210,7 @@ export function reviewPilot(pilot, observations, proposal, readDecision = () => 
     const report = compare({ protocol, tasks: ids, runs: screen })
     const dispositions = new Map()
     record.screen = report.arms
+    record.byTask = { B: report.byTask }
     record.examples = report.pairs.map(p => ({ task: p.taskId, result: p.result,
       baseline: p.A?.traceId, candidate: p.B?.traceId }))
     if (decision("ceiling", { ceilingMicros }) !== "approve") return stop("missing budget approval")
@@ -223,6 +233,7 @@ export function reviewPilot(pilot, observations, proposal, readDecision = () => 
         runs: runs.filter(row => row.arm === "A" || row.arm === which) })
       if (comparison.stop) return stop("incomparable run")
       if (which === arm) selectedPairs = comparison.pairs
+      record.byTask[which] = comparison.byTask
       Object.assign(arms, comparison.arms)
       results[which] = comparison.pairs.map(pair => ({
         task: pair.taskId, attempt: pair.attempt, result: pair.result,
