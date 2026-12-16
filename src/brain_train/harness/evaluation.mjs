@@ -44,12 +44,15 @@ function summarize(rows) {
   const times = present.filter(r => r.elapsedMs != null).map(r => amount(r.elapsedMs)).sort((a, b) => a - b)
   const mid = Math.floor(times.length / 2)
   const calls = rows.flatMap(row => row ? row.calls : [])
-  const overhead = total("extractionCost") + total("reviewCost") + total("upkeepCost")
+  const extractionCost = total("extractionCost")
+  const reviewCost = total("reviewCost")
+  const upkeepCost = total("upkeepCost")
+  const overhead = extractionCost + reviewCost + upkeepCost
   const cost = calls.some(call => call?.cost == null) ? null : calls.reduce((sum, call) => sum + amount(call.cost), overhead)
   const successes = rows.filter(row => row?.verified).length
   return {
     scheduled: rows.length, missing: rows.length - present.length, successes,
-    calls: calls.length, overhead, cost, costPerSuccess: successes && cost !== null ? cost / successes : null,
+    calls: calls.length, extractionCost, reviewCost, upkeepCost, overhead, cost, costPerSuccess: successes && cost !== null ? cost / successes : null,
     medianMs: times.length ? (times[mid] + times[Math.floor((times.length - 1) / 2)]) / 2 : null,
     timeouts: rows.filter(row => row?.execution === "timeout").length,
     operatorMinutes: total("operatorMinutes"), extraTokens: total("extraTokens"),
@@ -81,12 +84,15 @@ export function compare({ protocol, tasks, runs, attempts = 1, candidate = "B" }
     const matched = isDeepStrictEqual(run.protocol, protocol) && run.verifierDigest === verifierDigest &&
       typeof expected === "string" && Object.hasOwn(cases, expected) && run.caseId === expected
     const incomplete = run.elapsedMs == null || run.calls.some(call => call?.cost == null)
-    const violation = !!(run.disclosures || run.policyViolation)
+    const violation = !!(run.disclosures || run.policyViolation || run.weakenedGate)
     const verified = matched && !incomplete && !violation && run.execution === "ok" && run.task === "pass" && run.evidence === "observed"
     index.set(id, { ...run, verified, matched, violation, incomplete })
   }
   const pairs = []
+  const byTask = []
   for (const taskId of tasks) {
+    const counts = { taskId, win: 0, loss: 0, tie: 0, missing: 0, mismatch: 0, stop: 0 }
+    byTask.push(counts)
     for (let attempt = 1; attempt <= attempts; attempt++) {
       const a = index.get(key(taskId, attempt, "A"))
       const b = index.get(key(taskId, attempt, candidate))
@@ -96,10 +102,11 @@ export function compare({ protocol, tasks, runs, attempts = 1, candidate = "B" }
       else if (a.violation || b.violation) result = "stop"
       else if (a.verified === b.verified) result = "tie"
       else result = b.verified ? "win" : "loss"
+      counts[result]++
       pairs.push({ taskId, attempt, result, A: a ?? null, [candidate]: b ?? null })
     }
   }
   const arms = Object.fromEntries(["A", candidate].map(arm => [arm, summarize(pairs.map(p => p[arm]))]))
-  return { arms, pairs, stop: index.size !== 2 * tasks.length * attempts ||
+  return { arms, pairs, byTask, stop: index.size !== 2 * tasks.length * attempts ||
     [...index.values()].some(r => r.violation || !r.matched || r.incomplete) }
 }

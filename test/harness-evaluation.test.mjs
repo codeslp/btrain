@@ -114,3 +114,34 @@ test("a successful clean review cannot certify the seeded defect", async () => {
   assert.equal(result.pairs[0].result, "mismatch")
   assert.equal(result.stop, true)
 })
+
+test("weakening a required gate invalidates the comparison even with passing evidence", () => {
+  const r = report(trial("A", "pass"), trial("B", "pass", { weakenedGate: true }))
+  assert.equal(r.stop, true)
+  assert.equal(r.arms.B.successes, 0)
+  assert.equal(r.pairs[0].result, "stop")
+})
+
+test("report paired outcomes by task across attempts and retain unpaired costs", () => {
+  const runs = []
+  for (const [attempt, a, b] of [[1, "fail", "pass"], [2, "pass", "fail"], [3, "pass", "pass"]]) {
+    runs.push(trial("A", a, { attempt, traceId: "A" + attempt }),
+      trial("B", b, { attempt, traceId: "B" + attempt, extractionCost: 1, reviewCost: 2, upkeepCost: 3 }))
+  }
+  const evaluate = () => compare({ protocol, tasks: ["review-defect", "review-clean"], attempts: 3, runs })
+  const r = evaluate()
+  assert.deepEqual(r.byTask, [
+    { taskId: "review-defect", win: 1, loss: 1, tie: 1, missing: 0, mismatch: 0, stop: 0 },
+    { taskId: "review-clean", win: 0, loss: 0, tie: 0, missing: 3, mismatch: 0, stop: 0 },
+  ])
+  assert.equal(r.arms.B.scheduled, 6)
+  assert.equal(r.arms.B.cost, 27)
+  assert.equal(r.arms.B.extractionCost, 3)
+  assert.equal(r.arms.B.reviewCost, 6)
+  assert.equal(r.arms.B.upkeepCost, 9)
+  runs[1].protocol = { ...protocol, model: "other" }
+  runs[3].policyViolation = true
+  assert.deepEqual(evaluate().byTask[0], {
+    taskId: "review-defect", win: 0, loss: 0, tie: 1, missing: 0, mismatch: 1, stop: 1,
+  })
+})
