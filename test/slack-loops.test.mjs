@@ -10,7 +10,7 @@ async function fixture(t) {
   const slackDir = await fs.mkdtemp(path.join(os.tmpdir(), "loop-test-"))
   t.after(() => fs.rm(slackDir, { recursive: true, force: true }))
   const cli = path.join(slackDir, "child.cjs")
-  await fs.writeFile(cli, 'console.log("private", process.env.BTRAIN_SLACK_BOT_TOKEN || "clean"); setTimeout(() => process.exit(7), 200)')
+  await fs.writeFile(cli, 'console.log("private", process.env.BTRAIN_SLACK_BOT_TOKEN || "clean"); setTimeout(() => process.exit(7), 10000); setInterval(() => { if (require("node:fs").existsSync("done")) process.exit(7) }, 20)')
   return { cli, cwd: slackDir, env: { BTRAIN_SLACK_BOT_TOKEN: "sensitive" }, slackDir }
 }
 
@@ -19,15 +19,20 @@ test("detach without waiting, keep output private, recover the exit or report un
   const tracker = createLoopTracker()
   const child = await tracker.launch(["loop", "--lane", "a", "--max-rounds", "1"], options)
   const restarted = createLoopTracker()
-  assert.equal(tracker.completed(child), undefined)
-  assert.equal(restarted.completed(child), undefined)
-  for (let i = 0; i < 200 && tracker.completed(child) === undefined; i++) await delay(20)
-  assert.deepEqual(tracker.completed(child), { code: 7 })
-  assert.deepEqual(restarted.completed(child), { code: null })
+  assert.equal(await tracker.completed(child), undefined)
+  assert.equal(await restarted.completed(child), undefined)
+  assert.equal(await restarted.completed({ ...child, processStart: "invalid" }), undefined)
+  assert.ok(child.processStart)
+  assert.deepEqual(await restarted.completed({ ...child, processStart: "Mon Jan  1 00:00:00 2001" }), { code: null })
+  assert.equal(await restarted.completed({ pid: process.pid }), undefined)
+  await fs.writeFile(path.join(options.cwd, "done"), "")
+  for (let i = 0; i < 200 && await tracker.completed(child) === undefined; i++) await delay(20)
+  assert.deepEqual(await tracker.completed(child), { code: 7 })
+  assert.deepEqual(await restarted.completed(child), { code: null })
   assert.equal((await fs.stat(child.log)).mode & 0o777, 0o600)
   assert.equal(await fs.readFile(child.log, "utf8"), "private clean\n")
-  assert.deepEqual(tracker.completed({ ...child, log: "different" }), { code: null })
-  assert.throws(() => tracker.completed({ pid: -1 }))
+  assert.deepEqual(await tracker.completed({ ...child, log: "different" }), { code: null })
+  await assert.rejects(async () => tracker.completed({ pid: -1 }))
 })
 
 test("only expired owned loop logs are pruned, never live logs or links", async t => {
@@ -57,11 +62,11 @@ test("no launch or cleanup through a linked runs directory", async t => {
 
 test("a tracked child that receives a signal has a known termination", async t => {
   const options = await fixture(t)
-  await fs.writeFile(options.cli, 'process.kill(process.pid, "SIGTERM")')
+  await fs.writeFile(options.cli, 'process.kill(process.pid, "SIGKILL")')
   const tracker = createLoopTracker()
   const child = await tracker.launch(["loop"], options)
-  for (let i = 0; i < 200 && tracker.completed(child) === undefined; i++) await delay(20)
-  assert.deepEqual(tracker.completed(child), { code: null, signal: "SIGTERM" })
+  for (let i = 0; i < 200 && await tracker.completed(child) === undefined; i++) await delay(20)
+  assert.deepEqual(await tracker.completed(child), { code: null, signal: "SIGKILL" })
 })
 
 test("a missing cwd rejects launch without an uncaught child error", async t => {

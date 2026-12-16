@@ -349,7 +349,7 @@ export async function createListener({
         if (typeof loop?.repo === "string" && loop.repo) active.push(loop)
         continue
       }
-      const result = loopTracker.completed(loop)
+      const result = await loopTracker.completed(loop)
       if (!result) active.push(loop)
       else ended.push({ loop, result })
     }

@@ -1,6 +1,6 @@
 // Spec 025 WS5. The host supplies the checked CLI and arguments. No log
 // contents or PID-derived command text ever enter a Slack response.
-import { spawn } from "node:child_process"
+import { execFile, spawn } from "node:child_process"
 import { randomBytes } from "node:crypto"
 import { once } from "node:events"
 import fs from "node:fs/promises"
@@ -28,6 +28,21 @@ export async function pruneLoopLogs(slackDir, loops, now) {
   }
 }
 
+// macOS and Linux ps provide the process birth time to the second. Keep
+// ambiguous matches live, including old records and missing ps support.
+// With no PATH in env, Node searches the system default for ps.
+const startPattern = /^[A-Z][a-z]{2} [A-Z][a-z]{2} +\d{1,2} \d{2}:\d{2}:\d{2} \d{4}$/
+function processStart(pid) {
+  return new Promise(resolve => {
+    execFile("ps", ["-p", String(pid), "-o", "lstart="], {
+      env: { LC_ALL: "C", TZ: "UTC" }, timeout: 500, killSignal: "SIGKILL", maxBuffer: 1024,
+    }, (error, stdout) => {
+      const stamp = stdout.trim()
+      resolve(!error && startPattern.test(stamp) ? stamp : "")
+    })
+  })
+}
+
 export function createLoopTracker() {
   const children = new Map()
   return {
@@ -47,7 +62,7 @@ export function createLoopTracker() {
         await once(child, "spawn")
         children.set(log, child)
         child.unref()
-        return { pid: child.pid, log }
+        return { pid: child.pid, log, processStart: await processStart(child.pid) }
       } finally {
         await file.close()
       }
@@ -55,7 +70,7 @@ export function createLoopTracker() {
 
     // Only the original parent knows an exit code. After restart an
     // inaccessible process conservatively continues to occupy a slot.
-    completed({ pid, log }) {
+    async completed({ pid, log, processStart: original }) {
       if (!Number.isInteger(pid) || pid < 1 || pid > 2147483647) throw new Error("Invalid loop PID")
       const child = children.get(log)
       if (child && child.pid === pid) {
@@ -66,6 +81,11 @@ export function createLoopTracker() {
         process.kill(pid, 0)
       } catch (error) {
         if (error.code === "ESRCH") return { code: null }
+        return
+      }
+      if (typeof original === "string" && startPattern.test(original)) {
+        const current = await processStart(pid)
+        if (current && current !== original) return { code: null }
       }
     },
 
