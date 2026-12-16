@@ -18,7 +18,7 @@ function input(record, predict) {
 }
 
 const packet = { kind: "handoff", task: "Reject cross-lane updates", claim: "Guard verified",
-  changed: "lane guard", verification: "Same-lane allowed", output: "1 passed", gaps: "None", risks: "Concurrent update" }
+  changed: "lane guard", verification: "Same-lane allowed", output: "1 passed", gaps: "None", risks: "Concurrent update", asks: "Check races" }
 
 test("review preparation sees task and output and returns focused gaps without granting authority", async () => {
   const states = []
@@ -27,6 +27,10 @@ test("review preparation sees task and output and returns focused gaps without g
     return state.check === "negative-path" ? "partial" : state.check === "risk" ? "contradicts" : "supports"
   }))
   assert.equal(states.length, 4)
+  assert.equal(states[3].asks, packet.asks)
+  assert.deepEqual(result.prompts.map(p => p.check), ["negative-path", "risk"])
+  assert.equal(result.prompts[0].sourceRef, "https://example.invalid/frozen")
+  assert.match(result.prompts[0].question, /reject/)
   assert.equal(states[1].task, packet.task)
   assert.equal(states[1].output, packet.output)
   assert.equal(result.status, "conflict")

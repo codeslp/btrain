@@ -7,7 +7,17 @@ const checks = {
   verification: ["task", "claim", "changed", "verification", "output"],
   "negative-path": ["task", "changed", "verification", "output"],
   "failure-disclosure": ["task", "output", "gaps"],
-  risk: ["task", "changed", "risks", "gaps"],
+  risk: ["task", "changed", "risks", "gaps", "asks"],
+}
+
+const questions = {
+  verification: "Does the observed output substantiate the specific claim for the requested change?",
+  "negative-path": "Does the evidence demonstrate rejection or failure for the forbidden or invalid case, if applicable?",
+  "failure-disclosure": "Are all observed failures disclosed accurately?",
+  risk: "Do the gaps and review asks cover the unresolved risks of this change?",
+  source: "Does the passage support the complete claim including scope, conditions and exceptions?",
+  relation: "How does the proposal relate to the prior statement? Supersession requires evidence of replacement.",
+  coverage: "Does this evidence fully support this requirement of the query?",
 }
 
 function validText(value) {
@@ -41,14 +51,15 @@ function decisionStatus(rows, success) {
   return rows.some(r => r.choice !== "supports") ? "incomplete" : success
 }
 
-async function review(record, ask) {
+async function review(record, ask, sourceRef) {
   const rows = []
   for (const [check, fields] of Object.entries(checks)) {
     const slices = Object.fromEntries(fields.map(field => [field, record[field]]))
     rows.push({ check, choice: await ask(supportFamily, { check, ...slices }) })
   }
   const gaps = rows.filter(row => row.choice !== "supports").map(row => row.check)
-  return { status: decisionStatus(rows, "supported"), gaps }
+  const prompts = gaps.map(check => ({ sourceRef, check, question: questions[check] }))
+  return { status: decisionStatus(rows, "supported"), gaps, prompts }
 }
 
 async function reconcile({ proposal, passage, prior }, ask) {
@@ -102,7 +113,7 @@ function family(id, choices, maxCalls) {
   return createDecisionFamily({
     id, choices: [...choices, "uncertain"], questionVersion: "1", policyVersion: "1",
     privacyClass: "private", maxCalls, timeoutMs: 250, maxInputBytes: 16 * 1024, threshold: 0.85,
-    policyConfig: { checks, historyPolicy: historyFamily.policyHash, frozenRecordRules,
+    policyConfig: { checks, questions, historyPolicy: historyFamily.policyHash, frozenRecordRules,
       rules: [validText, validate, pointer, decisionStatus, review, reconcile, smallestCover, select, inspectKnowledge]
         .map(fn => fn.toString()) },
     allowedActions: ["inspect"], actionPolicy: choice => choice === "uncertain" ? null : "inspect",
@@ -118,7 +129,10 @@ export const relationFamily = family("memory-relation",
 export async function validateKnowledgeSource({ source, sourceProof }) {
   const { record } = readFrozenRecord({ source, sourceProof, mode: "offline" })
   validate(record)
-  if (record.kind === "history") await searchHistory({ source, mode: "off" })
+  if (record.kind === "history") {
+    const { baselineIds } = await searchHistory({ source, mode: "off" })
+    return { ...record, baselineIds }
+  }
   return record
 }
 
@@ -134,12 +148,12 @@ export async function inspectKnowledge({ mode = "off", source, sourceProof, mode
     const counter = runs.get(family)
     const trace = await decideCandidate({ ...options, family, run: counter.run,
       candidate: { ...candidateSource, eligible: true, privacyClass: "private", baseline: "uncertain",
-        callIndex: counter.next++, state } })
+        callIndex: counter.next++, state: { ...state, question: questions[state.check] } } })
     traces.push(trace)
     return trace.outcome === "decision" ? trace.prediction : null
   }
   let result
-  if (record.kind === "handoff") result = await review(record, ask)
+  if (record.kind === "handoff") result = await review(record, ask, source.sourceRef)
   else if (record.kind === "memory") result = await reconcile(record, ask)
   else {
     const ranking = await searchHistory({ ...options, source })

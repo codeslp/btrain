@@ -79,11 +79,11 @@ connectivity/composition evidence, not a completed quality benchmark or shadow w
 
 ## Offline knowledge checks shared with 026 FR-13
 
-- [ ] T019 Verify task-specific proof, negative paths, failure disclosure and open risks.
-- [ ] T020 Check a proposed memory against its source before comparing earlier versions.
-- [ ] T021 Select complementary evidence only after authorization and complete ranking.
-- [ ] T022 Compare pinned baseline and candidate on separate regression and fresh cohorts.
-- [ ] T023 Exercise the pipeline through a simulated SDK transport with networking disabled.
+- [x] T019 Verify task-specific proof, negative paths, failure disclosure and open risks.
+- [x] T020 Check a proposed memory against its source before comparing earlier versions.
+- [x] T021 Select complementary evidence only after authorization and complete ranking.
+- [x] T022 Compare pinned baseline and candidate on separate regression and fresh cohorts.
+- [x] T023 Exercise the pipeline through a simulated SDK transport with networking disabled.
 
 Real independent labels, field measurements and promotion remain subject to
 T008, T010, T016–T018 and Spec 026 FR-10–12. T019–T023 cover offline code only.
