@@ -1784,7 +1784,9 @@ test(
 // Exercise the normal path as well as the unlinked advisory entry.
 for (const [entry, steps] of Object.entries({
   linked: sameStatusPaths["ready-to-merge"],
-  unlinked: [{ t: "update", lane: "x", actorSel: "owner", status: "ready-to-merge" }],
+  // Enter through an approved lane before linking a PR. This still
+  // exercises the owner check after premature merge updates are retired.
+  unlinked: [...toPrReview.slice(0, 2), { t: "update", lane: "x", actorSel: "owner", status: "ready-to-merge" }],
 })) {
   for (const actorSel of ["reviewer", "third"]) {
     test(`plain resolve from ready-to-merge requires the owner (${entry}, ${actorSel})`, { skip: !ENABLED }, async () => {
