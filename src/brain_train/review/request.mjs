@@ -11,7 +11,7 @@
 //                         `review-attempt` (row 20 for a change of reviewer);
 //                         returns { ok: false, reason } when it refuses
 //   runAttempt(args)      starts the runner and returns at once with a handle:
-//                         { exit: Promise<{ exitCode }>, tail(), lastOutputAt(),
+//                         { exit: Promise<{ exitCode, status?, timedOut? }>, tail(), lastOutputAt(),
 //                           executable? }
 //   now(), sleep(ms)      time, so a test runs a 15-minute window in milliseconds
 //
@@ -194,7 +194,7 @@ export async function runReviewRequest({
     entry.controller.abort()
     running.delete(attemptId)
     // The assigned CLI path already awaited launch, including process cleanup.
-    if (!assigned) {
+    if (!assigned && !entry.launchFailed) {
       // Let a synchronous abort handler settle without advancing the clock.
       await Promise.resolve()
       for (let ticks = 0; !entry.exited && ticks < 50; ticks++) await sleep(100)
@@ -279,6 +279,12 @@ export async function runReviewRequest({
       // again before calling the exit a failure.
       const latest = await readLane()
       if (latest.status !== "needs-review") return verdict(latest.status)
+      if (entry.launchFailed) return { ended: await endAttempt(lane, attempt, "failed", "launch-failed") }
+      if (entry.exited.error) return { ended: await endAttempt(lane, attempt, "failed", "exit-unavailable") }
+      // A timeout can retain an old usage banner. Only classify genuine exits.
+      if (entry.exited.status === "timed-out" || entry.exited.timedOut === true) {
+        return { ended: await endAttempt(lane, attempt, "stopped-at-max", "attempt_max") }
+      }
       const executable = entry.handle.executable || executableOf(attempt.reviewer) || ""
       const classified = classifyExit({
         executable,
@@ -332,13 +338,17 @@ export async function runReviewRequest({
     running.set(attemptId, entry)
     try {
       entry.handle = await runAttempt({ attemptId, reviewer, tier, sameLab: tier === "same-lab", head: record.request.head, signal: controller.signal })
-      Promise.resolve(entry.handle?.exit).then(
+      if (typeof entry.handle?.exit?.then !== "function") throw new Error("Missing runner exit promise")
+      Promise.resolve(entry.handle.exit).then(
         (value) => { entry.exited = value || { exitCode: null } },
-        (error) => { entry.exited = { exitCode: null, error } },
+        (error) => { entry.exited = { exitCode: null, error: error || new Error("Runner exit unavailable") } },
       )
     } catch (error) {
-      entry.handle = { tail: () => String(error?.message || error), lastOutputAt: () => null }
-      entry.exited = { exitCode: null, error }
+      // A failed exec has no process to reap. A rejected exit from an
+      // already returned handle still leaves worker ownership uncertain.
+      entry.launchFailed = !entry.handle && ["ENOENT", "EACCES", "ENOEXEC", "ENOTDIR"].includes(error?.code)
+      entry.handle ??= {}
+      entry.exited = { exitCode: null, error: error || new Error("Runner launch unavailable") }
     }
     return null
   }

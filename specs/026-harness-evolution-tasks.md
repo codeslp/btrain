@@ -26,6 +26,8 @@ Checked items have implementation and targeted tests. Release requires independe
   - [x] The request coordinator waits for runner exit before replacement. Fake-clock tests cover quiet progress, original deadlines on reattach, cancellation, a racing verdict and a stop that cannot be confirmed. A real child must exit before the coordinator returns.
   - [ ] Connect the remaining live activity and cancellation signals under 023 T023–T027. The assigned CLI path still owns its process group and deadline.
 - [ ] T09 · FR-6 · Exercise a healthy other-lab reviewer, an unavailable provider, an eligible fresh same-lab fallback and no eligible reviewer. Verify the decision trail, author exclusion, round limits and required human authorization. Confirm that a timeout cannot activate the quota fallback.
+  - [x] Coordinator tests cover the candidate order, previous authors, unavailable executables, fallback reason and timing, empty candidate lists and timeout precedence over stale quota text. The CLI lab-claim suite checks the human override.
+  - [ ] Verify the same decisions through live reassignment after 023 T023–T027.
 
 ## B2 · Read-only reviewer decisions
 

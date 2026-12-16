@@ -10,6 +10,7 @@ import os from "node:os"
 import path from "node:path"
 import { spawn } from "node:child_process"
 import { runReviewRequest } from "../src/brain_train/review/request.mjs"
+import { checkReviewerLab, orderCandidates } from "../src/brain_train/review/labs.mjs"
 import { foldReviewRecord } from "../src/brain_train/review/record.mjs"
 import { createFakeClock } from "./helpers/fake-clock.mjs"
 import { fakeRunnerEnv, installFakeRunner, readFakeRunnerLog, writeFakeRunnerScenario } from "./helpers/fake-runner.mjs"
@@ -237,6 +238,66 @@ describe("runReviewRequest", TIMEOUT, () => {
     assert.deepEqual(await run(world), { outcome: "verdict", status: "ready-for-pr" })
     assert.deepEqual(world.dispatched.map((item) => item.reviewer), [A])
     assert.equal(world.starts[0].reason, "", "a review-attempt that keeps the reviewer has no reason")
+  })
+
+  it("tries a healthy independent reviewer after a missing executable without holding the lane", async () => {
+    const clock = createFakeClock()
+    const world = createWorld({ clock, behaviors: { [B]: { verdictAtMs: MIN } } })
+    const launch = world.runAttempt
+    world.runAttempt = async args => {
+      if (args.reviewer === A) throw Object.assign(new Error("spawn ENOENT"), { code: "ENOENT" })
+      return launch(args)
+    }
+    assert.equal((await run(world)).outcome, "verdict")
+    assert.deepEqual(world.starts.map(item => item.reviewer), [A, B])
+    assert.deepEqual(ended(world), [["failed", "launch-failed"]])
+  })
+
+  it("holds when exit reporting fails after a handle was returned", async () => {
+    const world = createWorld({ clock: createFakeClock() })
+    world.runAttempt = async () => ({ exit: Promise.reject(Object.assign(new Error("lost observer"), { code: "ENOENT" })) })
+    assert.equal((await run(world, { maxAttempts: 2 })).reason, "stop-unconfirmed")
+    assert.equal(world.starts.length, 1)
+  })
+
+  it("does not infer worker exit from a missing exit promise or an empty rejection", async () => {
+    for (const handle of [() => ({}), () => ({ exit: Promise.reject() })]) {
+      const world = createWorld({ clock: createFakeClock() })
+      world.runAttempt = handle
+      assert.equal((await run(world, { maxAttempts: 2 })).reason, "stop-unconfirmed")
+      assert.equal(world.starts.length, 1)
+    }
+  })
+
+  it("never treats a timeout with stale quota output as a quota exit", async () => {
+    for (const timeout of [{ status: "timed-out" }, { timedOut: true }]) {
+      const world = createWorld({ clock: createFakeClock() })
+      world.runAttempt = async () => ({
+        executable: "codex", exit: Promise.resolve({ ...timeout, exitCode: 1 }), tail: () => QUOTA_TAIL,
+      })
+      await run(world, { maxAttempts: 1 })
+      assert.deepEqual(ended(world), [["stopped-at-max", "attempt_max"]])
+    }
+  })
+
+  it("excludes prior authors and records the fallback only after exhausting independent options", async () => {
+    const config = { agents: { runners: {
+      [OWNER]: "claude -p", prior: "claude -p", [A]: "codex exec", [SAME]: "claude -p",
+    } } }
+    const scope = { owner: OWNER, authorHistory: ["PRIOR"] }
+    const candidates = orderCandidates(config, scope)
+    assert.equal(checkReviewerLab(config, { ...scope, reviewer: SAME }).allowed, false)
+    const world = createWorld({ clock: createFakeClock(), behaviors: { [A]: "quota", [SAME]: { verdictAtMs: MIN } } })
+    assert.equal((await run(world, { candidates })).outcome, "verdict")
+    const record = foldReviewRecord(world.events)
+    assert.deepEqual([...new Set(world.dispatched.map(item => item.reviewer))], [A, SAME])
+    assert.ok(world.dispatched.at(-1).at >= POLICY.otherLabWindowMs)
+    assert.equal(world.dispatched.at(-1).sameLab, true)
+    assert.equal(record.fallbackReason, "other-lab-unavailable")
+    const none = orderCandidates(config, { owner: OWNER, authorHistory: ["prior", A, SAME] })
+    const pending = createWorld({ clock: createFakeClock() })
+    assert.deepEqual(await run(pending, { candidates: none }), { outcome: "escalation", reason: "no-reviewer" })
+    assert.equal(pending.starts.length, 0)
   })
 
   it("ends a quota exit as tool_unavailable and dispatches the next other-lab reviewer at once", async () => {
