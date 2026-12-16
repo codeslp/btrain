@@ -9,6 +9,14 @@ This work builds on the Slack publisher. "024 T0nn" names a task in the
 [spec 024 task list](024-slack-lane-publisher-tasks.md). Before claiming a
 workstream, run `btrain locks` from a session that is not lane-scoped.
 
+**2026-12-16 early listener pilot.** The owner requested listening for
+btrain only, with Slack optional. The 024 T028 publisher has over a week
+of history. T029 timing and operator acceptance remain open, as do the
+025 T028–T031 claim and proposal controls. This early opt-in covers only
+the [available commands and conversations](../docs/slack-pilot.md#separate-listener-pilot-for-btrain).
+Count the two-week observation period from verified listener startup.
+Keep T034 open pending its prerequisites, measurements and operator judgment.
+
 **Status 2026-11-24:** lane i holds WS0 and the WS1 modules that need no live
 capture and no held file: T001, T005, T007, T009, T010, and T013 are done, and
 invariants 2, 5, and 6 run at the unit level. T006 (`inbound.mjs`) and T008

@@ -79,11 +79,25 @@ own settings. Listening also requires a registered checkout, local Slack
 credentials, an operator, a mapped channel and a running listener. Core
 commands work without this setup.
 
-Start one listener with `btrain slack listen`. It serves all eligible mappings
-in that btrain home. Only the configured operator can issue a typed command.
-Use `btrain> status` to refresh cards or mention the bot to ask a question.
-Conversation replies require a passing runner profile and consume the
-configured runner's usage. The offline evaluation simulator is separate.
+Start one listener in the main checkout with `btrain slack listen`. It
+serves all eligible mappings in that btrain home. During measurement,
+export `BTRAIN_SLACK_PILOT_ROOT="$(pwd -P)"` there before starting it.
+Any queue drains by a listener without that setting are absent from
+`pilot.jsonl`. Other commands need their own exported setting.
+
+Only the configured operator can issue a typed command. The three short
+commands run in the registered checkout selected for the channel.
+
+- `btrain> status` refreshes the cards and board.
+- `btrain> flush` drains the queue.
+- `btrain> poll-pr lane=a` runs `btrain pr poll --lane a --apply` when
+  eligible. It can change lane state.
+
+Guarded `retry-review`, `start` and proposed actions are unavailable.
+Mention the bot for a conversation. Replies require a passing runner
+profile. Listener startup runs a profile check. Outside a locked lane,
+`btrain doctor` can also run that check if no matching result is cached.
+The checks and conversation turns consume the configured subscription.
 
 Use `btrain> pause` to suspend input across the home and
 `btrain slack listen --resume` to discard the paused interval and resume.

@@ -125,6 +125,7 @@ advise_on = ["lock_overlap", "drift", "packet_truncated"]
 [review]
 reviewer_order = ["codex-reviewer", "cursor-reviewer"]
 
+# Other features retain their defaults.
 # Owner opt-in for btrain only (specs 024 and 025). A listener must also
 # be started separately with a configured operator and channel. Set
 # slack_listen to false to keep publishing without accepting commands.
