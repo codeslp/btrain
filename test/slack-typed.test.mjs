@@ -1,0 +1,173 @@
+import test from "node:test"
+import assert from "node:assert/strict"
+import fs from "node:fs/promises"
+import os from "node:os"
+import path from "node:path"
+import { createFakeSlack } from "./helpers/fake-slack.mjs"
+import { installFakeOrchestratorRunner } from "./helpers/fake-orchestrator-runner.mjs"
+import { createListener } from "../src/brain_train/slack/listen.mjs"
+import { loadInbox } from "../src/brain_train/slack/inbox.mjs"
+import { setPaused } from "../src/brain_train/slack/lease.mjs"
+
+async function fixture(t, command, options = {}) {
+  const home = await fs.mkdtemp(path.join(os.tmpdir(), "typed-"))
+  t.after(() => fs.rm(home, { recursive: true, force: true }))
+  const repo = path.join(home, "repo")
+  await fs.mkdir(repo)
+  const runner = await installFakeOrchestratorRunner(path.join(home, "runner"))
+  const channel = "C0000FAKE"
+  const operator = "U0000OPER"
+  const botToken = ["xoxb", "0000", "fake", "typed"].join("-")
+  const fake = createFakeSlack({ expectedToken: botToken })
+  const settings = { operator, botToken, channels: { [repo]: channel }, orchestrator: { runner: runner.executable + " -p" } }
+  await fs.writeFile(path.join(home, "repos.json"), JSON.stringify({ repos: [{ name: "test", path: repo }] }))
+  const configure = changes => fs.writeFile(path.join(home, "slack.json"), JSON.stringify({ ...settings, ...changes }), { mode: 0o600 })
+  await configure({})
+  fake.history(channel, [{ type: "message", user: operator, ts: "1700000000.000000", text: "btrain> " + command }])
+  const slackDir = path.join(home, "slack")
+  const features = { slack: true, slack_listen: true, pr_flow: true }
+  const calls = []
+  const readers = {
+    readConfig: () => ({ features, pr_flow: { enabled: true }, slack: { orchestrator: { max_commands_per_hour: 1 } } }),
+    readRoster: () => ({ laneIds: ["a"], agents: [] }),
+    readLanes: () => [{ laneId: "a", status: "pr-review" }],
+    ...options,
+  }
+  let now = 1700000003000
+  async function start() {
+    const listener = await createListener({
+      home, env: { PATH: process.env.PATH, BTRAIN_AGENT: "codex" }, readers,
+      cliPath: path.join(home, "fake-cli"), fetch: fake.fetch, now: () => now,
+      short: async (argv, opts) => {
+        options.started?.()
+        calls.push({ argv, opts })
+        return options.result || { code: 0, stdout: "private-output\nhandoff updated: ready-to-merge\n" }
+      },
+    })
+    assert.ok((await listener.acquire()).ok)
+    t.after(() => listener.stop())
+    return listener
+  }
+  const listener = await start()
+  return { listener, start, fake, advance: ms => { now += ms }, calls, repo, features, configure, slackDir, get posts() { return fake.posts },
+    results: () => loadInbox(slackDir).state.results[repo] || [] }
+}
+
+for (const [command, argv] of [
+  ["status", ["slack", "refresh"]],
+  ["flush", ["slack", "flush"]],
+  ["poll-pr lane=a", ["pr", "poll", "--lane", "a", "--apply"]],
+]) {
+  test(command + " runs once across restart and only returns fixed fields", async t => {
+    const f = await fixture(t, command)
+    await f.listener.cycle()
+    await f.listener.commandsSettled()
+    assert.deepEqual(f.calls.map(call => call.argv), [argv])
+    assert.equal(f.calls[0].opts.cwd, f.repo)
+    assert.equal(f.calls[0].opts.env.BTRAIN_AGENT, undefined)
+    await f.listener.cycle()
+    assert.equal(f.posts.length, 1)
+    assert.match(f.posts[0].body.text, /test.*exit 0/)
+    if (command.startsWith("poll")) assert.match(f.posts[0].body.text, /lane a.*ready-to-merge/)
+    assert.equal(f.results().length, 1)
+    assert.doesNotMatch(JSON.stringify([f.posts, f.results()]), /private-output/)
+    await f.listener.stop()
+    const next = await f.start()
+    await next.cycle()
+    await next.commandsSettled()
+    assert.equal(f.calls.length, 1)
+  })
+}
+
+test("a slow command never holds the cycle and a revoked operator gets no result", async t => {
+  let finish
+  const result = new Promise(resolve => { finish = resolve })
+  let started
+  const launched = new Promise(resolve => { started = resolve })
+  const f = await fixture(t, "flush", { result, started })
+  await f.listener.cycle()
+  await launched
+  await f.configure({ operator: "U0000OTHR" })
+  finish({ code: 1 })
+  await f.listener.commandsSettled()
+  await f.listener.cycle()
+  assert.equal(f.posts.length, 0)
+})
+
+for (const reason of ["status", "feature", "pause", "stop", "unconfirmed", "revoked", "lease"]) {
+  test("poll-pr fails closed on " + reason, async t => {
+    let reads = 0
+    const f = await fixture(t, "poll-pr lane=a", {
+      readLanes: async () => {
+        if (++reads === 1) {
+          if (reason === "feature") f.features.pr_flow = false
+          if (reason === "pause") await setPaused(f.slackDir)
+          if (reason === "stop") await f.listener.stop()
+        }
+        const status = reason === "unconfirmed" ? "changes-requested" : reason === "status" && reads > 1 ? "needs-review" : "pr-review"
+        if (reads === 2 && reason === "revoked") f.features.slack_listen = false
+        if (reads === 2 && reason === "lease") await fs.unlink(path.join(f.slackDir, "listen.lock"))
+        return [{ laneId: "a", status }]
+      },
+      enteredByPrPoll: () => false,
+    })
+    await f.listener.cycle()
+    await f.listener.commandsSettled()
+    assert.ok(reads)
+    assert.equal(f.calls.length, 0)
+    if (!["stop", "lease", "revoked"].includes(reason)) {
+      await f.listener.cycle()
+      assert.equal(f.posts.length, 1)
+      assert.match(f.posts[0].body.text, /refused/)
+    }
+  })
+}
+
+test("a queued result cannot be retried after its channel loses access", async t => {
+  const f = await fixture(t, "status")
+  f.fake.queue("chat.postMessage", { error: "internal_error" })
+  await f.listener.cycle()
+  await f.listener.commandsSettled()
+  await f.listener.cycle()
+  assert.equal(f.posts.length, 1)
+  await f.configure({ channels: {} })
+  f.advance(40000)
+  await f.listener.cycle()
+  assert.equal(f.posts.length, 1)
+})
+
+test("poll-pr accepts changes-requested only with event evidence in both checks", async t => {
+  let confirmations = 0
+  const f = await fixture(t, "poll-pr lane=a", {
+    readLanes: () => [{ laneId: "a", status: "changes-requested" }],
+    enteredByPrPoll: () => { confirmations++; return true },
+    result: { code: 1, stdout: "handoff updated: private-output" },
+  })
+  await f.listener.cycle()
+  await f.listener.commandsSettled()
+  await f.listener.cycle()
+  assert.equal(confirmations, 2)
+  assert.equal(f.calls.length, 1)
+  assert.equal(f.results()[0].detail, "exit 1")
+})
+
+test("the command window survives restart even with a new timestamp", async t => {
+  const f = await fixture(t, "flush")
+  await f.listener.cycle()
+  await f.listener.commandsSettled()
+  await f.listener.stop()
+  f.fake.history("C0000FAKE", [{ type: "message", user: "U0000OPER", ts: "1700000002.000000", text: "btrain> status" }])
+  const next = await f.start()
+  await next.cycle()
+  await next.commandsSettled()
+  assert.equal(f.calls.length, 1)
+  assert.match(f.posts[0].body.text, /commands an hour/)
+})
+
+test("retry-review cannot launch a child without a loop status guard", async t => {
+  const f = await fixture(t, "retry-review lane=a")
+  await f.listener.cycle()
+  await f.listener.commandsSettled()
+  assert.equal(f.calls.length, 0)
+  assert.equal(f.posts.length, 1)
+})

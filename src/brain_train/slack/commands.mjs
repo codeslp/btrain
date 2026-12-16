@@ -83,6 +83,8 @@ export async function runCommand(input, deps) {
     const child = await deps.detachWithStatusGuard(argv, options)
     return { loop: { ...result, ...child, startedAt: new Date().toISOString(), channel: action.channel, thread: action.thread } }
   }
+  if (deps.authorize) await deps.authorize(action)
+  if (deps.canStart && !deps.canStart()) throw new Error("Listener no longer active")
   const { code, stdout } = await (deps.short || short)(argv, options)
   const status = action.verb === "poll-pr" && /^handoff updated:\s*(ready-to-merge|pr-review|changes-requested|resolved)\s*$/m.exec(stdout)?.[1]
   return { ...result, code, ...(status ? { status } : {}) }
