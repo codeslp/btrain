@@ -2,7 +2,7 @@
 // `pollSeconds`, in order:
 //
 //   1. Check the lease and the stop flag.
-//   2. Collect finished children (none until WS5).
+//   2. Collect finished children.
 //   3. Unless paused: read each served channel and each open thread inside
 //      the read budget, oldest first. For each message, ask decide.mjs what
 //      to do, write the state (handled set included), and only then act.
@@ -11,9 +11,8 @@
 //   6. Drain each served repository's spec 024 outbox, also while paused.
 //   7. Every sixth cycle, read the registry and the toggles again.
 //
-// In this workstream a mention is answered with a note that the model is
-// not built yet, and a command with a note that commands are not built yet
-// (FR-1). `btrain> pause` works: it writes the pause flag and drops the rest
+// Only operator-typed short commands can launch a CLI child.
+// `btrain> pause` writes the pause flag and drops the rest
 // of what was read. Removing the flag (`--resume`) moves every channel
 // cursor and every open thread's reply cursor to the time of the resume, so
 // nothing sent during the pause is handled.
@@ -24,16 +23,19 @@
 // repository state come only through the reader functions (`readers`), so
 // nothing here imports core.mjs.
 
+import { existsSync } from "node:fs"
 import fs from "node:fs/promises"
 import path from "node:path"
+import { isFeatureEnabled } from "../repo_mode.mjs"
+import { runCommand } from "./commands.mjs"
 import { authTest, classifySlackError, ERROR_CLASSES, postMessage } from "./client.mjs"
 import { developerLabel, getListenerSettings, servedRepositories } from "./config.mjs"
 import { loadSlackCredentials } from "./credentials.mjs"
 import { compareTs, decide, slackTsToMs } from "./decide.mjs"
-import { parseOperatorCommand } from "./grammar.mjs"
+import { parseCanonical, parseOperatorCommand } from "./grammar.mjs"
 import { classifyInbound, HEARD, SOURCES } from "./inbound.mjs"
-import { checkApprovalMinutes, loadInbox, writeInbox } from "./inbox.mjs"
-import { consumeStop, isPaused, setPaused, startLeaseTimer, stopRequested, takeLease } from "./lease.mjs"
+import { checkApprovalMinutes, loadInbox, recordResult, writeInbox } from "./inbox.mjs"
+import { PAUSE_FILE, STOP_FILE, consumeStop, isPaused, setPaused, startLeaseTimer, stopRequested, takeLease } from "./lease.mjs"
 import { createReader } from "./read-client.mjs"
 import { runProfileCheck, saveVerdict } from "./profile-check.mjs"
 import { splitModelReply } from "./reply.mjs"
@@ -45,7 +47,7 @@ import { deliverToTarget, deliveryTarget } from "./target.mjs"
 export const LISTEN_NOTES = Object.freeze({
   profileNotReady: "The orchestrator has not passed its profile check, so it did not run. Commands still work.",
   proposalsNotBuilt: "Proposals from the orchestrator are not built yet, so this one was not posted and nothing ran.",
-  commandsNotBuilt: "Commands typed in Slack are not built yet. Nothing ran.",
+  commandsNotBuilt: "This command is unavailable. Nothing ran.",
 })
 
 const DAY_MS = 24 * 60 * 60 * 1000
@@ -114,6 +116,7 @@ export async function createListener({
   env = process.env,
   readers,
   cliPath = "",
+  short,
   now = Date.now,
   log = () => {},
 } = {}) {
@@ -129,7 +132,7 @@ export async function createListener({
 
   let served = []
   let rosters = new Map()
-  const loadServed = async () => {
+  const registered = async () => {
     const repos = []
     for (const repo of await readRegistry(home)) {
       try {
@@ -138,7 +141,10 @@ export async function createListener({
         // A repository whose config cannot be read is not served this time.
       }
     }
-    served = servedRepositories(repos, credentials.settings)
+    return repos
+  }
+  const loadServed = async () => {
+    served = servedRepositories(await registered(), credentials.settings)
     rosters = new Map()
     for (const repo of served) {
       rosters.set(repo.path, await Promise.resolve().then(() => reading.readRoster?.(repo.path)).catch(() => null) || { laneIds: [], agents: [] })
@@ -195,13 +201,18 @@ export async function createListener({
   let lease = null
   let stopTimer = () => {}
   let lost = false
+  const commandAbort = new AbortController()
+  const loseLease = () => {
+    lost = true
+    commandAbort.abort()
+  }
 
   // True while this listener may act: its lease file still holds its
   // record. Read synchronously, so nothing runs between the check and the
   // call that follows it.
   const stillMine = () => {
     if (lost) return false
-    if (lease && !lease.isMineSync()) lost = true
+    if (lease && !lease.isMineSync()) loseLease()
     return !lost
   }
   // Every Slack call the listener makes goes through here: its reads, its
@@ -229,7 +240,7 @@ export async function createListener({
     if (lost) return false
     const written = writeInbox(slackDir, next, { beforeRename: () => !lease || lease.isMineSync() })
     if (!written) {
-      lost = true
+      loseLease()
       return false
     }
     state = next
@@ -248,7 +259,7 @@ export async function createListener({
 
   // `turnReply` marks the answer of an orchestrator turn: a queue entry so
   // marked is what a thread's delivery wait is waiting for, across a restart.
-  const post = async (channel, thread, text, { turnReply = false } = {}) => {
+  const post = async (channel, thread, text, { turnReply = false, commandRepo } = {}) => {
     const result = await postMessage({ token, fetchImpl: guardedFetch, channel, text, threadTs: thread })
     if (lost) return POSTED.dropped
     if (result.ok) {
@@ -260,12 +271,75 @@ export async function createListener({
       log(`reply in ${channel} ${thread} failed (${field(result.error)}); it will be tried again`)
       // A queue the lease stopped from being written holds nothing to wait
       // for, so the reply counts as gone rather than as queued.
-      return change((next) => next.outgoing.push({ channel, thread, text, attempts: 1, nextTryAt: iso(now() + OUTGOING_BACKOFF_MS), proposal: null, turnReply }))
+      return change((next) => next.outgoing.push({ channel, thread, text, attempts: 1, nextTryAt: iso(now() + OUTGOING_BACKOFF_MS), proposal: null, turnReply, ...(commandRepo && { commandRepo, operator }) }))
         ? POSTED.queued
         : POSTED.dropped
     }
     log(`reply in ${channel} ${thread} dropped (${field(result.error)})`)
     return POSTED.dropped
+  }
+
+  // WS5. Reconstruct the whole channel, including any newly ambiguous
+  // repository names. A change of operator or token requires a restart.
+  const commandContext = async ({ repo, channel }) => {
+    const repos = await registered()
+    const current = await loadSlackCredentials({ env: homeEnv })
+    if (current.token !== token || getListenerSettings(current.settings).operator !== operator) return null
+    const targets = servedRepositories(repos, current.settings).filter(item => item.channel === channel)
+    const target = targets.find(item => item.path === repo)
+    if (!target) return null
+    const config = repos.find(item => item.path === repo).config
+    return { target, repos: targets, features: { pr_flow: config.pr_flow?.enabled === true && isFeatureEnabled(config, "pr_flow") } }
+  }
+
+  const authorized = async action => {
+    const context = await commandContext(action)
+    if (!context || (action.verb === "poll-pr" && !context.features.pr_flow)) throw new Error("Command permission changed")
+    return context
+  }
+
+  // Serialize commands per repository, without blocking the polling cycle.
+  // Each tail includes all earlier work and rechecks authority at dispatch.
+  const pendingCommands = new Map()
+  const finishedCommands = []
+  const dispatchCommand = action => runCommand(action, {
+    cli: cliPath, env: homeEnv, slackDir, short, signal: commandAbort.signal,
+    async read() {
+      const roster = await reading.readRoster(action.repo)
+      const context = await authorized(action)
+      Object.assign(context.target, roster)
+      return context
+    },
+    readLane: async (repo, lane) => (await reading.readLanes(repo, { includeArchived: false })).find(item => item.laneId === lane),
+    enteredByPrPoll: reading.enteredByPrPoll,
+    authorize: action.verb === "poll-pr" ? authorized : undefined,
+    canStart: () => lease && stillMine() && !profileAbort.signal.aborted && !pausedThisCycle &&
+      !existsSync(path.join(slackDir, PAUSE_FILE)) && !existsSync(path.join(slackDir, STOP_FILE)),
+  }).then(result => finishedCommands.push({ action, result }), () => finishedCommands.push({ action }))
+
+  const startCommand = action => {
+    const previous = pendingCommands.get(action.repo) || Promise.resolve()
+    const work = previous.then(() => {
+      if (!commandAbort.signal.aborted) return dispatchCommand(action)
+    }).finally(() => {
+      if (pendingCommands.get(action.repo) === work) pendingCommands.delete(action.repo)
+    })
+    pendingCommands.set(action.repo, work)
+  }
+
+  const postFinishedCommands = async () => {
+    for (const { action, result } of finishedCommands.splice(0)) {
+      const { repo, channel, thread, verb, source } = action
+      const context = await commandContext(action).catch(() => null)
+      if (!lease || !stillMine() || profileAbort.signal.aborted) return
+      if (!context) continue
+      const lane = parseCanonical(action.canonical).values?.lane || ""
+      const outcome = result ? (result.code === 0 ? "ok" : "failed") : "refused"
+      const detail = result ? [`exit ${result.code}`, result.status].filter(Boolean).join(" ") : "refused"
+      if (!persist(recordResult(state, repo, { at: iso(now()), verb, lane, source, outcome, detail }))) return
+      const text = [verb, field(context.target.name), lane && `lane ${field(lane)}`, detail].filter(Boolean).join(" ")
+      await post(channel, thread, text, { commandRepo: repo })
+    }
   }
 
   // Carry out decide's actions, in order, after their state was written.
@@ -278,7 +352,11 @@ export async function createListener({
           await post(action.channel, action.thread, action.text)
           break
         case "command":
-          log(`command ${field(action.verb)} from ${action.channel} ${action.ts}: not built yet`)
+          if (cliPath && lease && action.source === "operator" && ["status", "flush", "poll-pr"].includes(action.verb)) {
+            startCommand(action)
+            break
+          }
+          log(`command ${field(action.verb)} from ${action.channel} ${action.ts}: unavailable`)
           await post(action.channel, action.thread, LISTEN_NOTES.commandsNotBuilt)
           break
         case "turn": {
@@ -440,12 +518,16 @@ export async function createListener({
     const due = state.outgoing.filter((item) => Date.parse(item.nextTryAt) <= now())
     for (const item of due) {
       if (!stillMine()) return
-      const result = await postMessage({ token, fetchImpl: guardedFetch, channel: item.channel, text: item.text, threadTs: item.thread })
+      const revoked = item.commandRepo && (item.operator !== operator ||
+        !await commandContext({ repo: item.commandRepo, channel: item.channel }).catch(() => null))
+      if (!stillMine()) return
+      const result = revoked ? { ok: false, error: "permission-changed" }
+        : await postMessage({ token, fetchImpl: guardedFetch, channel: item.channel, text: item.text, threadTs: item.thread })
       change((next) => {
         const index = next.outgoing.findIndex((entry) => entry.channel === item.channel && entry.thread === item.thread && entry.text === item.text && entry.nextTryAt === item.nextTryAt)
         if (index < 0) return
         const attempts = (Number(item.attempts) || 0) + 1
-        if (result.ok || attempts >= MAX_OUTGOING_ATTEMPTS) next.outgoing.splice(index, 1)
+        if (revoked || result.ok || attempts >= MAX_OUTGOING_ATTEMPTS) next.outgoing.splice(index, 1)
         else next.outgoing[index] = { ...item, attempts, nextTryAt: iso(now() + OUTGOING_BACKOFF_MS * attempts) }
       })
       log(result.ok ? `replied in ${item.channel} ${item.thread} (retry)` : `retry in ${item.channel} ${item.thread} failed (${field(result.error)})`)
@@ -770,7 +852,7 @@ export async function createListener({
       lease = taken.lease
       // Another listener may have written the state since this one was built.
       state = readState()
-      stopTimer = startLeaseTimer(lease, { onLost: () => { lost = true } })
+      stopTimer = startLeaseTimer(lease, { onLost: loseLease })
       profile = { ok: false, reason: "the profile check is running" }
       profileReady = checkProfileAtStart()
         .catch((error) => ({ ok: false, reason: `the profile check failed to run (${field(error?.code || error?.message)})` }))
@@ -793,6 +875,10 @@ export async function createListener({
       return Promise.all([...running.values()].map((turn) => turn.promise))
     },
 
+    commandsSettled() {
+      return Promise.all([...pendingCommands.values()])
+    },
+
     /** Resolves when the start-up profile check has finished or was cancelled. */
     get profileReady() {
       return profileReady
@@ -801,7 +887,7 @@ export async function createListener({
     /** One cycle of the plan's seven steps. */
     async cycle() {
       if (lost || (lease && !lease.isMineSync())) {
-        lost = true
+        loseLease()
         stopTimer()
         return { status: "lost-lease" }
       }
@@ -812,6 +898,7 @@ export async function createListener({
       }
       cycles += 1
       pausedThisCycle = false
+      await postFinishedCommands()
       await postFinishedTurns()
       if (lost) return { status: "lost-lease" }
       const paused = await isPaused(slackDir)
@@ -847,9 +934,10 @@ export async function createListener({
 
     /** Stop the lease timer and release the lease. */
     async stop() {
+      commandAbort.abort()
       profileAbort.abort()
       for (const turn of running.values()) turn.controller.abort()
-      await Promise.all([profileReady, ...[...running.values()].map((turn) => turn.promise)])
+      await Promise.all([profileReady, listener.commandsSettled(), ...[...running.values()].map((turn) => turn.promise)])
       stopTimer()
       if (lease && !lost) await lease.release()
       lease = null
