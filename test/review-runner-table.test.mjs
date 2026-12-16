@@ -8,6 +8,7 @@ import path from "node:path"
 import { fileURLToPath } from "node:url"
 import {
   classifyExit,
+  classifyProviderQuota,
   findRejectedRunnerArgs,
   freshSessionArgs,
   getRunnerEntry,
@@ -49,12 +50,27 @@ describe("the runner table", () => {
         assert.equal(classifyExit({ executable, exitCode: 1, tail: `starting\n${sample}` }).outcome, signal.class)
       }
     }
-    assert.equal(shipped, 2, "a new pattern needs a new sample and a row in the fixtures README")
+    assert.equal(shipped, 3, "a new pattern needs a new sample and a row in the fixtures README")
   })
 
   it("classifies the codex usage-limit sample as tool_unavailable even on exit 0", () => {
     const result = classifyExit({ executable: "codex", exitCode: 0, tail: readSample("codex-usage-limit.txt") })
     assert.deepEqual(result, { outcome: "tool_unavailable", kind: "quota", source: "built-in", match: String(RUNNER_TABLE.codex.signals[0].pattern) })
+  })
+
+  it("recognizes the Claude session limit only on a matching terminal line and failed exit", () => {
+    const sample = readSample("claude-session-limit.txt").trim()
+    const classify = (tail, exitCode = 1) => classifyExit({ executable: "claude", tail, exitCode })
+    assert.equal(classify(["progress", sample]).kind, "quota")
+    assert.equal(classify(sample.replace("7pm", "11:30am")).kind, "quota")
+    assert.equal(classify(sample, 0).outcome, null)
+    assert.equal(classifyProviderQuota({ executable: "claude", providerStderr: sample, exitCode: 1 }), null)
+    assert.equal(classify(sample, 2).outcome, "failed")
+    assert.equal(classify(sample, null).outcome, "failed")
+    for (const tail of [sample + "\ncontinued", "example: " + sample, sample + " quoted", "You've hit your session limit"]) {
+      assert.equal(classify(tail).outcome, "failed")
+    }
+    assert.equal(classifyExit({ executable: "codex", tail: sample, exitCode: 1 }).outcome, "failed")
   })
 
   it("classifies the claude not-logged-in sample as tool_unavailable", () => {
