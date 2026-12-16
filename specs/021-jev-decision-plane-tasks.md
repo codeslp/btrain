@@ -52,6 +52,7 @@ The numbered workstreams in the [implementation plan](021-jev-decision-plane-imp
   - [ ] Freeze 50 independently judged real queries with source-access roles and evaluate G10; a live reader must enforce authoritative access before exposing any search results.
 - [ ] T017 [US4] Compare pinned Jev and eligible alternative backends on the same frozen family suites in `experiments/jev-btrain/`.
   - [x] Offline two-model comparison for G4 and G5 uses identical frozen cases and policies. Synthetic adapters only so far. Real benchmark comparisons remain pending.
+- [x] T018 tooling · [Check promotion evidence offline](../experiments/jev-btrain/README.md#inspect-promotion-evidence-offline) against independently held receipts. No live shadow run or promotion is recorded by these tests.
 - [ ] T018 [US4] Record privacy approval, preregistered shadow run, live benefit and harm, human sign-off, and rollback for each promoted family in a versioned promotion record.
 
 **Independent check:** The same family policy, model, code revision, and repository pass offline and shadow gates; an operator can disable one family immediately.
