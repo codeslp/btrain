@@ -1,0 +1,66 @@
+# Local publisher measurements for Spec 024
+
+Publisher measurements are optional. They do not enable publishing, listening,
+a background service, credentials, or any network call. The report works
+offline. With the environment variable unset the publisher writes no pilot
+journal. Keep the pilot scoped to btrain.
+
+## Collecting a sample
+
+In the main checkout of the already opted-in repository, set the following
+only for processes taking part in the pilot.
+
+```sh
+export BTRAIN_SLACK_PILOT_ROOT="$(pwd -P)"
+```
+
+Use the physical path of the main checkout even for a linked worktree.
+Use normal lane commands for one week. Remove the variable to stop recording.
+From the main checkout, run the read-only report.
+
+```sh
+unset BTRAIN_SLACK_PILOT_ROOT
+node scripts/slack-pilot-report.mjs
+```
+
+The report summarizes all rows in the local `.btrain/slack/pilot.jsonl`.
+Use a fresh journal for each sample and retain previous results privately.
+The file is created with mode 0600. Each append checks the destination type,
+permissions, owner, link count and an 8 MiB size budget. The publisher skips
+unavailable storage and never retries a Slack operation because of logging.
+No text, channel IDs, user IDs, token, paths or raw queue IDs enter the rows.
+Only short lane IDs such as `a` and `a2` are retained. Others appear as `other`.
+
+## Reading the results
+
+- `first` and `last` bound the recorded observations in UTC. Collection is
+  best effort. Missing processes, crashes, a full journal or storage errors
+  can leave gaps. Confirm the observation window independently.
+- Each lane reports successful root cards, card updates and thread replies.
+  A second acknowledged reply for the same outbox ID counts as a duplicate.
+  A collapsed batch posts one summary reply. These counts cannot detect a
+  post whose acknowledgement never reached the publisher.
+- `queueToReplyMs` measures from enqueue to acknowledgement of ordinary
+  replies. Enqueue follows a state change, so this excludes time before the
+  entry reached the queue. Collapsed summaries are excluded.
+- `retryEntries` counts distinct entries scheduled for retry. `dropped` and
+  `collapsed` count individual entries removed for each reason.
+- `commandMs` covers the post-result delivery phase for commands with an
+  enabled, configured target. It includes other targets served during that
+  command and excludes the final timing append. Both timing summaries give
+  the sample count, median and nearest-rank 95th percentile. Missing samples
+  give null percentiles.
+- `mentionsByDay` counts individual user mentions in acknowledged replies by
+  UTC date. Days without observations are absent.
+
+## Pilot decision
+
+The existing publisher counters describe processed entries. They cannot
+reconstruct earlier reply latencies, retry histories, duplicates or operator
+judgments. Do not substitute zero for missing observations.
+
+Review the sample with the operator. Record unnecessary mentions per day and
+whether the channel was readable. Check separately for commands blocked or
+failed by publishing and for secrets or agent-generated mentions. The
+report leaves human judgments unset and cannot authorize a rollout.
+Publishing to any further repository requires its own opt-in.
