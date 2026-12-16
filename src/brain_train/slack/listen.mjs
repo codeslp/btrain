@@ -27,7 +27,7 @@
 import fs from "node:fs/promises"
 import path from "node:path"
 import { authTest, classifySlackError, ERROR_CLASSES, postMessage } from "./client.mjs"
-import { getListenerSettings, servedRepositories } from "./config.mjs"
+import { developerLabel, getListenerSettings, servedRepositories } from "./config.mjs"
 import { loadSlackCredentials } from "./credentials.mjs"
 import { compareTs, decide, slackTsToMs } from "./decide.mjs"
 import { parseOperatorCommand } from "./grammar.mjs"
@@ -35,13 +35,16 @@ import { classifyInbound, HEARD, SOURCES } from "./inbound.mjs"
 import { checkApprovalMinutes, loadInbox, writeInbox } from "./inbox.mjs"
 import { consumeStop, isPaused, setPaused, startLeaseTimer, stopRequested, takeLease } from "./lease.mjs"
 import { createReader } from "./read-client.mjs"
-import { runProfileCheck } from "./profile-check.mjs"
-import { resolveProfile } from "./runner.mjs"
+import { runProfileCheck, saveVerdict } from "./profile-check.mjs"
+import { splitModelReply } from "./reply.mjs"
+import { RUN_REPLIES, resolveProfile, runOnce } from "./runner.mjs"
+import { buildRunInput, orchestratorHeader, readInstructionText } from "./snapshot.mjs"
 import { deliverToTarget, deliveryTarget } from "./target.mjs"
 
 /** The fixed notes of this workstream (FR-1): what is not built yet. */
 export const LISTEN_NOTES = Object.freeze({
-  modelNotBuilt: "The orchestrator model is not built yet. Nothing ran.",
+  profileNotReady: "The orchestrator has not passed its profile check, so it did not run. Commands still work.",
+  proposalsNotBuilt: "Proposals from the orchestrator are not built yet, so this one was not posted and nothing ran.",
   commandsNotBuilt: "Commands typed in Slack are not built yet. Nothing ran.",
 })
 
@@ -74,6 +77,13 @@ function iso(ms) {
 
 function field(value) {
   return typeof value === "string" && SAFE_FIELD.test(value) ? value : "-"
+}
+
+// What `work` settled as, as a value either way: `{ value }` or `{ error }`.
+// Work raced against an abort and lost the race still settles, and its own
+// failure is held here rather than left as an unhandled rejection.
+function settled(work) {
+  return Promise.resolve(work).then((value) => ({ value }), (error) => ({ error }))
 }
 
 // The registered repositories of this btrain home, `[{ path, name }]`.
@@ -143,16 +153,40 @@ export async function createListener({
     else log(`auth.test failed: ${field(auth.error)}`)
   }
 
+  // Threads whose run has ended but whose reply is still queued for a later
+  // try, as `channel:thread`. FR-13 lets one answer per thread be in flight:
+  // until the reply is delivered the thread stays busy, so the next message
+  // waits rather than being answered from a thread without that answer and
+  // ahead of it. The queue is in the state file, so a restart finds these
+  // waits again (`readState`) rather than starting a second answer.
+  const awaitingDelivery = new Map()
+  const turnReplyQueued = (outgoing, channel, thread) => outgoing
+    .some((item) => item.turnReply && item.channel === channel && item.thread === thread)
+
   // The state as the file holds it. No run survives the process that started
   // it, so a thread a crash left busy, or with messages queued for a run, is
-  // made idle again: its conversation then closes by its age.
+  // made idle again: its conversation then closes by its age. The one thread
+  // left waiting is the one whose answer is still in the outgoing queue: that
+  // answer outlives the process, so the wait for it is taken up again.
   const readState = () => {
     const loaded = loadInbox(slackDir)
     if (loaded.error) log(`inbox: ${loaded.error}; starting from an empty state`)
+    awaitingDelivery.clear()
     for (const [key, thread] of Object.entries(loaded.state.threads)) {
+      const colon = key.indexOf(":")
+      const channel = key.slice(0, colon)
+      const threadTs = key.slice(colon + 1)
+      if (turnReplyQueued(loaded.state.outgoing, channel, threadTs)) {
+        // Its messages stay queued too: they are the ones FR-13 holds behind
+        // the answer, and the retry's end starts the first of them.
+        loaded.state.threads[key] = { ...thread, busy: true }
+        awaitingDelivery.set(key, { channel, thread: threadTs })
+        log(`conversation ${channel} ${threadTs}: it waits until its queued reply is delivered`)
+        continue
+      }
       if (thread?.busy || thread?.queued?.length) {
         loaded.state.threads[key] = { ...thread, busy: false, queued: [] }
-        log(`conversation ${key.replace(":", " ")}: its interrupted turn was dropped`)
+        log(`conversation ${channel} ${threadTs}: its interrupted turn was dropped`)
       }
     }
     return loaded.state
@@ -208,20 +242,30 @@ export async function createListener({
     return persist(next)
   }
 
-  const post = async (channel, thread, text) => {
+  // What became of a reply: it went out, it is queued for a later try, or it
+  // is gone for good (a dropped reply and a lost lease included).
+  const POSTED = Object.freeze({ sent: "sent", queued: "queued", dropped: "dropped" })
+
+  // `turnReply` marks the answer of an orchestrator turn: a queue entry so
+  // marked is what a thread's delivery wait is waiting for, across a restart.
+  const post = async (channel, thread, text, { turnReply = false } = {}) => {
     const result = await postMessage({ token, fetchImpl: guardedFetch, channel, text, threadTs: thread })
-    if (lost) return
+    if (lost) return POSTED.dropped
     if (result.ok) {
       log(`replied in ${channel} ${thread}`)
-      return
+      return POSTED.sent
     }
     const errorClass = result.errorClass || classifySlackError(result.error)
     if (errorClass === ERROR_CLASSES.TRANSIENT || errorClass === ERROR_CLASSES.UNKNOWN) {
       log(`reply in ${channel} ${thread} failed (${field(result.error)}); it will be tried again`)
-      change((next) => next.outgoing.push({ channel, thread, text, attempts: 1, nextTryAt: iso(now() + OUTGOING_BACKOFF_MS), proposal: null }))
-      return
+      // A queue the lease stopped from being written holds nothing to wait
+      // for, so the reply counts as gone rather than as queued.
+      return change((next) => next.outgoing.push({ channel, thread, text, attempts: 1, nextTryAt: iso(now() + OUTGOING_BACKOFF_MS), proposal: null, turnReply }))
+        ? POSTED.queued
+        : POSTED.dropped
     }
     log(`reply in ${channel} ${thread} dropped (${field(result.error)})`)
+    return POSTED.dropped
   }
 
   // Carry out decide's actions, in order, after their state was written.
@@ -238,11 +282,18 @@ export async function createListener({
           await post(action.channel, action.thread, LISTEN_NOTES.commandsNotBuilt)
           break
         case "turn": {
-          log(`conversation turn in ${action.channel} ${action.thread}: the model is not built yet`)
-          await post(action.channel, action.thread, LISTEN_NOTES.modelNotBuilt)
-          const done = decide(state, { kind: "turn-done", channel: action.channel, thread: action.thread }, decideConfig(), now())
-          if (!persist(done.state)) return
-          await act(done.actions)
+          if (pausedThisCycle || (await isPaused(slackDir))) {
+            log(`conversation turn in ${action.channel} ${action.thread}: dropped, the listener is paused`)
+            if (!(await finishTurn(action.channel, action.thread))) return
+            break
+          }
+          if (!profile.ok) {
+            log(`conversation turn in ${action.channel} ${action.thread}: the profile check has not passed`)
+            await post(action.channel, action.thread, LISTEN_NOTES.profileNotReady)
+            if (!(await finishTurn(action.channel, action.thread))) return
+            break
+          }
+          startTurn(action)
           break
         }
         case "pause":
@@ -281,11 +332,14 @@ export async function createListener({
     })),
   })
 
-  const readFailed = (result, where, onThread) => {
+  // False when the close `onThread` carried out lost the lease: this listener
+  // may read and write nothing more.
+  const readFailed = async (result, where, onThread) => {
     log(`read of ${where} failed (${field(result.error)})`)
     if (result.action === "stop-all") readingStopped = true
     else if (result.action === "stop-channel") stoppedChannels.add(where.split(" ")[0])
-    else if (result.action === "close-thread") onThread?.()
+    else if (result.action === "close-thread" && onThread) return onThread()
+    return true
   }
 
   // A reply sent after an idle conversation expired: it is not answered, and
@@ -311,9 +365,14 @@ export async function createListener({
     // saves it.
     state.channels[channel] = entry
     const result = await reader.readChannel(channel, entry.cursor)
-    if (result.deferred) return true
+    if (result.deferred) {
+      // A rate limit defers rather than fails (read-client), and is the one
+      // deferral worth a line: the budget's own needs no telling.
+      if (result.error) log(`read of ${channel} is waiting (${field(result.error)})`)
+      return true
+    }
     if (!result.ok) {
-      readFailed(result, channel)
+      await readFailed(result, channel)
       return true
     }
     const context = channelContext(channel)
@@ -339,14 +398,15 @@ export async function createListener({
       if (replyCursor !== thread.replyCursor) state.threads[key] = { ...thread, replyCursor }
       open.push({ threadTs: key.slice(prefix.length), cursorTs: replyCursor })
     }
-    const { results } = await reader.readThreads(channel, open)
+    const { results, waiting } = await reader.readThreads(channel, open)
+    if (waiting?.error) log(`read of ${channel} ${waiting.threadTs} is waiting (${field(waiting.error)})`)
     const context = channelContext(channel)
     for (const { threadTs, result } of results) {
       const key = `${prefix}${threadTs}`
       if (!result.ok) {
         // A token, scope, or channel error is the batch's last result
         // (read-client stops there), and the cycle reads nothing more of it.
-        readFailed(result, `${channel} ${threadTs}`, () => change((next) => { delete next.threads[key] }))
+        if (!(await readFailed(result, `${channel} ${threadTs}`, () => closeThread(channel, threadTs)))) return false
         continue
       }
       for (const message of result.messages) {
@@ -434,7 +494,263 @@ export async function createListener({
     }
     const checked = await runProfileCheck({ runner, env: homeEnv, slackDir, turnSeconds: listening.orchestrator.turnSeconds, log, signal: profileAbort.signal })
     log(`orchestrator profile check ${checked.ok ? "passed" : `did not pass: ${checked.reason}`}`)
-    return { ok: checked.ok, reason: checked.reason }
+    return { ok: checked.ok, reason: checked.reason, cliVersion: checked.cliVersion }
+  }
+
+  // Spec 025 T022: orchestrator turns. A turn runs in the background, so the
+  // cycle loop keeps reading while a run is in progress; a finished run's
+  // reply is posted, and decide is told the turn is done, at the start of the
+  // next cycle, under the lease. A reply whose post failed is queued for a
+  // retry, and the turn is done only once that queue has settled. `stop()`
+  // cancels running turns.
+  const label = developerLabel(credentials.settings)
+  const running = new Map()
+  const finished = []
+  let instructionText = null
+  // A turn whose thread read was deferred (the budget, a 429, or a transient
+  // failure) waits for the next cycle, at most this many times (about five
+  // minutes at the default pollSeconds).
+  const MAX_INPUT_DEFERRALS = 30
+  // What a waiting turn is woken with when `stop()` cancels it, kept apart
+  // from the paused/not-paused verdict a cycle wakes it with.
+  const ABORTED = Symbol("aborted")
+  let cycleWaiters = []
+  // A waiting turn is woken by every cycle, paused or not, and is told which
+  // it was: a turn woken by a paused cycle is dropped rather than left
+  // waiting, and the verdict comes from that cycle, so a pause lifted right
+  // after it cannot turn the drop back into a run.
+  const nextCycle = () => new Promise((resolve) => cycleWaiters.push(resolve))
+  const wakeTurns = (paused) => {
+    const waiting = cycleWaiters
+    cycleWaiters = []
+    for (const resolve of waiting) resolve(paused)
+  }
+
+  const finishTurn = async (channel, thread) => {
+    const done = decide(state, { kind: "turn-done", channel, thread }, decideConfig(), now())
+    if (!persist(done.state)) return false
+    await act(done.actions)
+    return !lost
+  }
+
+  // Close a thread the read says is gone (`thread_not_found`). A thread's
+  // `busy` is what holds its run's share of the three, so the run ends before
+  // the thread does: it is cancelled and waited for, and only then is the
+  // thread removed. Were it removed first, a mention arriving next would see
+  // capacity that three live runs still hold and start a fourth. An aborted
+  // turn writes nothing and queues no reply (`startTurn`), and an answer it
+  // had already finished with, or left queued, goes too: the thread it was
+  // for is gone, so no retry can deliver it.
+  //
+  // Removing the thread is what frees its share of the three, and nothing
+  // else will: no run of a thread that is gone can end, so no later
+  // `turn-done` is coming for it. The share is handed on here, the way the
+  // end of a run hands one on, or a message another thread queued for
+  // capacity waits for a cycle that never comes. False when the lease is
+  // gone. Capacity is given away only after the state holds the thread's
+  // removal, so the count the dispatch reads is the count the file holds.
+  const closeThread = async (channel, threadTs) => {
+    const key = `${channel}:${threadTs}`
+    const turn = running.get(key)
+    if (turn) {
+      turn.controller.abort()
+      // Its own failure is held here rather than left to reject: the turn is
+      // being abandoned, and the state write below must still happen.
+      await settled(turn.promise)
+      log(`conversation turn in ${channel} ${threadTs}: cancelled, the thread is gone`)
+    }
+    const elsewhere = (item) => item.channel !== channel || item.thread !== threadTs
+    const keep = finished.filter(elsewhere)
+    finished.length = 0
+    finished.push(...keep)
+    awaitingDelivery.delete(key)
+    const removed = change((next) => {
+      delete next.threads[key]
+      next.outgoing = next.outgoing.filter(elsewhere)
+    })
+    if (!removed) return false
+    return finishTurn(channel, threadTs)
+  }
+
+  // The model's raw reply as posted: the prose (scrubbed, escaped, cut by
+  // splitModelReply), a note in place of any proposal (WS6 builds them), and
+  // the orchestrator header as the first line.
+  const renderTurnReply = (raw, channel) => {
+    const split = splitModelReply(raw, { channel: channelContext(channel), approvalMinutes: listening.orchestrator.approvalMinutes })
+    const parts = [split.prose]
+    if (split.proposal) parts.push(LISTEN_NOTES.proposalsNotBuilt)
+    parts.push(...split.notes)
+    const body = parts.filter((part) => typeof part === "string" && part.trim() !== "").join("\n\n")
+    return body || RUN_REPLIES.failed
+  }
+
+  // The snapshot input of one turn. Every step of it is cancellable: each
+  // await races this turn's abort, and the thread read is given the signal
+  // itself, so `stop()` ends the call in flight rather than waiting out its
+  // call timeout or an unresolved `readLanes`. A cancelled build returns
+  // `{ cancelled: true }` and the turn does nothing more with it: no run, no
+  // reply, no state write, so nothing of a stopped listener lands late.
+  const buildTurnInput = async (action, { signal, aborted }) => {
+    const CANCELLED = { input: "", cancelled: true, reason: "" }
+    const orAborted = (work) => Promise.race([settled(work), aborted])
+    if (instructionText === null) {
+      const loaded = await orAborted(readInstructionText())
+      if (loaded === ABORTED) return CANCELLED
+      if (loaded.error) throw loaded.error
+      // Another turn may have loaded it while this one waited.
+      instructionText ??= loaded.value
+    }
+    const fetched = await orAborted(reader.readThread(action.channel, action.thread, "", { signal }))
+    if (fetched === ABORTED) return CANCELLED
+    if (fetched.error) throw fetched.error
+    const read = fetched.value
+    // The read itself says it was cancelled: the abort may land in the read
+    // before this turn's own `aborted` wins its race.
+    if (read.cancelled) return CANCELLED
+    // The budget is short, Slack rate-limited the read (a 429 holds the method
+    // for its Retry-After), or the read failed in a way the plan answers with
+    // `skip`: try again next cycle. None of those is a failure of the turn, so
+    // it waits for a later cycle (bounded by MAX_INPUT_DEFERRALS) rather than
+    // answering the operator with a failed run and dropping the message it
+    // accepted. A thread, channel, or token error is not tried again: the
+    // cycle's own read acts on it, and no later read would do better.
+    const tryAgainLater = read.deferred || (!read.ok && read.action === "skip")
+    if (tryAgainLater) {
+      const reason = read.error ? `the thread read is waiting (${field(read.error)})` : "the thread read was deferred"
+      return { input: "", deferred: true, reason }
+    }
+    if (!read.ok) return { input: "", reason: `the thread could not be read (${field(read.error)})` }
+    const newest = read.messages.find((item) => item?.ts === action.ts)
+    if (!newest) return { input: "", reason: "the operator's message was not in the thread" }
+    const repos = []
+    for (const repo of served.filter((item) => item.channel === action.channel)) {
+      const lanes = await orAborted(reading.readLanes(repo.path))
+      if (lanes === ABORTED) return CANCELLED
+      if (lanes.error) log(`turn input: the lanes of ${repo.name} could not be read`)
+      repos.push({ name: repo.name, path: repo.path, lanes: lanes.error ? [] : lanes.value, results: state.results?.[repo.path] || [] })
+    }
+    // The abort landed after the last await: no input, so no run starts.
+    if (signal?.aborted) return CANCELLED
+    return {
+      input: buildRunInput({ instruction: instructionText, repos, thread: read.messages, newest, operator, botUserId, label }),
+      reason: "",
+    }
+  }
+
+  const startTurn = (action) => {
+    const key = `${action.channel}:${action.thread}`
+    const controller = new AbortController()
+    const runner = listening.orchestrator.runner
+    // Paused while this turn waited on a deferred read: no read, no run, no
+    // reply; the thread is freed at the next cycle, as a pause drops the rest
+    // of what was read. A turn whose input is already built still finishes.
+    const dropWhilePaused = () => {
+      // A turn aborted while the pause was read leaves nothing behind: a
+      // stopped listener frees no thread and queues no reply.
+      if (controller.signal.aborted) return
+      log(`conversation turn in ${action.channel} ${action.thread}: dropped, the listener is paused`)
+      finished.push({ channel: action.channel, thread: action.thread, text: null })
+    }
+    const promise = (async () => {
+      let text = RUN_REPLIES.failed
+      let deferred = false
+      const aborted = new Promise((resolve) => controller.signal.addEventListener("abort", () => resolve(ABORTED), { once: true }))
+      const cancellable = { signal: controller.signal, aborted }
+      try {
+        let built = await buildTurnInput(action, cancellable)
+        for (let waits = 0; built.deferred; waits += 1) {
+          deferred = true
+          if (waits >= MAX_INPUT_DEFERRALS) {
+            built = { input: "", reason: `the thread read stayed deferred for ${MAX_INPUT_DEFERRALS} cycles` }
+            break
+          }
+          log(`conversation turn in ${action.channel} ${action.thread}: ${built.reason}; waiting for the next cycle`)
+          const pausedCycle = await Promise.race([nextCycle(), aborted])
+          if (pausedCycle === ABORTED) return
+          // The cycle that woke this turn was paused, or a pause landed since:
+          // no read, so nothing of the thread is read while paused.
+          if (pausedCycle || (await isPaused(slackDir))) return dropWhilePaused()
+          built = await buildTurnInput(action, cancellable)
+        }
+        // `stop()` landed inside the build (a thread read or a lane read):
+        // this turn ends here, with nothing run, posted, or written.
+        if (built.cancelled) return
+        const { input, reason } = built
+        // A pause may have landed while the input was built: a turn that
+        // waited is dropped at the runner rather than run under the pause.
+        if (input && deferred && (await isPaused(slackDir))) return dropWhilePaused()
+        if (!input) {
+          log(`conversation turn in ${action.channel} ${action.thread}: ${reason}`)
+        } else if (!stillMine()) {
+          // The lease went while the input was built: this listener may act
+          // on nothing more, so no run and no reply.
+          log(`conversation turn in ${action.channel} ${action.thread}: the lease is gone; not run`)
+          return
+        } else if (!profile.ok) {
+          // Another turn failed the profile check while this one's input was built.
+          log(`conversation turn in ${action.channel} ${action.thread}: the profile check has not passed; not run`)
+          text = LISTEN_NOTES.profileNotReady
+        } else {
+          log(`conversation turn in ${action.channel} ${action.thread}: run started`)
+          const result = await runOnce({ runner, input, turnSeconds: listening.orchestrator.turnSeconds, env: homeEnv, log, signal: controller.signal })
+          if (result.outcome === "cancelled") return
+          // The lease went while the run was in progress: a listener that may
+          // no longer act writes nothing, so the successor's saved verdict and
+          // its threads are left as the successor made them.
+          if (!stillMine()) {
+            log(`conversation turn in ${action.channel} ${action.thread}: the lease is gone; its result was dropped`)
+            return
+          }
+          if (result.profileFailed) {
+            // Every run is held to the profile check: a failure stops later
+            // runs. The profile is disabled first, so a verdict that cannot be
+            // written (a full disk, a read-only home) still stops them.
+            const cliVersion = profile.cliVersion || ""
+            profile = { ok: false, reason: result.reason, cliVersion }
+            try {
+              saveVerdict(slackDir, { runner, cliVersion, ok: false, reason: result.reason })
+            } catch (error) {
+              log(`the failed profile check could not be saved (${field(error?.code || error?.name)})`)
+            }
+          }
+          log(`conversation turn in ${action.channel} ${action.thread}: ${result.outcome}`)
+          text = result.outcome === "reply" ? renderTurnReply(result.reply, action.channel) : (result.reply || RUN_REPLIES.failed)
+        }
+      } catch (error) {
+        log(`conversation turn in ${action.channel} ${action.thread}: failed (${field(error?.code || error?.name)})`)
+      }
+      // A listener without the lease leaves no reply pending either: from the
+      // takeover on, the successor owns the thread and the state behind it.
+      if (controller.signal.aborted || !stillMine()) return
+      finished.push({ channel: action.channel, thread: action.thread, text: `${orchestratorHeader(label)}\n${text}` })
+    })().finally(() => running.delete(key))
+    running.set(key, { controller, promise })
+  }
+
+  // Free every thread whose queued reply has settled: the retry delivered it,
+  // or gave up on it (retryOutgoing logs which). False when the lease is gone.
+  const releaseDeliveredTurns = async () => {
+    for (const [key, { channel, thread }] of [...awaitingDelivery]) {
+      if (turnReplyQueued(state.outgoing, channel, thread)) continue
+      awaitingDelivery.delete(key)
+      log(`conversation turn in ${channel} ${thread}: its queued reply has settled`)
+      if (!(await finishTurn(channel, thread))) return false
+    }
+    return true
+  }
+
+  const postFinishedTurns = async () => {
+    if (!(await releaseDeliveredTurns())) return
+    while (finished.length > 0) {
+      if (!stillMine()) return
+      const item = finished.shift()
+      if (item.text !== null && (await post(item.channel, item.thread, item.text, { turnReply: true })) === POSTED.queued) {
+        log(`conversation turn in ${item.channel} ${item.thread}: the thread waits until its reply is delivered`)
+        awaitingDelivery.set(`${item.channel}:${item.thread}`, item)
+        continue
+      }
+      if (!(await finishTurn(item.channel, item.thread))) return
+    }
   }
 
   const listener = {
@@ -472,6 +788,11 @@ export async function createListener({
       return profile
     },
 
+    /** Resolves when every running orchestrator turn has ended (for tests). */
+    turnsSettled() {
+      return Promise.all([...running.values()].map((turn) => turn.promise))
+    },
+
     /** Resolves when the start-up profile check has finished or was cancelled. */
     get profileReady() {
       return profileReady
@@ -491,7 +812,13 @@ export async function createListener({
       }
       cycles += 1
       pausedThisCycle = false
+      await postFinishedTurns()
+      if (lost) return { status: "lost-lease" }
       const paused = await isPaused(slackDir)
+      // Every cycle wakes the turns waiting on a deferred read, paused or
+      // not: a paused cycle wakes them to drop them, so a pause does not
+      // leave a turn waiting for a cycle that never comes.
+      wakeTurns(paused)
       if (!paused && state.paused && !resume()) return { status: "lost-lease" }
       if (!paused && !readingStopped && token) {
         const channels = [...new Set(served.map((repo) => repo.channel))].filter((channel) => !stoppedChannels.has(channel))
@@ -509,6 +836,9 @@ export async function createListener({
       await act(tick.actions)
       await retryOutgoing()
       if (lost) return { status: "lost-lease" }
+      // A reply the retry just delivered frees its thread in this cycle, so a
+      // message waiting behind it is not held for a whole poll interval more.
+      if (!(await releaseDeliveredTurns())) return { status: "lost-lease" }
       await drainOutboxes()
       if (lost) return { status: "lost-lease" }
       if (cycles % RELOAD_EVERY_CYCLES === 0) await loadServed()
@@ -518,7 +848,8 @@ export async function createListener({
     /** Stop the lease timer and release the lease. */
     async stop() {
       profileAbort.abort()
-      await profileReady
+      for (const turn of running.values()) turn.controller.abort()
+      await Promise.all([profileReady, ...[...running.values()].map((turn) => turn.promise)])
       stopTimer()
       if (lease && !lost) await lease.release()
       lease = null

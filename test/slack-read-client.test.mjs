@@ -9,6 +9,7 @@ import {
   readErrorAction,
   CHANNEL_READS_PER_MINUTE,
   METHOD_READS_PER_MINUTE,
+  READ_PAGE_LIMIT,
 } from "../src/brain_train/slack/read-client.mjs"
 import { createFakeSlack } from "./helpers/fake-slack.mjs"
 
@@ -201,6 +202,56 @@ describe("read budget", () => {
     assert.equal((await t.reader.readChannel(CHANNEL, "")).ok, true)
     assert.equal(t.reads().length, 2)
   })
+
+  // A 429 is a wait, not a failure: the method is held for its Retry-After
+  // and the caller is told to try again, as the budget's own deferral does.
+  // Before this, a caller that waits on `deferred` saw a plain error and gave
+  // up on a read Slack had only asked it to repeat later (PR #159 review).
+  it("defers a read Slack rate-limited, rather than failing it", async () => {
+    const t = setup()
+    t.fake.history(CHANNEL, [message(1)])
+    t.fake.queue("conversations.history", { retryAfter: 30 })
+    const limited = await t.reader.readChannel(CHANNEL, "")
+    assert.equal(limited.ok, false)
+    assert.equal(limited.deferred, true, "a rate limit is a deferral")
+    assert.equal(limited.error, "ratelimited", "the caller can still log what happened")
+    assert.equal(limited.action, "skip")
+    assert.equal(limited.messages, undefined, "no messages, so no cursor moves")
+  })
+
+  it("keeps the pages read before a 429 and resumes that read from its cursor", async () => {
+    const t = setup()
+    t.fake.history(CHANNEL, Array.from({ length: 450 }, (_, index) => message(index)))
+    // The first page is answered; the second is rate-limited.
+    t.fake.queue("conversations.history", { ok: true }, { retryAfter: 30 })
+    const limited = await t.reader.readChannel(CHANNEL, "")
+    assert.equal(limited.deferred, true)
+    assert.equal(t.reads().length, 2)
+    t.clock.at += 31_000
+    const resumed = await t.reader.readChannel(CHANNEL, "")
+    assert.equal(resumed.ok, true)
+    assert.equal(resumed.messages.length, 450, "the pages before the 429 were kept")
+    assert.equal(resumed.messages[0].ts, ts(0))
+    assert.equal(resumed.messages.at(-1).ts, ts(449))
+    assert.equal(t.reads().length, 4, "only the rate-limited page and the one after it are read again")
+  })
+
+  it("stops a thread batch on a 429 and gives that thread the first turn next time", async () => {
+    const t = setup()
+    const [a, b] = [ts(500), ts(600)]
+    t.fake.replies(CHANNEL, a, [message(500)])
+    t.fake.replies(CHANNEL, b, [message(600)])
+    t.fake.queue("conversations.replies", { ok: true }, { retryAfter: 30 })
+    const threads = [a, b].map((threadTs) => ({ threadTs, cursorTs: "" }))
+    const first = await t.reader.readThreads(CHANNEL, threads)
+    assert.deepEqual(first.results.map((item) => item.threadTs), [a], "the batch stops at the rate-limited read")
+    assert.equal(first.waiting?.threadTs, b)
+    assert.equal(first.waiting?.error, "ratelimited")
+    t.clock.at += 31_000
+    const second = await t.reader.readThreads(CHANNEL, threads)
+    assert.equal(second.results[0]?.threadTs, b, "the rate-limited thread goes first")
+    assert.equal(second.results[0].result.ok, true)
+  })
 })
 
 describe("readErrorAction", () => {
@@ -306,6 +357,14 @@ describe("codex-reviewer round on 651da9d", () => {
     assert.equal(moved.body.cursor, undefined, "a read with another oldest starts at its first page")
 
     t.nextWindow()
+    // The first read kept its own pages while the other cursor's read ran: it
+    // continues where the budget stopped it, and completes.
+    const resumed = await reader.readChannel(CHANNEL, "")
+    assert.ok(t.fake.calls.at(-1).body.cursor, "a read another cursor did not displace continues")
+    assert.equal(resumed.ok, true)
+    assert.equal(resumed.messages.length, 450)
+
+    t.nextWindow()
     assert.equal((await reader.readChannel(CHANNEL, "")).deferred, true)
     t.nextWindow()
     t.fake.queue("conversations.history", { error: "internal_error" })
@@ -315,10 +374,119 @@ describe("codex-reviewer round on 651da9d", () => {
     assert.equal(t.fake.calls.at(-2).body.cursor, undefined, "an error drops the saved pages")
   })
 
+  it("keeps the pages of a full snapshot read and of incremental polling apart on one thread", async () => {
+    const t = review()
+    const parent = msg(0).ts
+    // 25 pages: more than one minute of a thread's budget (30 reads a minute
+    // less the channel's reserve of 6), so the read spans minute windows.
+    t.fake.replies(CHANNEL, parent, Array.from({ length: 25 * READ_PAGE_LIMIT }, (_, i) => msg(i)))
+    // The cursor incremental polling reads from: near the end of the thread,
+    // so that read is short once the budget leaves it room.
+    const pollCursor = msg(25 * READ_PAGE_LIMIT - 1).ts
+    let full = null
+    let incremental = null
+    // Several minute windows, each with one full snapshot read (a turn's
+    // input, cursor "") and one incremental poll of the same thread.
+    for (let window = 0; window < 6 && !(full && incremental); window += 1) {
+      const snapshot = await t.reader.readThread(CHANNEL, parent, "")
+      if (snapshot.ok) full = snapshot
+      const poll = await t.reader.readThread(CHANNEL, parent, pollCursor)
+      if (poll.ok) incremental = poll
+      t.nextWindow()
+    }
+    assert.ok(full, "the full snapshot read must complete: polling the same thread must not restart its paging")
+    assert.equal(full.messages.length, 25 * READ_PAGE_LIMIT)
+    assert.equal(full.messages[0].ts, msg(0).ts)
+    assert.equal(full.messages.at(-1).ts, msg(25 * READ_PAGE_LIMIT - 1).ts)
+    assert.ok(incremental, "the incremental poll must complete too")
+    // The parent, then the minute of overlap before the poll's cursor.
+    assert.equal(incremental.messages[0].ts, parent)
+    assert.equal(incremental.messages.at(-1).ts, pollCursor)
+    assert.ok(incremental.messages.length < READ_PAGE_LIMIT, "the poll reads its own short window, not the whole thread")
+  })
+
+  it("bounds the saved pages of one thread to the newest two reads", async () => {
+    const t = review()
+    const parent = msg(0).ts
+    t.fake.replies(CHANNEL, parent, Array.from({ length: 25 * READ_PAGE_LIMIT }, (_, i) => msg(i)))
+    // Three reads of one thread, each with its own `oldest`, each cut short.
+    const cursors = ["", msg(10).ts, msg(20).ts]
+    const budget = createReadBudget({ now: t.now, channelPerMinute: 2 })
+    const reader = createReader({ token: FAKE_BOT, fetchImpl: t.fake.fetch, now: t.now, budget, channelReserve: 0 })
+    for (const cursorTs of cursors) {
+      assert.equal((await reader.readThread(CHANNEL, parent, cursorTs)).deferred, true)
+      t.nextWindow()
+    }
+    // The two newest kept their pages; the oldest was evicted and starts over.
+    await reader.readThread(CHANNEL, parent, cursors[2])
+    assert.ok(t.fake.calls.at(-2).body.cursor, "the newest read continues")
+    t.nextWindow()
+    await reader.readThread(CHANNEL, parent, cursors[0])
+    assert.equal(t.fake.calls.at(-2).body.cursor, undefined, "the third-newest read was dropped")
+  })
+
   it("stops all reading on an expired token (M17)", async () => {
     const t = review()
     t.fake.queue("conversations.history", { error: "token_expired" })
     const result = await t.reader.readChannel(CHANNEL, "")
     assert.equal(result.action, "stop-all")
+  })
+})
+
+// T022: a turn's snapshot read is cancelled when the listener stops. Without
+// a signal of its own the read ran on to its call timeout, and `stop()` waited
+// it out with the lease still held (PR #159 review).
+describe("a cancelled read", () => {
+  const waitFor = async (check) => {
+    for (let i = 0; i < 500; i += 1) {
+      if (check()) return
+      await new Promise((resolve) => setTimeout(resolve, 10))
+    }
+    throw new Error("wait timed out")
+  }
+
+  it("makes no call at all when its signal is already aborted", async () => {
+    const t = setup()
+    t.fake.replies(CHANNEL, ts(10), [message(10)])
+    const controller = new AbortController()
+    controller.abort()
+    const result = await t.reader.readThread(CHANNEL, ts(10), "", { signal: controller.signal })
+    assert.equal(result.ok, false)
+    assert.equal(result.cancelled, true)
+    assert.deepEqual(t.reads(), [], "no call, so none of the budget is spent either")
+  })
+
+  it("ends a read in flight at the abort, not at the call timeout", async () => {
+    const t = setup()
+    t.fake.queue("conversations.replies", { hang: true })
+    const controller = new AbortController()
+    const pending = t.reader.readThread(CHANNEL, ts(10), "", { signal: controller.signal })
+    await waitFor(() => t.reads().length === 1)
+    const at = Date.now()
+    controller.abort()
+    const result = await pending
+    assert.ok(Date.now() - at < 2000, `the read ended after ${Date.now() - at}ms`)
+    assert.equal(result.cancelled, true)
+    assert.equal(result.messages, undefined)
+  })
+
+  it("stops paging once the abort lands", async () => {
+    const t = setup()
+    t.fake.replies(CHANNEL, ts(0), Array.from({ length: 450 }, (_, index) => message(index)))
+    const controller = new AbortController()
+    const pending = t.reader.readThread(CHANNEL, ts(0), "", { signal: controller.signal })
+    await waitFor(() => t.reads().length >= 1)
+    controller.abort()
+    const result = await pending
+    assert.equal(result.cancelled, true)
+    assert.ok(t.reads().length < 3, `${t.reads().length} pages were read`)
+  })
+
+  it("an ordinary read with no signal is untouched", async () => {
+    const t = setup()
+    t.fake.replies(CHANNEL, ts(10), [message(10)])
+    const result = await t.reader.readThread(CHANNEL, ts(10), "")
+    assert.equal(result.ok, true)
+    assert.equal(result.cancelled, undefined)
   })
 })
