@@ -78,3 +78,10 @@ test("follow the enrolled cohort past day fourteen through the observation time"
   assert.deepEqual(later.firstVerdictMs, [elapsed])
   assert.equal(later.withoutBoundVerdict, 0)
 })
+
+test("owner identity ignores case and surrounding space but never matches blank actors", () => {
+  const log = (owner, actor) => [{ ...claim, after: { owner } }, needs, attempt("a", "other-lab"),
+    fix, { ...confirm("amend"), actor }]
+  assert.equal(reviewPilot([log(" Writer ", "WRITER")], start, end).ownerAmendmentRate, 1)
+  assert.equal(reviewPilot([log(" ", " ")], start, end).pendingFixes, 1)
+})

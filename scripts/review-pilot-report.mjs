@@ -7,6 +7,7 @@ import { getRepoPaths } from "../src/brain_train/core.mjs"
 import { foldReviewRecord } from "../src/brain_train/review/record.mjs"
 
 const fortnight = 14 * 86400000
+const agentKey = value => typeof value === "string" ? value.trim().toLowerCase() : ""
 const ratio = (count, total) => total ? count / total : null
 
 function* claims(log) {
@@ -34,7 +35,7 @@ function confirmation(events, index, until, owner) {
     if (i > index) {
       if (i === until) break
       const { fixHead, how } = event.details ?? {}
-      if (event.type === "fix-confirmed" && owner && event.actor === owner && head === fixHead &&
+      if (event.type === "fix-confirmed" && agentKey(owner) && agentKey(event.actor) === agentKey(owner) && head === fixHead &&
           ["amend", "confirm-fix"].includes(how)) return how
     }
     owner = event.after?.owner || owner
