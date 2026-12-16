@@ -90,12 +90,14 @@ function settled(work) {
 }
 
 // The registered repositories of this btrain home, `[{ path, name }]`.
-async function readRegistry(home) {
+async function readRegistry(home, strict = false) {
   try {
     const registry = JSON.parse(await fs.readFile(path.join(home, "repos.json"), "utf8"))
+    if (strict && !Array.isArray(registry?.repos)) throw new Error("Registry unavailable")
     const repos = Array.isArray(registry?.repos) ? registry.repos : []
     return repos.filter((repo) => repo && typeof repo.path === "string" && repo.enabled !== false)
-  } catch {
+  } catch (error) {
+    if (strict) throw error
     return []
   }
 }
@@ -134,12 +136,13 @@ export async function createListener({
 
   let served = []
   let rosters = new Map()
-  const registered = async () => {
+  const registered = async (requiredRepo) => {
     const repos = []
-    for (const repo of await readRegistry(home)) {
+    for (const repo of await readRegistry(home, Boolean(requiredRepo))) {
       try {
         repos.push({ path: repo.path, name: repo.name, config: await reading.readConfig(repo.path) })
-      } catch {
+      } catch (error) {
+        if (requiredRepo === repo.path) throw error
         // A repository whose config cannot be read is not served this time.
       }
     }
@@ -283,9 +286,10 @@ export async function createListener({
 
   // WS5. Reconstruct the whole channel, including any newly ambiguous
   // repository names. A change of operator or token requires a restart.
-  const commandContext = async ({ repo, channel }) => {
-    const repos = await registered()
+  const commandContext = async ({ repo, channel }, strict = false) => {
+    const repos = await registered(strict ? repo : undefined)
     const current = await loadSlackCredentials({ env: homeEnv })
+    if (strict && current.reason) throw new Error("Slack settings unavailable")
     if (current.token !== token || getListenerSettings(current.settings).operator !== operator) return null
     const targets = servedRepositories(repos, current.settings).filter(item => item.channel === channel)
     const target = targets.find(item => item.path === repo)
@@ -345,27 +349,37 @@ export async function createListener({
     if (active.length !== state.loops.length) {
       // Remove completed jobs, record results and queue delivery together.
       // A restart between persistence and the network call keeps the reply.
-      let next = { ...state, loops: active }
+      let next = { ...state, loops: [...active] }
+      const deferred = new Set()
       for (const { loop, result } of ended) {
         const { repo, channel, thread, verb, lane, source } = loop
         if (loop.operator !== operator || !["start", "retry-review"].includes(verb) ||
-            !["operator", "orchestrator"].includes(source) || typeof lane !== "string" || !SAFE_FIELD.test(lane) ||
+            !["operator", "orchestrator"].includes(source) || typeof lane !== "string" ||
+            (!(verb === "start" && lane === "") && !SAFE_FIELD.test(lane)) ||
             typeof thread !== "string" || !/^\d+\.\d+$/.test(thread)) continue
-        const context = await commandContext(loop).catch(() => null)
+        let context
+        try {
+          context = await commandContext(loop, true)
+        } catch {
+          next.loops.push(loop)
+          deferred.add(loop)
+          continue
+        }
         if (!context) continue
-        const outcome = result.code === null ? "unknown" : result.code === 0 ? "ok" : "failed"
-        const detail = result.code === null ? "exit code unknown" : `exit ${result.code}`
-        const text = `${verb} ${field(context.target.name)} lane ${lane} ${detail}`
+        const outcome = result.signal ? "failed" : result.code === null ? "unknown" : result.code === 0 ? "ok" : "failed"
+        const detail = result.signal ? `signal ${field(result.signal)}` :
+          result.code === null ? "exit code unknown" : `exit ${result.code}`
+        const text = [verb, field(context.target.name), lane && `lane ${lane}`, detail].filter(Boolean).join(" ")
         next = recordResult(next, repo, { at: iso(now()), verb, lane, source, outcome, detail })
         next.outgoing.push({ channel, thread, text, attempts: 0, nextTryAt: iso(now()), proposal: null,
           commandRepo: repo, operator })
       }
       if (!stillMine() || !persist(next)) return
-      for (const { loop } of ended) loopTracker.forget(loop)
+      for (const { loop } of ended) if (!deferred.has(loop)) loopTracker.forget(loop)
     }
     if (now() >= nextCleanup) {
       nextCleanup = now() + 3600000
-      await pruneLoopLogs(slackDir, active, now()).catch(() => log("loop log cleanup failed"))
+      await pruneLoopLogs(slackDir, state.loops, now()).catch(() => log("loop log cleanup failed"))
     }
   }
 
@@ -560,8 +574,15 @@ export async function createListener({
     const due = state.outgoing.filter((item) => Date.parse(item.nextTryAt) <= now())
     for (const item of due) {
       if (!stillMine()) return
-      const revoked = item.commandRepo && (item.operator !== operator ||
-        !await commandContext({ repo: item.commandRepo, channel: item.channel }).catch(() => null))
+      let revoked = false
+      if (item.commandRepo) {
+        try {
+          revoked = item.operator !== operator ||
+            !await commandContext({ repo: item.commandRepo, channel: item.channel }, true)
+        } catch {
+          continue // An unreadable destination is neither authorized nor revoked.
+        }
+      }
       if (!stillMine()) return
       const result = revoked ? { ok: false, error: "permission-changed" }
         : await postMessage({ token, fetchImpl: guardedFetch, channel: item.channel, text: item.text, threadTs: item.thread })

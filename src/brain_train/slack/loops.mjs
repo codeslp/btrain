@@ -59,7 +59,7 @@ export function createLoopTracker() {
       const child = children.get(log)
       if (child && child.pid === pid) {
         if (child.exitCode === null && child.signalCode === null) return
-        return { code: child.exitCode }
+        return child.signalCode ? { code: null, signal: child.signalCode } : { code: child.exitCode }
       }
       try {
         process.kill(pid, 0)

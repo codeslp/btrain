@@ -54,3 +54,12 @@ test("no launch or cleanup through a linked runs directory", async t => {
   await pruneLoopLogs(options.slackDir, [], Date.now())
   await fs.access(options.cli)
 })
+
+test("a tracked child that receives a signal has a known termination", async t => {
+  const options = await fixture(t)
+  await fs.writeFile(options.cli, 'process.kill(process.pid, "SIGTERM")')
+  const tracker = createLoopTracker()
+  const child = await tracker.launch(["loop"], options)
+  for (let i = 0; i < 200 && tracker.completed(child) === undefined; i++) await delay(20)
+  assert.deepEqual(tracker.completed(child), { code: null, signal: "SIGTERM" })
+})

@@ -271,3 +271,34 @@ test("reaping never posts for another operator or a revoked destination", async 
     await listener.stop()
   }
 })
+
+test("temporary settings failures preserve the pending code for a later cycle", async t => {
+  let unreadable = false
+  let forgotten = 0
+  const f = await fixture(t, "not-a-command", {
+    readConfig() {
+      if (unreadable) throw Error("temporarily busy")
+      return { features: { slack: true, slack_listen: true } }
+    },
+    loopTracker: { completed: () => ({ code: 8 }), forget() { forgotten++ } },
+  })
+  const listener = await seedLoop(f)
+  unreadable = true
+  await listener.cycle()
+  assert.equal(forgotten, 0)
+  assert.equal(f.posts.length, 0)
+  unreadable = false
+  await listener.cycle()
+  assert.equal(forgotten, 1)
+  assert.equal(f.posts[0].body.text, "retry-review test lane a exit 8")
+})
+
+test("a start without lanes reports known signal termination", async t => {
+  const f = await fixture(t, "not-a-command", {
+    loopTracker: { completed: () => ({ code: null, signal: "SIGTERM" }), forget() {} },
+  })
+  const listener = await seedLoop(f, { verb: "start", lane: "" })
+  await listener.cycle()
+  assert.equal(f.results()[0].outcome, "failed")
+  assert.equal(f.posts[0].body.text, "start test signal SIGTERM")
+})
