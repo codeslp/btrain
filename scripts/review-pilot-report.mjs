@@ -22,14 +22,17 @@ function* claims(log) {
   if (group.length) yield group
 }
 
-function confirmation(events, attempt, owner) {
-  const index = events.findIndex(event => event.type === "fix-applied" &&
+function fixIndex(events, attempt) {
+  return events.findIndex(event => event.type === "fix-applied" &&
     event.details?.attemptId === attempt.id && event.recordedAt === attempt.endedAt)
+}
+
+function confirmation(events, index, until, owner) {
   const head = events[index]?.details?.fixHead
   if (!head) return null
   for (const [i, event] of events.entries()) {
     if (i > index) {
-      if (event.type === "fix-applied") break
+      if (i === until) break
       const { fixHead, how } = event.details ?? {}
       if (event.type === "fix-confirmed" && owner && event.actor === owner && head === fixHead &&
           ["amend", "confirm-fix"].includes(how)) return how
@@ -55,7 +58,8 @@ export function reviewPilot(logs, start, now = Date.now()) {
       if (entered < start || entered >= end || entered > now) continue
       total++
       const owner = group.slice(0, index).findLast(e => e.after?.owner)?.after.owner
-      const events = group.slice(index).filter(e => Date.parse(e.recordedAt) < end && Date.parse(e.recordedAt) <= now)
+      // Enrollment closes after fourteen days. Follow enrolled claims through observation.
+      const events = group.slice(index).filter(e => Date.parse(e.recordedAt) <= now)
       const { attempts } = foldReviewRecord(events)
       const decisions = attempts.filter(a => a.verdict && a.id && events.some(e =>
         e.type === (a.verdict === "fix" ? "fix-applied" : a.verdict) &&
@@ -66,16 +70,17 @@ export function reviewPilot(logs, start, now = Date.now()) {
       if (elapsed >= 0) firstVerdictMs.push(elapsed)
       for (const tier of Object.keys(tiers)) if (decisions.some(a => a.tier === tier)) tiers[tier]++
       verdicts += decisions.length
-      for (const decision of decisions) {
-        if (decision.verdict !== "fix") continue
-        fixes++
-        const how = confirmation(events, decision, owner)
+      const boundaries = decisions.filter(a => a.verdict === "fix").map(a => fixIndex(events, a))
+      fixes += boundaries.length
+      for (const [i, position] of boundaries.entries()) {
+        const how = confirmation(events, position, boundaries[i + 1], owner)
         if (how === "confirm-fix") confirmed++
         if (how === "amend") amended++
       }
     }
   }
   return {
+    observedAt: new Date(now).toISOString(),
     start: new Date(start).toISOString(), endExclusive: new Date(end).toISOString(), windowElapsed: now >= end,
     claims: total, withoutBoundVerdict: total - reviewed, firstVerdictMs: firstVerdictMs.sort((a, b) => a - b),
     reviewedClaimsByTier: Object.fromEntries(Object.entries(tiers).map(([tier, n]) => [tier, ratio(n, reviewed)])),

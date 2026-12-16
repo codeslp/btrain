@@ -58,3 +58,23 @@ test("a verdict before the first review transition cannot be attributed to a lat
   assert.deepEqual(result.firstVerdictMs, [2])
   assert.equal(result.closedByConfirmedFix, 1)
 })
+
+test("duplicate and stale fixes cannot hide confirmation, a new bound fix can", () => {
+  const base = [claim, needs, attempt("a", "other-lab"), fix]
+  const stale = event("fix-applied", 9, { attemptId: "old", fixHead: "old" })
+  const answered = reviewPilot([[...base, fix, stale, confirm("amend")]], start, end)
+  assert.equal(answered.pendingFixes, 0)
+  assert.equal(answered.ownerAmendmentRate, 1)
+  const next = event("fix-applied", 9, { attemptId: "b", fixHead: "next" })
+  const pending = reviewPilot([[...base, attempt("b", "same-lab"), next, confirm("amend")]], start, end)
+  assert.equal(pending.pendingFixes, 2)
+})
+
+test("follow the enrolled cohort past day fourteen through the observation time", () => {
+  const elapsed = end - start + 100
+  const log = [claim, needs, attempt("a", "other-lab"), event("resolve", elapsed, { attemptId: "a" })]
+  assert.equal(reviewPilot([log], start, end).withoutBoundVerdict, 1)
+  const later = reviewPilot([log], start, end + 100)
+  assert.deepEqual(later.firstVerdictMs, [elapsed])
+  assert.equal(later.withoutBoundVerdict, 0)
+})
