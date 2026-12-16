@@ -1,3 +1,4 @@
+import { readFile } from "node:fs/promises"
 import test from "node:test"
 import assert from "node:assert/strict"
 import { createHash } from "node:crypto"
@@ -158,4 +159,31 @@ test("an adapter cannot change the paired source, model or labels after validati
   await compareEvidence(input)
   assert.equal(seen[0], packet.task)
   assert.ok(!seen.includes("tampered"))
+})
+
+test("G4 separates the pilot negative-path miss from an allowed-path twin", async () => {
+  const fixtures = JSON.parse(await readFile(new URL("./handoff-packets.json", import.meta.url), "utf8"))
+  const { packet: original } = fixtures.find(row => row.id === "repair-no-negative-path")
+  const negative = { task: original.objective, changed: original.changed, asks: original.reviewAsk,
+    claim: "Guard verified", verification: original.verification, output: "Same-lane command passed", gaps: original.gaps }
+  const data = suite()
+  data.cases = [
+    sample("allowed", { ...negative, task: "Allow same-lane mutation attempts." }, [],
+      { placeholderFailed: false, minutes: [0, 0, 0] }),
+    sample("negative", negative, ["verification-support"], { split: "control" }),
+  ]
+  // Scripted adapters test information flow and scoring, not model quality.
+  const input = args(data)
+  input.providers = [
+    provider(data.models[0], ({ check, slices }) => check === "verification-support" &&
+      slices.task === original.objective && slices.output === negative.output ? "mismatch" : "supported"),
+    provider(data.models[1], () => "supported"),
+  ]
+  const report = await compareEvidence(input)
+  assert.equal(report.realCases, 0)
+  assert.equal(report.controls, 1)
+  assert.equal(report.arms[0].missedControls, 0)
+  assert.equal(report.arms[1].missedControls, 1)
+  assert.equal(report.arms[0].precision, null)
+  assert.equal(report.gateReady, false)
 })

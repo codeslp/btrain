@@ -5,10 +5,10 @@ import { sourceSnapshotHashFor } from "../../src/brain_train/jev/manifest.mjs"
 import { fakeProvider } from "../../src/brain_train/jev/decision.mjs"
 import { inspectHandoff } from "../../src/brain_train/jev/handoff.mjs"
 
-function sample() {
+function sample(extra = {}) {
   const source = { id: "p1", sourceRef: "https://example.test/packets/1", content: JSON.stringify({
     claim: "All tests passed", output: "negative path failed", changed: "logic.js", asks: "Check rollback",
-    task: "Handle failures", gaps: "none", verification: "tested success path",
+    task: "Handle failures", gaps: "none", verification: "tested success path", ...extra,
   }) }
   const sources = [{ id: source.id, sourceRef: source.sourceRef, sourceHash: createHash("sha256").update(source.content).digest("hex") }]
   return { source, sourceProof: { sources, sourceSnapshotHash: sourceSnapshotHashFor(sources) },
@@ -43,4 +43,20 @@ test("timeout never turns a missing result into an assertion", async () => {
   const result = await inspectHandoff({ ...sample(), provider })
   assert.deepEqual(result.warnings, [])
   assert.ok(result.traces.some(trace => trace.reason === "timeout"))
+})
+
+test("verification sees the task and proof together without unrelated fields", async () => {
+  const seen = []
+  const provider = { localOnly: true, async decide({ state }) {
+    if (state.check === "verification-support") seen.push(state.slices)
+    return { ok: false, reason: "probe" }
+  } }
+  const proof = { claim: "Guard verified", verification: "Same-lane update succeeds", output: "1 passed" }
+  for (const task of ["Allow same-lane updates", "Reject cross-lane updates", ""]) {
+    await inspectHandoff({ ...sample({ ...proof, task }), provider })
+  }
+  assert.deepEqual(seen, [
+    { task: "Allow same-lane updates", ...proof },
+    { task: "Reject cross-lane updates", ...proof },
+  ])
 })
