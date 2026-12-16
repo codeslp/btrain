@@ -391,3 +391,16 @@ decision. Failures and abstentions are separate call counts. Missing costs
 and undefined ratios return null. The report contains aggregate measurements
 and hashes. It always leaves promotion disabled. See `paired-evidence.test.mjs`
 for runnable synthetic examples.
+
+## Inspect promotion evidence offline
+
+Run `node --test experiments/jev-btrain/promotion.test.mjs` from the project root. The fixtures invent every field, including simulated attestations. Never use their hashes as receipts.
+
+For a proposed benchmark-backed promotion, supply `inspectPromotion(record, trusted)` in [promotion.mjs](promotion.mjs) with parsed JSON and separately verified inputs. Version 1 uses the following chain. Keep source materials and approval receipts in the authorized repository.
+
+1. Verify the frozen family's untouched test results, including class support and family-specific quality gates. The evaluation summary references the benchmark, dataset, metrics digest, repository and exact evaluation pins. Counts exclude synthetic controls. The checker validates the common failure and coverage floors for non-PR families. It cannot reproduce a family-specific gate from aggregate counts.
+2. Before observing live traffic, record privacy clearance, the evaluation hash and shadow criteria. Save the registration hash independently. All times are epoch milliseconds. Benefit compares higher-is-better scores in [0, 1] on the same cohort and scale. Minimum gain is an absolute difference, failure ceiling is a fraction of attempted calls and harm budget is a count.
+3. Link the completed shadow record to that registration hash. Verify continuous observation, eligibility, adjudication and the operator verdict against the primary records. A shadow requires at least 14 days for PR signals or seven days and 30 eligible cases for other families. Apply the registered volume minimum in every case.
+4. Verify the human sign-off covering the exact shadow digest, action, mode, rollback target and trigger. Supply the independently held approval and registration hashes, current repository and evaluation pins, and current time in `trusted`. Hash each record with `evidenceHash` using the original JSON property order. Hashes detect changes. They cannot authenticate signatures or determine whether a claimed run actually occurred.
+
+A mismatch throws. A consistent record returns aggregate metrics and `promotionAllowed: false`. The checker has no live authority and makes no provider calls.
