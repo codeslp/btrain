@@ -26,6 +26,29 @@ template groups crossing splits are rejected even when a caller recomputes the d
 hash. Replay validates every candidate before making calls and copies the frozen manifest
 before awaiting a provider.
 
+### Check PR evidence before a comparison
+
+Run the inventory in each source repository. Keep the frozen manifest local.
+
+```sh
+node experiments/jev-btrain/pr-readiness.mjs --inventory .
+node experiments/jev-btrain/pr-readiness.mjs --manifest "$FROZEN_PR_MANIFEST"
+```
+
+The inventory reports snapshots available for exact-head labeling. It does not count
+labels. The manifest check returns 0 when the sample meets the support minimum,
+1 when more cases are needed and 2 for invalid input. It prints aggregate counts,
+split shortfalls and a dataset hash. Neither command calls a provider.
+
+Use one version per event. Freeze the four `pr-signal` labels with at least
+10 real examples per class in training, 10 in calibration and 30 in the untouched
+test split. The minimum is 200. The total can be higher if PR or template groups
+cannot be split evenly. Synthetic, ineligible, unknown-head and stale cases do
+not count. The check assumes the source repository verified comment bodies,
+eligibility and annotator identities. Check eventual outcomes, privacy approval,
+the replay inputs and the separate performance gates before any live use.
+A passing count grants no authority.
+
 `decideCandidate` from `src/brain_train/jev/decision.mjs` defaults to `off`. In `offline`
 mode an injected local fake provider can replay private fixtures without a hosted call.
 Create a `createDecisionRun(family)` token for each independent case and pass it as `run`;

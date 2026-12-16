@@ -2,7 +2,7 @@
 
 The numbered workstreams in the [implementation plan](021-jev-decision-plane-implementation-plan.md) are independent release gates. Completing a code task does not promote a family. Data policy, labels, shadow runs, and a human promotion record remain separate prerequisites.
 
-**Status 2026-10-13:** the code for every open task below is merged or dropped. What remains is data collection: each open task needs a frozen, independently labeled corpus of 50 to 200 real cases before any family can leave assist mode. That is not active engineering work. Reopen this list when a corpus exists.
+**Historical status 2026-10-13:** the code for every open task below is merged or dropped. What remains is data collection: each open task needs a frozen, independently labeled corpus of 50 to 200 real cases before any family can leave assist mode. That is not active engineering work. Reopen this list when a corpus exists.
 
 ## Phase 1: Offline foundation (WS0–2)
 
@@ -18,6 +18,7 @@ The numbered workstreams in the [implementation plan](021-jev-decision-plane-imp
 ## Phase 2: Measured PR and handoff seams (WS3–4)
 
 - [x] T007 [US3] Reconcile current-head PR candidate selection with source snapshots for offline replay in `src/brain_train/pr-flow.mjs` and its tests; preserve the existing semantic decision trace and live authority behavior.
+- [x] T008 tooling · Check PR evidence inventory and frozen class support with [the offline readiness check](../experiments/jev-btrain/README.md#check-pr-evidence-before-a-comparison). This checks the sample sizes only.
 - [ ] T008 [US1] Assemble at least 200 independently labeled provenance-complete PR cases and freeze train/calibration/test groups in `experiments/jev-btrain/`.
 - [x] Offline G4 handoff family · Source-bound review of scope, verification, failure disclosure and review asks using the common gateway. Tested with synthetic fixtures only. Live integration and measured release remain pending.
 - [ ] T009 [US2] Add a bounded, nonblocking handoff evidence warning after hard preflight checks in `src/brain_train/core.mjs` with composition tests.
