@@ -114,3 +114,132 @@ test("no loop until a launcher can enforce the requested status", async () => {
   await assert.rejects(runCommand(action("retry-review", "a"), deps), /status guard/)
   assert.deepEqual(calls, [])
 })
+
+// WS6. Keep attribution support opt-in until the claim CLI implements it.
+function startFixture(task = "write tests") {
+  const { calls, deps } = fixture()
+  const request = { ...action("start"), thread: "1.000001",
+    canonical: "btrain> start owner=alpha\ntask: " + task + "\nfiles: src" }
+  const scope = { ...repo, agents: ["alpha", "beta"] }
+  const state = { repos: [scope], features: { loop: true }, maxActive: 3, loops: [],
+    maxRounds: 4, lanesEnabled: true }
+  deps.read = async () => state
+  deps.start = {
+    supportsRequestedVia: true,
+    readAllLaneStates: async () => [{ _laneId: "a", status: "idle" }],
+    findAvailableLane: rows => rows.find(row => row.status === "idle")?._laneId,
+    authorize: async (_, phase) => phase === "claim" || phase === "loop",
+    detach: deps.detachWithStatusGuard,
+  }
+  return { request, deps, calls, state }
+}
+
+test("start keeps literal task arguments and launches only the claimed lane", async () => {
+  const task = "write $(echo hello); `id` 'quoted'"
+  const { request, deps, calls } = startFixture(task)
+  request.canonical += "\nreviewer: beta\nobjective: test"
+  const result = await runCommand(request, deps)
+  assert.deepEqual(calls, [
+    ["handoff", "claim", "--lane", "a", "--owner", "alpha", "--task", task, "--files", "src",
+      "--reviewer", "beta", "--objective", "test", "--requested-via", "slack C1 1.000001 operator"],
+    ["loop", "--lane", "a", "--max-rounds", "4"],
+  ])
+  assert.equal(result.loop.lane, "a")
+  assert.equal(result.loop.pid, 123)
+  await assert.rejects(runCommand(request, deps))
+  assert.equal(calls.length, 2)
+})
+
+test("start in single-lane mode records the approved proposal timestamp and omits --lane", async () => {
+  const { request, state, deps, calls } = startFixture("a".repeat(2000))
+  state.lanesEnabled = false
+  state.repos[0].laneIds = []
+  deps.start.readAllLaneStates = () => assert.fail("no lane pool")
+  Object.assign(request, { source: "orchestrator", proposalTs: "2.000001", ts: "3.000001" })
+  deps.start.approved = async a => a.canonical === request.canonical
+  await runCommand(request, deps)
+  assert.equal(calls[0].at(-1), "slack C1 2.000001 orchestrator")
+  assert.ok(calls.every(args => !args.includes("--lane")))
+})
+
+test("start fails closed on stale scope, full capacity, unsupported attribution and unapproved proposals", async () => {
+  for (const change of [
+    f => { f.deps.start.supportsRequestedVia = false },
+    f => { f.deps.start.readAllLaneStates = async () => [] },
+    f => { f.deps.start.authorize = async () => false },
+    f => { f.state.features.loop = false },
+    f => { f.state.loops = Array(3).fill({ repo: repo.path }) },
+    f => { f.state.maxRounds = 0 },
+    f => { f.state.repos[0].agents = [] },
+    f => { f.request.canonical += "\nreviewer: unknown" },
+    f => { f.request.canonical += "/../secret" },
+    f => { f.request.source = "orchestrator"; f.request.proposalTs = "1.000000" },
+    f => { f.request.canonical = startFixture("a".repeat(2001)).request.canonical },
+  ]) {
+    const f = startFixture()
+    change(f)
+    await assert.rejects(runCommand(f.request, f.deps))
+    assert.deepEqual(f.calls, [])
+  }
+})
+
+test("lost claim and revoked lease after claim never launch a loop", async () => {
+  for (const code of [0, 1]) {
+    const { request, calls, deps } = startFixture()
+    deps.short = async argv => { calls.push(argv); return { code, stdout: "private" } }
+    deps.start.authorize = async (_, phase) => phase === "claim"
+    const result = await runCommand(request, deps)
+    assert.equal(result.claimed, code === 0)
+    assert.equal(result.code, 1)
+    assert.equal(calls.length, 1)
+    assert.ok(!JSON.stringify(result).includes("private"))
+  }
+})
+
+test("start respects host authorization and checks available lanes again before claim", async () => {
+  for (const deny of ["scope", "lane"]) {
+    const { request, deps, calls } = startFixture()
+    let reads = 0
+    deps.start.readAllLaneStates = async () => ++reads === 2 && deny === "lane" ? [] : [{ _laneId: "a", status: "idle" }]
+    deps.authorize = async () => { throw new Error("scope revoked") }
+    await assert.rejects(runCommand(request, deps), deny === "lane" ? /free lane/ : /scope revoked/)
+    assert.equal(reads, 2)
+    assert.deepEqual(calls, [])
+  }
+})
+
+test("start passes literal values through execFile and the detached tracker to a local CLI fixture", async t => {
+  const fs = await import("node:fs/promises")
+  const { tmpdir } = await import("node:os")
+  const path = await import("node:path")
+  const { createLoopTracker } = await import("../src/brain_train/slack/loops.mjs")
+  const root = await fs.realpath(await fs.mkdtemp(path.join(tmpdir(), "bt-start-")))
+  t.after(() => fs.rm(root, { recursive: true, force: true }))
+  const task = "test $(echo hello); `id` 'literal'"
+  const { request, state, deps } = startFixture(task)
+  request.repo = state.repos[0].path = root
+  const tracker = createLoopTracker()
+  deps.start.detach = tracker.launch
+  deps.env = { BTRAIN_AGENT: "forbidden" }
+  deps.slackDir = root
+  deps.cli = path.join(root, "fixture.mjs")
+  delete deps.short
+  await fs.writeFile(deps.cli, `
+    import fs from "node:fs"
+    if (process.env.BTRAIN_AGENT) process.exit(2)
+    const args = process.argv.slice(2)
+    if (args[0] === "loop" && !fs.existsSync("handoff.json")) process.exit(3)
+    fs.writeFileSync(args[0] + ".json", JSON.stringify(args))
+  `)
+  const { loop } = await runCommand(request, deps)
+  let outcome
+  for (let i = 0; i < 200 && !outcome; i++) {
+    await new Promise(resolve => setTimeout(resolve, 10))
+    outcome = await tracker.completed(loop)
+  }
+  assert.equal(outcome?.code, 0)
+  const read = async name => JSON.parse(await fs.readFile(path.join(root, name + ".json"), "utf8"))
+  const claim = await read("handoff")
+  assert.equal(claim[claim.indexOf("--task") + 1], task)
+  assert.deepEqual(await read("loop"), ["loop", "--lane", "a", "--max-rounds", "4"])
+})

@@ -1,6 +1,7 @@
 // Spec 025 WS5. The listener has already persisted the timestamp, approval
 // decision and command counters. Resolve canonical input again at dispatch.
 import { execFile } from "node:child_process"
+import { compareTs } from "./decide.mjs"
 import { parseModelCommand } from "./grammar.mjs"
 import { VERBS, buildChildArgs } from "./verbs.mjs"
 
@@ -36,7 +37,7 @@ async function check(action, deps) {
     throw new Error("Command or repository changed")
   }
   const { verb, values } = command
-  if (!["status", "flush", "poll-pr", "retry-review"].includes(verb)) {
+  if (!["status", "flush", "poll-pr", "retry-review", "start"].includes(verb)) {
     throw new Error("Command requires its dedicated approval or pause handler")
   }
   // The current loop CLI silently ignores --expect-status. There is no
@@ -59,7 +60,54 @@ async function check(action, deps) {
       throw new Error("Repository loop limit reached")
     }
   }
-  return values
+  return verb === "start" ? startValues(action, command, state, deps.start) : values
+}
+
+// The host opts in only with an attribution-aware CLI. Its approved reader
+// must match the persisted approval to this channel, thread, post and text.
+// Its loop authorization must verify the claim still belongs to this owner.
+async function startValues(action, command, state, host) {
+  const { channel, ts, proposalTs, source } = action
+  const stamp = value => typeof value === "string" && /^[1-9]\d{0,15}\.\d{6}$/.test(value)
+  if (host?.supportsRequestedVia !== true || typeof host.authorize !== "function" ||
+      typeof host.detach !== "function" || typeof state.lanesEnabled !== "boolean" ||
+      !Number.isSafeInteger(state.maxRounds) || state.maxRounds < 1 ||
+      !/^[A-Z][A-Z0-9]+$/.test(channel) || !stamp(ts)) throw new Error("Start unavailable")
+  if (source === "orchestrator" && (!stamp(proposalTs) || compareTs(proposalTs, ts) >= 0 ||
+      await host.approved?.(action) !== true)) throw new Error("Missing start approval")
+  let lane = ""
+  if (state.lanesEnabled) {
+    lane = host.findAvailableLane(await host.readAllLaneStates(action.repo))
+    if (!lane || !command.repo.laneIds?.includes(lane)) throw new Error("No free lane")
+  }
+  const requested = source === "orchestrator" ? proposalTs : ts
+  return { ...command.values, lane, "max-rounds": state.maxRounds,
+    "requested-via": `slack ${channel} ${requested} ${source}` }
+}
+
+async function runStart(action, values, options, deps) {
+  const [claim, loop] = buildChildArgs("start", values)
+  const result = { verb: action.verb, repo: action.repo, lane: values.lane }
+  const allowed = async phase => {
+    if (await deps.authorize?.(action) === false) return false
+    if (await deps.start.authorize(action, phase, values.lane) !== true) return false
+    return (!deps.canStart || deps.canStart()) && !deps.signal?.aborted
+  }
+  if (!await allowed("claim")) throw new Error("Start refused")
+  const { code } = await (deps.short || short)(claim.argv, { ...options, signal: deps.signal })
+  if (code !== 0) return { ...result, code: 1, claimed: false }
+  // A failed launch leaves a real claim. Never retry the claim or silently
+  // substitute another lane when reporting that partial outcome.
+  try {
+    if (await allowed("loop")) {
+      const child = await deps.start.detach(loop.argv, options)
+      return { ...result, claimed: true, code: 0, loop: { ...child, ...result, source: action.source,
+        startedAt: new Date().toISOString(), channel: action.channel, thread: action.thread } }
+    }
+  } catch {
+    // Suppress child diagnostics and report the durable claim below.
+  }
+  return { ...result, code: 1, claimed: true }
 }
 
 const accepted = new WeakMap()
@@ -80,6 +128,7 @@ export async function runCommand(input, deps) {
   accepted.set(action, false)
   const options = { cli: deps.cli, cwd: action.repo, env: childEnvironment(deps.env), slackDir: deps.slackDir }
   const values = await check(action, deps)
+  if (action.verb === "start") return runStart(action, values, options, deps)
   const children = buildChildArgs(action.verb, values)
   if (children.length !== 1) throw new Error("Expected one command")
   const [{ argv, detached }] = children
