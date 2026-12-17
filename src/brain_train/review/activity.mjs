@@ -127,10 +127,9 @@ export async function recordReviewActivity({
     const at = now()
     let planned = planReviewActivity({ kind, agentName: identity.agentName, lane, events, now: at })
     if (!planned && manualPickup && kind === "pickup" && !attemptId) {
-      const { manualAttempt } = await import("./continuity.mjs")
-      const details = await manualAttempt({ ...manualPickup, lane, laneId, events, actor: identity.agentName, now: at })
+      const { openManualAttempt } = await import("./continuity.mjs")
+      const details = await openManualAttempt({ ...manualPickup, lane, laneId, readEvents, appendEvent, actor: identity.agentName, now: at })
       if (!details) return NOTHING
-      await appendEvent({ laneId, type: "review-attempt", actor: lane.owner, details })
       planned = { type: "review-pickup", details: { attemptId: details.attemptId, at: details.startedAt } }
     }
     if (!planned) return NOTHING

@@ -312,7 +312,7 @@ describe("manual pickup under the handoff lock", () => {
       appendEvent: event => { assert.ok(locked); events.push(event) },
       now: () => new Date(T0 + 1000), manualPickup: { repoRoot, config }, ...opts,
     })
-    return { lane, config, events, request, run, git, commit }
+    return { repoRoot, lane, config, events, request, run, git, commit }
   }
 
   it("opens one attempt at the request branch and records pickup after the attempt", async t => {
@@ -356,15 +356,46 @@ describe("manual pickup under the handoff lock", () => {
     assert.equal(events.length, 4)
   })
 
-  it("requires current authority for a same-lab or unknown notify reviewer", async t => {
+  const receipt = () => ev("override-consumed", { actor: "writer", details: {
+    action: "same-lab-review", overrideId: "id", confirmedBy: "owner",
+  } })
+
+  it("honors the matched receipt preceding a notify reviewer's claim", async t => {
     for (const reviewer of ["local", "unknown"]) {
-      const { run, events } = await fixture(t, reviewer)
-      events.unshift(ev("override-consumed", { details: { action: "same-lab-review" } }))
+      const { run, events, request } = await fixture(t, reviewer)
+      const claim = events[0]
+      events.unshift(receipt())
+      claim.details = { sameLabReviewOverride: "different" }
+      request()
       await assert.rejects(run(), /same-lab-review/)
-      events.push(ev("override-consumed", { details: { action: "same-lab-review", overrideId: "id", confirmedBy: "owner" } }))
+      claim.details.sameLabReviewOverride = "id"
+      request()
       assert.equal((await run()).written, "review-pickup")
       assert.equal(events.at(-2).details.tier, "same-lab")
     }
+  })
+
+  it("requires the receipt of the latest reviewer assignment", async t => {
+    const { run, events, request } = await fixture(t, "unknown")
+    const assign = (from, reviewer) => ({ ...ev("update", { actor: "writer", after: { reviewer } }), before: { reviewer: from } })
+    events.push(receipt(), assign("peer", "local"), assign("local", "unknown"), receipt())
+    request()
+    await assert.rejects(run(), /same-lab-review/)
+    events.push(assign("unknown", "peer"), receipt(), assign("peer", "unknown"))
+    request()
+    assert.equal((await run()).written, "review-pickup")
+  })
+
+  it("backs off while dispatch owns the request lock", async t => {
+    const { repoRoot, run, events } = await fixture(t)
+    const { join } = await import("node:path")
+    const { acquireRequestLock, requestLockPath } = await import("../src/brain_train/review/request-lock.mjs")
+    const lock = await acquireRequestLock(requestLockPath(join(repoRoot, ".btrain", "reviews"), "e"))
+    try {
+      assert.equal((await run()).written, "")
+      assert.equal(events.length, 2)
+    } finally { await lock.release() }
+    assert.equal((await run()).written, "review-pickup")
   })
 
   it("accepts a full branch ref and refuses pickup while a prior worker might still run", async t => {

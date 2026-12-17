@@ -1,3 +1,5 @@
+import { join } from "node:path"
+import { acquireRequestLock, requestLockPath } from "./request-lock.mjs"
 import { realpathSync } from "node:fs"
 import { createHash, randomUUID } from "node:crypto"
 import { execFile } from "node:child_process"
@@ -70,13 +72,25 @@ function reviewerContext(lane, events, config, agentName) {
   return { tier, authors: [...authors] }
 }
 
-function requirePickupPermission({ config, actor, authors, laneId, history, request }) {
+function authorizedAssignment(assignment, receipt, laneId, actor) {
+  if (assignment?.laneId !== laneId || identity(assignment.after?.reviewer) !== identity(actor) ||
+      receipt?.type !== "override-consumed" || receipt.laneId !== laneId ||
+      receipt.details?.action !== "same-lab-review" || !receipt.details.overrideId || !receipt.details.confirmedBy) return false
+  if (assignment.type === "claim") return assignment.details?.sameLabReviewOverride === receipt.details.overrideId
+  return assignment.type === "update" && !!identity(receipt.actor) &&
+    identity(assignment.actor) === identity(receipt.actor)
+}
+
+function requirePickupPermission({ config, actor, authors, laneId, events, request }) {
   const { allowed, otherLab } = checkReviewerLab(config, { reviewer: actor, authorHistory: authors })
   if (allowed) return
-  const override = history.some(e => e.type === "override-consumed" && e.laneId === laneId &&
-    e.details?.action === "same-lab-review" && e.details.overrideId && e.details.confirmedBy)
-  const prior = history.findLast(e => (e.type === "review-attempt" && e.details?.changesReviewer) ||
+  // Claim records the consumed ID. A reassignment spends its receipt immediately
+  // before the update. Neither permission survives another reviewer selection.
+  const index = events.findLastIndex(e => e.type === "claim" ||
+    (e.type === "review-attempt" && e.details?.changesReviewer) ||
     (e.type === "update" && identity(e.before?.reviewer) !== identity(e.after?.reviewer)))
+  const prior = events[index]
+  const override = authorizedAssignment(prior, events[index - 1], laneId, actor)
   const fallback = prior?.type === "review-attempt" && prior.laneId === laneId &&
     prior.details.requestId === request.requestId && prior.details.head === request.head &&
     prior.details.by === "btrain-system" && prior.details.opened === "dispatch" &&
@@ -90,7 +104,24 @@ function requirePickupPermission({ config, actor, authors, laneId, history, requ
 
 // Called only under the handoff lock. The host supplies current repository
 // policy, never a caller-provided grant, tier, head or reviewer.
-export async function manualAttempt({ repoRoot, config, lane, laneId, events, actor, now }) {
+export async function openManualAttempt({ repoRoot, laneId, readEvents, appendEvent, lane, config, actor, now }) {
+  if (!repoRoot) return null
+  // Never wait for a dispatcher under the handoff lock or recover its stale lease.
+  const reviews = join(resolveStateRoot(repoRoot), ".btrain", "reviews")
+  const lock = await acquireRequestLock(requestLockPath(reviews, laneId), { recoverStale: false })
+  if (!lock.acquired) return null
+  try {
+    const events = await readEvents()
+    const details = await manualAttempt({ repoRoot, config, lane, laneId, events, actor, now })
+    if (!details || !await lock.stillHeld()) return null
+    await appendEvent({ laneId, type: "review-attempt", actor: lane.owner, details })
+    return details
+  } finally {
+    await lock.release()
+  }
+}
+
+async function manualAttempt({ repoRoot, config, lane, laneId, events, actor, now }) {
   if (!repoRoot || !config || lane?.status !== "needs-review" || !lane.owner ||
       !actor || identity(actor) !== identity(lane.reviewer) ||
       !listConfiguredAgents(config).some(name => identity(name) === identity(actor))) return null
@@ -109,7 +140,7 @@ export async function manualAttempt({ repoRoot, config, lane, laneId, events, ac
   const { tier, authors } = reviewer
   if (tier === "same-lab") {
     if (record.sameLabChangeRequests >= SAME_LAB_CHANGE_REQUEST_LIMIT) return null
-    requirePickupPermission({ config, actor, authors, laneId, history, request })
+    requirePickupPermission({ config, actor, authors, laneId, events, request })
   }
   const { attemptMaxMs, errors } = getReviewPolicy(config)
   if (errors.length || !(attemptMaxMs > 0)) return null
