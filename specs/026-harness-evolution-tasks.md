@@ -35,6 +35,8 @@ Checked items have implementation and targeted tests. Release requires independe
 - [ ] T11 · FR-5 · Add a capability-gated result channel in the isolated Cursor runner. Validate a bound approval and a change request. Test a clean prose report, injected patch text, inconsistent findings, duplicate result, wrong reviewer, new revision, cancellation, a reused lane and a failed process. None may grant an unintended transition.
 - [ ] T12 · FR-5 · Roll out in observation mode against independently adjudicated decisions. Require zero unauthorized approvals, report false rejections and demonstrate report-only rollback before allowing explicit opt-in.
 
+- [x] Offline T11–T12 preparation · [Replay](026-harness-evolution-implementation-plan.md#offline-decision-replay) one host-bound frame, exercise report-only rollback and score synthetic decisions against separate labels. No live authority, channel integration or independent field sample is claimed.
+
 ## C · Measure task correctness
 
 The offline checks in `test/harness-evaluation.test.mjs` and `test/harness-pilot.test.mjs` use synthetic observations. The offline adapter in [trial-trace.mjs](../src/brain_train/harness/trial-trace.mjs) is opt-in. Live trial approval and real held-out results remain separate.

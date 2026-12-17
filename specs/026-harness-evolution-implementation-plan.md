@@ -82,6 +82,14 @@ The workflow log records check arguments, timestamps and receipt hashes. Keep se
 
 Validate schema, bounded size, mutually consistent findings, clean process completion, authorized runner, exact scope, command identity, current eligibility and pinned revision under the existing write lock. Reject conflicts, late output, duplicate envelopes and ordinary discussion. A repeated identical already-committed result is idempotent. Use the existing resolve or request-changes path and preserve review reasons. A successful approval in PR flow advances only to `ready-for-pr`. Keep the old report path when the runner lacks this capability. Never run shell commands supplied in a finding. Disable the adapter to return to report-only mode.
 
+#### Offline decision replay
+
+[The observation adapter](../src/brain_train/review/cursor-result.mjs) exercises the proposed boundary without starting a process or writing a verdict. Run `node --test test/cursor-result.test.mjs`. The live Cursor runner still emits a read-only report. Live wiring requires B1, contract review, a verified dedicated transport and the ordinary locked verdict checks.
+
+For a synthetic invocation, supply `openObservation` with the host's continuity key (including the claim, revisions, scope and policy), request and attempt IDs, reviewer, runner basename, command digest, eligible paths, state and deadline in epoch milliseconds. The host decides eligibility. Only `cursor-result-v1` enables a sink. Send one Buffer containing compact UTF-8 JSON in JavaScript serialization form. The adapter rejects additional fields and duplicate frames. After channel closure, supply fresh host state, process completion and the current time to `finish`. Disabling the capability removes the sink. Never feed this sink a patch, stdout or reconstructed prose.
+
+`scoreObservations` pairs each attempt ID with one independently supplied label. The caller must establish label independence. An observed approval on a changes label counts as an unauthorized approval. Any missed approval counts as a false rejection, including an abstention. The separate abstention total includes rejected frames and report-only runs. The returned counts cannot enable live decisions.
+
 ## Phase C · Executable evidence before automated capture
 
 Start with synthetic independent repositories, the existing [benchmark registry](../src/brain_train/harness/benchmark-registry.mjs), [trace bundles](../src/brain_train/harness/trace-bundle.mjs) and a deterministic verifier. The registry's list and inspect operations are discovery surfaces. A scenario manifest alone cannot certify a result.
