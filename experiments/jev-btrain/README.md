@@ -13,9 +13,11 @@ Version 2 snapshot IDs bind the comment identity, edit timestamp (or creation ti
 body hash. Repeated observations deduplicate; edits append a new immutable version.
 Legacy snapshots remain readable.
 
-Use `annotationCandidates` from `src/brain_train/jev/manifest.mjs` to export source
-references for independent labeling. Set `requireEventHead: true` for an exact-head PR
-evaluation. Polling snapshots lack the event-time head and remain excluded.
+Use `prAnnotationCandidates` from `experiments/jev-btrain/pr-readiness.mjs` on the
+complete local set of review sources before exporting references for independent
+labeling. This applies the same revision rules as the frozen PR comparison.
+Polling snapshots lack the event-time head and remain excluded. Use the general
+`annotationCandidates` helper separately for stale-head control cases.
 
 Inside the trusted capture boundary, follow the [review submission guide](review-witness.md).
 The [offline reader](review-witness.mjs) verifies the signature and repository identity of
@@ -43,8 +45,10 @@ node experiments/jev-btrain/pr-readiness.mjs --inventory .
 node experiments/jev-btrain/pr-readiness.mjs --manifest "$FROZEN_PR_MANIFEST"
 ```
 
-The inventory reports snapshots available for exact-head labeling. It does not count
-labels. The manifest check returns 0 when the sample meets the support minimum,
+The inventory reports snapshots available for exact-head labeling. It counts
+an identical event once. If multiple verified versions disagree, it sets all
+of them aside as `conflictingVersions`. Investigate the receipts and select
+one verified version before labeling. The inventory does not count labels. The manifest check returns 0 when the sample meets the support minimum,
 1 when more cases are needed and 2 for invalid input. It prints aggregate counts,
 split shortfalls and a dataset hash. Neither command calls a provider.
 
