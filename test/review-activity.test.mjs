@@ -449,6 +449,18 @@ describe("manual pickup under the handoff lock", () => {
     assert.equal((await run()).written, "")
   })
 
+  it("uses the normalized attempt deadline despite policy diagnostics", async t => {
+    for (const [attemptMax, minutes] of [["invalid", 45], ["12m", 12]]) {
+      const { config, request, run, events } = await fixture(t)
+      config.pr_flow = { bot_pending_timeout: "invalid" }
+      config.review = { attempt_max: attemptMax }
+      request()
+      assert.equal((await run()).written, "review-pickup")
+      const { startedAt, deadline } = events.at(-2).details
+      assert.equal(Date.parse(deadline) - Date.parse(startedAt), minutes * 60_000)
+    }
+  })
+
   it("invalidates a binding after a policy change or a new claim", async t => {
     const { events, run, config } = await fixture(t)
     config.review = { attempt_max: "10m" }

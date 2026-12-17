@@ -142,8 +142,8 @@ async function manualAttempt({ repoRoot, config, lane, laneId, events, actor, no
     if (record.sameLabChangeRequests >= SAME_LAB_CHANGE_REQUEST_LIMIT) return null
     requirePickupPermission({ config, actor, authors, laneId, events, request })
   }
-  const { attemptMaxMs, errors } = getReviewPolicy(config)
-  if (errors.length || !(attemptMaxMs > 0)) return null
+  const { attemptMaxMs } = getReviewPolicy(config)
+  if (!(attemptMaxMs > 0)) return null
   await checkHead(repoRoot, request)
   return {
     schema: 1, by: "btrain-system", opened: "pickup", attemptId: randomUUID(),
