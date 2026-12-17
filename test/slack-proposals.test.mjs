@@ -33,7 +33,7 @@ const commands = result => result.actions.filter(a => a.type === "command")
 test("an invalid stored expiry cannot authorize a command", () => {
   const state = opened()
   state.threads[key].pending = ts(2)
-  state.proposals[channel + ":" + ts(2)] = { state: "pending", expiresAt: "damaged", canonical: command, repo: repo.path }
+  state.proposals[channel + ":" + ts(2)] = { thread, state: "pending", expiresAt: "damaged", canonical: command, repo: repo.path }
   assert.equal(commands(typed(state, 3)).length, 0)
 })
 
@@ -55,6 +55,36 @@ function complete(state, seconds, result, opts = {}) {
 }
 const success = seconds => ({ ok: true, ts: ts(seconds) })
 const failure = { ok: false, transient: true }
+
+function crossedThreads() {
+  const state = complete(queue().state, 3, success(3)).state
+  const other = ts(1)
+  state.threads[channel + ":" + other] = { ...state.threads[key], lastOperatorTs: other }
+  return { state, other }
+}
+
+for (const text of ["approve", "reject"]) {
+  test("a stale thread reference cannot " + text + " another thread's proposal", () => {
+    const { state, other } = crossedThreads()
+    const message = { user: operator, type: "message", ts: ts(4), text, thread_ts: other }
+    const heard = classifyInbound(message, { operator, botUserId: "U0000FAKE", source: "replies", parentTs: other })
+    const result = decide(state, { kind: "message", heard, channel, threadTs: other, ts: message.ts }, {}, start + 4000)
+    assert.deepEqual(commands(result), [])
+    assert.equal(result.state.threads[channel + ":" + other].pending, null)
+    assert.equal(result.state.proposals[channel + ":" + ts(3)].state, "pending")
+    assert.equal(commands(typed(result.state, 5)).length, 1)
+  })
+}
+
+for (const kind of ["proposal", "queue-proposal"]) {
+  test(kind + " cannot cancel a pending proposal in another thread", () => {
+    const { state, other } = crossedThreads()
+    const result = decide(state, { kind, channel, thread: other, sourceTs: ts(4), ts: ts(5),
+      raw: command, settings, proposal: { verb: "start", repo, canonical: command } }, {}, start + 5000)
+    assert.ok(!result.actions.some(action => action.text === REPLIES.cancelled))
+    assert.equal(commands(typed(result.state, 6)).length, 1)
+  })
+}
 
 test("persist a failed post through restart and approve only the retried message", () => {
   const queued = queue()
