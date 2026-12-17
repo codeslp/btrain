@@ -122,7 +122,14 @@ Use [Spec 021 tasks T020–T024](021-jev-decision-plane-tasks.md) to check task 
 
 In `src/brain_train/harness/knowledge-evaluation.mjs`, freeze the plan with `sealKnowledge`. Store the original digest separately and supply it to `compareKnowledge`. Pin the ordered cases, source proofs, template groups, model and policy versions, expected decisions and revision. Reject a changed digest, duplicate case or template group shared across cohorts. Report known regressions separately from fresh challenges. Obtain independent confirmation that tuning never used the fresh cases.
 
-Run `node --test test/jev/knowledge.test.mjs test/harness-knowledge.test.mjs` and follow the [offline SDK rehearsal](../experiments/jev-btrain/README.md). Inspect gains, losses, persistent misses, confident errors and incomplete calls by case. Keep abstentions and missing results in the denominator. Record costs and latency without source prose. Synthetic results cannot satisfy T20–T23 or enable recall.
+Run the tests from the repository root with Node 25 and network access disabled.
+
+```sh
+env -i PATH="$PATH" node --permission --allow-fs-read="$PWD" --test --test-isolation=none \
+  test/jev/knowledge.test.mjs test/harness-knowledge.test.mjs
+```
+
+Then run the [offline SDK rehearsal](../experiments/jev-btrain/README.md#knowledge-checks-021-fr-11-and-026-fr-13). Inspect gains, losses, persistent misses, confident errors and incomplete calls by case. Keep abstentions and missing results in the denominator. Record costs and latency without source prose. Synthetic results cannot satisfy Spec 026 T20–T23 or enable recall.
 
 ## Phase E · Paired trial and release decision
 
