@@ -72,7 +72,23 @@ test("duplicate and stale fixes cannot hide confirmation, a new bound fix can", 
   assert.equal(answered.ownerAmendmentRate, 1)
   const next = event("fix-applied", 9, { attemptId: "b", fixHead: "next" })
   const pending = reviewPilot([[...base, attempt("b", "same-lab"), next, confirm("amend")]], start, end)
-  assert.equal(pending.pendingFixes, 2)
+  assert.equal(pending.pendingFixes, 1)
+  assert.equal(pending.supersededFixes, 1)
+  const answer = { ...confirm("confirm-fix"), details: { fixHead: "next", how: "confirm-fix" } }
+  const resolved = reviewPilot([[...base, attempt("b", "same-lab"), next, answer]], start, end)
+  assert.equal(resolved.pendingFixes, 0)
+  assert.equal(resolved.supersededFixes, 1)
+  assert.equal(resolved.ownerAmendmentRate, 0)
+})
+
+test("fix closure counts all verdicts while amendment counts owner decisions", () => {
+  const base = [claim, needs, attempt("a", "other-lab"), fix]
+  const regular = [claim, needs, attempt("r", "other-lab"), event("resolve", 7, { attemptId: "r" })]
+  const report = reviewPilot([[...base, confirm("confirm-fix")], [...base, confirm("amend")], base, regular], start, end)
+  assert.equal(report.closedByConfirmedFix, 1 / 4)
+  assert.equal(report.ownerAmendmentRate, 1 / 2)
+  assert.equal(report.pendingFixes, 1)
+  assert.equal(report.supersededFixes, 0)
 })
 
 test("follow the enrolled cohort past day fourteen through the observation time", () => {

@@ -51,6 +51,7 @@ export function reviewPilot(logs, start, now = Date.now()) {
   const firstVerdictMs = []
   const tiers = { "other-lab": 0, "same-lab": 0 }
   let total = 0, reviewed = 0, verdicts = 0, fixes = 0, confirmed = 0, amended = 0
+  let supersededFixes = 0
   for (const log of logs) {
     for (const group of claims(log)) {
       const index = group.findIndex(e => e.after?.status === "needs-review" && e.before?.status !== "needs-review")
@@ -76,7 +77,8 @@ export function reviewPilot(logs, start, now = Date.now()) {
       for (const [i, position] of boundaries.entries()) {
         const how = confirmation(events, position, boundaries[i + 1], owner)
         if (how === "confirm-fix") confirmed++
-        if (how === "amend") amended++
+        else if (how === "amend") amended++
+        else if (i + 1 < boundaries.length) supersededFixes++
       }
     }
   }
@@ -85,7 +87,8 @@ export function reviewPilot(logs, start, now = Date.now()) {
     start: new Date(start).toISOString(), endExclusive: new Date(end).toISOString(), windowElapsed: now >= end,
     claims: total, withoutBoundVerdict: total - reviewed, firstVerdictMs: firstVerdictMs.sort((a, b) => a - b),
     reviewedClaimsByTier: Object.fromEntries(Object.entries(tiers).map(([tier, n]) => [tier, ratio(n, reviewed)])),
-    verdicts, fixes, pendingFixes: fixes - confirmed - amended,
+    verdicts, fixes, supersededFixes, pendingFixes: fixes - confirmed - amended - supersededFixes,
+    // Closure covers all verdicts. Only answered fixes contribute to the owner decision rate.
     closedByConfirmedFix: ratio(confirmed, verdicts), ownerAmendmentRate: ratio(amended, confirmed + amended),
   }
 }
