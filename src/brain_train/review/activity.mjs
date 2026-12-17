@@ -24,6 +24,7 @@
 // WS5 step 6 is opt-in. Until the host connects manual verdict binding,
 // calls without manualPickup continue to signal only existing attempts.
 
+import { expiredPickup } from "./request.mjs"
 import { activeAttempt, foldReviewRecord } from "./record.mjs"
 
 /** Progress is written at most this often per attempt. A pickup counts. */
@@ -76,7 +77,7 @@ function planReviewActivity({ kind, agentName, lane, events, now }) {
 
   if (status === "needs-review") {
     const attempt = activeAttempt(record)
-    if (!attempt || keyOf(attempt.reviewer) !== agent) return null
+    if (!attempt || keyOf(attempt.reviewer) !== agent || expiredPickup(events, attempt, nowMs)) return null
     if (kind === "pickup") {
       if (attempt.pickedUpAt) return null
       return { type: "review-pickup", details: { attemptId: attempt.id, at } }

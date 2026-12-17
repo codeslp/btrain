@@ -331,6 +331,65 @@ describe("manual pickup under the handoff lock", () => {
     assert.equal(attempt.attemptId, events[3].details.attemptId)
   })
 
+  it("retires an abandoned manual attempt only at its deadline before dispatching once", async t => {
+    const { join } = await import("node:path")
+    const { withReviewDispatch } = await import("../src/brain_train/review/request.mjs")
+    const { runAssignedReview } = await import("../src/brain_train/review/continuity.mjs")
+    const { repoRoot, config, lane, events, run } = await fixture(t)
+    await run()
+    const manual = events[2].details
+    let time = Date.parse(manual.deadline) - 1
+    const now = () => time
+    const reads = { laneId: "e", readEvents: () => events, readLane: () => lane }
+    const launches = []
+    const attempt = () => withReviewDispatch({
+      ...reads, now, reviewsDir: join(repoRoot, ".btrain", "reviews"),
+      matches: () => true, observe: () => "watch",
+      dispatch: lock => runAssignedReview({
+        ...reads, repoRoot, config, lane, lock, now, agentName: "peer", runner: { command: "fake" },
+        timeoutMs: 60000, onEvent() {}, underLock: fn => fn(), append: event => events.push(event),
+        launch: async state => { launches.push(state.attemptId); return "launched" },
+      }),
+    })
+    assert.equal(await attempt(), "watch")
+    time++
+    manual.nonce = "dispatched"
+    assert.equal(await attempt(), "watch")
+    delete manual.nonce
+    assert.equal(await attempt(), "launched")
+    assert.equal(launches.length, 1)
+    assert.notEqual(launches[0], manual.attemptId)
+    assert.equal(events[4].type, "review-attempt-ended")
+    assert.equal(events[4].details.attemptId, manual.attemptId)
+    assert.equal(events[4].details.outcome, "stopped-at-max")
+    assert.equal(events[5].details.attemptId, launches[0])
+  })
+
+  it("a notify reviewer can pick up again after expiry, even after an interrupted first pickup", async t => {
+    const { run, config, events, request } = await fixture(t, "local")
+    config.agents.runners.peer = "notify"
+    request()
+    await assert.rejects(run({ appendEvent(event) {
+      if (event.type === "review-pickup") throw new Error("interrupted")
+      events.push(event)
+    } }), /interrupted/)
+    const previous = events.at(-1).details
+    const now = () => new Date(previous.deadline)
+    const { event } = await run({ now })
+    assert.notEqual(event.details.attemptId, previous.attemptId)
+    assert.equal(events.at(-3).details.outcome, "stopped-at-max")
+    assert.equal(events.at(-3).details.attemptId, previous.attemptId)
+    assert.equal((await run({ now })).written, "")
+  })
+
+  it("reports a deleted branch as a changed review head", async t => {
+    const { run, git, events } = await fixture(t)
+    git("switch", "-q", "--detach")
+    git("branch", "-D", "review")
+    await assert.rejects(run(), /review head changed/)
+    assert.equal(events.length, 2)
+  })
+
   it("requires a matching detached checkout and rejects a moved branch", async t => {
     const detached = await fixture(t, "peer", "")
     detached.commit()

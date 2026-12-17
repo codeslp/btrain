@@ -8,7 +8,7 @@ import { resolveStateRoot } from "../worktree.mjs"
 import { activeAttempt, foldReviewRecord, eventsSinceLastClaim } from "./record.mjs"
 import { authorLabs, checkReviewerLab, listConfiguredAgents, resolveAgentLab, sameLabReviewerRefusal, tierOf } from "./labs.mjs"
 import { getReviewPolicy } from "./review-config.mjs"
-import { FALLBACK_REASONS, pendingShutdown, runReviewRequest, SAME_LAB_CHANGE_REQUEST_LIMIT } from "./request.mjs"
+import { expiredPickup, FALLBACK_REASONS, pendingShutdown, runReviewRequest, SAME_LAB_CHANGE_REQUEST_LIMIT } from "./request.mjs"
 
 const exec = promisify(execFile)
 const identity = name => String(name || "").trim().toLowerCase()
@@ -38,7 +38,10 @@ async function checkHead(repoRoot, binding) {
   const args = !branch || branch === "HEAD"
     ? ["rev-parse", "--verify", "HEAD"]
     : ["show-ref", "--verify", "--hash", branch.startsWith("refs/heads/") ? branch : "refs/heads/" + branch]
-  const { stdout } = await exec("git", args, { cwd: repoRoot })
+  const { stdout } = await exec("git", args, { cwd: repoRoot }).catch(error => {
+    if (typeof error.code !== "number") throw error
+    return { stdout: "" }
+  })
   if (stdout.trim() !== binding.head) throw new Error("The review head changed. Request review of the current revision.")
 }
 
@@ -115,8 +118,15 @@ export async function openManualAttempt({ repoRoot, laneId, readEvents, appendEv
   if (!lock.acquired) return null
   try {
     const events = await readEvents()
-    const details = await manualAttempt({ repoRoot, config, lane, laneId, events, actor, now })
+    const record = foldReviewRecord(events)
+    const open = activeAttempt(record)
+    if (open && !expiredPickup(events, open, now.getTime())) return null
+    const details = await manualAttempt({ repoRoot, config, lane, laneId, events, actor, now, record })
     if (!details || !await lock.stillHeld()) return null
+    if (open) {
+      await appendEvent({ laneId, type: "review-attempt-ended", actor: lane.owner,
+        details: { attemptId: open.id, outcome: "stopped-at-max", detail: "attempt_max", by: "btrain-system" } })
+    }
     await appendEvent({ laneId, type: "review-attempt", actor: lane.owner, details })
     return details
   } finally {
@@ -124,15 +134,14 @@ export async function openManualAttempt({ repoRoot, laneId, readEvents, appendEv
   }
 }
 
-async function manualAttempt({ repoRoot, config, lane, laneId, events, actor, now }) {
+async function manualAttempt({ repoRoot, config, lane, laneId, events, actor, now, record }) {
   if (!repoRoot || !config || lane?.status !== "needs-review" || !lane.owner ||
       !actor || identity(actor) !== identity(lane.reviewer) ||
       !listConfiguredAgents(config).some(name => identity(name) === identity(actor))) return null
   const history = eventsSinceLastClaim(events)
   const requested = history.findLast(e => e.type === "review-request")
   const request = requested?.details
-  const record = foldReviewRecord(events)
-  if (!request?.requestId || requested.laneId !== laneId || activeAttempt(record) || pendingShutdown(events) ||
+  if (!request?.requestId || requested.laneId !== laneId || pendingShutdown(events) ||
       events.findLast(e => e.type === "claim")?.laneId !== laneId ||
       record.attempts.some(a => a.requestId === request.requestId && a.verdict) ||
       !/^[a-f0-9]{40}$/.test(request.head) || request.head !== lane.reviewHead ||
@@ -159,7 +168,7 @@ async function manualAttempt({ repoRoot, config, lane, laneId, events, actor, no
 
 export async function runAssignedReview({
   repoRoot, config, laneId, lane, agentName, runner, timeoutMs, lock, readLane, readEvents,
-  underLock, append, launch, onEvent,
+  underLock, append, launch, onEvent, now = Date.now,
 }) {
   const events = await readEvents()
   const binding = bindingFor(repoRoot, config, lane, events, laneId)
@@ -190,7 +199,7 @@ export async function runAssignedReview({
   const outcome = await runReviewRequest({
     assigned: { reviewer: agentName, tier, binding, reason: "assigned" },
     candidates: { [tier === "same-lab" ? "sameLab" : "otherLab"]: [agentName] },
-    lock, now: Date.now, maxAttempts: 1, readLane: current, readEvents, writeEvent: write,
+    lock, now, maxAttempts: 1, readLane: current, readEvents, writeEvent: write,
     startAttempt: async details => {
       const deadline = new Date(Date.parse(details.startedAt) + timeoutMs).toISOString()
       await write({ type: "review-attempt", actor: lane.owner, details: {

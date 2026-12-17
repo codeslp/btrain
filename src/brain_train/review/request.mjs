@@ -54,10 +54,20 @@ import { classifyExit } from "./runner-table.mjs"
 
 export const DEFAULT_POLL_INTERVAL_MS = 5_000
 
+// A manual pickup owns no child group. Only its recorded hard deadline
+// permits a new pickup or the assigned loop to retire it without recovering a runner nonce.
+export function expiredPickup(events, attempt, nowMs) {
+  if (attempt?.opened !== "pickup") return false
+  const last = events.findLast(e => e.type === "review-attempt")?.details
+  return last?.opened === "pickup" && last.by === "btrain-system" && !last.nonce &&
+    last.attemptId === attempt.id && last.requestId === attempt.requestId &&
+    typeof last.deadline === "string" && Date.parse(last.deadline) <= nowMs
+}
+
 // The live loop still owns reviewer selection and the verdict. Keep the
 // lock through outage handling too, without holding the handoff write lock.
 export async function withReviewDispatch({
-  reviewsDir, laneId, readLane, readEvents, matches, observe, dispatch, serialize,
+  reviewsDir, laneId, readLane, readEvents, matches, observe, dispatch, serialize, now = Date.now,
 }) {
   const lockPath = requestLockPath(reviewsDir, laneId)
   const lock = await acquireRequestLock(lockPath, { recoverStale: false, guardReviewGroup: true, serialize })
@@ -83,7 +93,8 @@ export async function withReviewDispatch({
     if (attempt && !lock.recoveredNonce && events.findLast(e => e.type === "review-attempt")?.details?.nonce) {
       return observe(latest, uncertain(attempt))
     }
-    if ((attempt && !lock.recoveredNonce) || !await lock.stillHeld()) return observe(latest, watching)
+    if (attempt && !lock.recoveredNonce && !expiredPickup(events, attempt, now())) return observe(latest, watching)
+    if (!await lock.stillHeld()) return observe(latest, watching)
     return await dispatch(lock)
   } finally {
     await lock.release()
@@ -408,6 +419,11 @@ export async function runReviewRequest({
       if (assigned) {
         const open = activeAttempt(record)
         if (open) {
+          if (expiredPickup(events, open, now())) {
+            if (!await lock.stillHeld()) return { outcome: "lock-lost" }
+            await endAttempt(lane, open, "stopped-at-max", "attempt_max")
+            continue
+          }
           const prior = events.findLast(e => e.type === "review-attempt")?.details
           if (!lock.recoveredNonce || prior?.nonce !== lock.recoveredNonce) return { outcome: "lock-lost" }
           await endAttempt(lane, open, "unresponsive", "dispatcher-lost")
