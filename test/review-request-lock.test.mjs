@@ -187,6 +187,21 @@ describe("acquireRequestLock", () => {
     await assert.rejects(fs.stat(file), { code: "ENOENT" })
   })
 
+  it("rechecks an empty Linux group after the last member was reaped during enumeration", async () => {
+    const proc = await fs.mkdtemp(path.join(os.tmpdir(), "btrain-reap-"))
+    roots.push(proc)
+    await fs.writeFile(path.join(proc, "mounts"), "proc /proc proc rw 0 0\n")
+    for (const code of ["ESRCH", "EPERM", "EIO"]) {
+      const calls = []
+      const signal = (pid, sig) => {
+        calls.push([pid, sig])
+        if (calls.length > 1) throw Object.assign(new Error(code), { code })
+      }
+      assert.equal(exited(-32, { platform: "linux", proc, signal }), code === "ESRCH")
+      assert.deepEqual(calls, [[-32, 0], [-32, 0]])
+    }
+  })
+
   it("recovers Linux zombies only when the whole reviewer group has stopped", async () => {
     const proc = await fs.mkdtemp(path.join(os.tmpdir(), "btrain-proc-"))
     roots.push(proc)
