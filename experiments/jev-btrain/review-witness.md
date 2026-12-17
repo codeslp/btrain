@@ -7,16 +7,17 @@ unknown. The reader does not register a webhook, open a port or fetch reviews.
 
 ```js
 import { reviewWitness } from "./review-witness.mjs"
-import { annotationCandidates } from "../../src/brain_train/jev/manifest.mjs"
+import { prAnnotationCandidates } from "./pr-readiness.mjs"
 
 const result = reviewWitness({
   repository, repositoryId, capturedAt, body, signature, secret,
 })
-const sources = result.status === "candidate" ? [result.source] : []
-const { eligible } = annotationCandidates(sources, { requireEventHead: true })
+// Include earlier verified submissions for the repository when detecting conflicts.
+const { eligible, excluded } = prAnnotationCandidates([...previousSources, result.source])
 ```
 
-The trusted host supplies the expected GitHub.com owner/name and numeric
+The trusted host keeps the previously verified sources in `previousSources`.
+It supplies the expected GitHub.com owner/name and numeric
 repository ID from its configuration. Use a UTC receipt timestamp ending
 in Z with seconds or milliseconds. Pass the original body bytes (at most
 1 MiB) and the repository webhook secret as Buffers. Supply the original

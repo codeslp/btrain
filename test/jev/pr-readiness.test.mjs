@@ -8,7 +8,7 @@ import os from "node:os"
 import { fileURLToPath } from "node:url"
 import { appendSourceSnapshots } from "../../src/brain_train/jev/evidence.mjs"
 import { freezeLabeledManifest } from "../../src/brain_train/jev/manifest.mjs"
-import { prReadiness } from "../../experiments/jev-btrain/pr-readiness.mjs"
+import { prAnnotationCandidates, prReadiness } from "../../experiments/jev-btrain/pr-readiness.mjs"
 
 const cli = fileURLToPath(new URL("../../experiments/jev-btrain/pr-readiness.mjs", import.meta.url))
 const labels = ["clear", "feedback", "unavailable", "uncertain"]
@@ -122,4 +122,37 @@ test("local CLI separates inventory, unmet support and invalid input without pri
   assert.throws(() => run("--inventory", path.join(root, "missing")), e => e.status === 2)
   await fs.writeFile(file, "private details")
   assert.throws(() => run("--manifest", file), e => e.status === 2 && !e.stderr.includes("private"))
+})
+
+test("inventory excludes unusable reviewed revisions before asking for labels", async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "jev-inventory-"))
+  t.after(() => fs.rm(root, { recursive: true, force: true }))
+  const data = corpus()
+  const [stale, short, edited, issue, valid] = data.sources
+  stale.reviewedCommit = "d".repeat(40)
+  for (const source of [short, edited, issue]) source.reviewedCommit = "C".repeat(12)
+  edited.surface = issue.surface = "issue"
+  edited.updatedAt = "2026-01-01T00:00:03Z"
+  issue.updatedAt = issue.eventAt
+  const frozen = prReadiness(freezeLabeledManifest(data))
+  const rows = [stale, short, edited, issue, valid]
+  await appendSourceSnapshots(root, rows.map(source => ({ ...source, id: source.sourceHash })))
+  const result = JSON.parse(execFileSync(process.execPath, [cli, "--inventory", root], { encoding: "utf8" }))
+  assert.deepEqual(result.excluded, frozen.excluded)
+  assert.equal(result.candidatesForLabeling, 2)
+})
+
+test("one labeling candidate per event, no arbitrary choice among conflicting witnesses", () => {
+  const [a, b, c] = corpus().sources
+  const edit = { ...b, repository: a.repository.toUpperCase(), eventId: a.eventId }
+  for (const rows of [[a, edit, c, c], [c, c, edit, a]]) {
+    const { eligible, excluded } = prAnnotationCandidates(rows)
+    assert.deepEqual(eligible.map(row => row.sourceId), [c.id])
+    assert.deepEqual(excluded.map(row => row.reason).sort(), ["conflictingVersions", "conflictingVersions", "duplicateEvent"])
+  }
+  const repeat = { ...a, capturedAt: "2026-01-01T00:00:20Z" }
+  assert.equal(prAnnotationCandidates([a, repeat]).eligible.length, 1)
+  const stale = { ...a, reviewedCommit: "e".repeat(40) }
+  assert.equal(prAnnotationCandidates([a, stale]).eligible.length, 0)
+  assert.equal(prAnnotationCandidates([a, { ...edit, eventHead: "unknown" }]).eligible.length, 1)
 })
