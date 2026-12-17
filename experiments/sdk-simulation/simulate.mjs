@@ -1,11 +1,15 @@
 // Offline protocol exercise, never a live trial manifest or a release decision.
 import { createHash, randomUUID } from "node:crypto"
 import { pathToFileURL } from "node:url"
+import { selectionFixtures } from "./selection.mjs"
 import OpenAI from "openai"
 import { planTrials } from "../../src/brain_train/harness/pilot.mjs"
 import { handoffFamily } from "../../src/brain_train/jev/handoff.mjs"
 import { verificationFamily } from "../../src/brain_train/jev/verification.mjs"
 import { sourceSnapshotHashFor } from "../../src/brain_train/jev/manifest.mjs"
+import { inspectRules, repositoryRuleFamily, turnRuleFamily } from "../../src/brain_train/jev/rules.mjs"
+import { prioritizeReviews, reviewRiskFamily } from "../../src/brain_train/jev/review-risk.mjs"
+import { evaluateRulePairs, evaluateReviewQueues } from "../jev-btrain/rules-risk.mjs"
 import { compareEvidence } from "../jev-btrain/paired-evidence.mjs"
 
 const digest = text => createHash("sha256").update(text).digest("hex")
@@ -14,6 +18,12 @@ const baseURL = "https://simulation.invalid/v1"
 
 function scriptedAnswer(state, model) {
   if (state.isolationKey) return { receipt: state.isolationKey }
+  if (state.itemKind) return { choice: model === models[0] ? "omit" : "full" }
+  if (state.claim && state.event) return { choice: model === models[0] ? "superseded" : "supported" }
+  const target = state.candidate ?? state.record
+  if (target) return { choice: model === models[0] && target.id === "second" ? "high" : "low" }
+  if (state.rule) return { choice: model === models[0] && state.artifact.id === "missing" ? "violation" : "conforming" }
+  if (state.review) return { choice: model === models[0] && state.review.id === "rollback" ? "high" : "low" }
   if (state.check) {
     const warning = model === models[0] ? "failure-disclosure" : "verification-support"
     return { choice: state.check === warning ? "mismatch" : "supported" }
@@ -60,30 +70,80 @@ export function invoke(scenario, signal) {
   return simulator(scenario).call(models[0], { isolationKey: "probe" }, signal)
 }
 
-async function compareFixture(sdk, family) {
-  const packet = family === handoffFamily
-  const record = packet
-    ? { changed: "stub", task: "test rollback", asks: "check failures", output: "failed",
-        verification: "unit", claim: "passed", gaps: "none" }
-    : { changedPaths: ["src/fixture"], contractTags: [] }
+function frozen(record) {
   const source = { id: "fixture", sourceRef: "https://example.invalid/fixture", content: JSON.stringify(record) }
   const sources = [{ id: source.id, sourceRef: source.sourceRef, sourceHash: digest(source.content) }]
   const sourceProof = { sources, sourceSnapshotHash: sourceSnapshotHashFor(sources) }
-  const json = JSON.stringify({
-    family: packet ? "G4" : "G5", policyHash: family.policyHash, codeRevision: "0".repeat(40), models,
-    cases: [{ source, sourceProof, split: "test", origin: "synthetic",
-      ...(packet ? { expected: ["failure-disclosure"], placeholderFailed: false, minutes: [0, 0, 0] }
-        : { expected: ["unit", "integration"] }) }],
-  })
-  const providers = models.map(model => ({
+  return { source, sourceProof }
+}
+
+function scriptedProvider(sdk, family, model) {
+  return {
     localOnly: true,
     async decide({ state, signal }) {
       const { choice } = await sdk.call(model, state, signal)
       const probabilities = Object.fromEntries(family.choices.map(key => [key, Number(choice === key)]))
       return { ok: true, model, answers: { signal: { choice, probabilities } }, usage: { cost: 0 } }
     },
-  }))
+  }
+}
+
+async function compareFixture(sdk, family) {
+  const packet = family === handoffFamily
+  const record = packet
+    ? { changed: "stub", task: "test rollback", asks: "check failures", output: "failed",
+        verification: "unit", claim: "passed", gaps: "none" }
+    : { changedPaths: ["src/fixture"], contractTags: [] }
+  const { source, sourceProof } = frozen(record)
+  const json = JSON.stringify({
+    family: packet ? "G4" : "G5", policyHash: family.policyHash, codeRevision: "0".repeat(40), models,
+    cases: [{ source, sourceProof, split: "test", origin: "synthetic",
+      ...(packet ? { expected: ["failure-disclosure"], placeholderFailed: false, minutes: [0, 0, 0] }
+        : { expected: ["unit", "integration"] }) }],
+  })
+  const providers = models.map(model => scriptedProvider(sdk, family, model))
   return compareEvidence({ json, digest: digest(json), providers })
+}
+
+function ruleFixture(kind) {
+  const artifacts = ["missing", "covered"].map(id => ({
+    id, kind, authorized: true, sourceRef: "https://example.invalid/" + id,
+    text: id === "missing" ? "Only success tested" : "Success and rollback tested",
+  }))
+  return frozen({ kind, artifacts, rules: [{ id: "rollback", version: "1", text: "Test rollback",
+    explicit: true, authorized: true, sourceRef: "https://example.invalid/rules" }],
+    checks: artifacts.map(({ id }) => ({ ruleId: "rollback", artifactId: id, applicable: true, baseline: "conforming" })) })
+}
+
+async function compareOfflineArms(sdk) {
+  const rules = [["diff", repositoryRuleFamily], ["turn", turnRuleFamily]]
+    .map(([kind, family]) => ({ kind, family, input: ruleFixture(kind) }))
+  const queue = frozen({ objective: "Prioritize review", reviews: ["docs", "style", "tests", "rollback"].map(id => ({
+    id, authorized: true, sourceRef: "https://example.invalid/" + id, text: "Review " + id, requiredChecks: ["peer-review"],
+  })) })
+  const select = selectionFixtures(frozen)
+  const arms = []
+  for (const model of models) {
+    const options = family => ({ provider: scriptedProvider(sdk, family, model),
+      modelPin: model, mode: "offline", codeRevision: "0".repeat(40) })
+    const results = []
+    for (const { kind, family, input } of rules) {
+      const { assessments, traces, warnings } = await inspectRules({ ...input, ...options(family) })
+      results.push(evaluateRulePairs(kind, assessments.map(({ artifactId }, index) => ({
+        ...traces[index], kind, id: artifactId, origin: "synthetic", eligible: true,
+        violation: artifactId === "missing", baselineWarned: false,
+        semanticWarned: warnings.some(warning => warning.artifactId === artifactId), inventedCitations: 0,
+      }))))
+    }
+    const { baselineIds, prioritizedIds, traces } = await prioritizeReviews({ ...queue, ...options(reviewRiskFamily) })
+    results.push(evaluateReviewQueues([{ id: "queue", origin: "synthetic", baselineIds, prioritizedIds,
+      defectIds: ["rollback"], severeIds: ["rollback"], baselineFoundIds: ["rollback"], prioritizedFoundIds: ["rollback"],
+      baselineMinutes: 1, prioritizedMinutes: 1,
+      gatewayAttempts: traces.map((trace, index) => ({ ...trace, reviewId: baselineIds[index], eligible: true })),
+    }]))
+    arms.push({ model, results, decisions: await select(options) })
+  }
+  return arms
 }
 
 export async function simulate() {
@@ -109,7 +169,8 @@ export async function simulate() {
   const scheduleCalls = sdk.count()
   const comparisons = []
   for (const family of [handoffFamily, verificationFamily]) comparisons.push(await compareFixture(sdk, family))
-  return { simulated: true, promotionAllowed: false, spendUSD: 0, screen: counts(screen),
+  const offlineArms = await compareOfflineArms(sdk)
+  return { offlineArms, simulated: true, promotionAllowed: false, spendUSD: 0, screen: counts(screen),
     full: counts(full), scheduleCalls, transportCalls: sdk.count(), comparisons }
 }
 
