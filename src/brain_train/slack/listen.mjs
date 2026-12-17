@@ -37,6 +37,7 @@ import { classifyInbound, HEARD, SOURCES } from "./inbound.mjs"
 import { checkApprovalMinutes, loadInbox, recordResult, writeInbox } from "./inbox.mjs"
 import { PAUSE_FILE, STOP_FILE, consumeStop, isPaused, setPaused, startLeaseTimer, stopRequested, takeLease } from "./lease.mjs"
 import { createLoopTracker, pruneLoopLogs } from "./loops.mjs"
+import { listenerPilot } from "./listener-pilot.mjs"
 import { createReader } from "./read-client.mjs"
 import { runProfileCheck, saveVerdict } from "./profile-check.mjs"
 import { splitModelReply } from "./reply.mjs"
@@ -135,6 +136,15 @@ export async function createListener({
   const operator = listening.operator
 
   let served = []
+  let pilot = null
+  const pilotRoot = env.BTRAIN_SLACK_PILOT_ROOT
+  const singlePilot = () => served.length === 1 && served[0].path === pilotRoot
+  const measure = (channel, kind, fields) => {
+    if (pilot && channel === served[0].channel && stillMine()) pilot.record(kind, fields)
+  }
+  const delivered = (channel, ts) => {
+    if (pilot && typeof ts === "string" && /^\d+\.\d+$/.test(ts)) measure(channel, "reply", { ms: Math.round(now() - slackTsToMs(ts)) })
+  }
   let rosters = new Map()
   const registered = async (requiredRepo) => {
     const repos = []
@@ -152,12 +162,16 @@ export async function createListener({
   }
   const loadServed = async () => {
     served = servedRepositories(await registered(), credentials.settings)
+    if (!singlePilot()) pilot = null
     rosters = new Map()
     for (const repo of served) {
       rosters.set(repo.path, await Promise.resolve().then(() => reading.readRoster?.(repo.path)).catch(() => null) || { laneIds: [], agents: [] })
     }
   }
   await loadServed()
+  if (singlePilot() && typeof pilotRoot === "string") {
+    pilot = listenerPilot(path.join(pilotRoot, ".btrain", "slack"), pilotRoot, now)
+  }
 
   let botUserId = ""
   if (token) {
@@ -228,7 +242,9 @@ export async function createListener({
   const guardedFetch = (input, init) => (stillMine()
     ? fetchImpl(input, init)
     : Promise.reject(Object.assign(new TypeError("fetch failed"), { cause: { code: "LEASE_LOST" } })))
-  const reader = createReader({ token, fetchImpl: guardedFetch, now })
+  const reader = createReader({ token, fetchImpl: guardedFetch, now,
+    observeRead: pilot ? (at, limited) => { if (stillMine()) pilot?.read(at, limited) } : undefined,
+  })
   let cycles = 0
   let readingStopped = false
   const stoppedChannels = new Set()
@@ -266,10 +282,11 @@ export async function createListener({
 
   // `turnReply` marks the answer of an orchestrator turn: a queue entry so
   // marked is what a thread's delivery wait is waiting for, across a restart.
-  const post = async (channel, thread, text, { turnReply = false, commandRepo } = {}) => {
+  const post = async (channel, thread, text, { turnReply = false, commandRepo, ts } = {}) => {
     const result = await postMessage({ token, fetchImpl: guardedFetch, channel, text, threadTs: thread })
     if (lost) return POSTED.dropped
     if (result.ok) {
+      delivered(channel, ts)
       log(`replied in ${channel} ${thread}`)
       return POSTED.sent
     }
@@ -278,7 +295,7 @@ export async function createListener({
       log(`reply in ${channel} ${thread} failed (${field(result.error)}); it will be tried again`)
       // A queue the lease stopped from being written holds nothing to wait
       // for, so the reply counts as gone rather than as queued.
-      return change((next) => next.outgoing.push({ channel, thread, text, attempts: 1, nextTryAt: iso(now() + OUTGOING_BACKOFF_MS), proposal: null, turnReply, ...(commandRepo && { commandRepo, operator }) }))
+      return change((next) => next.outgoing.push({ channel, thread, text, attempts: 1, nextTryAt: iso(now() + OUTGOING_BACKOFF_MS), proposal: null, turnReply, ...(pilot && ts && { pilotTs: ts }), ...(commandRepo && { commandRepo, operator }) }))
         ? POSTED.queued
         : POSTED.dropped
     }
@@ -385,24 +402,34 @@ export async function createListener({
       const { repo, channel, thread, verb, source } = action
       const context = await commandContext(action).catch(() => null)
       if (!lease || !stillMine() || profileAbort.signal.aborted) return
-      if (!context) continue
+      if (!context) {
+        if (result) measure(channel, "command", { verb, outcome: result.code === 0 ? "ok" : "failed" })
+        else measure(channel, "command", { verb, outcome: "refused", reason: "permission" })
+        continue
+      }
       const lane = parseCanonical(action.canonical).values?.lane || ""
       const outcome = result ? (result.code === 0 ? "ok" : "failed") : "refused"
       const detail = result ? [`exit ${result.code}`, result.status].filter(Boolean).join(" ") : "refused"
       if (!persist(recordResult(state, repo, { at: iso(now()), verb, lane, source, outcome, detail }))) return
+      measure(channel, "command", { verb, outcome, reason: "other" })
       const text = [verb, field(context.target.name), lane && `lane ${field(lane)}`, detail].filter(Boolean).join(" ")
-      await post(channel, thread, text, { commandRepo: repo })
+      await post(channel, thread, text, { commandRepo: repo, ts: action.ts })
     }
   }
 
   // Carry out decide's actions, in order, after their state was written.
   let pausedThisCycle = false
-  const act = async (actions) => {
+  const act = async (actions, input) => {
     for (const action of actions) {
       if (!stillMine()) return
       switch (action.type) {
         case "reply":
-          await post(action.channel, action.thread, action.text)
+          if (action.limited) measure(action.channel, "limited")
+          if (action.refusedVerb) measure(action.channel, "command", { verb: action.refusedVerb, outcome: "refused", reason: "limit" })
+          else if (input?.command?.ok && input.command.verb !== "pause") {
+            measure(action.channel, "command", { verb: input.command.verb, outcome: "refused", reason: "stale" })
+          }
+          await post(action.channel, action.thread, action.text, { ts: action.ts || input?.ts })
           break
         case "command":
           if (cliPath && lease && action.source === "operator" && ["status", "flush", "poll-pr"].includes(action.verb)) {
@@ -410,7 +437,8 @@ export async function createListener({
             break
           }
           log(`command ${field(action.verb)} from ${action.channel} ${action.ts}: unavailable`)
-          await post(action.channel, action.thread, LISTEN_NOTES.commandsNotBuilt)
+          measure(action.channel, "command", { verb: action.verb, outcome: "refused", reason: "unavailable" })
+          await post(action.channel, action.thread, LISTEN_NOTES.commandsNotBuilt, { ts: action.ts })
           break
         case "turn": {
           if (pausedThisCycle || (await isPaused(slackDir))) {
@@ -420,7 +448,7 @@ export async function createListener({
           }
           if (!profile.ok) {
             log(`conversation turn in ${action.channel} ${action.thread}: the profile check has not passed`)
-            await post(action.channel, action.thread, LISTEN_NOTES.profileNotReady)
+            await post(action.channel, action.thread, LISTEN_NOTES.profileNotReady, { ts: action.ts })
             if (!(await finishTurn(action.channel, action.thread))) return
             break
           }
@@ -429,6 +457,7 @@ export async function createListener({
         }
         case "pause":
           await setPaused(slackDir)
+          measure(action.channel, "command", { verb: "pause", outcome: "ok" })
           change((next) => {
             next.paused = iso(now())
           })
@@ -450,8 +479,11 @@ export async function createListener({
   // cycle (the lease is gone, or the message paused the listener).
   const handle = async (input) => {
     const { state: next, actions } = decide(state, input, decideConfig(), now())
+    const opened = pilot && input.heard?.heard === HEARD.CONVERSATION &&
+      !state.threads[`${input.channel}:${input.ts}`] && next.threads[`${input.channel}:${input.ts}`]
     if (!persist(next)) return false
-    await act(actions)
+    if (opened) measure(input.channel, "conversation")
+    await act(actions, input)
     return !lost && !pausedThisCycle
   }
 
@@ -598,6 +630,7 @@ export async function createListener({
         if (revoked || result.ok || attempts >= MAX_OUTGOING_ATTEMPTS) next.outgoing.splice(index, 1)
         else next.outgoing[index] = { ...item, attempts, nextTryAt: iso(now() + OUTGOING_BACKOFF_MS * attempts) }
       })
+      if (result.ok) delivered(item.channel, item.pilotTs)
       log(result.ok ? `replied in ${item.channel} ${item.thread} (retry)` : `retry in ${item.channel} ${item.thread} failed (${field(result.error)})`)
     }
   }
@@ -727,6 +760,7 @@ export async function createListener({
   // the orchestrator header as the first line.
   const renderTurnReply = (raw, channel) => {
     const split = splitModelReply(raw, { channel: channelContext(channel), approvalMinutes: listening.orchestrator.approvalMinutes })
+    if (split.notes.length) measure(channel, "proposal", { state: "malformed" })
     const parts = [split.prose]
     if (split.proposal) parts.push(LISTEN_NOTES.proposalsNotBuilt)
     parts.push(...split.notes)
@@ -842,6 +876,7 @@ export async function createListener({
           text = LISTEN_NOTES.profileNotReady
         } else {
           log(`conversation turn in ${action.channel} ${action.thread}: run started`)
+          measure(action.channel, "run")
           const result = await runOnce({ runner, input, turnSeconds: listening.orchestrator.turnSeconds, env: homeEnv, log, signal: controller.signal })
           if (result.outcome === "cancelled") return
           // The lease went while the run was in progress: a listener that may
@@ -872,7 +907,7 @@ export async function createListener({
       // A listener without the lease leaves no reply pending either: from the
       // takeover on, the successor owns the thread and the state behind it.
       if (controller.signal.aborted || !stillMine()) return
-      finished.push({ channel: action.channel, thread: action.thread, text: `${orchestratorHeader(label)}\n${text}` })
+      finished.push({ channel: action.channel, thread: action.thread, ts: action.ts, text: `${orchestratorHeader(label)}\n${text}` })
     })().finally(() => running.delete(key))
     running.set(key, { controller, promise })
   }
@@ -894,7 +929,7 @@ export async function createListener({
     while (finished.length > 0) {
       if (!stillMine()) return
       const item = finished.shift()
-      if (item.text !== null && (await post(item.channel, item.thread, item.text, { turnReply: true })) === POSTED.queued) {
+      if (item.text !== null && (await post(item.channel, item.thread, item.text, { turnReply: true, ts: item.ts })) === POSTED.queued) {
         log(`conversation turn in ${item.channel} ${item.thread}: the thread waits until its reply is delivered`)
         awaitingDelivery.set(`${item.channel}:${item.thread}`, item)
         continue
@@ -997,6 +1032,7 @@ export async function createListener({
       if (!(await releaseDeliveredTurns())) return { status: "lost-lease" }
       await drainOutboxes()
       if (lost) return { status: "lost-lease" }
+      if (pilot && stillMine()) await pilot.flush().catch(() => {})
       if (cycles % RELOAD_EVERY_CYCLES === 0) await loadServed()
       return { status: "ok", paused: paused || pausedThisCycle }
     },
