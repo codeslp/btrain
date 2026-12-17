@@ -108,14 +108,15 @@ export function readResult(route, { code, stdout = "", stderr = "", uncertain },
   }
   // Cursor 2026.12.15 --list-models includes two zero-width spaces in this label.
   if (route.cli === "cursor" && route.model === "grok-4.7-high-fast") {
-    for (const label of ["Grok 4.7 High Fast", "Grok 4.7 High Fast\u200b\u200b"]) {
+    for (const label of ["Grok 4.7 256K High Fast", "Grok 4.7 High Fast", "Grok 4.7 High Fast\u200b\u200b"]) {
       if (models.delete(label)) models.add(route.model)
     }
   }
   if (models.size && (models.size !== 1 || !models.has(route.model))) {
     const [name] = models
     const safe = models.size === 1 && typeof name === "string" &&
-      /^(?:claude|grok|gpt|gemini)-[a-z0-9.-]{1,70}$/.test(name)
+      (/^(?:claude|grok|gpt|gemini)-[a-z0-9.-]{1,70}$/.test(name) ||
+        /^Grok [0-9.]{1,8}(?: \d{1,4}K)? (?:Low|Medium|High|Extra High)(?: Fast)?$/.test(name))
     return { ...failed("identity", now, 60), observedModel: safe ? name : null }
   }
   return { outcome: "report", observedModel: models.size ? route.model : null, retryAt: 0, text: last.result }

@@ -1,4 +1,7 @@
 import test from "node:test"
+import { EventEmitter } from "node:events"
+import { PassThrough } from "node:stream"
+import { runClient } from "../scripts/review-route.mjs"
 import { randomUUID } from "node:crypto"
 import { spawnSync } from "node:child_process"
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, existsSync } from "node:fs"
@@ -56,8 +59,13 @@ test("only the provider channel can establish a limit, never a finding", () => {
   const report = model => JSON.stringify({ type: "result", subtype: "success", result: text, model })
   const label = "Grok 4.7 High Fast\u200b\u200b"
   assert.equal(readResult(cursor, { code: 0, stdout: report(label) }, now).observedModel, cursor.model)
+  const init = model => JSON.stringify({ type: "system", subtype: "init", model })
+  const stream = model => init(model) + "\n" + report(undefined)
+  assert.equal(readResult(cursor, { code: 0, stdout: stream("Grok 4.7 256K High Fast") }, now).observedModel, cursor.model)
+  assert.equal(readResult(cursor, { code: 0, stdout: stream("Grok 4.7 256K Low Fast") }, now).outcome, "identity")
   const conflict = readResult(cursor, { code: 0, stdout: report("Grok 4.7 High") }, now)
   assert.equal(conflict.outcome, "identity")
+  assert.equal(conflict.observedModel, "Grok 4.7 High")
   const mismatch = readResult(cursor, { code: 0, stdout: report("gpt-5") }, now)
   assert.equal(mismatch.observedModel, "gpt-5")
   assert.equal(readResult(cursor, { code: 0, stdout: report("private prose") }, now).observedModel, null)
@@ -181,4 +189,21 @@ test("CLI performs one isolated fallback, persists recovery and never inherits A
   assert.equal(JSON.parse(orphan.stdout).attempts.length, 1)
   assert.notEqual(run().status, 0)
   assert.equal(existsSync(path.join(dir, "active")), true)
+})
+
+test("an unconfirmed kill settles even without close, and an exited client may flush", async () => {
+  const stub = () => Object.assign(new EventEmitter(), {
+    stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(), unref() {},
+  })
+  const child = stub()
+  const bound = new Promise(resolve => setTimeout(() => resolve(null), 250))
+  const failed = await Promise.race([runClient("fake", [], {}, 10, "", () => child), bound])
+  assert.equal(failed?.uncertain, true)
+  const flushing = stub()
+  const result = runClient("fake", [], {}, 10, "", () => flushing)
+  flushing.emit("exit", 0, null)
+  await new Promise(resolve => setTimeout(resolve, 30))
+  flushing.stdout.write("flushed")
+  flushing.emit("close")
+  assert.equal((await result).stdout, "flushed")
 })

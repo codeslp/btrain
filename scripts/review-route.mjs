@@ -1,6 +1,7 @@
 // Opt-in subscription reports. No access to lane mutations or verdicts.
 import { execFileSync, spawn } from "node:child_process"
 import { lstatSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, rmdirSync, writeFileSync } from "node:fs"
+import { pathToFileURL } from "node:url"
 import { homedir, tmpdir } from "node:os"
 import path from "node:path"
 import { randomUUID } from "node:crypto"
@@ -63,22 +64,26 @@ function patchFor(base, head, files) {
 
 // Each client owns a new POSIX process group. A direct child exit alone
 // cannot establish that a backup may safely start.
-function runClient(command, args, options, timeout, input = "") {
+export function runClient(command, args, options, timeout, input = "", start = spawn) {
   return new Promise(resolve => {
-    const child = spawn(command, args, { ...options, detached: true, stdio: "pipe" })
+    const child = start(command, args, { ...options, detached: true, stdio: "pipe" })
     const result = { stdout: "", stderr: "", status: null }
     let bytes = 0
+    let exited = false
+    let timer = setTimeout(uncertain, timeout)
     function uncertain() {
       if (result.uncertain) return
       result.uncertain = true
-      if (child.pid) {
+      clearTimeout(timer)
+      if (!exited && child.pid) {
         try { process.kill(-child.pid, "SIGKILL") } catch { /* Retain lock even if cleanup failed. */ }
       }
       child.stdout.destroy()
       child.stderr.destroy()
       child.stdin.destroy()
+      child.unref()
+      resolve(result)
     }
-    const timer = setTimeout(uncertain, timeout)
     for (const key of ["stdout", "stderr"]) {
       child[key].setEncoding("utf8")
       child[key].on("error", uncertain)
@@ -93,12 +98,19 @@ function runClient(command, args, options, timeout, input = "") {
     child.once("exit", (status, signal) => {
       result.status = status
       result.signal = signal
-      try {
-        process.kill(-child.pid, 0)
-        uncertain()
-      } catch (error) {
-        if (error.code !== "ESRCH") uncertain()
+      if (result.uncertain) return
+      clearTimeout(timer)
+      if (child.pid) {
+        try {
+          process.kill(-child.pid, 0)
+          return uncertain()
+        } catch (error) {
+          if (error.code !== "ESRCH") return uncertain()
+        }
       }
+      // Allow buffered pipes to drain, without signaling a now-reusable PID.
+      exited = true
+      timer = setTimeout(uncertain, 2000)
     })
     child.once("close", () => {
       clearTimeout(timer)
@@ -195,10 +207,12 @@ async function main([command, ...args]) {
   }
 }
 
-try {
-  console.log(JSON.stringify(await main(process.argv.slice(2)), null, 2))
-} catch (error) {
-  // JSON parser and process errors can include private file content.
-  console.error(error.code === "EEXIST" ? "Check the active review lock" : "Cannot route review. Check private configuration, scope and hashes. " + usage)
-  process.exitCode = 1
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  try {
+    console.log(JSON.stringify(await main(process.argv.slice(2)), null, 2))
+  } catch (error) {
+    // JSON parser and process errors can include private file content.
+    console.error(error.code === "EEXIST" ? "Check the active review lock" : "Cannot route review. Check private configuration, scope and hashes. " + usage)
+    process.exitCode = 1
+  }
 }
