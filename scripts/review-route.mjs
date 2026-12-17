@@ -225,8 +225,9 @@ async function main([command, ...args]) {
       const attemptId = randomUUID()
       const start = Date.now()
       release = false
-      const result = readResult(route, await launch(route, patch, attemptMaxMs), Date.now())
+      const response = await launch(route, patch, attemptMaxMs)
       const now = Date.now()
+      const result = readResult(route, response, now)
       state = recordAttempt(state, route, result, { attemptId, head, now, ms: now - start })
       save(state)
       attempts.push({ cli: route.cli, ...state[route.cli] })
