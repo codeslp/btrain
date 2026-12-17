@@ -122,6 +122,23 @@ fresh challenge from a different group, a confident incorrect prediction,
 an incomplete call, a changed pin and a blocked unauthorized source. Verify
 that the report distinguishes every case without exposing source prose.
 
+### FR-14 — Track reviewer availability and recover automatically
+
+For Spec 023 FR-15, keep local per-route attempt counts, timing, outcomes
+and retry bounds. Distinguish provider quota, authentication failure, service
+outage, process failure, identity conflict and an actual report. Report
+text, including a quoted quota error, cannot change provider health. A
+failed status probe or absent optional integration grants no authority.
+
+AI Switch may supply a local quota overview for a specifically mapped
+account. Read primary and weekly windows separately. Ignore stale, ambiguous
+or malformed observations, and never let a snapshot shorten a local hold.
+No client configuration edits, proxy takeover, paid fallback, network
+health probes or Slack dependency. Keep operator consent and upstream
+billing controls outside the patch. Test with simulated clocks and local
+runner doubles, including recovery across invocations, missing identity,
+cross-lab eligibility, unexpected model substitution and an exhausted pool.
+
 ## Success and release criteria
 
 1. Both dispatch paths honor the configured limit and explicit override. A review exceeding ten minutes but finishing before its limit can complete in one attempt. Failure never grants approval.
