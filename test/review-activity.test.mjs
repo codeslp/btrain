@@ -386,6 +386,18 @@ describe("manual pickup under the handoff lock", () => {
     assert.equal((await run()).written, "review-pickup")
   })
 
+  it("binds reviewer self-replacement to the initiator, not the responsible owner", async t => {
+    const { run, events, request } = await fixture(t, "unknown")
+    const consumed = receipt()
+    const update = ev("update", { actor: "writer", details: { actingAgent: "Peer" },
+      after: { owner: "writer", reviewer: "unknown" } })
+    events.push(consumed, { ...update, before: { owner: "writer", reviewer: "peer" } })
+    request()
+    await assert.rejects(run(), /same-lab-review/)
+    consumed.actor = "peer"
+    assert.equal((await run()).written, "review-pickup")
+  })
+
   it("backs off while dispatch owns the request lock", async t => {
     const { repoRoot, run, events } = await fixture(t)
     const { join } = await import("node:path")

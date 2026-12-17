@@ -77,8 +77,11 @@ function authorizedAssignment(assignment, receipt, laneId, actor) {
       receipt?.type !== "override-consumed" || receipt.laneId !== laneId ||
       receipt.details?.action !== "same-lab-review" || !receipt.details.overrideId || !receipt.details.confirmedBy) return false
   if (assignment.type === "claim") return assignment.details?.sameLabReviewOverride === receipt.details.overrideId
+  // A reviewer replacing itself leaves the owner responsible for repair.
+  // The override was consumed by the initiating reviewer, not the repair actor.
+  const initiator = assignment.details?.actingAgent ?? assignment.actor
   return assignment.type === "update" && !!identity(receipt.actor) &&
-    identity(assignment.actor) === identity(receipt.actor)
+    identity(initiator) === identity(receipt.actor)
 }
 
 function requirePickupPermission({ config, actor, authors, laneId, events, request }) {
