@@ -36,6 +36,7 @@ import { parseCanonical, parseOperatorCommand } from "./grammar.mjs"
 import { classifyInbound, HEARD, SOURCES } from "./inbound.mjs"
 import { checkApprovalMinutes, loadInbox, recordResult, writeInbox } from "./inbox.mjs"
 import { PAUSE_FILE, STOP_FILE, consumeStop, isPaused, setPaused, startLeaseTimer, stopRequested, takeLease } from "./lease.mjs"
+import { createLoopTracker, pruneLoopLogs } from "./loops.mjs"
 import { createReader } from "./read-client.mjs"
 import { runProfileCheck, saveVerdict } from "./profile-check.mjs"
 import { splitModelReply } from "./reply.mjs"
@@ -89,12 +90,14 @@ function settled(work) {
 }
 
 // The registered repositories of this btrain home, `[{ path, name }]`.
-async function readRegistry(home) {
+async function readRegistry(home, strict = false) {
   try {
     const registry = JSON.parse(await fs.readFile(path.join(home, "repos.json"), "utf8"))
+    if (strict && !Array.isArray(registry?.repos)) throw new Error("Registry unavailable")
     const repos = Array.isArray(registry?.repos) ? registry.repos : []
     return repos.filter((repo) => repo && typeof repo.path === "string" && repo.enabled !== false)
-  } catch {
+  } catch (error) {
+    if (strict) throw error
     return []
   }
 }
@@ -117,6 +120,7 @@ export async function createListener({
   readers,
   cliPath = "",
   short,
+  loopTracker = createLoopTracker(),
   now = Date.now,
   log = () => {},
 } = {}) {
@@ -132,12 +136,15 @@ export async function createListener({
 
   let served = []
   let rosters = new Map()
-  const registered = async () => {
+  const registered = async (requiredRepo) => {
     const repos = []
-    for (const repo of await readRegistry(home)) {
+    for (const repo of await readRegistry(home, Boolean(requiredRepo))) {
       try {
-        repos.push({ path: repo.path, name: repo.name, config: await reading.readConfig(repo.path) })
-      } catch {
+        const config = await reading.readConfig(repo.path)
+        if (repo.path === requiredRepo && !config) throw new Error("Missing project settings")
+        repos.push({ path: repo.path, name: repo.name, config })
+      } catch (error) {
+        if (requiredRepo === repo.path) throw error
         // A repository whose config cannot be read is not served this time.
       }
     }
@@ -281,9 +288,10 @@ export async function createListener({
 
   // WS5. Reconstruct the whole channel, including any newly ambiguous
   // repository names. A change of operator or token requires a restart.
-  const commandContext = async ({ repo, channel }) => {
-    const repos = await registered()
+  const commandContext = async ({ repo, channel }, strict = false) => {
+    const repos = await registered(strict ? repo : undefined)
     const current = await loadSlackCredentials({ env: homeEnv })
+    if (strict && current.reason) throw new Error("Slack settings unavailable")
     if (current.token !== token || getListenerSettings(current.settings).operator !== operator) return null
     const targets = servedRepositories(repos, current.settings).filter(item => item.channel === channel)
     const target = targets.find(item => item.path === repo)
@@ -325,6 +333,51 @@ export async function createListener({
       if (pendingCommands.get(action.repo) === work) pendingCommands.delete(action.repo)
     })
     pendingCommands.set(action.repo, work)
+  }
+
+  // A restarted listener knows only that the PID disappeared. Never read
+  // a stored log path or forward a result to a replacement operator.
+  let nextCleanup = 0
+  const reapLoops = async () => {
+    if (!lease || !stillMine()) return
+    const active = []
+    const ended = []
+    for (const loop of state.loops) {
+      if (!Number.isInteger(loop?.pid) || loop.pid <= 0 || loop.pid > 2147483647) {
+        // An unprobeable job is not evidence of free capacity. Keep its
+        // repository slot until the operator can reconcile the inbox.
+        if (typeof loop?.repo === "string" && loop.repo) active.push(loop)
+        continue
+      }
+      const result = await loopTracker.completed(loop)
+      if (!result) active.push(loop)
+      else ended.push({ loop, result })
+    }
+    if (active.length !== state.loops.length) {
+      // Remove completed jobs, record results and queue delivery together.
+      // A restart between persistence and the network call keeps the reply.
+      let next = { ...state, loops: active }
+      for (const { loop, result } of ended) {
+        const { repo, channel, thread, verb, lane, source } = loop
+        if (typeof repo !== "string" || !path.isAbsolute(repo) || loop.operator !== operator || !["start", "retry-review"].includes(verb) ||
+            !["operator", "orchestrator"].includes(source) || typeof lane !== "string" ||
+            (!(verb === "start" && lane === "") && !SAFE_FIELD.test(lane)) ||
+            typeof thread !== "string" || !/^\d+\.\d+$/.test(thread)) continue
+        const outcome = result.signal ? "failed" : result.code === null ? "unknown" : result.code === 0 ? "ok" : "failed"
+        const detail = result.signal ? `signal ${field(result.signal)}` :
+          result.code === null ? "exit code unknown" : `exit ${result.code}`
+        const text = lane ? `lane ${lane} ${detail}` : detail
+        next = recordResult(next, repo, { at: iso(now()), verb, lane, source, outcome, detail })
+        next.outgoing.push({ channel, thread, text, loopVerb: verb, attempts: 0, nextTryAt: iso(now()), proposal: null,
+          commandRepo: repo, operator })
+      }
+      if (!stillMine() || !persist(next)) return
+      for (const { loop } of ended) loopTracker.forget(loop)
+    }
+    if (now() >= nextCleanup) {
+      nextCleanup = now() + 3600000
+      await pruneLoopLogs(slackDir, state.loops, now()).catch(() => log("loop log cleanup failed"))
+    }
   }
 
   const postFinishedCommands = async () => {
@@ -518,13 +571,28 @@ export async function createListener({
     const due = state.outgoing.filter((item) => Date.parse(item.nextTryAt) <= now())
     for (const item of due) {
       if (!stillMine()) return
-      const revoked = item.commandRepo && (item.operator !== operator ||
-        !await commandContext({ repo: item.commandRepo, channel: item.channel }).catch(() => null))
+      let revoked = false
+      let unavailable = false
+      let text = item.text
+      if (item.commandRepo) {
+        try {
+          const context = item.operator === operator &&
+            await commandContext({ repo: item.commandRepo, channel: item.channel }, true)
+          revoked = !context
+          if (context && item.loopVerb) text = `${field(item.loopVerb)} ${field(context.target.name)} ${text}`
+        } catch {
+          // Retry a transient read through the same bounded backoff as a
+          // failed post. The exit code is already in the local results.
+          unavailable = true
+        }
+      }
       if (!stillMine()) return
       const result = revoked ? { ok: false, error: "permission-changed" }
-        : await postMessage({ token, fetchImpl: guardedFetch, channel: item.channel, text: item.text, threadTs: item.thread })
+        : unavailable ? { ok: false, error: "settings-unavailable" }
+        : await postMessage({ token, fetchImpl: guardedFetch, channel: item.channel, text, threadTs: item.thread })
       change((next) => {
-        const index = next.outgoing.findIndex((entry) => entry.channel === item.channel && entry.thread === item.thread && entry.text === item.text && entry.nextTryAt === item.nextTryAt)
+        const index = next.outgoing.findIndex((entry) => entry.channel === item.channel && entry.thread === item.thread && entry.text === item.text && entry.nextTryAt === item.nextTryAt &&
+          entry.commandRepo === item.commandRepo && entry.loopVerb === item.loopVerb)
         if (index < 0) return
         const attempts = (Number(item.attempts) || 0) + 1
         if (revoked || result.ok || attempts >= MAX_OUTGOING_ATTEMPTS) next.outgoing.splice(index, 1)
@@ -898,6 +966,7 @@ export async function createListener({
       }
       cycles += 1
       pausedThisCycle = false
+      await reapLoops()
       await postFinishedCommands()
       await postFinishedTurns()
       if (lost) return { status: "lost-lease" }
