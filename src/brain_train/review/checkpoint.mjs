@@ -1,6 +1,8 @@
 import { execFile, spawn } from "node:child_process"
 import { createHash, randomUUID } from "node:crypto"
 import fs from "node:fs/promises"
+import { hostname } from "node:os"
+import { exited } from "./request-lock.mjs"
 import path from "node:path"
 import { promisify } from "node:util"
 import { digest } from "./continuity.mjs"
@@ -9,6 +11,13 @@ const exec = promisify(execFile)
 const schema = 1
 const maxAge = 24 * 60 * 60 * 1000
 const hash = data => createHash("sha256").update(data).digest("hex")
+
+const host = hash(hostname())
+
+function stoppedLocally(holder) {
+  return holder.host === host && Number.isSafeInteger(holder.pid) &&
+    holder.pid > 0 && holder.pid <= 2147483647 && exited(holder.pid)
+}
 
 // The review permission set already permits these two commands. Do not
 // turn btrain review into an arbitrary shell or execute text from a packet.
@@ -30,7 +39,7 @@ export function pendingChecks(events, { requestId, attemptId }, actor) {
         checks.set(details.checkId, { argv, state: "incomplete" })
       } catch { continue }
     } else if (type === "review-check-finished" && checks.has(details.checkId)) {
-      checks.get(details.checkId).state = details.code === 0 ? "verify before reuse" : "failed"
+      checks.get(details.checkId).state = details.aborted ? "incomplete" : details.code === 0 ? "verify before reuse" : "failed"
     }
     if (details.attemptId === attemptId) checks.delete(details.checkId)
   }
@@ -165,21 +174,24 @@ export async function runCheck({ repoRoot, home, argv, actor, fresh, transaction
   const { head } = await transaction(({ lane }) => ({ head: lane.reviewHead }))
   const source = await readSource(head)
   const runId = randomUUID()
+  // verifyAttempt pins the actor under the transaction lock. A changed
+  // reviewer cannot write or finish a check for this attempt.
   const latestCheck = (events, requestId) => events.findLast(e => e.details?.checkId === checkId
     && e.details.requestId === requestId && (e.type === "review-check-started" || e.type === "review-check-finished"))
   const start = await transaction(async ({ events, append, attempt }) => {
     const previous = latestCheck(events, attempt.requestId)
     // The start is the reservation. A fresh check skips the cache, but
-    // cannot replace an unfinished run within this authorized attempt.
-    if (previous?.type === "review-check-started" && previous.details.attemptId === attempt.attemptId) {
-      throw new Error("Check already started in this attempt. Wait for it to finish. If interrupted, resume the review in a new attempt.")
+    // only proof of a local exit releases an unfinished reservation.
+    if (previous?.type === "review-check-started" && previous.details.attemptId === attempt.attemptId &&
+        !stoppedLocally(previous.details)) {
+      throw new Error("Check already started in this attempt. Wait for it to finish or retry once its local process has exited.")
     }
     if (!fresh && await reusable({ previous, source, directory, requestId: attempt.requestId, actor })) {
       await append("review-check-reused", { checkId, evidence: previous.details.evidence })
       return null
     }
     const startedAt = new Date().toISOString()
-    await append("review-check-started", { runId, checkId, startedAt, argv })
+    await append("review-check-started", { runId, checkId, startedAt, argv, pid: process.pid, host })
     return { ...attempt, startedAt }
   })
   if (!start) {
@@ -217,7 +229,7 @@ export async function runCheck({ repoRoot, home, argv, actor, fresh, transaction
   } catch (error) {
     await transaction(async context => {
       if (current(context)) {
-        await context.append("review-check-finished", { runId, checkId, finishedAt: new Date().toISOString(), code: 1 })
+        await context.append("review-check-finished", { runId, checkId, finishedAt: new Date().toISOString(), code: 1, aborted: true })
       }
     }).catch(() => {})
     throw error

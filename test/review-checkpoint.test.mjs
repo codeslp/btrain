@@ -118,6 +118,7 @@ test("a concurrent check cannot launch twice or supersede the original, even wit
   await fs.mkdir(home)
   const launches = path.join(home, "launches")
   const release = path.join(home, "release")
+  await fs.writeFile(path.join(cwd, "other.mjs"), "export {}\n")
   // Keep the first real child alive until both duplicate calls have returned.
   await fs.writeFile(path.join(cwd, "test.mjs"), `
     import fs from "node:fs"
@@ -140,6 +141,7 @@ test("a concurrent check cannot launch twice or supersede the original, even wit
       if (Date.now() > deadline) throw Error("child never started")
       await new Promise(resolve => setTimeout(resolve, 20))
     }
+    assert.equal(await run({ argv: ["node", "--test", "other.mjs"] }), 0)
     for (const fresh of [false, true]) {
       await assert.rejects(run({ fresh }), /already started/)
     }
@@ -149,7 +151,10 @@ test("a concurrent check cannot launch twice or supersede the original, even wit
   }
   assert.equal(await run(), 0)
   assert.equal(await fs.readFile(launches, "utf8"), "run\n")
-  assert.deepEqual(events.map(e => e.type), ["review-check-started", "review-check-finished", "review-check-reused"])
+  const original = events.filter(event => event.details.checkId === events[0].details.checkId)
+  assert.deepEqual(original.map(e => e.type), ["review-check-started", "review-check-finished", "review-check-reused"])
+  assert.equal(events[2].type, "review-check-finished")
+  assert.notEqual(events[2].details.checkId, events[0].details.checkId)
 })
 
 test("a new attempt reruns a check that never finished in the previous attempt", async t => {
@@ -169,6 +174,7 @@ test("a failed receipt write does not prevent a retry in the same attempt", asyn
   await assert.rejects(run(), { code: "EEXIST" })
   assert.equal(events.at(-1).type, "review-check-finished")
   assert.notEqual(events.at(-1).details.code, 0)
+  assert.equal(events.at(-1).details.aborted, true)
   assert.equal(events.at(-1).details.evidence, undefined)
   await fs.unlink(directory)
   assert.equal(await run(), 0)
@@ -191,4 +197,23 @@ test("a superseded check cannot mark its replacement failed during cleanup", asy
   }
   await assert.rejects(run({ transaction }), /superseded/)
   assert.deepEqual(events.map(e => e.type), ["review-check-started", "review-check-started"])
+})
+
+test("a dead local check can be retried in the same attempt, while live and unknown holders stay reserved", async t => {
+  const { run, events } = await fixture(t)
+  await run()
+  events.pop()
+  const first = events[0].details
+  const { stdout } = await exec(process.execPath, ["-p", "process.pid"])
+  const dead = Number(stdout)
+  const host = first.host
+  for (const change of [{ pid: process.pid }, { pid: dead, host: "remote" }, { pid: null }, { pid: -1 }]) {
+    events[0].details = { ...first, ...change }
+    await assert.rejects(run({ fresh: true }), /already started/)
+  }
+  events[0].details = { ...first, pid: dead, host }
+  assert.equal(await run({ fresh: true }), 0)
+  assert.equal(events[1].details.pid, process.pid)
+  assert.match(events[1].details.host, /^[a-f0-9]{64}$/)
+  assert.equal(events.at(-1).details.code, 0)
 })
