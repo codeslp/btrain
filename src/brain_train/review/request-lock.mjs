@@ -53,7 +53,15 @@ export function exited(pid, { platform = process.platform, proc = "/proc", signa
       if (stat.state !== "Z") return false
       found = true
     }
-    return found
+    if (found) return true
+    // A zombie seen by the initial probe can be reaped before /proc lists it.
+    // An empty scan alone proves nothing. Require a fresh kernel confirmation.
+    try {
+      signal(pid, 0)
+      return false
+    } catch (error) {
+      return error.code === "ESRCH"
+    }
   } catch {
     return false
   }
