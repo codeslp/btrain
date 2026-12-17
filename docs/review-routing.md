@@ -67,8 +67,10 @@ account IDs or provider stderr. Recognized quota and login failures cool down fo
 outage pauses a route for two minutes. The runner table identifies captured Claude failures. An HTTP 429 on stderr also pauses the route. Unrecognized wording, including an unfamiliar limit notice, is a generic failure. A generic failure affects this
 request only. No timer launches a review in the background.
 
-A single `active` directory serializes calls across local checkouts. A
-timeout, uncertain process exit or interrupted write leaves the lock in
+A single `active` directory serializes calls across local checkouts. After
+the client exits, its output streams and process group share up to two
+seconds to finish. Both must finish before the router accepts a report or
+tries another client. A timeout, uncertain exit or interrupted write leaves the lock in
 place. An uncertain exit also pauses the client for 15 minutes. Verify the original client and all its workers stopped before
 removing the empty directory with `rmdir`. Inspect the last state before
 retrying. To disable routing, stop calling the script and remove the

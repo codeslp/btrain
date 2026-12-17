@@ -6,6 +6,7 @@ import { homedir, tmpdir } from "node:os"
 import path from "node:path"
 import { randomUUID } from "node:crypto"
 import { readProjectConfig } from "../src/brain_train/core.mjs"
+import { exited } from "../src/brain_train/review/request-lock.mjs"
 import { getReviewPolicy } from "../src/brain_train/review/review-config.mjs"
 import { planReview, readResult, recordAttempt } from "../src/brain_train/review/provider-routing.mjs"
 import { SECRET_PATTERNS } from "../src/brain_train/review/secret-patterns.mjs"
@@ -73,13 +74,16 @@ export function runClient(command, args, options, timeout, input = "", start = s
     const child = start(command, args, { ...options, detached: true, stdio: "pipe" })
     const result = { stdout: "", stderr: "", status: null }
     let bytes = 0
-    let exited = false
+    let closed = false
+    let groupStopped = false
+    let probe
     let timer = setTimeout(uncertain, timeout)
     function uncertain() {
       if (result.uncertain) return
       result.uncertain = true
       clearTimeout(timer)
-      if (!exited && child.pid) {
+      clearTimeout(probe)
+      if (!groupStopped && child.pid) {
         try { process.kill(-child.pid, "SIGKILL") } catch { /* Retain lock even if cleanup failed. */ }
       }
       child.stdout.destroy()
@@ -99,26 +103,32 @@ export function runClient(command, args, options, timeout, input = "", start = s
     }
     child.stdin.on("error", error => { if (error.code !== "EPIPE") uncertain() })
     child.on("error", error => { result.error = error })
+    // The leader, streams and remaining workers can finish in any order.
+    // Never signal a process group again after confirming its disappearance.
+    function finish() {
+      if (!closed || !groupStopped || result.uncertain) return
+      clearTimeout(timer)
+      resolve(result)
+    }
+    function checkGroup() {
+      if (result.uncertain) return
+      groupStopped = !child.pid || exited(-child.pid)
+      if (groupStopped) finish()
+      else probe = setTimeout(checkGroup, 50)
+    }
     child.once("exit", (status, signal) => {
       result.status = status
       result.signal = signal
       if (result.uncertain) return
       clearTimeout(timer)
-      if (child.pid) {
-        try {
-          process.kill(-child.pid, 0)
-          return uncertain()
-        } catch (error) {
-          if (error.code !== "ESRCH") return uncertain()
-        }
-      }
-      // Allow buffered pipes to drain, without signaling a now-reusable PID.
-      exited = true
       timer = setTimeout(uncertain, 2000)
+      checkGroup()
     })
     child.once("close", () => {
-      clearTimeout(timer)
-      resolve(result)
+      closed = true
+      // A failed spawn emits error and close without an exit event.
+      if (!child.pid && result.error) groupStopped = true
+      finish()
     })
     child.stdin.end(input)
   })

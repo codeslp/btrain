@@ -197,6 +197,32 @@ test("CLI performs one isolated fallback, persists recovery and never inherits A
   assert.equal(existsSync(path.join(dir, "active")), true)
 })
 
+test("a missing subscription CLI closes without a worker or a cooldown", async () => {
+  const result = await runClient(path.join(tmpdir(), randomUUID()), [], {}, 2000)
+  assert.equal(result.error?.code, "ENOENT")
+  assert.ok(!result.uncertain)
+})
+
+test("a completed report waits for short-lived workers even when the pipes close first", async t => {
+  const dir = mkdtempSync(path.join(tmpdir(), "review-drain-"))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  for (const stdio of ["ignore", "inherit"]) {
+    const worker = 'setTimeout(() => require("node:fs").writeFileSync("finished", "yes"), 150)'
+    const leader = `
+      const worker = require("node:child_process").spawn(process.execPath,
+        ["-e", ${JSON.stringify(worker)}], { stdio: "${stdio}" })
+      worker.unref()
+      require("node:fs").writeSync(1, "complete")
+    `
+    const result = await runClient(process.execPath, ["-e", leader], { cwd: dir }, 10000)
+    assert.equal(result.status, 0)
+    assert.equal(result.stdout, "complete")
+    assert.ok(!result.uncertain, stdio)
+    assert.equal(readFileSync(path.join(dir, "finished"), "utf8"), "yes")
+    rmSync(path.join(dir, "finished"))
+  }
+})
+
 test("an unconfirmed kill settles even without close, and an exited client may flush", async () => {
   const stub = () => Object.assign(new EventEmitter(), {
     stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(), unref() {},
