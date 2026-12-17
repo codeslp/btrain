@@ -2,7 +2,7 @@
 import { execFileSync, spawn } from "node:child_process"
 import { lstatSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, rmdirSync, writeFileSync } from "node:fs"
 import { pathToFileURL } from "node:url"
-import { homedir, tmpdir } from "node:os"
+import { homedir, tmpdir, userInfo } from "node:os"
 import path from "node:path"
 import { randomUUID } from "node:crypto"
 import { readProjectConfig } from "../src/brain_train/core.mjs"
@@ -139,9 +139,12 @@ async function nativeSession(cursor, options) {
   const probe = await runClient(cursor ? "agent" : "claude", args, options, 10000)
   if (["ENOENT", "EACCES"].includes(probe.error?.code)) return { code: 127 }
   if (probe.uncertain || probe.status === null || probe.signal || probe.error) return { uncertain: true }
-  if (probe.status !== 0) return { code: probe.status, stderr: probe.stderr || "" }
+  const failure = { code: probe.status || 1, stderr: probe.stderr || "" }
   try {
     const auth = JSON.parse(probe.stdout)
+    // Claude reports an explicit sign-out on stdout with exit status 1.
+    if (!cursor && probe.status === 1 && auth.loggedIn === false) return { code: 1, authDenied: true }
+    if (probe.status !== 0) return failure
     const ok = cursor
       ? auth.status === "authenticated" && auth.isAuthenticated === true &&
         auth.hasAccessToken === true && auth.hasRefreshToken === true
@@ -149,7 +152,7 @@ async function nativeSession(cursor, options) {
         auth.apiProvider === "firstParty" && ["pro", "max", "team", "enterprise"].includes(auth.subscriptionType)
     return ok ? null : { code: 1, authDenied: true }
   } catch {
-    return { code: 1 }
+    return failure
   }
 }
 
@@ -162,6 +165,12 @@ async function launch(route, patch, attemptMaxMs) {
     const options = {
       cwd: dir,
       env: { HOME: homedir(), PATH: process.env.PATH, LANG: "en_US.UTF-8", TMPDIR: tmpdir() },
+    }
+    // Claude uses USER for its native credential lookup. Never copy a
+    // caller-supplied account name or any provider credentials.
+    if (!cursor) {
+      try { options.env.USER = userInfo().username }
+      catch { return { code: 1 } }
     }
     const refusal = await nativeSession(cursor, options)
     if (refusal) return refusal

@@ -12,7 +12,9 @@ Use native sign-in with the Claude and Cursor CLIs. Use a trusted PATH
 outside the checkout. Disable paid overages and inspect client settings
 for custom endpoints, keys, hooks and external tools before opting in.
 The command checks login and discards inherited provider keys, endpoints,
-Git and btrain variables. A local sign-in check cannot enforce a provider's
+Git and btrain variables. For Claude's native credential lookup, the router
+sets `USER` from the current operating system account. It ignores the
+parent shell's `USER`. A local sign-in check cannot enforce a provider's
 billing settings. If subscription-only operation is uncertain, omit that
 client. There is no API route or automatic purchase.
 
