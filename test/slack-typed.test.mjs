@@ -13,7 +13,13 @@ import { setPaused } from "../src/brain_train/slack/lease.mjs"
 
 async function fixture(t, command, options = {}) {
   const home = await fs.mkdtemp(path.join(os.tmpdir(), "typed-"))
-  t.after(() => fs.rm(home, { recursive: true, force: true }))
+  // The profile check can still write to runner/ until stop resolves.
+  const listeners = []
+  t.after(async () => {
+    const stopped = await Promise.allSettled(listeners.map(listener => listener.stop()))
+    await fs.rm(home, { recursive: true, force: true })
+    for (const result of stopped) if (result.status === "rejected") throw result.reason
+  })
   const repo = path.join(await fs.realpath(home), "repo")
   if (options.pilot) await fs.mkdir(path.join(repo, ".btrain", "slack"), { recursive: true })
   await fs.mkdir(repo, { recursive: true })
@@ -49,8 +55,8 @@ async function fixture(t, command, options = {}) {
         return options.result || { code: 0, stdout: "private-output\nhandoff updated: ready-to-merge\n" }
       },
     })
+    listeners.push(listener)
     assert.ok((await listener.acquire()).ok)
-    t.after(() => listener.stop())
     return listener
   }
   const listener = await start()
@@ -371,4 +377,17 @@ test("a served repository without pilot opt-in keeps no listener journal", async
   await f.listener.cycle()
   assert.equal(f.calls.length, 1)
   await assert.rejects(fs.stat(path.join(dir, "listener-pilot.jsonl")), { code: "ENOENT" })
+})
+
+test("fixture drains the listener before removing its runner directory", async () => {
+  const hooks = []
+  const { listener, repo } = await fixture({ after: hook => hooks.push(hook) }, "status")
+  const runner = path.join(path.dirname(repo), "runner")
+  const stop = listener.stop.bind(listener)
+  listener.stop = async () => {
+    await stop()
+    assert.ok((await fs.stat(runner)).isDirectory())
+  }
+  for (const hook of hooks) await hook()
+  await assert.rejects(fs.stat(runner), { code: "ENOENT" })
 })
