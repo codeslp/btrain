@@ -783,6 +783,27 @@ describe("spec 025 WS4 (T022): orchestrator turns", () => {
     await listener.cycle()
   }
 
+  it("collects single-repository conversations, runs and successful replies only with opt-in", async () => {
+    const fixture = await createFixture()
+    const dir = path.join(fixture.repo, ".btrain", "slack")
+    await fs.mkdir(dir, { recursive: true })
+    const fake = createFakeSlack({ expectedToken: TOKEN })
+    const parent = message(OPERATOR, NOW, `${BOT_MENTION} private request`)
+    fake.history(CHANNEL, [parent])
+    fake.replies(CHANNEL, tsAt(NOW), [parent])
+    await setTurns(fixture, { reply: "private answer" })
+    fixture.env.BTRAIN_SLACK_PILOT_ROOT = fixture.repo
+    const { listener } = await started(fixture, fake, clockAt(NOW + 1000))
+    try {
+      await cycleThroughTurn(listener)
+      const { readListenerPilot } = await import("../src/brain_train/slack/listener-pilot.mjs")
+      const report = await readListenerPilot(dir)
+      assert.deepEqual(Object.values(report.days), [{ conversations: 1, runs: 1, limited: 0 }])
+      assert.equal(report.replyMs.median, 1000)
+      assert.doesNotMatch(await fs.readFile(path.join(dir, "listener-pilot.jsonl"), "utf8"), /private|C0000|U0000/)
+    } finally { await listener.stop() }
+  })
+
   it("a typed mention starts one run with the snapshot input, and its reply is posted in the thread under the orchestrator header", async () => {
     const fixture = await createFixture()
     await setTurns(fixture, { reply: "Nothing is in review." })
@@ -1234,6 +1255,9 @@ describe("spec 025 WS4 (T022): orchestrator turns", () => {
 
   it("maxTurnsPerHour also refuses a queued turn", async () => {
     const fixture = await createFixture({ orchestrator: { maxTurnsPerHour: 1 } })
+    fixture.env.BTRAIN_SLACK_PILOT_ROOT = fixture.repo
+    const dir = path.join(fixture.repo, ".btrain", "slack")
+    await fs.mkdir(dir, { recursive: true })
     await setTurns(fixture, { reply: "OK", delayMs: 300 })
     const fake = createFakeSlack({ expectedToken: TOKEN })
     const parent = message(OPERATOR, NOW, `${BOT_MENTION} first`)
@@ -1244,6 +1268,10 @@ describe("spec 025 WS4 (T022): orchestrator turns", () => {
       await cycleThroughTurn(listener)
       await listener.turnsSettled()
       assert.equal((await turnRecords(fixture)).length, 1)
+      const { readListenerPilot } = await import("../src/brain_train/slack/listener-pilot.mjs")
+      const report = await readListenerPilot(dir)
+      assert.deepEqual(Object.values(report.days), [{ conversations: 1, runs: 1, limited: 1 }])
+      assert.equal(report.replyMs.samples, 2)
     } finally {
       await listener.stop()
     }
@@ -1854,4 +1882,16 @@ describe("spec 025 WS4 (T022): orchestrator turns", () => {
       }
     })
   })
+})
+
+it("never combines read telemetry across served repositories", async () => {
+  const fixture = await twoChannelHome()
+  const dir = path.join(fixture.repos.a, ".btrain", "slack")
+  await fs.mkdir(dir, { recursive: true })
+  fixture.env.BTRAIN_SLACK_PILOT_ROOT = fixture.repos.a
+  const fake = createFakeSlack({ expectedToken: TOKEN })
+  const { listener } = await listenerFor(fixture, fake, clockAt(NOW), { readers: fixture.readers })
+  await listener.cycle()
+  assert.ok(historyOf(fake, CHANNEL) && historyOf(fake, CHANNEL_B))
+  await assert.rejects(fs.stat(path.join(dir, "listener-pilot.jsonl")), { code: "ENOENT" })
 })

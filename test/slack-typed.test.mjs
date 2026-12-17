@@ -6,6 +6,7 @@ import os from "node:os"
 import path from "node:path"
 import { createFakeSlack } from "./helpers/fake-slack.mjs"
 import { installFakeOrchestratorRunner } from "./helpers/fake-orchestrator-runner.mjs"
+import { readListenerPilot } from "../src/brain_train/slack/listener-pilot.mjs"
 import { createListener } from "../src/brain_train/slack/listen.mjs"
 import { loadInbox, writeInbox } from "../src/brain_train/slack/inbox.mjs"
 import { setPaused } from "../src/brain_train/slack/lease.mjs"
@@ -13,8 +14,9 @@ import { setPaused } from "../src/brain_train/slack/lease.mjs"
 async function fixture(t, command, options = {}) {
   const home = await fs.mkdtemp(path.join(os.tmpdir(), "typed-"))
   t.after(() => fs.rm(home, { recursive: true, force: true }))
-  const repo = path.join(home, "repo")
-  await fs.mkdir(repo)
+  const repo = path.join(await fs.realpath(home), "repo")
+  if (options.pilot) await fs.mkdir(path.join(repo, ".btrain", "slack"), { recursive: true })
+  await fs.mkdir(repo, { recursive: true })
   const runner = await installFakeOrchestratorRunner(path.join(home, "runner"))
   const channel = "C0000FAKE"
   const operator = "U0000OPER"
@@ -39,7 +41,7 @@ async function fixture(t, command, options = {}) {
   let now = 1700000003000
   async function start() {
     const listener = await createListener({
-      home, env: { PATH: process.env.PATH, BTRAIN_AGENT: "codex" }, readers,
+      home, env: { PATH: process.env.PATH, BTRAIN_AGENT: "codex", BTRAIN_SLACK_PILOT_ROOT: options.pilot ? repo : undefined }, readers,
       loopTracker: options.loopTracker, cliPath, fetch: fake.fetch, now: () => now,
       short: options.script ? undefined : async (argv, opts) => {
         options.started?.()
@@ -327,4 +329,46 @@ test("an uncertain PID keeps its slot even when a sibling finishes", async t => 
   assert.deepEqual(loadInbox(f.slackDir).state.loops, [loop])
   assert.equal(f.posts.length, 1)
   assert.match(f.posts[0].body.text, /lane b/)
+})
+
+test("pilot counts a command once and includes the wait for successful reply after restart", async t => {
+  const f = await fixture(t, "status", { pilot: true })
+  const dir = path.join(f.repo, ".btrain", "slack")
+  f.fake.queue("chat.postMessage", { error: "internal_error" })
+  await f.listener.cycle()
+  await f.listener.commandsSettled()
+  await f.listener.cycle()
+  const before = await readListenerPilot(dir)
+  assert.equal(before.commands.status.ok, 1)
+  assert.equal(before.replyMs.samples, 0)
+  await f.listener.stop()
+  f.advance(40000)
+  const restarted = await f.start()
+  await restarted.cycle()
+  const after = await readListenerPilot(dir)
+  assert.equal(after.commands.status.ok, 1)
+  assert.equal(after.replyMs.samples, 1)
+  assert.equal(after.replyMs.median, 43000)
+  assert.ok(after.reads.attempts > 0)
+  const log = await fs.readFile(path.join(dir, "listener-pilot.jsonl"), "utf8")
+  assert.doesNotMatch(log, /private-output|U0000OPER|C0000FAKE|btrain>|1700000000\.000000/)
+})
+
+test("unavailable retry is recorded as refused without dispatch", async t => {
+  const f = await fixture(t, "retry-review lane=a", { pilot: true })
+  await f.listener.cycle()
+  const report = await readListenerPilot(path.join(f.repo, ".btrain", "slack"))
+  assert.equal(report.commands["retry-review"].refused.unavailable, 1)
+  assert.equal(f.calls.length, 0)
+})
+
+test("a served repository without pilot opt-in keeps no listener journal", async t => {
+  const f = await fixture(t, "status")
+  const dir = path.join(f.repo, ".btrain", "slack")
+  await fs.mkdir(dir, { recursive: true })
+  await f.listener.cycle()
+  await f.listener.commandsSettled()
+  await f.listener.cycle()
+  assert.equal(f.calls.length, 1)
+  await assert.rejects(fs.stat(path.join(dir, "listener-pilot.jsonl")), { code: "ENOENT" })
 })

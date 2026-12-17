@@ -109,17 +109,26 @@ disables both features here.
 ### Listener measurements for Spec 025
 
 Run `node scripts/slack-listener-report.mjs` from the monitored checkout.
-This offline reader needs no credentials. The measurement helper and reader
-are staged separately from listener activation. Until the listener supplies
-observations, the command reports that the journal is missing.
+This offline reader needs no credentials. During the pilot, start the listener
+with `BTRAIN_SLACK_PILOT_ROOT` set to the physical path of the sole served
+repository. The repository needs an existing private `.btrain/slack` directory.
+If the selected repository is absent or a second one is served, measurement
+stops. Restart the listener with just the pilot repository to resume. Unset
+the variable to disable collection on the next start.
 
-For integration, create one collector for the explicitly selected root.
-Pass its `read` callback to `createReader` as `observeRead` only for a
-single-repository pilot. Count a conversation on opening a thread, a run
-on launch, and a limited run on refusal. Record reply milliseconds from
-the typed message to successful delivery, including retries. Record each
-proposal transition once and one final outcome for each command. Use the
-closed refusal categories in `listener-pilot.mjs`. Flush after each cycle.
+The listener counts reads including rate limits, conversation openings,
+model launches, limited turns, malformed proposals and outcomes for the
+available commands. It measures latency from the operator message to the
+successful reply, including retries across a restart. It stores the
+originating message timestamp on queued pilot replies. Old queue entries
+without that timestamp cannot contribute latency. The service needs a
+restart on a build with this instrumentation before the samples can begin.
+
+Unimplemented proposal and launch paths have no coverage. A zero count
+cannot establish they work. Rejected input without a recognized verb has
+no per-verb attribution. Interrupted cycles or a change in the served
+repositories can leave gaps. Validate the observation window and record the
+operator's judgment separately before completing T034.
 
 The private `.btrain/slack/listener-pilot.jsonl` holds timestamps, fixed
 categories and durations. It omits message text and user and channel IDs.

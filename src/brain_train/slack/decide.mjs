@@ -176,7 +176,7 @@ function handleCommand(state, config, input, thread, actions, now) {
   const job = { verb: command.verb, repoPath, lane: command.values?.lane || "", fromProposal: false }
   const refused = refusal(state, config, job, now)
   if (refused) {
-    actions.push({ type: "reply", channel, thread, text: REPLIES.limit(refused) })
+    actions.push({ type: "reply", channel, thread, text: REPLIES.limit(refused), refusedVerb: command.verb })
     return
   }
   countCommand(state, job, now)
@@ -269,7 +269,7 @@ function handleMessage(state, config, input, now) {
     case HEARD.CONVERSATION: {
       const refused = turnRefusal(state, cfg, now)
       if (refused) {
-        actions.push({ type: "reply", channel, thread: ts, text: refused })
+        actions.push({ type: "reply", channel, thread: ts, text: refused, limited: refused !== REPLIES.modelOff })
         break
       }
       state.threads[`${channel}:${ts}`] = { lastOperatorTs: ts, replyCursor: ts, busy: false, queued: [], pending: null }
@@ -290,7 +290,7 @@ function handleMessage(state, config, input, now) {
         break
       }
       if (refused) {
-        actions.push({ type: "reply", channel, thread: threadTs, text: refused })
+        actions.push({ type: "reply", channel, thread: threadTs, text: refused, limited: refused !== REPLIES.modelOff })
         break
       }
       startTurn(state, actions, { channel, thread: threadTs, ts }, now)
@@ -365,7 +365,7 @@ function handleTurnDone(state, config, input, now) {
       const [channel, threadTs] = [key.slice(0, key.indexOf(":")), key.slice(key.indexOf(":") + 1)]
       const refused = turnRefusal(state, cfg, now)
       if (refused) {
-        actions.push({ type: "reply", channel, thread: threadTs, text: refused })
+        actions.push({ type: "reply", channel, thread: threadTs, text: refused, limited: refused !== REPLIES.modelOff, ts: next })
         continue
       }
       startTurn(state, actions, { channel, thread: threadTs, ts: next }, now)
