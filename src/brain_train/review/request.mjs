@@ -119,6 +119,18 @@ export const ESCALATION_REASONS = Object.freeze({
 // Two same-lab requests for changes stop the same-lab tier (plan WS5 step 7).
 export const SAME_LAB_CHANGE_REQUEST_LIMIT = 2
 
+// The request lock serializes manual pickup and dispatch. A retry should
+// show the same warning without publishing the same escalation again.
+export async function escalateSameLab(lane, record, writeEvent) {
+  const requestId = record.request.id
+  const reason = ESCALATION_REASONS.SAME_LAB_LIMIT
+  if (!record.escalations.some(e => e.requestId === requestId && e.reason === reason)) {
+    await writeEvent({ type: "review-escalation", actor: lane.owner,
+      details: { requestId, reason, by: "btrain-system" } })
+  }
+  return { outcome: "escalation", reason }
+}
+
 function toMs(value) {
   if (typeof value === "number") return Number.isFinite(value) ? value : null
   const parsed = Date.parse(String(value || ""))
@@ -343,6 +355,9 @@ export async function runReviewRequest({
   const dispatch = async (lane, record, { reviewer, reason, tier }) => {
     if (started >= maxAttempts) return { outcome: "attempts-done" }
     if (lock && !(await lock.stillHeld())) return { outcome: "lock-lost" }
+    if (tier === "same-lab" && record.sameLabChangeRequests >= SAME_LAB_CHANGE_REQUEST_LIMIT) {
+      return escalateSameLab(lane, record, writeEvent)
+    }
     const attemptId = newId()
     const changes = keyOf(reviewer) !== keyOf(lane.reviewer)
     const result = await startAttempt({
@@ -500,7 +515,7 @@ export async function runReviewRequest({
         // FR-8's same-lab round limit holds for a linked PR too; an other-lab
         // reviewer stays eligible.
         if (!laneOnOtherLab && record.sameLabChangeRequests >= SAME_LAB_CHANGE_REQUEST_LIMIT) {
-          return escalate(lane, record, ESCALATION_REASONS.SAME_LAB_LIMIT)
+          return escalateSameLab(lane, record, writeEvent)
         }
         // A reviewer the caller left out of both lists (a notify runner, or no
         // cli runner) is never dispatched: it keeps manual pickup until the
@@ -567,7 +582,7 @@ export async function runReviewRequest({
       // Rules 6 and 7: the same-lab tier, or an escalation.
       if (otherLab.length === 0 || (windowPassed && !progressing)) {
         if (record.sameLabChangeRequests >= SAME_LAB_CHANGE_REQUEST_LIMIT) {
-          return escalate(lane, record, ESCALATION_REASONS.SAME_LAB_LIMIT)
+          return escalateSameLab(lane, record, writeEvent)
         }
         let reviewer = ""
         for (const name of sameLab) {
