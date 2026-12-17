@@ -703,6 +703,27 @@ describe("spec 025 WS3: replies whose post failed (codex-reviewer M12-M14)", () 
     outgoing: [{ channel: CHANNEL, thread: tsAt(NOW), text: "a queued reply", attempts, nextTryAt: new Date(nextTryAt).toISOString(), proposal: null }],
   })
 
+  it("reserves proposals for checked delivery even when a reply has the same retry key", async () => {
+    const fixture = await createFixture()
+    const thread = tsAt(NOW)
+    const entry = { channel: CHANNEL, thread, attempts: 1, nextTryAt: new Date(NOW).toISOString(), text: "shared text" }
+    const reserved = [
+      { ...entry, proposal: { thread, source: "orchestrator", sourceTs: thread, canonical: "status" } },
+      { ...entry, proposal: false, text: "damaged proposal" },
+    ]
+    writeInbox(fixture.slackDir, {
+      ...emptyInbox(), channels: { [CHANNEL]: { cursor: thread } },
+      outgoing: [...reserved, { ...entry, proposal: null }],
+    })
+    const fake = createFakeSlack({ expectedToken: TOKEN })
+    const { listener } = await listenerFor(fixture, fake, clockAt(NOW))
+    await listener.cycle()
+    await listener.cycle()
+    assert.deepEqual(fake.posts.map(post => post.body.text), ["shared text"])
+    const inbox = JSON.parse(await fs.readFile(path.join(fixture.slackDir, "inbox.json"), "utf8"))
+    assert.deepEqual(inbox.outgoing, reserved)
+  })
+
   it("M13: does not retry before nextTryAt", async () => {
     const fixture = await createFixture()
     seedOutgoing(fixture, { nextTryAt: NOW + 30_000 })

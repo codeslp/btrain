@@ -599,8 +599,11 @@ export async function createListener({
     log("resumed")
   })
 
+  // Only ordinary replies carry an explicit null. Proposal delivery and
+  // settlement must recheck authority, even when the retry keys collide.
+  const ordinaryReply = item => item?.proposal === null
   const retryOutgoing = async () => {
-    const due = state.outgoing.filter((item) => Date.parse(item.nextTryAt) <= now())
+    const due = state.outgoing.filter((item) => ordinaryReply(item) && Date.parse(item.nextTryAt) <= now())
     for (const item of due) {
       if (!stillMine()) return
       let revoked = false
@@ -623,7 +626,8 @@ export async function createListener({
         : unavailable ? { ok: false, error: "settings-unavailable" }
         : await postMessage({ token, fetchImpl: guardedFetch, channel: item.channel, text, threadTs: item.thread })
       change((next) => {
-        const index = next.outgoing.findIndex((entry) => entry.channel === item.channel && entry.thread === item.thread && entry.text === item.text && entry.nextTryAt === item.nextTryAt &&
+        const index = next.outgoing.findIndex((entry) => ordinaryReply(entry) &&
+          entry.channel === item.channel && entry.thread === item.thread && entry.text === item.text && entry.nextTryAt === item.nextTryAt &&
           entry.commandRepo === item.commandRepo && entry.loopVerb === item.loopVerb)
         if (index < 0) return
         const attempts = (Number(item.attempts) || 0) + 1
