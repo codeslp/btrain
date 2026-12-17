@@ -227,3 +227,23 @@ test("Cursor display metadata agrees with other pinned Grok identifiers", () => 
   const stdout = JSON.stringify({ type: "result", subtype: "success", model: "Grok 4.7 High", result: "ok" })
   assert.equal(readResult(route, { code: 0, stdout }, now).observedModel, route.model)
 })
+
+test("only sourced Claude exit signals and explicit HTTP status pause a subscription", () => {
+  const session = "You've hit your session limit · resets 12am (America/Chicago)"
+  assert.equal(readResult(claude, { code: 2, stderr: session }, now).outcome, "failure")
+  const quota = readResult(claude, { code: 1, stderr: "HTTP 429 Too Many Requests" }, now)
+  assert.equal(quota.outcome, "quota")
+  assert.equal(quota.retryAt, now + 15 * 60000)
+  assert.equal(readResult(claude, { code: 1, stderr: "example HTTP 429" }, now).outcome, "failure")
+})
+
+test("replaying a health record does not count it twice, a new attempt on the same head counts", () => {
+  const result = readResult(cursor, { code: 1 }, now)
+  const stamp = { now, head: "b".repeat(40), ms: 25, attemptId: randomUUID() }
+  const first = recordAttempt({}, cursor, result, stamp)
+  const again = recordAttempt(JSON.parse(JSON.stringify(first)), cursor, result, stamp)
+  assert.deepEqual(again, first)
+  const next = recordAttempt(again, cursor, result, { ...stamp, attemptId: randomUUID() })
+  assert.equal(next.cursor.counts.failure, 2)
+  assert.equal(next.cursor.totalMs, 50)
+})

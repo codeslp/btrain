@@ -61,8 +61,9 @@ export function planReview({ routes, authors, state = {}, overview, now = Date.n
 // The Claude session message includes a wall clock and IANA zone. Search
 // forward across the date boundary, including DST transitions.
 function sessionReset(message, now) {
-  const match = /^You[’']ve hit your session limit · resets (1[0-2]|[1-9])(?::([0-5]\d))?([ap])m \(([A-Za-z0-9_+./-]{1,64})\)$/.exec(message)
-  if (!match) return 0
+  // Only parse the clock after runner-table recognized a captured quota signal.
+  const match = /(?:^| )(1[0-2]|[1-9])(?::([0-5]\d))?([ap])m \(([A-Za-z0-9_+./-]{1,64})\)$/.exec(message)
+  if (!match) return now + 15 * minute
   const hour = Number(match[1]) % 12 + (match[3] === "p" ? 12 : 0)
   const target = String(hour).padStart(2, "0") + ":" + (match[2] || "00")
   try {
@@ -91,17 +92,20 @@ export function readResult(route, { code, stdout = "", stderr = "", uncertain, a
   const error = terminal && last.is_error === true
   if (code !== 0 || error) {
     const message = error && typeof last.result === "string" ? last.result.trim() : stderr.trim()
-    const reset = route.cli === "claude" && sessionReset(message, now)
-    if (reset) return { ...failed("quota", now, 15), retryAt: reset }
     if (route.cli === "cursor" && classifyProviderQuota({ executable: "agent", exitCode: code, providerStderr: stderr })) {
       return failed("quota", now, 15)
     }
     const signal = classifyExit({ executable: route.cli === "cursor" ? "agent" : route.cli,
       exitCode: code, tail: message })
     if (signal.kind === "authentication") return failed("auth", now, 15)
-    if (signal.kind === "quota") return failed("quota", now, 15)
+    if (signal.kind === "quota") {
+      const quota = failed("quota", now, 15)
+      if (route.cli === "claude") quota.retryAt = sessionReset(message, now)
+      return quota
+    }
     // Protocol status and POSIX codes only, never prose in a report.
     const [protocol, status] = stderr.trim().split(/\s+/)
+    if (protocol === "HTTP" && status === "429") return failed("quota", now, 15)
     if ((protocol === "HTTP" && /^5\d\d$/.test(status)) ||
         ["ECONNREFUSED", "ENETUNREACH"].includes(protocol)) return failed("outage", now, 2)
     return failed("failure", now, 0)
@@ -131,12 +135,13 @@ export function readResult(route, { code, stdout = "", stderr = "", uncertain, a
   return { outcome: "report", observedModel: models.size ? route.model : null, retryAt: 0, text: last.result }
 }
 
-export function recordAttempt(state, route, result, { now, head, ms }) {
+export function recordAttempt(state, route, result, { now, head, ms, attemptId }) {
+  if (attemptId && state.history?.some(entry => entry.attemptId === attemptId)) return state
   const { cli, model } = route
   const previous = state[cli]
   const { outcome, observedModel, retryAt } = result
   const counts = { ...previous?.counts, [outcome]: (previous?.counts?.[outcome] || 0) + 1 }
-  const attempt = { cli, head, lab: labs[cli], model, observedModel, outcome, retryAt, finishedAt: now, elapsedMs: ms }
+  const attempt = { ...(attemptId ? { attemptId } : {}), cli, head, lab: labs[cli], model, observedModel, outcome, retryAt, finishedAt: now, elapsedMs: ms }
   const history = [...(state.history || []).slice(-99), attempt]
   return { ...state, history, [cli]: { ...attempt, counts, totalMs: (previous?.totalMs || 0) + ms } }
 }

@@ -203,11 +203,12 @@ async function main([command, ...args]) {
         skipped.push(fresh.skipped.find(r => r.cli === route.cli) || { cli: route.cli, reason: "changed" })
         continue
       }
+      const attemptId = randomUUID()
       const start = Date.now()
       release = false
       const result = readResult(route, await launch(route, patch, attemptMaxMs), Date.now())
       const now = Date.now()
-      state = recordAttempt(state, route, result, { head, now, ms: now - start })
+      state = recordAttempt(state, route, result, { attemptId, head, now, ms: now - start })
       save(state)
       attempts.push({ cli: route.cli, ...state[route.cli] })
       if (result.outcome === "uncertain") break

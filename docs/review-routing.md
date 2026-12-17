@@ -64,7 +64,7 @@ report. Exit 1 means configuration, scope or execution needs attention.
 elapsed milliseconds per client. It contains no prompts, report bodies,
 account IDs or provider stderr. Recognized quota and login failures cool down for
 15 minutes unless a recognized reset gives a more precise time. A service
-outage pauses a route for two minutes. A generic failure affects this
+outage pauses a route for two minutes. The runner table identifies captured Claude failures. An HTTP 429 on stderr also pauses the route. Unrecognized wording, including an unfamiliar limit notice, is a generic failure. A generic failure affects this
 request only. No timer launches a review in the background.
 
 A single `active` directory serializes calls across local checkouts. A
