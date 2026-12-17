@@ -45,7 +45,9 @@ node scripts/review-route.mjs status
 node scripts/review-route.mjs run "$(git rev-parse origin/main)" "$(git rev-parse HEAD)" openai src/brain_train/review/provider-routing.mjs
 ```
 
-Only `run` starts clients. Use individual paths from the lane lock.
+Only `run` starts clients. Both `plan` and `run` show the per-client
+review budget in milliseconds from `[review].attempt_max` (default 45
+minutes). The separate local sign-in check has ten seconds. Use individual paths from the lane lock.
 Review the selected diff for confidential material first. The built-in
 secret patterns cannot catch every disclosure. The command pins the
 current commit, selects the merge-base diff, limits it to 1 MiB and
