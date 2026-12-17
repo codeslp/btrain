@@ -33,7 +33,7 @@
 //   { type: "pause", channel, thread }              write the pause flag; drop the rest read
 //   { type: "ignored", channel, ts, reason, authors } one local log line, no text
 
-import { queueProposal, settleProposal } from "./proposals.mjs"
+import { cancelPending, pendingForThread, queueProposal, settleProposal } from "./proposals.mjs"
 import { parseCanonical } from "./grammar.mjs"
 import { HEARD } from "./inbound.mjs"
 import { normalizeInbox, pruneInbox } from "./inbox.mjs"
@@ -193,11 +193,10 @@ function handleApproval(state, config, input, threadTs, actions, now) {
   const threadKey = `${channel}:${threadTs}`
   const thread = state.threads[threadKey]
   const pendingTs = thread?.pending || ""
-  const proposalKey = `${channel}:${pendingTs}`
-  const proposal = pendingTs ? state.proposals[proposalKey] : null
+  const proposal = pendingForThread(state, channel, threadTs)
   // An approve or reject applies only to a proposal posted before it: one sent
   // before a newer proposal replaced the earlier is not about the newer one.
-  const pending = proposal && proposal.state === "pending" && compareTs(input.ts, pendingTs) > 0
+  const pending = proposal && compareTs(input.ts, pendingTs) > 0
   if (input.heard.approval === "reject") {
     if (!pending) {
       actions.push({ type: "reply", channel, thread: threadTs, text: REPLIES.nothingToReject })
@@ -327,10 +326,7 @@ function handleProposal(state, config, input, now) {
     return actions
   }
   // One pending proposal for a thread: a new one cancels the earlier.
-  if (thread.pending) {
-    const earlier = state.proposals[`${channel}:${thread.pending}`]
-    if (earlier && earlier.state === "pending") earlier.state = "cancelled"
-    thread.pending = null
+  if (cancelPending(state, channel, threadTs)) {
     actions.push({ type: "reply", channel, thread: threadTs, text: REPLIES.cancelled })
   }
   const repoPath = proposal.repo?.path ?? proposal.repo

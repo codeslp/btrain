@@ -25,6 +25,24 @@ function render(raw, { settings, channel }, config) {
   return { proposal, text: renderProposalMessage(proposal.canonical, { approvalMinutes, needsApproval }) }
 }
 
+// Drop a stale pointer without changing another thread's proposal.
+export function pendingForThread(state, channel, thread) {
+  const current = state.threads[channel + ":" + thread]
+  if (!current?.pending) return null
+  const proposal = state.proposals[channel + ":" + current.pending]
+  if (proposal && proposal.thread === thread && proposal.state === "pending") return proposal
+  current.pending = null
+  return null
+}
+
+export function cancelPending(state, channel, thread) {
+  const proposal = pendingForThread(state, channel, thread)
+  if (!proposal) return false
+  state.threads[channel + ":" + thread].pending = null
+  proposal.state = "cancelled"
+  return true
+}
+
 export function queueProposal(state, input, config, now, compareTs, cancelled) {
   const { channel, thread, sourceTs, raw, settings } = input
   const current = state.threads[channel + ":" + thread]
@@ -34,10 +52,7 @@ export function queueProposal(state, input, config, now, compareTs, cancelled) {
   if (!rendered) return [lapse(input)]
   const { proposal, text } = rendered
   const actions = []
-  if (current.pending) {
-    const old = state.proposals[channel + ":" + current.pending]
-    if (old?.state === "pending") old.state = "cancelled"
-    current.pending = null
+  if (cancelPending(state, channel, thread)) {
     actions.push({ type: "reply", channel, thread, text: cancelled })
   }
   current.proposalSource = sourceTs
