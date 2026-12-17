@@ -49,16 +49,16 @@ Only `run` starts clients. Use individual paths from the lane lock.
 Review the selected diff for confidential material first. The built-in
 secret patterns cannot catch every disclosure. The command pins the
 current commit, selects the merge-base diff, limits it to 1 MiB and
-uses a temporary directory. Cursor reads a patch in ask mode. Claude
+uses a temporary directory. Cursor reads a patch in ask mode with the sandbox enabled. Keep untrusted plugins and MCP servers disabled in the native client. Claude
 receives the patch on stdin with tools disabled. Keep stdout private.
 
 The report names the requested model and lab. `observedModel` is the
 model reported by the client, or null when unknown. Model metadata is
-not independent attestation. A mismatch stops selection. A complete
+not independent attestation. A mismatch stops selection and pauses the route for an hour. Investigate the native model configuration before retrying. A complete
 report ends the run even if it finds defects. Exit 2 means no usable
 report. Exit 1 means configuration, scope or execution needs attention.
 
-`health.json` holds the latest attempt and cumulative outcome counts and
+`health.json` retains up to 100 recent attempt records plus cumulative outcome counts and
 elapsed milliseconds per client. It contains no prompts, report bodies,
 account IDs or provider stderr. Quota and login failures cool down for
 15 minutes unless a recognized reset gives a more precise time. A service

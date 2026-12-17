@@ -54,6 +54,14 @@ test("local health survives restart, does not leak report text and resets at the
 test("only the provider channel can establish a limit, never a finding", () => {
   const text = "Error: You’ve hit your usage limit"
   const report = model => JSON.stringify({ type: "result", subtype: "success", result: text, model })
+  const label = "Grok 4.7 High Fast\u200b\u200b"
+  assert.equal(readResult(cursor, { code: 0, stdout: report(label) }, now).observedModel, cursor.model)
+  const conflict = readResult(cursor, { code: 0, stdout: report("Grok 4.7 High") }, now)
+  assert.equal(conflict.outcome, "identity")
+  const mismatch = readResult(cursor, { code: 0, stdout: report("gpt-5") }, now)
+  assert.equal(mismatch.observedModel, "gpt-5")
+  assert.equal(readResult(cursor, { code: 0, stdout: report("private prose") }, now).observedModel, null)
+  assert.ok(conflict.retryAt > now)
   const result = readResult(cursor, { code: 0, stdout: report(undefined) }, now)
   assert.equal(result.outcome, "report")
   assert.equal(result.observedModel, null)
@@ -100,7 +108,9 @@ test("CLI performs one isolated fallback, persists recovery and never inherits A
   commit()
   const head = git("rev-parse", "HEAD")
   const script = fileURLToPath(new URL("../scripts/review-route.mjs", import.meta.url))
-  const invoke = (...args) => call(process.execPath, [script, ...args])
+  const invoke = (...args) => spawnSync(process.execPath, [script, ...args], { cwd, encoding: "utf8",
+    env: { HOME: cwd, PATH: cwd + path.delimiter + process.env.PATH, GIT_DIR: "/wrong-repository",
+      OPENAI_API_KEY: randomUUID(), ANTHROPIC_BASE_URL: "sentinel", BTRAIN_AGENT: "sentinel" } })
   const run = () => invoke("run", base, head, "openai", "included")
   assert.notEqual(run().status, 0)
   writeFileSync(policy, JSON.stringify(routes), { mode: 0o600 })
@@ -108,7 +118,7 @@ test("CLI performs one isolated fallback, persists recovery and never inherits A
   install("claude", auth + ';console.error("HTTP 503 Service Unavailable"); process.exit(1)')
   install("agent", `
     if (process.argv[2] === "status") {
-      console.log(JSON.stringify({isAuthenticated:true,hasAccessToken:true}))
+      console.log(JSON.stringify({status:"authenticated",isAuthenticated:true,hasAccessToken:true,hasRefreshToken:true}))
       process.exit(0)
     }
     const fs = require("node:fs")
@@ -116,7 +126,7 @@ test("CLI performs one isolated fallback, persists recovery and never inherits A
     const args = process.argv.slice(2)
     if (process.env.OPENAI_API_KEY || process.env.ANTHROPIC_BASE_URL || process.env.BTRAIN_AGENT ||
         !patch.includes("review-this") || patch.includes("hidden-data") || fs.existsSync(".git") ||
-        !args.includes("ask") || !args.includes("grok-4.7-high-fast")) process.exit(1)
+        !args.includes("ask") || !args.includes("enabled") || !args.includes("grok-4.7-high-fast")) process.exit(1)
     console.log(JSON.stringify({type:"result",subtype:"success",model:"grok-4.7-high-fast",result:"private finding"}))
   `)
   const first = run()
@@ -139,13 +149,32 @@ test("CLI performs one isolated fallback, persists recovery and never inherits A
   const denied = JSON.parse(run().stdout)
   assert.equal(denied.attempts[0].outcome, "auth")
   assert.equal(denied.report, "private finding")
+  assert.equal(JSON.parse(invoke("status").stdout).history.length, 4)
   writeFileSync(statePath, JSON.stringify(state))
   install("claude", auth + ';console.log(JSON.stringify({type:"result",subtype:"success",result:"unexpected",model:"gpt-5"}))')
   const mismatch = run()
   assert.equal(mismatch.status, 2)
   assert.equal(JSON.parse(mismatch.stdout).attempts.length, 1)
   assert.doesNotMatch(mismatch.stdout, /unexpected/)
-  mkdirSync(path.join(dir, "active"))
+  writeFileSync(statePath, JSON.stringify(state))
+  install("claude", "process.kill(process.pid, 'SIGTERM')")
+  const uncertain = run()
+  assert.equal(uncertain.status, 2)
+  assert.equal(JSON.parse(uncertain.stdout).attempts[0].outcome, "uncertain")
+  assert.equal(JSON.parse(uncertain.stdout).attempts.length, 1)
+  assert.equal(existsSync(path.join(dir, "active")), true)
+  rmSync(path.join(dir, "active"), { recursive: true })
+  writeFileSync(statePath, JSON.stringify(state))
+  install("claude", auth + `;
+    const child = require("node:child_process").spawn(process.execPath,
+      ["-e", "setTimeout(()=>{}, 8000)"], {stdio:"ignore"})
+    child.unref()
+    process.exit(1)
+  `)
+  const orphan = run()
+  assert.equal(orphan.status, 2)
+  assert.equal(JSON.parse(orphan.stdout).attempts[0].outcome, "uncertain")
+  assert.equal(JSON.parse(orphan.stdout).attempts.length, 1)
   assert.notEqual(run().status, 0)
   assert.equal(existsSync(path.join(dir, "active")), true)
 })

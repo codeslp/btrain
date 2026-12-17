@@ -106,7 +106,18 @@ export function readResult(route, { code, stdout = "", stderr = "", uncertain },
     if (event.type === "assistant" && event.message?.model) models.add(event.message.model)
     if (["system", "result"].includes(event.type) && event.model) models.add(event.model)
   }
-  if (models.size && (models.size !== 1 || !models.has(route.model))) return failed("identity", now, 0)
+  // Cursor 2026.12.15 --list-models includes two zero-width spaces in this label.
+  if (route.cli === "cursor" && route.model === "grok-4.7-high-fast") {
+    for (const label of ["Grok 4.7 High Fast", "Grok 4.7 High Fast\u200b\u200b"]) {
+      if (models.delete(label)) models.add(route.model)
+    }
+  }
+  if (models.size && (models.size !== 1 || !models.has(route.model))) {
+    const [name] = models
+    const safe = models.size === 1 && typeof name === "string" &&
+      /^(?:claude|grok|gpt|gemini)-[a-z0-9.-]{1,70}$/.test(name)
+    return { ...failed("identity", now, 60), observedModel: safe ? name : null }
+  }
   return { outcome: "report", observedModel: models.size ? route.model : null, retryAt: 0, text: last.result }
 }
 
@@ -115,6 +126,7 @@ export function recordAttempt(state, route, result, { now, head, ms }) {
   const previous = state[cli]
   const { outcome, observedModel, retryAt } = result
   const counts = { ...previous?.counts, [outcome]: (previous?.counts?.[outcome] || 0) + 1 }
-  return { ...state, [cli]: { head, lab: labs[cli], model, observedModel, outcome, retryAt, counts,
-    finishedAt: now, elapsedMs: ms, totalMs: (previous?.totalMs || 0) + ms } }
+  const attempt = { cli, head, lab: labs[cli], model, observedModel, outcome, retryAt, finishedAt: now, elapsedMs: ms }
+  const history = [...(state.history || []).slice(-99), attempt]
+  return { ...state, history, [cli]: { ...attempt, counts, totalMs: (previous?.totalMs || 0) + ms } }
 }
