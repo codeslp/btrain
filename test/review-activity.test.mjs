@@ -275,3 +275,156 @@ describe("recordReviewActivity: the owner's pickup of a fix-confirmation lane", 
     assert.equal(foldReviewRecord(h.state.events, { status: "fix-confirmation" }).display, "confirming-fix")
   })
 })
+
+describe("manual pickup under the handoff lock", () => {
+  async function fixture(t, reviewer = "peer", branch = "review") {
+    const { execFileSync } = await import("node:child_process")
+    const { mkdtemp, rm } = await import("node:fs/promises")
+    const { tmpdir } = await import("node:os")
+    const { join } = await import("node:path")
+    const { bindingFor } = await import("../src/brain_train/review/continuity.mjs")
+    const repoRoot = await mkdtemp(join(tmpdir(), "pickup-"))
+    t.after(() => rm(repoRoot, { recursive: true, force: true }))
+    const git = (...args) => execFileSync("git", args, { cwd: repoRoot, encoding: "utf8" }).trim()
+    git("init", "-q", "-b", "review")
+    const commit = () => git("-c", "user.email=test@example.invalid", "-c", "user.name=Test",
+      "commit", "--allow-empty", "-qm", "fixture")
+    commit()
+    const lane = { owner: "writer", reviewer, status: "needs-review", reviewHead: git("rev-parse", "HEAD"),
+      headBranch: branch, lastUpdated: new Date(T0).toISOString(), lockedFiles: ["src/"] }
+    const config = { agents: { active: ["writer", "peer", "local", "unknown"],
+      runners: { writer: "codex", peer: "claude", local: "notify", unknown: "notify" },
+      labs: { writer: "openai", peer: "anthropic", local: "openai" } } }
+    const events = [ev("claim", { after: { owner: "writer", reviewer } })]
+    const request = () => events.push(ev("review-request", { details: {
+      ...bindingFor(repoRoot, config, lane, events, "e"), requestId: "r" + events.length,
+    } }))
+    request()
+    let locked = false
+    const run = (opts = {}) => recordReviewActivity({
+      kind: "pickup", laneId: "e", identity: { status: "verified", agentName: reviewer },
+      withLaneLock: async fn => {
+        assert.equal(locked, false)
+        locked = true
+        try { return await fn() } finally { locked = false }
+      },
+      readLane: () => lane, readEvents: () => events,
+      appendEvent: event => { assert.ok(locked); events.push(event) },
+      now: () => new Date(T0 + 1000), manualPickup: { repoRoot, config }, ...opts,
+    })
+    return { lane, config, events, request, run, git, commit }
+  }
+
+  it("opens one attempt at the request branch and records pickup after the attempt", async t => {
+    const { run, git, commit, events, lane } = await fixture(t)
+    git("switch", "-qc", "other")
+    commit()
+    assert.equal((await run()).written, "review-pickup")
+    assert.equal((await run()).written, "")
+    assert.deepEqual(events.slice(2).map(e => e.type), ["review-attempt", "review-pickup"])
+    const attempt = events[2].details
+    assert.equal(attempt.head, lane.reviewHead)
+    assert.equal(attempt.opened, "pickup")
+    assert.equal(attempt.requestId, "r1")
+    assert.equal(attempt.tier, "other-lab")
+    assert.ok(Date.parse(attempt.deadline) > T0 + 1000)
+    assert.equal(attempt.attemptId, events[3].details.attemptId)
+  })
+
+  it("requires a matching detached checkout and rejects a moved branch", async t => {
+    const detached = await fixture(t, "peer", "")
+    detached.commit()
+    await assert.rejects(detached.run(), /head changed/)
+    assert.equal(detached.events.length, 2)
+    detached.git("switch", "-q", "--detach", detached.lane.reviewHead)
+    assert.equal((await detached.run()).written, "review-pickup")
+    const moved = await fixture(t)
+    moved.commit()
+    await assert.rejects(moved.run(), /head changed/)
+    assert.equal(moved.events.length, 2)
+  })
+
+  it("ignores stale rounds, progress, disabled pickup, invalidated scope and previous owners", async t => {
+    const { lane, run, events, request } = await fixture(t)
+    for (const opts of [{ attemptId: "stale" }, { kind: "progress" }, { manualPickup: undefined },
+      { identity: { agentName: "writer", status: "verified" } }]) assert.equal((await run(opts)).written, "")
+    lane.lockedFiles.push("docs/")
+    assert.equal((await run()).written, "")
+    events.push(ev("update", { after: { owner: lane.reviewer } }))
+    request()
+    assert.equal((await run()).written, "")
+    assert.equal(events.length, 4)
+  })
+
+  it("requires current authority for a same-lab or unknown notify reviewer", async t => {
+    for (const reviewer of ["local", "unknown"]) {
+      const { run, events } = await fixture(t, reviewer)
+      events.unshift(ev("override-consumed", { details: { action: "same-lab-review" } }))
+      await assert.rejects(run(), /same-lab-review/)
+      events.push(ev("override-consumed", { details: { action: "same-lab-review", overrideId: "id", confirmedBy: "owner" } }))
+      assert.equal((await run()).written, "review-pickup")
+      assert.equal(events.at(-2).details.tier, "same-lab")
+    }
+  })
+
+  it("accepts a full branch ref and refuses pickup while a prior worker might still run", async t => {
+    const { run, events } = await fixture(t, "peer", "refs/heads/review")
+    events.push(ev("review-escalation", { details: {
+      requestId: "previous", attemptId: "old", reason: "stop-unconfirmed",
+    } }))
+    assert.equal((await run()).written, "")
+    events.push(ev("review-attempt-ended", { details: {
+      requestId: "previous", attemptId: "old", detail: "worker-exit-verified", outcome: "failed",
+    } }))
+    assert.equal((await run()).written, "review-pickup")
+  })
+
+  it("permits notify without an eligible other lab, but stops after two same-lab change requests", async t => {
+    const { config, run, request, events } = await fixture(t, "local")
+    config.agents.runners.peer = "notify"
+    request()
+    for (let i = 0; i < 2; i++) {
+      const { event } = await run()
+      assert.equal(event.type, "review-pickup")
+      events.push(ev("request-changes", { details: { attemptId: event.details.attemptId } }))
+      request()
+    }
+    assert.equal((await run()).written, "")
+  })
+
+  it("limits a system fallback to the reviewer and request it actually selected", async t => {
+    const { run, events, lane, request } = await fixture(t, "local")
+    const details = { requestId: "r1", attemptId: "selection", head: lane.reviewHead,
+      opened: "dispatch", changesReviewer: true, previousReviewer: "peer", reviewer: "local",
+      by: "btrain-system", reason: "other-lab-unavailable", tier: "same-lab" }
+    events.push(ev("review-attempt", { details }), ev("review-attempt-ended", {
+      details: { attemptId: details.attemptId, outcome: "failed" },
+    }))
+    assert.equal((await run()).written, "review-pickup")
+    request()
+    await assert.rejects(run(), /same-lab-review/)
+  })
+
+  it("recovers a missing pickup without creating a second attempt or reopening a verdict", async t => {
+    const { events, run } = await fixture(t)
+    await assert.rejects(run({ appendEvent(event) {
+      if (event.type === "review-pickup") throw new Error("interrupted")
+      events.push(event)
+    } }), /interrupted/)
+    const result = await run()
+    assert.equal(result.event.details.attemptId, events[2].details.attemptId)
+    assert.equal(events.filter(e => e.type === "review-attempt").length, 1)
+    events.push(ev("resolve", { details: { attemptId: result.event.details.attemptId } }))
+    assert.equal((await run()).written, "")
+  })
+
+  it("invalidates a binding after a policy change or a new claim", async t => {
+    const { events, run, config } = await fixture(t)
+    config.review = { attempt_max: "10m" }
+    assert.equal((await run()).written, "")
+    delete config.review
+    events.push(ev("claim", { after: { owner: "writer", reviewer: "peer" } }))
+    assert.equal((await run()).written, "")
+    assert.equal(events.length, 3)
+  })
+})

@@ -1,11 +1,12 @@
 import { realpathSync } from "node:fs"
-import { createHash } from "node:crypto"
+import { createHash, randomUUID } from "node:crypto"
 import { execFile } from "node:child_process"
 import { promisify } from "node:util"
 import { resolveStateRoot } from "../worktree.mjs"
 import { activeAttempt, foldReviewRecord, eventsSinceLastClaim } from "./record.mjs"
-import { authorLabs, resolveAgentLab, tierOf } from "./labs.mjs"
-import { runReviewRequest } from "./request.mjs"
+import { authorLabs, checkReviewerLab, listConfiguredAgents, resolveAgentLab, sameLabReviewerRefusal, tierOf } from "./labs.mjs"
+import { getReviewPolicy } from "./review-config.mjs"
+import { FALLBACK_REASONS, pendingShutdown, runReviewRequest, SAME_LAB_CHANGE_REQUEST_LIMIT } from "./request.mjs"
 
 const exec = promisify(execFile)
 const identity = name => String(name || "").trim().toLowerCase()
@@ -16,7 +17,7 @@ export function reviewRound(value = process.env.BTRAIN_PEER_REVIEW_ROUND) {
   try { return JSON.parse(value) } catch { return {} }
 }
 
-function bindingFor(repoRoot, config, lane, events, laneId) {
+export function bindingFor(repoRoot, config, lane, events, laneId) {
   const claim = events.findLast(e => e.type === "claim")
   const request = eventsSinceLastClaim(events).findLast(e => e.after?.status === "needs-review" && e.before?.status !== "needs-review")
   const fields = {
@@ -31,8 +32,11 @@ function bindingFor(repoRoot, config, lane, events, laneId) {
 
 async function checkHead(repoRoot, binding) {
   if (!binding.head) return
-  const ref = binding.branch && binding.branch !== "HEAD" ? "refs/heads/" + binding.branch : "HEAD"
-  const { stdout } = await exec("git", ["rev-parse", "--verify", "--end-of-options", ref], { cwd: repoRoot })
+  const branch = binding.branch
+  const args = !branch || branch === "HEAD"
+    ? ["rev-parse", "--verify", "HEAD"]
+    : ["show-ref", "--verify", "--hash", branch.startsWith("refs/heads/") ? branch : "refs/heads/" + branch]
+  const { stdout } = await exec("git", args, { cwd: repoRoot })
   if (stdout.trim() !== binding.head) throw new Error("The review head changed. Request review of the current revision.")
 }
 
@@ -55,21 +59,79 @@ export async function verifyAttempt({ repoRoot, config, lane, laneId, events, ac
   return { attemptId: active.id, tier: active.tier, requestId: active.requestId, deadline: attempt.deadline }
 }
 
+function reviewerContext(lane, events, config, agentName) {
+  const authors = new Set([lane.owner, events.findLast(e => e.type === "claim")?.after?.owner].filter(Boolean))
+  for (const event of eventsSinceLastClaim(events)) {
+    if (event.before?.owner) authors.add(event.before.owner)
+    if (event.after?.owner) authors.add(event.after.owner)
+  }
+  if ([...authors].some(name => identity(name) === identity(agentName))) return null
+  const tier = tierOf(agentName, { config, authorLabs: authorLabs([...authors], config) })
+  return { tier, authors: [...authors] }
+}
+
+function requirePickupPermission({ config, actor, authors, laneId, history, request }) {
+  const { allowed, otherLab } = checkReviewerLab(config, { reviewer: actor, authorHistory: authors })
+  if (allowed) return
+  const override = history.some(e => e.type === "override-consumed" && e.laneId === laneId &&
+    e.details?.action === "same-lab-review" && e.details.overrideId && e.details.confirmedBy)
+  const prior = history.findLast(e => (e.type === "review-attempt" && e.details?.changesReviewer) ||
+    (e.type === "update" && identity(e.before?.reviewer) !== identity(e.after?.reviewer)))
+  const fallback = prior?.type === "review-attempt" && prior.laneId === laneId &&
+    prior.details.requestId === request.requestId && prior.details.head === request.head &&
+    prior.details.by === "btrain-system" && prior.details.opened === "dispatch" &&
+    prior.details.tier === "same-lab" && prior.details.reason === FALLBACK_REASONS.OTHER_LAB_UNAVAILABLE &&
+    identity(prior.details.reviewer) === identity(actor)
+  if (!override && !fallback) {
+    const refusal = sameLabReviewerRefusal({ reviewer: actor, otherLab, laneId, command: "handoff" })
+    throw new Error([refusal.message, refusal.reason, refusal.fix].join(" "))
+  }
+}
+
+// Called only under the handoff lock. The host supplies current repository
+// policy, never a caller-provided grant, tier, head or reviewer.
+export async function manualAttempt({ repoRoot, config, lane, laneId, events, actor, now }) {
+  if (!repoRoot || !config || lane?.status !== "needs-review" || !lane.owner ||
+      !actor || identity(actor) !== identity(lane.reviewer) ||
+      !listConfiguredAgents(config).some(name => identity(name) === identity(actor))) return null
+  const history = eventsSinceLastClaim(events)
+  const requested = history.findLast(e => e.type === "review-request")
+  const request = requested?.details
+  const record = foldReviewRecord(events)
+  if (!request?.requestId || requested.laneId !== laneId || activeAttempt(record) || pendingShutdown(events) ||
+      events.findLast(e => e.type === "claim")?.laneId !== laneId ||
+      record.attempts.some(a => a.requestId === request.requestId && a.verdict) ||
+      !/^[a-f0-9]{40}$/.test(request.head) || request.head !== lane.reviewHead ||
+      request.branch !== (lane.headBranch || "") ||
+      request.key !== bindingFor(repoRoot, config, lane, events, laneId).key) return null
+  const reviewer = reviewerContext(lane, events, config, actor)
+  if (!reviewer) return null
+  const { tier, authors } = reviewer
+  if (tier === "same-lab") {
+    if (record.sameLabChangeRequests >= SAME_LAB_CHANGE_REQUEST_LIMIT) return null
+    requirePickupPermission({ config, actor, authors, laneId, history, request })
+  }
+  const { attemptMaxMs, errors } = getReviewPolicy(config)
+  if (errors.length || !(attemptMaxMs > 0)) return null
+  await checkHead(repoRoot, request)
+  return {
+    schema: 1, by: "btrain-system", opened: "pickup", attemptId: randomUUID(),
+    requestId: request.requestId, head: request.head, reviewer: lane.reviewer,
+    previousReviewer: lane.reviewer, changesReviewer: false, reason: "", tier,
+    lab: resolveAgentLab(config, actor), startedAt: now.toISOString(),
+    deadline: new Date(now.getTime() + attemptMaxMs).toISOString(),
+  }
+}
+
 export async function runAssignedReview({
   repoRoot, config, laneId, lane, agentName, runner, timeoutMs, lock, readLane, readEvents,
   underLock, append, launch, onEvent,
 }) {
   const events = await readEvents()
   const binding = bindingFor(repoRoot, config, lane, events, laneId)
-  const authors = new Set([lane.owner, events.findLast(e => e.type === "claim")?.after?.owner].filter(Boolean))
-  for (const event of eventsSinceLastClaim(events)) {
-    if (event.before?.owner) authors.add(event.before.owner)
-    if (event.after?.owner) authors.add(event.after.owner)
-  }
-  if ([...authors].some(name => name.toLowerCase() === agentName.toLowerCase())) {
-    throw new Error("A review attempt cannot run as a lane author.")
-  }
-  const tier = tierOf(agentName, { config, authorLabs: authorLabs([...authors], config) })
+  const reviewer = reviewerContext(lane, events, config, agentName)
+  if (!reviewer) throw new Error("A review attempt cannot run as a lane author.")
+  const { tier } = reviewer
   const current = async () => {
     const latest = await readLane()
     return { ...latest, head: latest.reviewHead, branch: latest.headBranch }

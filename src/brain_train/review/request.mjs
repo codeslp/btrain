@@ -106,7 +106,7 @@ export const ESCALATION_REASONS = Object.freeze({
 })
 
 // Two same-lab requests for changes stop the same-lab tier (plan WS5 step 7).
-const SAME_LAB_CHANGE_REQUEST_LIMIT = 2
+export const SAME_LAB_CHANGE_REQUEST_LIMIT = 2
 
 function toMs(value) {
   if (typeof value === "number") return Number.isFinite(value) ? value : null
@@ -124,7 +124,7 @@ function includesName(list, name) {
 
 // A new request, head or reviewer cannot prove an earlier worker stopped.
 // Clear a hold only with a subsequent end event for that attempt.
-function pendingShutdown(events) {
+export function pendingShutdown(events) {
   const pending = new Map()
   for (const event of eventsSinceLastClaim(events)) {
     const { attemptId, requestId, reason, detail } = event.details || {}

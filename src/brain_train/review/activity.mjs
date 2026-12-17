@@ -21,9 +21,8 @@
 // Only `cli.mjs` calls it. Code that calls `checkHandoff` from inside btrain,
 // such as the startup snapshot, writes nothing.
 //
-// Opening an attempt for a reviewer that was not dispatched (`opened:
-// pickup`) is WS5 step 6 and is not done here: with no open attempt, this
-// module writes nothing.
+// WS5 step 6 is opt-in. Until the host connects manual verdict binding,
+// calls without manualPickup continue to signal only existing attempts.
 
 import { activeAttempt, foldReviewRecord } from "./record.mjs"
 
@@ -109,6 +108,7 @@ export async function recordReviewActivity({
   kind,
   identity,
   attemptId,
+  manualPickup,
   withLaneLock,
   readLane,
   readEvents,
@@ -124,7 +124,15 @@ export async function recordReviewActivity({
     const lane = await readLane()
     const events = await readEvents()
     if (attemptId && activeAttempt(foldReviewRecord(events))?.id !== attemptId) return NOTHING
-    const planned = planReviewActivity({ kind, agentName: identity.agentName, lane, events, now: now() })
+    const at = now()
+    let planned = planReviewActivity({ kind, agentName: identity.agentName, lane, events, now: at })
+    if (!planned && manualPickup && kind === "pickup" && !attemptId) {
+      const { manualAttempt } = await import("./continuity.mjs")
+      const details = await manualAttempt({ ...manualPickup, lane, laneId, events, actor: identity.agentName, now: at })
+      if (!details) return NOTHING
+      await appendEvent({ laneId, type: "review-attempt", actor: lane.owner, details })
+      planned = { type: "review-pickup", details: { attemptId: details.attemptId, at: details.startedAt } }
+    }
     if (!planned) return NOTHING
     const event = { laneId, type: planned.type, actor: identity.agentName, details: planned.details }
     await appendEvent(event)
