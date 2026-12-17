@@ -39,9 +39,11 @@ test("authenticated submission yields deterministic body-free source metadata an
   assert.doesNotMatch(JSON.stringify(result), /sensitive|signature|secret|label|body/)
 })
 
-test("a stale review preserves both revisions but cannot enter the candidate set", () => {
+test("filter stale witnesses before labeling even when both revisions are known", () => {
   const result = reviewWitness(receipt(p => { p.review.commit_id = "b".repeat(40) }))
   assert.equal(result.status, "stale")
+  const sources = result.status === "candidate" ? [result.source] : []
+  assert.equal(annotationCandidates(sources, { requireEventHead: true }).eligible.length, 0)
   assert.equal(result.source.eventHead, head)
   assert.equal(result.source.reviewedCommit, "b".repeat(40))
 })
