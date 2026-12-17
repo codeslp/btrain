@@ -105,3 +105,31 @@ Use `btrain slack listen --stop` for a foreground listener. Stop any service
 manager that would restart it. To keep only publishing in this repository,
 set `slack_listen = false` under `[features]`. Setting `slack = false`
 disables both features here.
+
+### Listener measurements for Spec 025
+
+Run `node scripts/slack-listener-report.mjs` from the monitored checkout.
+This offline reader needs no credentials. The measurement helper and reader
+are staged separately from listener activation. Until the listener supplies
+observations, the command reports that the journal is missing.
+
+For integration, create one collector for the explicitly selected root.
+Pass its `read` callback to `createReader` as `observeRead` only for a
+single-repository pilot. Count a conversation on opening a thread, a run
+on launch, and a limited run on refusal. Record reply milliseconds from
+the typed message to successful delivery, including retries. Record each
+proposal transition once and one final outcome for each command. Use the
+closed refusal categories in `listener-pilot.mjs`. Flush after each cycle.
+
+The private `.btrain/slack/listener-pilot.jsonl` holds timestamps, fixed
+categories and durations. It omits message text and user and channel IDs.
+The report counts conversations, runs and limited runs by UTC day. Read
+volume uses the busiest rolling 60 seconds, including rate-limited calls
+and excluding budget deferrals. Reply latency uses the median and nearest
+rank p95. The report covers the entire file. The first and last records
+alone cannot establish continuous coverage.
+
+Collection is best effort. A busy lock, a failed write, a full 4,096-row
+buffer or the 64 MiB file cap can leave gaps. Confirm coverage separately.
+Null safety and operator fields need independent evidence. Zero recorded
+events do not establish safety or pilot acceptance.
