@@ -352,7 +352,7 @@ describe("spec 023 invariants", () => {
     assert.ok(firstSameLab.at >= 45 * MIN, `no same-lab dispatch while the other-lab reviewer progresses (at ${firstSameLab.at})`)
   })
 
-  it("2. elapsed wall time alone never assigns a same-lab reviewer; with no btrain process running the lane does not change", { skip: "WS5: the request loop (T028)" }, async () => { // btrain-allow: skipped-test
+  it("2. elapsed wall time alone never assigns a same-lab reviewer; with no btrain process running the lane does not change", async () => {
     const repo = await createReviewRepo()
     const update = await repo.btrain(needsReviewArgs({ dispatch: false }))
     assert.equal(update.code, 0, update.stderr)
