@@ -15,7 +15,15 @@ Legacy snapshots remain readable.
 
 Use `annotationCandidates` from `src/brain_train/jev/manifest.mjs` to export source
 references for independent labeling. Set `requireEventHead: true` for an exact-head PR
-evaluation; current polling snapshots are excluded until a true event-time source exists.
+evaluation. Polling snapshots lack the event-time head and remain excluded.
+
+Inside the trusted capture boundary, follow the [review submission guide](review-witness.md).
+The [offline reader](review-witness.mjs) verifies the signature and repository identity of
+an original submitted review. It is the only producer of a real `eventHead` for this workflow.
+Pass only results with `status === "candidate"` to labeling. Retain stale submissions for
+audit. Run `node --test experiments/jev-btrain/review-witness.test.mjs` to check the reader
+with local fixtures. This step collects no deliveries and supplies no independent labels.
+
 `freezeLabeledManifest` requires two distinct annotators, adjudication, pinned model and
 policy metadata, and one split per PR and normalized template group. It returns canonical
 source metadata, a source hash, and a dataset hash. Replay checks both hashes, so a changed
