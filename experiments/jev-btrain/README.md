@@ -404,3 +404,38 @@ For a proposed benchmark-backed promotion, supply `inspectPromotion(record, trus
 4. Verify the human sign-off covering the exact shadow digest, action, mode, rollback target and trigger. Supply the independently held approval and registration hashes, current repository and evaluation pins, and current time in `trusted`. Hash each record with `evidenceHash` using the original JSON property order. Hashes detect changes. They cannot authenticate signatures or determine whether a claimed run actually occurred.
 
 A mismatch throws. A consistent record returns aggregate metrics and `promotionAllowed: false`. The checker has no live authority and makes no provider calls.
+
+## Knowledge checks (021 FR-11 and 026 FR-13)
+
+From a clean checkout with Node 25 and the optional SDK installed from
+`experiments/sdk-simulation/package-lock.json`, run the rehearsal from the
+repository root. Installation from a populated npm cache works with
+`npm ci --prefix experiments/sdk-simulation --offline --ignore-scripts --no-audit --no-fund`.
+
+```sh
+env -i PATH="$PATH" node --permission --allow-fs-read="$PWD" \
+  experiments/jev-btrain/knowledge-simulation.mjs "$(git rev-parse HEAD)"
+```
+
+The OpenAI Responses client serializes each request. An in-process transport
+answers it with scripted choices. Neither network access nor credentials are
+needed. Eight synthetic cases should produce one known gain and one fresh
+loss, with zero failures, zero spend and no promotion. The two arms each
+score seven correct. These numbers test accounting only.
+
+Use `syntheticCases()` for input examples. Review packets include actual
+output and review asks. Memory comparisons require authorization, the same
+key, an exact passage version and older prior versions. History uses the
+existing access filters, then checks the first four ranked items. Ties among
+minimum complete sets favor earlier ranks. Gaps are zero-based requirement
+indexes or review check names. The inspector defaults to off.
+
+A trusted local host must verify permissions, label cases independently,
+group related variants together and confirm fresh cases were withheld.
+Freeze that plan with `sealKnowledge` and retain its original digest separately.
+Pass the serialized bytes, retained digest and two local adapters to
+`compareKnowledge`. The digest detects changes relative to that pin. It
+does not certify the supplied provenance or unseen status. Match rows by
+SHA-256 of case ID. A confident error is a wrong case where every decision
+had probability at least 0.9. Incomplete observations cannot earn gains.
+Missing cost stays unknown. Nothing here enables live recall or writes lessons.

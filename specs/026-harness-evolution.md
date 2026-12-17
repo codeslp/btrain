@@ -98,6 +98,30 @@ An improvement proposal names a single change, expected effect, supporting and c
 
 Use a numbered spec, reviewed plan, task list and testable acceptance criteria for complex changes to behavior, evidence, isolation or authority. A local correction or narrowly scoped regression test can use the normal lane packet and review. A passing experiment creates no automatic release.
 
+### FR-13 — Measure knowledge quality on known and fresh cases
+
+Run Spec 021 FR-11 in a private, offline comparison. Keep known regressions
+and fresh challenge cases in separate cohorts. Pin the ordered inputs,
+source proofs, expected decisions, template groups, baseline and candidate
+models, policies and revision before execution. Reject duplicate cases or a
+group shared across cohorts. Freshness requires independent confirmation that
+the examples were unseen during tuning. Synthetic controls only rehearse the
+protocol and never establish that fact.
+
+Score source support, memory relationships, review gaps and complementary
+evidence selection against external expectations. Never pass labels to either
+provider. Report case-level gains, regressions, persistent misses and incomplete
+runs separately for both cohorts, plus calls, latency, spend and confident
+errors. Missing observations and abstentions stay in the denominator. A net gain
+cannot erase a regression. No result promotes a profile, activates recall,
+waives a verifier or authorizes paid trials. Follow FR-11 and FR-12 for any
+later real trial.
+
+Acceptance requires a known miss paired with a correct near-neighbor, a
+fresh challenge from a different group, a confident incorrect prediction,
+an incomplete call, a changed pin and a blocked unauthorized source. Verify
+that the report distinguishes every case without exposing source prose.
+
 ## Success and release criteria
 
 1. Both dispatch paths honor the configured limit and explicit override. A review exceeding ten minutes but finishing before its limit can complete in one attempt. Failure never grants approval.
