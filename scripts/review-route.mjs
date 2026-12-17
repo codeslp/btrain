@@ -39,8 +39,12 @@ function snapshot() {
 
 function save(state) {
   const temp = path.join(root, randomUUID())
-  writeFileSync(temp, JSON.stringify(state) + "\n", privateMode)
-  renameSync(temp, path.join(root, "health.json"))
+  try {
+    writeFileSync(temp, JSON.stringify(state) + "\n", privateMode)
+    renameSync(temp, path.join(root, "health.json"))
+  } finally {
+    rmSync(temp, { force: true })
+  }
 }
 
 function patchFor(base, head, files) {
@@ -133,7 +137,7 @@ async function nativeSession(cursor, options) {
         auth.hasAccessToken === true && auth.hasRefreshToken === true
       : auth.loggedIn === true && auth.authMethod === "claude.ai" &&
         auth.apiProvider === "firstParty" && ["pro", "max", "team", "enterprise"].includes(auth.subscriptionType)
-    return ok ? null : { code: 1, stderr: "Not logged in" }
+    return ok ? null : { code: 1, authDenied: true }
   } catch {
     return { code: 1 }
   }
@@ -188,6 +192,17 @@ async function main([command, ...args]) {
     const { eligible, skipped } = plan(state)
     const attempts = []
     for (const route of eligible) {
+      // The first attempt can outlive a quota snapshot or a subscription.
+      // Never substitute a newly added route into an already pinned request.
+      const current = load("subscriptions.json")
+      const fresh = planReview({ authors, routes: current, state, overview: snapshot() })
+      const original = routes.find(r => r.cli === route.cli)
+      const candidate = current.find(r => r.cli === route.cli)
+      if (!fresh.eligible.some(r => r.cli === route.cli) ||
+          candidate.model !== original.model || candidate.account !== original.account) {
+        skipped.push(fresh.skipped.find(r => r.cli === route.cli) || { cli: route.cli, reason: "changed" })
+        continue
+      }
       const start = Date.now()
       release = false
       const result = readResult(route, await launch(route, patch, attemptMaxMs), Date.now())

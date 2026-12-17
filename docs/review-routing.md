@@ -51,7 +51,7 @@ minutes). The separate local sign-in check has ten seconds. Use individual paths
 Review the selected diff for confidential material first. The built-in
 secret patterns cannot catch every disclosure. The command pins the
 current commit, selects the merge-base diff, limits it to 1 MiB and
-uses a temporary directory. Cursor reads a patch in ask mode with the sandbox enabled. Keep untrusted plugins and MCP servers disabled in the native client. Claude
+uses a temporary directory. Cursor reads a patch in ask mode with the sandbox enabled. The temporary directory contains only the selected patch. The CLI uses `--trust` to avoid an interactive workspace prompt in a session without a terminal. Keep untrusted plugins and MCP servers disabled in the native client. Claude
 receives the patch on stdin with tools disabled. Keep stdout private.
 
 The report names the requested model and lab. `observedModel` is the
@@ -62,14 +62,14 @@ report. Exit 1 means configuration, scope or execution needs attention.
 
 `health.json` retains up to 100 recent attempt records plus cumulative outcome counts and
 elapsed milliseconds per client. It contains no prompts, report bodies,
-account IDs or provider stderr. Quota and login failures cool down for
+account IDs or provider stderr. Recognized quota and login failures cool down for
 15 minutes unless a recognized reset gives a more precise time. A service
 outage pauses a route for two minutes. A generic failure affects this
 request only. No timer launches a review in the background.
 
 A single `active` directory serializes calls across local checkouts. A
 timeout, uncertain process exit or interrupted write leaves the lock in
-place. Verify the original client and all its workers stopped before
+place. An uncertain exit also pauses the client for 15 minutes. Verify the original client and all its workers stopped before
 removing the empty directory with `rmdir`. Inspect the last state before
 retrying. To disable routing, stop calling the script and remove the
 subscription list after active work ends. No CLI configuration rollback

@@ -1,5 +1,5 @@
 // Advisory reports only. This module never writes lane or outage evidence.
-import { classifyProviderQuota } from "./runner-table.mjs"
+import { classifyExit, classifyProviderQuota } from "./runner-table.mjs"
 
 const minute = 60_000
 const labs = { claude: "anthropic", cursor: "xai" }
@@ -67,8 +67,8 @@ function sessionReset(message, now) {
   const target = String(hour).padStart(2, "0") + ":" + (match[2] || "00")
   try {
     const format = new Intl.DateTimeFormat("en-GB", { timeZone: match[4], hourCycle: "h23", hour: "2-digit", minute: "2-digit" })
-    for (let t = now - now % minute + minute; t <= now + 26 * 60 * minute; t += minute) {
-      if (format.format(t) === target) return t
+    for (let t = now - now % minute; t <= now + 26 * 60 * minute; t += minute) {
+      if (format.format(t) === target) return Math.max(t, now)
     }
   } catch { /* Unknown time zone. Use the bounded quota cooldown. */ }
   return now + 15 * minute
@@ -78,8 +78,9 @@ function failed(outcome, now, delay) {
   return { outcome, retryAt: now + delay * minute, observedModel: null }
 }
 
-export function readResult(route, { code, stdout = "", stderr = "", uncertain }, now) {
-  if (uncertain || code == null) return failed("uncertain", now, 0)
+export function readResult(route, { code, stdout = "", stderr = "", uncertain, authDenied }, now) {
+  if (uncertain || code == null) return failed("uncertain", now, 15)
+  if (authDenied) return failed("auth", now, 15)
   const events = []
   for (const line of stdout.split("\n")) {
     if (!line.trim()) continue
@@ -95,8 +96,14 @@ export function readResult(route, { code, stdout = "", stderr = "", uncertain },
     if (route.cli === "cursor" && classifyProviderQuota({ executable: "agent", exitCode: code, providerStderr: stderr })) {
       return failed("quota", now, 15)
     }
-    if (/^(?:Not logged in|Unauthorized|HTTP 401)\b/i.test(message)) return failed("auth", now, 15)
-    if (/^(?:HTTP 5\d\d|ECONNREFUSED|ENETUNREACH)\b/.test(message)) return failed("outage", now, 2)
+    const signal = classifyExit({ executable: route.cli === "cursor" ? "agent" : route.cli,
+      exitCode: code, tail: message })
+    if (signal.kind === "authentication") return failed("auth", now, 15)
+    if (signal.kind === "quota") return failed("quota", now, 15)
+    // Protocol status and POSIX codes only, never prose in a report.
+    const [protocol, status] = stderr.trim().split(/\s+/)
+    if ((protocol === "HTTP" && /^5\d\d$/.test(status)) ||
+        ["ECONNREFUSED", "ENETUNREACH"].includes(protocol)) return failed("outage", now, 2)
     return failed("failure", now, 0)
   }
   if (!terminal || last.subtype !== "success" || typeof last.result !== "string" ||
@@ -106,10 +113,12 @@ export function readResult(route, { code, stdout = "", stderr = "", uncertain },
     if (event.type === "assistant" && event.message?.model) models.add(event.message.model)
     if (["system", "result"].includes(event.type) && event.model) models.add(event.model)
   }
-  // Cursor 2026.12.15 --list-models includes two zero-width spaces in this label.
-  if (route.cli === "cursor" && route.model === "grok-4.7-high-fast") {
-    for (const label of ["Grok 4.7 256K High Fast", "Grok 4.7 High Fast", "Grok 4.7 High Fast\u200b\u200b"]) {
-      if (models.delete(label)) models.add(route.model)
+  // Match a display name only if the normalized tokens equal the pinned ID.
+  if (route.cli === "cursor") {
+    for (const label of [...models]) {
+      if (typeof label !== "string") continue
+      const id = label.replace(/\u200b+$/, "").replace(/ \d{1,4}K /, " ").toLowerCase().replaceAll(" ", "-")
+      if (id === route.model && models.delete(label)) models.add(route.model)
     }
   }
   if (models.size && (models.size !== 1 || !models.has(route.model))) {

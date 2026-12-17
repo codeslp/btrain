@@ -169,6 +169,12 @@ test("CLI performs one isolated fallback, persists recovery and never inherits A
   assert.equal(JSON.parse(mismatch.stdout).attempts.length, 1)
   assert.doesNotMatch(mismatch.stdout, /unexpected/)
   writeFileSync(statePath, JSON.stringify(state))
+  // The operator removes Cursor from the subscription list during attempt one.
+  install("claude", auth + ';require("node:fs").writeFileSync(' + JSON.stringify(policy) + ', ' +
+    JSON.stringify(JSON.stringify([claude])) + '); process.exit(1)')
+  assert.equal(JSON.parse(run().stdout).attempts.length, 1)
+  writeFileSync(policy, JSON.stringify(routes))
+  writeFileSync(statePath, JSON.stringify(state))
   install("claude", "process.kill(process.pid, 'SIGTERM')")
   const uncertain = run()
   assert.equal(uncertain.status, 2)
@@ -206,4 +212,18 @@ test("an unconfirmed kill settles even without close, and an exited client may f
   flushing.stdout.write("flushed")
   flushing.emit("close")
   assert.equal((await result).stdout, "flushed")
+})
+
+test("do not cool a route for unsourced wording or retry an uncertain client immediately", () => {
+  assert.ok(readResult(cursor, { code: null }, now).retryAt > now)
+  assert.equal(readResult(claude, { code: 1, stderr: "Not logged in to the test app" }, now).outcome, "failure")
+  const during = Date.parse("2026-12-17T06:00:23Z")
+  const result = readResult(claude, { code: 1, stderr: "You've hit your session limit · resets 12am (America/Chicago)" }, during)
+  assert.ok(result.retryAt <= during + 60000)
+})
+
+test("Cursor display metadata agrees with other pinned Grok identifiers", () => {
+  const route = { ...cursor, model: "grok-4.7-high" }
+  const stdout = JSON.stringify({ type: "result", subtype: "success", model: "Grok 4.7 High", result: "ok" })
+  assert.equal(readResult(route, { code: 0, stdout }, now).observedModel, route.model)
 })
