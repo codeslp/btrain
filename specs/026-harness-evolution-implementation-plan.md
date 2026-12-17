@@ -116,6 +116,14 @@ A new repository gets a random local store identity. Never key stores on names, 
 
 Keep candidate bodies separate from trace metadata. A rebuildable index contains only authorized records. Reject unknown schema versions. Use atomic writes and compare versions before accepting concurrent edits. The pilot has no shared index, bulk import, global telemetry, background extraction or mandatory vector store.
 
+## Offline knowledge comparison (FR-13)
+
+Use [Spec 021 tasks T020–T024](021-jev-decision-plane-tasks.md) to check task proof, compare each memory with its source and select complementary evidence. Run the authorization checks before assembling a prompt. Keep the expected answers outside both providers' inputs.
+
+In `src/brain_train/harness/knowledge-evaluation.mjs`, freeze the plan with `sealKnowledge`. Store the original digest separately and supply it to `compareKnowledge`. Pin the ordered cases, source proofs, template groups, model and policy versions, expected decisions and revision. Reject a changed digest, duplicate case or template group shared across cohorts. Report known regressions separately from fresh challenges. Obtain independent confirmation that tuning never used the fresh cases.
+
+Run `node --test test/jev/knowledge.test.mjs test/harness-knowledge.test.mjs` and follow the [offline SDK rehearsal](../experiments/jev-btrain/README.md). Inspect gains, losses, persistent misses, confident errors and incomplete calls by case. Keep abstentions and missing results in the denominator. Record costs and latency without source prose. Synthetic results cannot satisfy T20–T23 or enable recall.
+
 ## Phase E · Paired trial and release decision
 
 Borrow time cutoffs from VibeMemBench, independent verification from Harbor and Inspect, evidence lifetimes from Graphiti and selection measurement from SkillLens. [The research report](../research/repository-local-engineering-memory.md) links the inspected upstream revisions. No dependency adoption is required.
