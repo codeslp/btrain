@@ -105,3 +105,40 @@ Use `btrain slack listen --stop` for a foreground listener. Stop any service
 manager that would restart it. To keep only publishing in this repository,
 set `slack_listen = false` under `[features]`. Setting `slack = false`
 disables both features here.
+
+### Listener measurements for Spec 025
+
+Run `node scripts/slack-listener-report.mjs` from the monitored checkout.
+This offline reader needs no credentials. During the pilot, start the listener
+with `BTRAIN_SLACK_PILOT_ROOT` set to the physical path of the sole served
+repository. The repository needs an existing private `.btrain/slack` directory.
+If the selected repository is absent or a second one is served, measurement
+stops. Restart the listener with just the pilot repository to resume. Unset
+the variable to disable collection on the next start.
+
+The listener counts reads including rate limits, conversation openings,
+model launches, limited turns, malformed proposals and outcomes for the
+available commands. It measures latency from the operator message to the
+successful reply, including retries across a restart. It stores the
+originating message timestamp on queued pilot replies. Old queue entries
+without that timestamp cannot contribute latency. The service needs a
+restart on a build with this instrumentation before the samples can begin.
+
+Unimplemented proposal and launch paths have no coverage. A zero count
+cannot establish they work. Rejected input without a recognized verb has
+no per-verb attribution. Interrupted cycles or a change in the served
+repositories can leave gaps. Validate the observation window and record the
+operator's judgment separately before completing T034.
+
+The private `.btrain/slack/listener-pilot.jsonl` holds timestamps, fixed
+categories and durations. It omits message text and user and channel IDs.
+The report counts conversations, runs and limited runs by UTC day. Read
+volume uses the busiest rolling 60 seconds, including rate-limited calls
+and excluding budget deferrals. Reply latency uses the median and nearest
+rank p95. The report covers the entire file. The first and last records
+alone cannot establish continuous coverage.
+
+Collection is best effort. A busy lock, a failed write, a full 4,096-row
+buffer or the 64 MiB file cap can leave gaps. Confirm coverage separately.
+Null safety and operator fields need independent evidence. Zero recorded
+events do not establish safety or pilot acceptance.

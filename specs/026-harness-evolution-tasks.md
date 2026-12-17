@@ -35,6 +35,8 @@ Checked items have implementation and targeted tests. Release requires independe
 - [ ] T11 · FR-5 · Add a capability-gated result channel in the isolated Cursor runner. Validate a bound approval and a change request. Test a clean prose report, injected patch text, inconsistent findings, duplicate result, wrong reviewer, new revision, cancellation, a reused lane and a failed process. None may grant an unintended transition.
 - [ ] T12 · FR-5 · Roll out in observation mode against independently adjudicated decisions. Require zero unauthorized approvals, report false rejections and demonstrate report-only rollback before allowing explicit opt-in.
 
+- [x] Offline T11–T12 preparation · [Replay](026-harness-evolution-implementation-plan.md#offline-decision-replay) one host-bound frame, exercise report-only rollback and score synthetic decisions against separate labels. No live authority, channel integration or independent field sample is claimed.
+
 ## C · Measure task correctness
 
 The offline checks in `test/harness-evaluation.test.mjs` and `test/harness-pilot.test.mjs` use synthetic observations. The offline adapter in [trial-trace.mjs](../src/brain_train/harness/trial-trace.mjs) is opt-in. Live trial approval and real held-out results remain separate.
@@ -64,3 +66,4 @@ The CLI reinitialization test checks the dashboard’s status JSON, handoff outp
 - [ ] T21 · FR-11 · Run 24 A/B screening trials. Inspect paired regressions and stop conditions before expanding to 144 total. Exclude future knowledge and keep mismatched or incomplete trials visible.
 - [ ] T22 · FR-12 · Require the owner to compare the candidate with the baseline and choose reject, revise or advance to a larger held-out trial. Rehearse rollback and test that an adverse result leaves the baseline selected.
 - [ ] T23 · FR-12 · Require separate human promotion to change any default. For a reusable improvement, review a generic patch and synthetic fixture independently. Confirm a second installation receives no private evidence.
+- [x] T24 · FR-13 · Rehearse [021 T020–T024](021-jev-decision-plane-tasks.md) with the network disabled. Verify the negative path, source support, memory relationships and authorized evidence selection. Test case and template leakage, a changed pin, a confident error and an incomplete call. Report gains and regressions by case for each cohort. Follow the [offline comparison procedure](026-harness-evolution-implementation-plan.md#offline-knowledge-comparison-fr-13) for digest, denominator and privacy checks. The rehearsal produced one known gain and one fresh-cohort loss across eight synthetic cases. It cannot establish freshness, satisfy Spec 026 T20–T23, enable recall or change defaults.

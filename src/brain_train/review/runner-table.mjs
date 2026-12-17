@@ -49,6 +49,13 @@ export const RUNNER_TABLE = Object.freeze({
         pattern: /Not logged in\b.*\/login/i,
         sample: "claude-not-logged-in.txt",
       },
+      {
+        class: FAILURE_CLASSES.TOOL_UNAVAILABLE,
+        kind: "quota",
+        exitCode: 1,
+        pattern: /(?:^|\n)[ \t]*You've hit your session limit · resets (?:1[0-2]|[1-9])(?::[0-5]\d)?[ap]m \([A-Za-z0-9_+./-]{1,64}\)\s*$/,
+        sample: "claude-session-limit.txt",
+      },
     ],
   }),
   codex: freeze({
@@ -441,6 +448,7 @@ export function classifyExit({ executable = "", exitCode = 0, tail = "", extraSi
     ...builtIn.filter((signal) => signal.class === FAILURE_CLASSES.POLICY_BLOCKED),
   ]
   for (const signal of ordered) {
+    if (signal.exitCode !== undefined && String(exitCode) !== String(signal.exitCode)) continue
     if (signal.pattern.test(text)) {
       return { outcome: signal.class, kind: signal.kind, source: "built-in", match: String(signal.pattern) }
     }

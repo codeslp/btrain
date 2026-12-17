@@ -12,6 +12,10 @@
 //       One message from a read call. `heard` is classifyInbound's result;
 //       `command` is parseOperatorCommand's result when `heard` says command.
 //       `threadTs` is the open thread a reply came from.
+//   { kind: "queue-proposal", channel, thread, sourceTs, raw, settings }
+//   { kind: "proposal-result", channel, thread, item, result, settings }
+//       Save a checked proposal for posting, then settle its exact outgoing
+//       entry against the current scope. The caller persists before acting.
 //   { kind: "proposal", channel, thread, ts, sourceTs, proposal }
 //       A model's proposal whose post succeeded with `ts`. `proposal` is
 //       splitModelReply's `{ verb, repo, values, canonical }`.
@@ -29,6 +33,7 @@
 //   { type: "pause", channel, thread }              write the pause flag; drop the rest read
 //   { type: "ignored", channel, ts, reason, authors } one local log line, no text
 
+import { queueProposal, settleProposal } from "./proposals.mjs"
 import { parseCanonical } from "./grammar.mjs"
 import { HEARD } from "./inbound.mjs"
 import { normalizeInbox, pruneInbox } from "./inbox.mjs"
@@ -176,7 +181,7 @@ function handleCommand(state, config, input, thread, actions, now) {
   const job = { verb: command.verb, repoPath, lane: command.values?.lane || "", fromProposal: false }
   const refused = refusal(state, config, job, now)
   if (refused) {
-    actions.push({ type: "reply", channel, thread, text: REPLIES.limit(refused) })
+    actions.push({ type: "reply", channel, thread, text: REPLIES.limit(refused), refusedVerb: command.verb })
     return
   }
   countCommand(state, job, now)
@@ -208,7 +213,13 @@ function handleApproval(state, config, input, threadTs, actions, now) {
     return
   }
   // `approve` checks the expiry itself, not the tick that marks it later.
-  if (now >= Date.parse(proposal.expiresAt)) {
+  if (proposal.operator && proposal.operator !== input.heard.authors?.user) {
+    proposal.state = "cancelled"
+    thread.pending = null
+    actions.push({ type: "reply", channel, thread: threadTs, text: REPLIES.cancelled })
+    return
+  }
+  if (!(now < Date.parse(proposal.expiresAt))) {
     proposal.state = "expired"
     thread.pending = null
     actions.push({ type: "reply", channel, thread: threadTs, text: REPLIES.expired(settings(config).approvalMinutes) })
@@ -269,7 +280,7 @@ function handleMessage(state, config, input, now) {
     case HEARD.CONVERSATION: {
       const refused = turnRefusal(state, cfg, now)
       if (refused) {
-        actions.push({ type: "reply", channel, thread: ts, text: refused })
+        actions.push({ type: "reply", channel, thread: ts, text: refused, limited: refused !== REPLIES.modelOff })
         break
       }
       state.threads[`${channel}:${ts}`] = { lastOperatorTs: ts, replyCursor: ts, busy: false, queued: [], pending: null }
@@ -290,7 +301,7 @@ function handleMessage(state, config, input, now) {
         break
       }
       if (refused) {
-        actions.push({ type: "reply", channel, thread: threadTs, text: refused })
+        actions.push({ type: "reply", channel, thread: threadTs, text: refused, limited: refused !== REPLIES.modelOff })
         break
       }
       startTurn(state, actions, { channel, thread: threadTs, ts }, now)
@@ -306,6 +317,7 @@ function handleProposal(state, config, input, now) {
   const cfg = settings(config)
   const actions = []
   const { channel, thread: threadTs, ts, proposal } = input
+  if (!ts || Object.hasOwn(state.proposals, channel + ":" + ts)) return []
   const threadKey = `${channel}:${threadTs}`
   const thread = state.threads[threadKey] || (state.threads[threadKey] = { lastOperatorTs: threadTs, replyCursor: threadTs, busy: false, queued: [], pending: null })
   const verb = proposal?.verb
@@ -328,7 +340,8 @@ function handleProposal(state, config, input, now) {
     canonical: proposal.canonical,
     source: "orchestrator",
     sourceTs: input.sourceTs || "",
-    expiresAt: iso(now + cfg.approvalMinutes * 60 * 1000),
+    ...(input.operator ? { operator: input.operator } : {}),
+    expiresAt: input.expiresAt ?? iso(now + cfg.approvalMinutes * 60 * 1000),
     state: "pending",
   }
   if (runsWithoutApproval(verb, repoConfig(config, repoPath).auto)) {
@@ -365,7 +378,7 @@ function handleTurnDone(state, config, input, now) {
       const [channel, threadTs] = [key.slice(0, key.indexOf(":")), key.slice(key.indexOf(":") + 1)]
       const refused = turnRefusal(state, cfg, now)
       if (refused) {
-        actions.push({ type: "reply", channel, thread: threadTs, text: refused })
+        actions.push({ type: "reply", channel, thread: threadTs, text: refused, limited: refused !== REPLIES.modelOff, ts: next })
         continue
       }
       startTurn(state, actions, { channel, thread: threadTs, ts: next }, now)
@@ -400,6 +413,10 @@ export function decide(state, input, config = {}, now = Date.now()) {
   switch (input?.kind) {
     case "message":
       return { state: next, actions: handleMessage(next, config, input, now) }
+    case "queue-proposal":
+      return { state: next, actions: queueProposal(next, input, settings(config), now, compareTs, REPLIES.cancelled) }
+    case "proposal-result":
+      return { state: next, actions: settleProposal(next, input, settings(config), now, compareTs, handleProposal) }
     case "proposal":
       return { state: next, actions: handleProposal(next, config, input, now) }
     case "turn-done":

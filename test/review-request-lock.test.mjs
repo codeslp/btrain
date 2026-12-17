@@ -3,9 +3,12 @@
 import { describe, it, after } from "node:test"
 import assert from "node:assert/strict"
 import fs from "node:fs/promises"
+import { spawn } from "node:child_process"
+import { once } from "node:events"
+import { setTimeout as delay } from "node:timers/promises"
 import os from "node:os"
 import path from "node:path"
-import { acquireRequestLock, exited, REQUEST_LOCK_HEARTBEAT_MS, REQUEST_LOCK_STALE_MS } from "../src/brain_train/review/request-lock.mjs"
+import { acquireRequestLock, exited, reconcileStopped, REQUEST_LOCK_HEARTBEAT_MS, REQUEST_LOCK_STALE_MS } from "../src/brain_train/review/request-lock.mjs"
 import { withReviewDispatch } from "../src/brain_train/review/request.mjs"
 
 const roots = []
@@ -54,6 +57,59 @@ describe("live review dispatch", () => {
     assert.equal(await withReviewDispatch({ ...args, dispatch: launch }), "launched")
   })
 
+  if (process.platform !== "win32") it("holds the lane after a reviewer exits while a descendant survives", async () => {
+    const args = await fixture()
+    args.serialize = (_path, fn) => fn()
+    // The descendant closes inherited pipes. The dispatcher's close event
+    // proves only that the direct child is gone.
+    const leader = spawn(process.execPath, ["-e", [
+      'const { spawn } = require("node:child_process")',
+      'spawn(process.execPath, ["-e", "setTimeout(() => {}, 30000)"], { stdio: "ignore" }).unref()',
+    ].join(";")], { detached: true, stdio: "ignore" })
+    const closed = once(leader, "close")
+    const group = -leader.pid
+    try {
+      assert.equal((await closed)[0], 0)
+      assert.ok(exited(leader.pid))
+      assert.ok(!exited(group))
+      await withReviewDispatch({ ...args, dispatch: async lock => {
+        await lock.setWorker("starting")
+        await lock.setWorker(leader.pid)
+      } })
+      assert.match(await withReviewDispatch(args), /reviewer process group/i)
+      const file = path.join(args.reviewsDir, "lane-a.lock")
+      await age(file, 120_000)
+      assert.match(await withReviewDispatch(args), /reviewer process group/i)
+      const legacy = await acquireRequestLock(file, { heartbeatMs: 0 })
+      assert.equal(legacy.acquired, false, "age alone cannot clear a retired process group")
+      assert.equal(await withReviewDispatch({ ...args, laneId: "b", dispatch: async () => "independent" }), "independent")
+    } finally {
+      if (leader.pid > 1 && !exited(group)) process.kill(group, "SIGTERM")
+    }
+    for (let i = 0; i < 100 && !exited(group); i++) await delay(20)
+    assert.ok(exited(group))
+    assert.equal(await withReviewDispatch({ ...args, dispatch: async () => "resumed" }), "resumed")
+  })
+
+  if (process.platform !== "win32") it("blocks a backup from replacing an unconfirmed group within one dispatch", async () => {
+    const args = await fixture()
+    args.serialize = (_path, fn) => fn()
+    const child = spawn(process.execPath, ["-e", "setTimeout(() => {}, 30000)"], { detached: true, stdio: "ignore" })
+    const closed = once(child, "close")
+    try {
+      await assert.rejects(withReviewDispatch({ ...args, dispatch: async lock => {
+        await lock.setWorker(child.pid)
+        await assert.rejects(lock.setWorker("starting"), /reviewer process group/i)
+        await assert.rejects(lock.setWorker("untracked"), /reviewer process group/i)
+        throw Error("runner failed")
+      } }), { message: "runner failed" })
+      assert.match(await withReviewDispatch(args), /reviewer process group/i)
+    } finally {
+      child.kill()
+      await closed
+    }
+  })
+
   it("does not steal a stale lock while a detached reviewer could still be running", async () => {
     const args = await fixture()
     const file = path.join(args.reviewsDir, "lane-a.lock")
@@ -94,6 +150,41 @@ describe("acquireRequestLock", () => {
       assert.equal(await holder.stillHeld(), true)
     }
     await holder.release()
+  })
+
+  it("does not advise waiting on a foreign or malformed retired group", async () => {
+    const file = await lockPath()
+    const serialize = (_path, fn) => fn()
+    const lock = await acquireRequestLock(file, { serialize, heartbeatMs: 0 })
+    const original = JSON.parse(await fs.readFile(file, "utf8"))
+    for (const changed of [{ host: "remote" }, { pid: 0 }, { worker: "starting" }, { nonce: "" }]) {
+      const entry = { ...original, retired: true, worker: 2147483647, ...changed }
+      await fs.writeFile(file, JSON.stringify(entry))
+      assert.deepEqual(await acquireRequestLock(file, { serialize }), { acquired: false, reason: "uncertain" })
+      assert.deepEqual(JSON.parse(await fs.readFile(file, "utf8")), entry)
+    }
+    await lock.release()
+  })
+
+  if (process.platform !== "win32") it("manual recovery checks the retired group even with a live parent", async () => {
+    const file = await lockPath()
+    const child = spawn(process.execPath, ["-e", "setTimeout(() => {}, 30000)"], { detached: true, stdio: "ignore" })
+    const closed = once(child, "close")
+    const lock = await acquireRequestLock(file, { guardReviewGroup: true, heartbeatMs: 0 })
+    let ended = 0
+    const reconcile = () => reconcileStopped(file, lock.nonce, () => { ended++ })
+    try {
+      await lock.setWorker(child.pid)
+      await lock.release()
+      await assert.rejects(reconcile(), /still running/)
+      assert.equal(ended, 0)
+    } finally {
+      child.kill()
+      await closed
+    }
+    await reconcile()
+    assert.equal(ended, 1)
+    await assert.rejects(fs.stat(file), { code: "ENOENT" })
   })
 
   it("recovers Linux zombies only when the whole reviewer group has stopped", async () => {

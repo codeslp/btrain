@@ -5,6 +5,7 @@
 // The tests that need a real captured message (spec 025 T003, a person with
 // the real app) are skipped until the fixtures exist under
 // test/fixtures/slack/.
+import { captureCase } from "./helpers/slack-captures.mjs"
 import { describe, it } from "node:test"
 import assert from "node:assert/strict"
 import {
@@ -134,9 +135,17 @@ describe("undoing Slack's encoding", () => {
     assert.equal(parseOperatorCommand("<@U0000FAKE> please\nbtrain> status", CHANNEL).ok, true)
   })
 
-  it("parses the captured README.md link fixture to the plain file name", { skip: "needs the live capture of spec 025 T003 (test/fixtures/slack/)" }, () => {}) // btrain-allow: skipped-test
+  captureCase("files", "parses both file names without Slack markup", ({ channel }) => {
+    const result = parseOperatorCommand(channel.text, CHANNEL)
+    assert.equal(result.ok, true)
+    assert.equal(result.verb, "start")
+    assert.deepEqual(result.values.files.split(",").map(file => file.trim()), ["README.md", "src/x.py"])
+  })
 
-  it("parses the captured code-block fixture", { skip: "needs the live capture of spec 025 T003 (test/fixtures/slack/)" }, () => {}) // btrain-allow: skipped-test
+  captureCase("code", "parses the fenced status command", ({ channel }) => {
+    assert.match(channel.text, /`{3}[\s\S]+`{3}/)
+    assert.equal(parseOperatorCommand(channel.text, CHANNEL).canonical, "btrain> status")
+  })
 })
 
 describe("repo= in a channel with several repositories", () => {

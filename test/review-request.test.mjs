@@ -78,6 +78,11 @@ function createWorld({ clock, reviewer = A, behaviors = {}, prNumber = "", event
         settle({ exitCode: null })
       })
       const handle = (tail = "", executable = "codex") => ({ exit, tail: () => tail, lastOutputAt: () => lastOutputAt, executable })
+      if (behavior === "session-limit") {
+        const sample = await fs.readFile(new URL("./fixtures/runner-signals/claude-session-limit.txt", import.meta.url), "utf8")
+        settle({ exitCode: 1 })
+        return handle(sample, "claude")
+      }
       if (behavior === "quota") { settle({ exitCode: 1 }); return handle(QUOTA_TAIL) }
       if (behavior === "fail") { settle({ exitCode: 2 }); return handle("panic") }
       if (behavior === "exit0") { settle({ exitCode: 0 }); return handle("done") }
@@ -347,6 +352,15 @@ describe("runReviewRequest", TIMEOUT, () => {
     const pending = createWorld({ clock: createFakeClock() })
     assert.deepEqual(await run(pending, { candidates: none }), { outcome: "escalation", reason: "no-reviewer" })
     assert.equal(pending.starts.length, 0)
+  })
+
+  it("records an unavailable Claude session without a verdict and tries the next reviewer", async () => {
+    const world = createWorld({ clock: createFakeClock(), behaviors: {
+      [A]: "session-limit", [B]: { verdictAtMs: MIN },
+    } })
+    assert.equal((await run(world)).outcome, "verdict")
+    assert.deepEqual(ended(world), [["tool_unavailable", "quota"]])
+    assert.deepEqual(world.dispatched.map(item => [item.reviewer, item.at]), [[A, 0], [B, 0]])
   })
 
   it("ends a quota exit as tool_unavailable and dispatches the next other-lab reviewer at once", async () => {
