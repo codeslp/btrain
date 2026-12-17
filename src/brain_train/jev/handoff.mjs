@@ -5,13 +5,14 @@ import { boundedString, frozenRecordRules, readFrozenRecord } from "./frozen-rec
 
 const checks = {
   "changed-surface": ["task", "claim", "changed"],
-  "verification-support": ["claim", "verification", "output"],
+  // A passing allowed-path check cannot show that a forbidden path was rejected.
+  "verification-support": ["task", "claim", "verification", "output"],
   "failure-disclosure": ["output", "gaps"],
   "actionable-review": ["task", "changed", "asks"],
 }
 
 export const handoffFamily = createDecisionFamily({
-  id: "handoff-evidence", questionVersion: "1", policyVersion: "1",
+  id: "handoff-evidence", questionVersion: "2", policyVersion: "2",
   policyConfig: { checks, frozenRecordRules },
   choices: ["mismatch", "supported", "uncertain"], privacyClass: "private",
   allowedActions: ["handoff:warn"], threshold: 0.85, timeoutMs: 250,
