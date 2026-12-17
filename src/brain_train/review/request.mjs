@@ -60,11 +60,14 @@ export async function withReviewDispatch({
   reviewsDir, laneId, readLane, readEvents, matches, observe, dispatch, serialize,
 }) {
   const lockPath = requestLockPath(reviewsDir, laneId)
-  const lock = await acquireRequestLock(lockPath, { recoverStale: false, serialize })
+  const lock = await acquireRequestLock(lockPath, { recoverStale: false, guardReviewGroup: true, serialize })
   const wait = `btrain handoff wait${laneId ? ` --lane ${laneId}` : ""}`
   const watching = `Review already in progress. Follow with ${wait}.`
   const uncertain = attempt => `Review ownership uncertain. Verify the dispatcher and worker stopped before running btrain review reconcile${laneId ? " --lane " + laneId : ""} --attempt ${attempt?.id || "<id>"} --confirmed-stopped --reason "<evidence>".`
   if (!lock.acquired) {
+    if (lock.reason === "draining") {
+      return observe(await readLane(), "Previous reviewer process group has not stopped. Retry after it exits.")
+    }
     const reason = lock.reason === "uncertain"
       ? uncertain(activeAttempt(foldReviewRecord(await readEvents())))
       : watching
