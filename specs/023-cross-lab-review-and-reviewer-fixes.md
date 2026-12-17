@@ -477,6 +477,27 @@ commit to the lane's locked files. While it is `fix-confirmation`, only the
 owner may. The managed pre-commit hook enforces both, and the
 commit-message hook writes the `Btrain-Agent` trailer of FR-13.
 
+#### FR-15: Subscription routing for adversarial reports
+
+A caller may request a patch-only report using an explicit ordered list of
+subscription reviewers. Exclude every author lab and every unapproved route
+before sharing a patch. A missing, ambiguous or paid route must never select
+an API key, a relay or a model outside that list. An explicit operator hold
+expires at its absolute deadline. Skip an exhausted account until the last
+known reset, then prefer it on the next request. Try each eligible route at
+most once. Never start a second reviewer while termination is uncertain.
+
+Keep configured provider and model separate from runner-reported identity.
+Treat missing identity as unverified and conflicting identity as a failed
+report. Record the pinned revision, outcome and retry time without recording
+patches, prompts, output or credentials in the health record. A successful
+report ends selection regardless of its findings.
+
+This path supplies observations only. It cannot reassign a reviewer, close
+a lane, grant an outage exception, change a linked PR or replace a verdict.
+FR-2 through FR-9 govern formal dispatch. See Spec 026 FR-14 and the
+[operator guide](../docs/review-routing.md).
+
 ## Non-Goals
 
 - Moving lane state off the local machine. Storage is unchanged.

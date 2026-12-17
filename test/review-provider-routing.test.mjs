@@ -1,0 +1,151 @@
+import test from "node:test"
+import { randomUUID } from "node:crypto"
+import { spawnSync } from "node:child_process"
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, existsSync } from "node:fs"
+import { tmpdir } from "node:os"
+import path from "node:path"
+import { fileURLToPath } from "node:url"
+import assert from "node:assert/strict"
+import { planReview, readResult, recordAttempt, switchHold } from "../src/brain_train/review/provider-routing.mjs"
+
+const now = Date.parse("2026-12-17T03:00:00Z")
+const later = now + 3600000
+const iso = ms => new Date(ms).toISOString()
+const claude = { cli: "claude", model: "claude-sonnet-4-6", billing: "subscription", account: "private" }
+const cursor = { cli: "cursor", model: "grok-4.7-high-fast", billing: "subscription" }
+const routes = [claude, cursor]
+const authors = ["openai"]
+const overview = { rows: [{ id: "private", provider: "claude", primary_remain: 0, weekly_remain: 0,
+  reset_primary: iso(later), reset_weekly: iso(later + 1000), quota_updated_at: iso(now) }] }
+const plan = opts => planReview({ routes, authors, now, ...opts })
+
+test("skip only the mapped account and honor both quota windows", () => {
+  assert.equal(switchHold(claude, overview, now), later + 1000)
+  assert.equal(plan({ overview }).eligible[0].cli, "cursor")
+  assert.equal(plan({}).eligible[0].cli, "claude")
+  for (const rows of [[], [null], [...overview.rows, ...overview.rows],
+    ...[{ provider: "codex" }, { id: "other" }, { quota_updated_at: iso(now + 1) },
+      { quota_updated_at: iso(now - 3600000) }, { quota_updated_at: "broken" }]
+      .map(change => [{ ...overview.rows[0], ...change }])]) {
+    assert.equal(switchHold(claude, { rows }, now), 0)
+  }
+})
+
+test("deny paid, unknown and author routes and never relax an explicit hold", () => {
+  for (const change of [{ billing: "api" }, { cli: "other" }, { model: "gpt-5" }]) {
+    assert.throws(() => plan({ routes: [{ ...claude, ...change }] }))
+  }
+  for (const value of [[], ["unknown"]]) assert.throws(() => plan({ authors: value }))
+  assert.deepEqual(plan({ authors: ["xai", "anthropic"] }).eligible, [])
+  const held = [{ ...claude, holdUntil: iso(later + 2000) }, cursor]
+  assert.equal(plan({ routes: held, overview }).skipped[0].retryAt, later + 2000)
+  assert.equal(plan({ routes: held, now: later + 2000 }).eligible[0].cli, "claude")
+})
+
+test("local health survives restart, does not leak report text and resets at the boundary", () => {
+  const result = readResult(cursor, { code: 1, stderr: "Error: You’ve hit your usage limit", stdout: "" }, now)
+  assert.equal(result.outcome, "quota")
+  const state = recordAttempt({}, cursor, { ...result, text: "private", retryAt: later }, { now, head: "a".repeat(40), ms: 25 })
+  assert.doesNotMatch(JSON.stringify(state), /private|usage limit/)
+  assert.equal(plan({ state: JSON.parse(JSON.stringify(state)), authors: ["anthropic"] }).eligible.length, 0)
+  assert.equal(plan({ state, authors: ["anthropic"], now: later }).eligible[0].cli, "cursor")
+})
+
+test("only the provider channel can establish a limit, never a finding", () => {
+  const text = "Error: You’ve hit your usage limit"
+  const report = model => JSON.stringify({ type: "result", subtype: "success", result: text, model })
+  const result = readResult(cursor, { code: 0, stdout: report(undefined) }, now)
+  assert.equal(result.outcome, "report")
+  assert.equal(result.observedModel, null)
+  assert.equal(readResult(cursor, { code: 0, stdout: report("gpt-5") }, now).outcome, "identity")
+  assert.equal(readResult(cursor, { code: 1, stdout: text }, now).outcome, "failure")
+  assert.equal(readResult(claude, { code: 1, stderr: "Not logged in · Please run /login" }, now).outcome, "auth")
+  assert.equal(readResult(claude, { code: 1, stderr: "HTTP 503 Service Unavailable" }, now).outcome, "outage")
+  assert.equal(readResult(claude, { code: 0, stdout: "" }, now).outcome, "failure")
+})
+
+test("Claude session reset uses the reported time zone, including the next midnight", () => {
+  const limit = "You've hit your session limit · resets 12am (America/Chicago)"
+  const result = readResult(claude, { code: 1, stdout: JSON.stringify({
+    type: "result", is_error: true, result: limit,
+  }) }, now)
+  assert.equal(result.retryAt, Date.parse("2026-12-17T06:00:00Z"))
+  assert.equal(readResult(claude, { code: 1, stdout: limit }, now).outcome, "failure")
+  assert.equal(readResult(claude, { code: null, uncertain: true }, now).outcome, "uncertain")
+})
+
+test("CLI performs one isolated fallback, persists recovery and never inherits API variables", t => {
+  const cwd = mkdtempSync(path.join(tmpdir(), "review-router-"))
+  t.after(() => rmSync(cwd, { recursive: true, force: true }))
+  const dir = path.join(cwd, ".btrain", "review-routing")
+  mkdirSync(dir, { recursive: true, mode: 0o700 })
+  const policy = path.join(dir, "subscriptions.json")
+  const install = (name, body) => writeFileSync(path.join(cwd, name),
+    "#!" + process.execPath + "\n" + body, { mode: 0o700 })
+  const call = (cmd, args) => spawnSync(cmd, args, { cwd, encoding: "utf8",
+    env: { HOME: cwd, PATH: cwd + path.delimiter + process.env.PATH,
+      OPENAI_API_KEY: randomUUID(), ANTHROPIC_BASE_URL: "sentinel", BTRAIN_AGENT: "sentinel" } })
+  const git = (...args) => {
+    const ret = call("git", args)
+    assert.equal(ret.status, 0, ret.stderr)
+    return ret.stdout.trim()
+  }
+  git("init", "-q")
+  const commit = () => git("-c", "user.email=test@example.invalid", "-c", "user.name=writer", "commit", "--allow-empty", "-qm", "fixture")
+  commit()
+  const base = git("rev-parse", "HEAD")
+  writeFileSync(path.join(cwd, "included"), "review-this")
+  writeFileSync(path.join(cwd, "unrelated"), "hidden-data")
+  git("add", "included", "unrelated")
+  commit()
+  const head = git("rev-parse", "HEAD")
+  const script = fileURLToPath(new URL("../scripts/review-route.mjs", import.meta.url))
+  const invoke = (...args) => call(process.execPath, [script, ...args])
+  const run = () => invoke("run", base, head, "openai", "included")
+  assert.notEqual(run().status, 0)
+  writeFileSync(policy, JSON.stringify(routes), { mode: 0o600 })
+  const auth = 'if (process.argv[2] === "auth") { console.log(JSON.stringify({loggedIn:true,authMethod:"claude.ai",apiProvider:"firstParty",subscriptionType:"max"})); process.exit(0) }'
+  install("claude", auth + ';console.error("HTTP 503 Service Unavailable"); process.exit(1)')
+  install("agent", `
+    if (process.argv[2] === "status") {
+      console.log(JSON.stringify({isAuthenticated:true,hasAccessToken:true}))
+      process.exit(0)
+    }
+    const fs = require("node:fs")
+    const patch = fs.readFileSync("review.patch", "utf8")
+    const args = process.argv.slice(2)
+    if (process.env.OPENAI_API_KEY || process.env.ANTHROPIC_BASE_URL || process.env.BTRAIN_AGENT ||
+        !patch.includes("review-this") || patch.includes("hidden-data") || fs.existsSync(".git") ||
+        !args.includes("ask") || !args.includes("grok-4.7-high-fast")) process.exit(1)
+    console.log(JSON.stringify({type:"result",subtype:"success",model:"grok-4.7-high-fast",result:"private finding"}))
+  `)
+  const first = run()
+  assert.equal(first.status, 0, first.stderr)
+  assert.equal(JSON.parse(first.stdout).report, "private finding")
+  const statePath = path.join(dir, "health.json")
+  const health = readFileSync(statePath, "utf8")
+  assert.doesNotMatch(health, /private|review-this|sentinel/)
+  const state = JSON.parse(health)
+  assert.equal(state.claude.outcome, "outage")
+  assert.equal(state.cursor.observedModel, cursor.model)
+  assert.equal(JSON.parse(invoke("plan", "openai").stdout).eligible[0].cli, "cursor")
+  state.claude.retryAt = 0
+  writeFileSync(statePath, JSON.stringify(state))
+  assert.equal(JSON.parse(invoke("plan", "openai").stdout).eligible[0].cli, "claude")
+  assert.notEqual(invoke("run", base, base, "openai", "included").status, 0)
+  assert.notEqual(invoke("run", base, head, "openai", ":/").status, 0)
+  assert.equal(existsSync(path.join(dir, "active")), false)
+  install("claude", 'console.log(JSON.stringify({type:"result",subtype:"success",result:"wrong identity"}))')
+  const denied = JSON.parse(run().stdout)
+  assert.equal(denied.attempts[0].outcome, "auth")
+  assert.equal(denied.report, "private finding")
+  writeFileSync(statePath, JSON.stringify(state))
+  install("claude", auth + ';console.log(JSON.stringify({type:"result",subtype:"success",result:"unexpected",model:"gpt-5"}))')
+  const mismatch = run()
+  assert.equal(mismatch.status, 2)
+  assert.equal(JSON.parse(mismatch.stdout).attempts.length, 1)
+  assert.doesNotMatch(mismatch.stdout, /unexpected/)
+  mkdirSync(path.join(dir, "active"))
+  assert.notEqual(run().status, 0)
+  assert.equal(existsSync(path.join(dir, "active")), true)
+})

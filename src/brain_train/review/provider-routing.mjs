@@ -1,0 +1,120 @@
+// Advisory reports only. This module never writes lane or outage evidence.
+import { classifyProviderQuota } from "./runner-table.mjs"
+
+const minute = 60_000
+const labs = { claude: "anthropic", cursor: "xai" }
+const stamp = value => typeof value === "string" &&
+  /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)$/.test(value)
+  ? Date.parse(value) : NaN
+
+// AI Switch QuotaOverview.rows, never route credentials or a proxy endpoint.
+export function switchHold(route, overview, now) {
+  if (route.cli !== "claude" || !route.account || !Array.isArray(overview?.rows)) return 0
+  const rows = overview.rows.filter(row => row?.id === route.account)
+  if (rows.length !== 1 || rows[0].provider !== "claude") return 0
+  const row = rows[0]
+  const age = now - stamp(row.quota_updated_at)
+  if (!(age >= 0 && age <= 15 * minute)) return 0
+  let hold = 0
+  for (const window of ["primary", "weekly"]) {
+    const reset = stamp(row["reset_" + window])
+    if (row[window + "_remain"] === 0 && reset > now && reset <= now + 8 * 86400000) {
+      hold = Math.max(hold, reset)
+    }
+  }
+  return hold
+}
+
+function checkRoute(route) {
+  if (!route || route.billing !== "subscription" || !Object.hasOwn(labs, route.cli) ||
+      typeof route.model !== "string" || !/^[a-z0-9.-]{1,80}$/.test(route.model) ||
+      !route.model.startsWith(route.cli === "claude" ? "claude-" : "grok-") ||
+      (route.holdUntil !== undefined && !Number.isFinite(stamp(route.holdUntil))) ||
+      (route.account !== undefined && (typeof route.account !== "string" || !route.account.trim())) ||
+      Object.keys(route).some(k => !["cli", "model", "billing", "holdUntil", "account"].includes(k))) {
+    throw Error("Expected a pinned native subscription route")
+  }
+}
+
+export function planReview({ routes, authors, state = {}, overview, now = Date.now() }) {
+  if (!Array.isArray(authors) || !authors.length ||
+      authors.some(name => !["openai", "anthropic", "xai", "google"].includes(name))) {
+    throw Error("Supply every author lab")
+  }
+  if (!Array.isArray(routes) || !routes.length || routes.length > 2 ||
+      new Set(routes.map(r => r?.cli)).size !== routes.length) throw Error("Invalid or duplicate route")
+  const eligible = [], skipped = []
+  for (const route of routes) {
+    checkRoute(route)
+    const { cli } = route
+    const lab = labs[cli]
+    const local = state[cli]?.retryAt ?? 0
+    if (!Number.isSafeInteger(local) || local < 0) throw Error("Invalid cooldown")
+    const retryAt = Math.max(local, stamp(route.holdUntil) || 0, switchHold(route, overview, now))
+    if (authors.includes(lab)) skipped.push({ cli, reason: "author" })
+    else if (retryAt > now) skipped.push({ cli, reason: "cooldown", retryAt })
+    else eligible.push({ cli, lab, model: route.model })
+  }
+  return { eligible, skipped }
+}
+
+// The Claude session message includes a wall clock and IANA zone. Search
+// forward across the date boundary, including DST transitions.
+function sessionReset(message, now) {
+  const match = /^You[’']ve hit your session limit · resets (1[0-2]|[1-9])(?::([0-5]\d))?([ap])m \(([A-Za-z0-9_+./-]{1,64})\)$/.exec(message)
+  if (!match) return 0
+  const hour = Number(match[1]) % 12 + (match[3] === "p" ? 12 : 0)
+  const target = String(hour).padStart(2, "0") + ":" + (match[2] || "00")
+  try {
+    const format = new Intl.DateTimeFormat("en-GB", { timeZone: match[4], hourCycle: "h23", hour: "2-digit", minute: "2-digit" })
+    for (let t = now - now % minute + minute; t <= now + 26 * 60 * minute; t += minute) {
+      if (format.format(t) === target) return t
+    }
+  } catch { /* Unknown time zone. Use the bounded quota cooldown. */ }
+  return now + 15 * minute
+}
+
+function failed(outcome, now, delay) {
+  return { outcome, retryAt: now + delay * minute, observedModel: null }
+}
+
+export function readResult(route, { code, stdout = "", stderr = "", uncertain }, now) {
+  if (uncertain || code == null) return failed("uncertain", now, 0)
+  const events = []
+  for (const line of stdout.split("\n")) {
+    if (!line.trim()) continue
+    try { events.push(JSON.parse(line)) } catch { events.push(null) }
+  }
+  const last = events.at(-1)
+  const terminal = last?.type === "result"
+  const error = terminal && last.is_error === true
+  if (code !== 0 || error) {
+    const message = error && typeof last.result === "string" ? last.result.trim() : stderr.trim()
+    const reset = route.cli === "claude" && sessionReset(message, now)
+    if (reset) return { ...failed("quota", now, 15), retryAt: reset }
+    if (route.cli === "cursor" && classifyProviderQuota({ executable: "agent", exitCode: code, providerStderr: stderr })) {
+      return failed("quota", now, 15)
+    }
+    if (/^(?:Not logged in|Unauthorized|HTTP 401)\b/i.test(message)) return failed("auth", now, 15)
+    if (/^(?:HTTP 5\d\d|ECONNREFUSED|ENETUNREACH)\b/.test(message)) return failed("outage", now, 2)
+    return failed("failure", now, 0)
+  }
+  if (!terminal || last.subtype !== "success" || typeof last.result !== "string" ||
+      !last.result.trim() || events.some(e => !e?.type)) return failed("failure", now, 0)
+  const models = new Set(Object.keys(last.modelUsage || {}))
+  for (const event of events) {
+    if (event.type === "assistant" && event.message?.model) models.add(event.message.model)
+    if (["system", "result"].includes(event.type) && event.model) models.add(event.model)
+  }
+  if (models.size && (models.size !== 1 || !models.has(route.model))) return failed("identity", now, 0)
+  return { outcome: "report", observedModel: models.size ? route.model : null, retryAt: 0, text: last.result }
+}
+
+export function recordAttempt(state, route, result, { now, head, ms }) {
+  const { cli, model } = route
+  const previous = state[cli]
+  const { outcome, observedModel, retryAt } = result
+  const counts = { ...previous?.counts, [outcome]: (previous?.counts?.[outcome] || 0) + 1 }
+  return { ...state, [cli]: { head, lab: labs[cli], model, observedModel, outcome, retryAt, counts,
+    finishedAt: now, elapsedMs: ms, totalMs: (previous?.totalMs || 0) + ms } }
+}
