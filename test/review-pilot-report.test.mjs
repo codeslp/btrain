@@ -1,5 +1,10 @@
 import test from "node:test"
 import assert from "node:assert/strict"
+import { execFileSync } from "node:child_process"
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import path from "node:path"
+import { fileURLToPath } from "node:url"
 import { reviewPilot } from "../scripts/review-pilot-report.mjs"
 
 const start = Date.UTC(2026, 9, 1)
@@ -84,4 +89,18 @@ test("owner identity ignores case and surrounding space but never matches blank 
     fix, { ...confirm("amend"), actor }]
   assert.equal(reviewPilot([log(" Writer ", "WRITER")], start, end).ownerAmendmentRate, 1)
   assert.equal(reviewPilot([log(" ", " ")], start, end).pendingFixes, 1)
+})
+
+test("report CLI includes single-lane repo events and ignores unrelated journals", async t => {
+  const cwd = await mkdtemp(path.join(tmpdir(), "review-pilot-"))
+  t.after(() => rm(cwd, { recursive: true, force: true }))
+  const dir = path.join(cwd, ".btrain", "events")
+  await mkdir(dir, { recursive: true })
+  const events = [claim, needs, attempt("a", "other-lab"), event("resolve", 7, { attemptId: "a" })]
+  await writeFile(path.join(dir, "repo.jsonl"), events.map(row => JSON.stringify(row)).join("\n"))
+  await writeFile(path.join(dir, "other.jsonl"), "unrelated")
+  const script = fileURLToPath(new URL("../scripts/review-pilot-report.mjs", import.meta.url))
+  const report = JSON.parse(execFileSync(process.execPath, [script, new Date(start).toISOString()], { cwd }))
+  assert.equal(report.claims, 1)
+  assert.deepEqual(report.firstVerdictMs, [7])
 })

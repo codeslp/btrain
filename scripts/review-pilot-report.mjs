@@ -98,7 +98,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     const { eventsDir } = getRepoPaths(process.cwd())
     const logs = []
     for (const entry of await readdir(eventsDir, { withFileTypes: true })) {
-      if (!/^lane-.+\.jsonl$/.test(entry.name)) continue
+      if (entry.name !== "repo.jsonl" && !/^lane-.+\.jsonl$/.test(entry.name)) continue
       if (!entry.isFile()) throw Error("Expected regular file")
       const text = await readFile(path.join(eventsDir, entry.name), "utf8")
       logs.push(text.split("\n").filter(line => line.trim()).map(line => JSON.parse(line)))
