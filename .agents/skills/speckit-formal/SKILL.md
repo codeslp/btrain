@@ -13,14 +13,25 @@ Single-command answer to "does the formal surface of the spec pass right now, an
 
 ## Native advisory evidence
 
-When the repository opts into native advisory checks, use `btrain formal doctor` in an
-unscoped session to inspect the policy and tools. Use `btrain formal assess --lane <id>
---base <base> --head HEAD` for the committed change. The needs-review transition runs
-selected native checks automatically. Read `btrain formal show --lane <id>` before the
-verdict. Verify the source, bounds, control witness and implementation observations.
-Cite `formal <digest-prefix> accept`, `formal <digest-prefix> request changes` or
-`formal <digest-prefix> defer <reason>`. Keep raw traces private. Leave pilot migration,
-adapter execution and promotion to the authorized operator. Retain stricter existing gates.
+When the repository opts into native advisory checks, run this sequence. It is the same
+sequence `pre-handoff` step 5 gives, so writer and reviewer use the same commands:
+
+1. Operator, once, in an unscoped session: `btrain formal doctor`.
+2. Writer, on the final commit: `final=$(git rev-parse HEAD)`, then
+   `btrain formal assess --lane <id> --base <Base> --head "$final"`.
+3. Writer, for each finding ID the assessment reports:
+   `btrain formal decide --lane <id> --contract <finding-id> --action <model|covered|defer|ordinary> --head "$final"`
+   (with `--source` and `--heading` for `model`, and `--reason` and `--revisit` for the others).
+   A decision is valid only on its commit, so repeat steps 2 and 3 after any further commit.
+4. btrain: the transition to needs-review checks the applicable contracts once before dispatch.
+5. Writer: inspect the packet with `btrain formal show --lane <id>`.
+6. Reviewer only: read `btrain formal show --lane <id>` before the verdict. Verify the source,
+   bounds, control witness and implementation observations. Cite
+   `formal <digest-prefix> accept`, `formal <digest-prefix> request changes`, or
+   `formal <digest-prefix> defer <reason>`. The writer never cites a disposition.
+
+Keep raw traces private. Leave pilot migration, adapter execution and promotion to the
+authorized operator. Retain stricter existing gates.
 
 ## Workflow
 

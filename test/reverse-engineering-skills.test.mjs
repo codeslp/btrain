@@ -132,6 +132,36 @@ describe("bundled reverse-engineering skills", () => {
       assert.ok(scope < upstream, "the authorization scope must come before the upstream link")
       assert.match(text, /clean-room-rebuild/)
     })
+
+    // Review finding 5 (fowler-culinary-site PR #16): the verbatim upstream
+    // text says `rea-agents@latest`, and its recovery guide applies
+    // `rea setup --yes` without `--skill=false`, which installs the ungated
+    // personal copy. The btrain overrides must close both paths.
+    it("overrides the upstream @latest tag with the same pin VENDORED.md uses", async () => {
+      const text = await read("reverse-engineer-anything")
+      const pin = (await read("reverse-engineer-anything", "VENDORED.md")).match(/rea-agents@(\d+\.\d+\.\d+)/)?.[1]
+      assert.ok(pin, "VENDORED.md must pin a version")
+      assert.match(text, new RegExp(`npx -y rea-agents@${pin.replaceAll(".", "\\.")}`), "SKILL.md must use the VENDORED.md pin")
+      assert.match(text, /rea-agents@latest/, "SKILL.md must name the upstream tag it overrides")
+    })
+
+    it("forbids agents from running rea setup and names --skill=false for the operator", async () => {
+      const text = await read("reverse-engineer-anything")
+      assert.match(text, /An agent never runs `rea setup`/)
+      assert.match(text, /--skill=false/)
+    })
+
+    // The vendored upstream SKILL.md now lives under references/, so its
+    // file-relative links point at references/references/. SKILL.md must
+    // give every guide's real path.
+    it("links every vendored guide from the btrain SKILL.md", async () => {
+      const text = await read("reverse-engineer-anything")
+      const guides = Object.keys(VENDORED_BLOBS).filter((file) => file.startsWith("references/") && file !== UPSTREAM_SKILL)
+      for (const guide of guides) {
+        assert.ok(text.includes(`](${guide})`), `SKILL.md must link ${guide}`)
+      }
+      assert.doesNotMatch(await read("reverse-engineer-anything", "VENDORED.md"), /moved so its links stay\s+relative to this skill's root/)
+    })
   })
 
   describe("clean-room-rebuild keeps the wall", () => {
@@ -167,6 +197,49 @@ describe("bundled reverse-engineering skills", () => {
       const text = await read("clean-room-rebuild")
       assert.match(text, /research\/rebuilds\/<target>-build\//)
       assert.doesNotMatch(text, /except `build\/`/)
+    })
+
+    // Review findings 1-3 (fowler-culinary-site PR #16).
+    it("keeps the study folder out of the repo and its path out of the build side", async () => {
+      const text = await read("clean-room-rebuild")
+      assert.doesNotMatch(text, /research\/rebuilds\/<target>\/`/, "the study folder must not be a repo path named after the target")
+      assert.doesNotMatch(text, /Read\(research\/rebuilds\/<target>\/\*\*\)/, "a deny rule must not name the study path")
+      assert.doesNotMatch(text, /Deny it the target's domain and the study folder|sandbox path rule/, "no instruction may deny the study folder by path")
+      assert.match(text, /outside the shared repo and outside the build sandbox/)
+      assert.match(text, /opaque `<study-id>`/)
+      assert.doesNotMatch(text, /STUDY_ROOT|\$HOME\/clean-room/, "the shared skill must not name a default study location")
+    })
+
+    it("lets the build side check the spec hash from its own folder", async () => {
+      const text = await read("clean-room-rebuild")
+      assert.match(text, /git hash-object <build-folder>\/spec\.md\)" = "\$\(cat <build-folder>\/spec\.sha\)/)
+      assert.match(text, /Only the firewall reviewer writes `spec\.md` and `spec\.sha`/)
+      assert.match(text, /Build lane locks `ledger\.md`[^\n]*but not `spec\.md` or `spec\.sha`/)
+      assert.match(text, /A mismatch stops the build side/)
+      assert.match(text, /that record is never the firewall reviewer's confirmation/)
+      assert.match(text, /issue lane, which locks exactly `<build-folder>\/spec\.md` and `<build-folder>\/spec\.sha`/)
+      assert.match(text, /fixed only by a new firewall issue, never by editing `spec\.sha`/)
+      assert.match(text, /test "\$\(git log -1 --format=%H -- <build-folder>\/spec\.md\)" = "\$issue"/, "each file's own last commit must be the issue commit")
+      assert.match(text, /git diff --quiet "\$issue" -- <build-folder>\/spec\.md <build-folder>\/spec\.sha/, "uncommitted bytes must match the issue commit")
+      assert.match(text, /it writes `spec\.sha` only after comparing the copy with the hash in `provenance\.md`/)
+      assert.match(text, /firewall reviewer compares the build folder's `spec\.sha`/)
+      assert.match(await read("clean-room-rebuild", "references/obligation-ledger.md"), /`spec\.sha` in this folder/)
+      assert.doesNotMatch(await read("clean-room-rebuild", "references/obligation-ledger.md"), /recorded in provenance\.md/)
+    })
+
+    it("never sends matched target text back to the build side", async () => {
+      const text = await read("clean-room-rebuild")
+      assert.doesNotMatch(text, /list of matching strings from \*our\* code goes back to the build side/)
+      assert.match(text, /nothing about it goes to the build side: not the text, not file paths or line numbers, not the patch/)
+      assert.match(text, /After the build lane releases its locks, the firewall reviewer rewrites each match/)
+      assert.match(text, /no build session may read the branch's history or diffs/)
+      assert.match(text, /squash-merge the branch after the rewrite/)
+      assert.match(text, /From the scan on, no build session may read/)
+      assert.match(text, /must not fetch `refs\/pull\/<n>\/head`/)
+      assert.match(text, /After the squash merge, close `provenance\.md`/)
+      assert.match(text, /Never record the pre-squash branch head anywhere/)
+      assert.match(text, /update any test or fixture that asserts a rewritten string, then run the full suites on the rewritten tree/)
+      assert.match(text, /repeat the scan, the rewrite and the full suites over the whole tree/)
     })
 
     it("does not count unknown evidence as a pass", async () => {

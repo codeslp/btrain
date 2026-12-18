@@ -82,6 +82,20 @@ describe("bundled review skills", () => {
       }
     })
 
+    // Review finding 4 (fowler-culinary-site PR #16): a git-less snapshot has
+    // no .git, so `git` inside it walks up to the author's tree.
+    it("mutation-round restores a snapshot by copy and never runs git there", async () => {
+      const text = await read("mutation-round")
+      assert.match(text, /In a snapshot, never run any `git` command/)
+      assert.match(text, /\*\*Snapshot path\.\*\* Extract a fresh snapshot at the pin commit/, "step 7 needs a git-free revert check")
+      assert.match(text, /rm -rf "\$\{TMPDIR:-\/tmp\}\/mut-<lane>"/, "a snapshot needs a non-git removal")
+      assert.match(text, /GIT_CEILING_DIRECTORIES/, "a suite run in a snapshot must not reach the author's repo")
+      assert.match(text, /including the dependency install, guard the shell[^\n]*unset GIT_DIR GIT_WORK_TREE[^\n]*Then install its dependencies/, "guard the shell before the install, which can run git")
+      assert.match(text, /rm -rf "\$\{TMPDIR:-\/tmp\}\/revert-<lane>"/)
+      assert.match(text, /cp <file>\.orig <file>/)
+      assert.match(text, /The revert check in step 7 needs a full run without fail-fast/)
+    })
+
     it("red-team attacks from a throwaway worktree and hands over a file or a patch", async () => {
       const text = await read("red-team")
       assert.match(text, /git worktree add --detach "\$\{TMPDIR:-\/tmp\}\/[^"]+" <lane-head-sha>/)
@@ -106,6 +120,32 @@ describe("bundled review skills", () => {
       })
     }
   })
+})
+
+// Review finding 6 (fowler-culinary-site PR #16): pre-handoff and
+// speckit-formal named different formal-advisory commands. Both must give the
+// same writer sequence and leave the disposition citation to the reviewer.
+describe("pre-handoff and speckit-formal share one formal-advisory sequence", () => {
+  const steps = [
+    "`btrain formal doctor`",
+    "`btrain formal assess --lane <id> --base <Base> --head \"$final\"`",
+    "`btrain formal decide --lane <id> --contract <finding-id> --action <model|covered|defer|ordinary> --head \"$final\"`",
+    "`btrain formal show --lane <id>`",
+    "Reviewer only: read `btrain formal show --lane <id>` before the verdict. Verify the source, bounds, control witness and implementation observations.",
+    "The writer never cites a disposition.",
+  ]
+
+  for (const [surface, name] of SURFACES.flatMap((s) => ["pre-handoff", "speckit-formal"].map((n) => [s, n]))) {
+    it(`${surface}/${name} gives every step in order`, async () => {
+      const text = (await fs.readFile(path.resolve(surface, name, "SKILL.md"), "utf8")).replace(/\n\s+/g, " ")
+      let last = -1
+      for (const step of steps) {
+        const at = text.indexOf(step, last + 1)
+        assert.ok(at > last, `${name} must contain ${step} after the previous step`)
+        last = at
+      }
+    })
+  }
 })
 
 // The README advertises Node.js 18+, but CI installs the newest 18.x, so an API

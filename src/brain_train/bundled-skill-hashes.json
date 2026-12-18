@@ -10,15 +10,25 @@
         "3c37b6a9d65b1dbe8ebce288f7460cfe95a758fb8d997fce5da1da5b9ad58208"
       ],
       "clean-room-rebuild/SKILL.md": [
-        "cf758b32974da4c7fa63695a6b655ac0a203b8a72e96a20cf2a46c4bc6286f08"
+        "2afb75fb8b281e7177a5dcba5ca632134ea1f5e29f634313b94a6a8d19fa1083",
+        "3023018d3b73d80c7a36cfcb141554dd3d16fd20376594e48b788777027580d1",
+        "3690d8a5a8db7817cd29082c44586ef5535cd4632639e62ce1ab41eceae33d41",
+        "3f3fa54049bca9971f875e35d270c860efd497985826ccd85badf0100f96920b",
+        "5c499ff37a9b6c3bec2b7efe23815dfcf68d7fd5daee5eaf669ea3a25bff9758",
+        "72a0df1e0948799b37b4dd0098c1b30a63cf7b2188710da29a7f8ec0c991a741",
+        "cf758b32974da4c7fa63695a6b655ac0a203b8a72e96a20cf2a46c4bc6286f08",
+        "e954ff84b8e945ef73b554ace5de94734b8f0a5cb07de279b9c008130e22af55",
+        "f626189d9180cb5a6e7f1c5275657f6c362c994701d390372038fe551ff31596"
       ],
       "clean-room-rebuild/references/behavior-spec-template.md": [
+        "40b45c918c2f87201481be8a1436738d4dbf34f091aeb7bffdce84ac42442dec",
         "dde3ceae631110ad7b658c5247d38c26909a9f3ea275a45a48227d63af513f05"
       ],
       "clean-room-rebuild/references/legal-gate.md": [
         "bc2fb3c27dc557f2ef60c8f776ca927bec502d403cb5a325919205b6ece6dfe5"
       ],
       "clean-room-rebuild/references/obligation-ledger.md": [
+        "0efd25f89c35563bd21365b3b1d7c4b7715a67e5613b339b4aee0a47e27bc1a2",
         "a4a3cf348f12e4d3be89e5b096a72c362711d1dcb2680f4959071c7985834c4a"
       ],
       "code-simplifier/SKILL.md": [
@@ -53,13 +63,20 @@
         "27aa65e64f70b9dd9542429bef6bd4fbd275ae8f7b637504dc3ef4a82985c224"
       ],
       "mutation-round/SKILL.md": [
+        "21c28a3bd24690ae69a8edd16d95010c2f8c29108892cf41ffd042c94002108b",
+        "296f565a39f218022c3162ed05333fcad33880323d3bc6450b0a8be2042c297a",
         "4b10e73f895237c064fac6aa941f03b1ffc56d752280f91a256871ef60c439b3",
-        "773ffc45a38476066e13cade0f8c18bc8250cff90fdf7bff3846953c2091daad"
+        "773ffc45a38476066e13cade0f8c18bc8250cff90fdf7bff3846953c2091daad",
+        "97604648e8fbde36fa3d85639775a304b47384ace99d33da7049aba24243e4b8",
+        "a3b185feadadb18e9e3e2dc0fb0c53aa6940f3ad914bf2f1dde5c870b9d99120",
+        "b04e4a885efd942a3964280f9de6d6f5a48452c59921fe6b06fdd3848ef58c64"
       ],
       "pre-handoff/SKILL.md": [
         "00a9d52bc5c002bd88aabf71f7a483cdd0949ebb69847fe5920606b8223c42b8",
+        "47437358f36c3942c21ec7e68a4ac2a5b0594eac43fae5a580ef8ba78b1661c8",
         "52a54edb598e98ae83313f5bf9e8c702a51c4ebc30b41ef8a9b7c33bd3f31f0e",
         "6fbc7810896e26afae04dac808d8da86160d6fb5d28bcd355604f81ebe405ec4",
+        "72f502658e02892f289efa159c5f3296d154f9c668bff2f67007ae11f46996c2",
         "90310ff91b1477d89da83a8b73fe052c30812918f78dc6f248d02ca88fe07c02",
         "93d176f81dce03e20ad92646df89ada5719cf731974fbcb688e2921fd9b4d957",
         "aa293cfadb6d854de6a53e89d609a4c69774c0cc39f3469390e16d6dff973071",
@@ -80,9 +97,11 @@
         "798f9e4d18e49b30bf2f12696c8ced73dc4e1413da375a333d01281543a1ea8b"
       ],
       "reverse-engineer-anything/SKILL.md": [
-        "a2b822db2e55159104f1d3d6e01b14fde9c438d2e55fa086a2f2d24cdd2342b5"
+        "a2b822db2e55159104f1d3d6e01b14fde9c438d2e55fa086a2f2d24cdd2342b5",
+        "a8dc0f81404abf5d5b59789164f0b8dc48b1c7e51de21e800685e1e54a7d5871"
       ],
       "reverse-engineer-anything/VENDORED.md": [
+        "4d69ae9a330d35a429e3263507d1cabc4145d707ba163dc08e4e028612d1a7af",
         "aabf4c61827531829881551be33ddcbfb94e25e91e7c04be498ab92eea1828da"
       ],
       "reverse-engineer-anything/references/android-applications.md": [
@@ -135,6 +154,7 @@
         "a7aa0ed9946a04e6e63929bd63fc737db9e8c9464a38183685aaef9430afd5bc"
       ],
       "speckit-formal/SKILL.md": [
+        "20308c9ddd804426b7c8b5a7095695381ec2523c3bdd9354edbfed0e7bb13f08",
         "ead1b84f42913e0b210294f4d03790c943719357a7dc0847613d05e496d3e755",
         "f8ae87e98bf2e65edf31de8db4efa895f0d07ec950a120171d5eb440984354e8",
         "ff78d176f72c85756f0dbf22a9f57b9bb31be18da848f5c06bfbf414e4784cbf"
@@ -230,15 +250,25 @@
         "3c37b6a9d65b1dbe8ebce288f7460cfe95a758fb8d997fce5da1da5b9ad58208"
       ],
       "clean-room-rebuild/SKILL.md": [
-        "cf758b32974da4c7fa63695a6b655ac0a203b8a72e96a20cf2a46c4bc6286f08"
+        "2afb75fb8b281e7177a5dcba5ca632134ea1f5e29f634313b94a6a8d19fa1083",
+        "3023018d3b73d80c7a36cfcb141554dd3d16fd20376594e48b788777027580d1",
+        "3690d8a5a8db7817cd29082c44586ef5535cd4632639e62ce1ab41eceae33d41",
+        "3f3fa54049bca9971f875e35d270c860efd497985826ccd85badf0100f96920b",
+        "5c499ff37a9b6c3bec2b7efe23815dfcf68d7fd5daee5eaf669ea3a25bff9758",
+        "72a0df1e0948799b37b4dd0098c1b30a63cf7b2188710da29a7f8ec0c991a741",
+        "cf758b32974da4c7fa63695a6b655ac0a203b8a72e96a20cf2a46c4bc6286f08",
+        "e954ff84b8e945ef73b554ace5de94734b8f0a5cb07de279b9c008130e22af55",
+        "f626189d9180cb5a6e7f1c5275657f6c362c994701d390372038fe551ff31596"
       ],
       "clean-room-rebuild/references/behavior-spec-template.md": [
+        "40b45c918c2f87201481be8a1436738d4dbf34f091aeb7bffdce84ac42442dec",
         "dde3ceae631110ad7b658c5247d38c26909a9f3ea275a45a48227d63af513f05"
       ],
       "clean-room-rebuild/references/legal-gate.md": [
         "bc2fb3c27dc557f2ef60c8f776ca927bec502d403cb5a325919205b6ece6dfe5"
       ],
       "clean-room-rebuild/references/obligation-ledger.md": [
+        "0efd25f89c35563bd21365b3b1d7c4b7715a67e5613b339b4aee0a47e27bc1a2",
         "a4a3cf348f12e4d3be89e5b096a72c362711d1dcb2680f4959071c7985834c4a"
       ],
       "code-simplifier/SKILL.md": [
@@ -273,12 +303,19 @@
         "27aa65e64f70b9dd9542429bef6bd4fbd275ae8f7b637504dc3ef4a82985c224"
       ],
       "mutation-round/SKILL.md": [
+        "21c28a3bd24690ae69a8edd16d95010c2f8c29108892cf41ffd042c94002108b",
+        "296f565a39f218022c3162ed05333fcad33880323d3bc6450b0a8be2042c297a",
         "4b10e73f895237c064fac6aa941f03b1ffc56d752280f91a256871ef60c439b3",
-        "773ffc45a38476066e13cade0f8c18bc8250cff90fdf7bff3846953c2091daad"
+        "773ffc45a38476066e13cade0f8c18bc8250cff90fdf7bff3846953c2091daad",
+        "97604648e8fbde36fa3d85639775a304b47384ace99d33da7049aba24243e4b8",
+        "a3b185feadadb18e9e3e2dc0fb0c53aa6940f3ad914bf2f1dde5c870b9d99120",
+        "b04e4a885efd942a3964280f9de6d6f5a48452c59921fe6b06fdd3848ef58c64"
       ],
       "pre-handoff/SKILL.md": [
+        "47437358f36c3942c21ec7e68a4ac2a5b0594eac43fae5a580ef8ba78b1661c8",
         "52a54edb598e98ae83313f5bf9e8c702a51c4ebc30b41ef8a9b7c33bd3f31f0e",
         "6fbc7810896e26afae04dac808d8da86160d6fb5d28bcd355604f81ebe405ec4",
+        "72f502658e02892f289efa159c5f3296d154f9c668bff2f67007ae11f46996c2",
         "90310ff91b1477d89da83a8b73fe052c30812918f78dc6f248d02ca88fe07c02",
         "93d176f81dce03e20ad92646df89ada5719cf731974fbcb688e2921fd9b4d957",
         "aa293cfadb6d854de6a53e89d609a4c69774c0cc39f3469390e16d6dff973071",
@@ -301,9 +338,11 @@
         "798f9e4d18e49b30bf2f12696c8ced73dc4e1413da375a333d01281543a1ea8b"
       ],
       "reverse-engineer-anything/SKILL.md": [
-        "a2b822db2e55159104f1d3d6e01b14fde9c438d2e55fa086a2f2d24cdd2342b5"
+        "a2b822db2e55159104f1d3d6e01b14fde9c438d2e55fa086a2f2d24cdd2342b5",
+        "a8dc0f81404abf5d5b59789164f0b8dc48b1c7e51de21e800685e1e54a7d5871"
       ],
       "reverse-engineer-anything/VENDORED.md": [
+        "4d69ae9a330d35a429e3263507d1cabc4145d707ba163dc08e4e028612d1a7af",
         "aabf4c61827531829881551be33ddcbfb94e25e91e7c04be498ab92eea1828da"
       ],
       "reverse-engineer-anything/references/android-applications.md": [
@@ -358,6 +397,7 @@
         "8ec5ba53f899f398aa076d9f9ec2f3d42d5fe7399bd422672e955d92d932589e"
       ],
       "speckit-formal/SKILL.md": [
+        "20308c9ddd804426b7c8b5a7095695381ec2523c3bdd9354edbfed0e7bb13f08",
         "ead1b84f42913e0b210294f4d03790c943719357a7dc0847613d05e496d3e755",
         "f8ae87e98bf2e65edf31de8db4efa895f0d07ec950a120171d5eb440984354e8",
         "ff78d176f72c85756f0dbf22a9f57b9bb31be18da848f5c06bfbf414e4784cbf"
@@ -494,7 +534,8 @@
         "b7e628472e7e9b75132e3efdc6d97e73158641d2d88a74712d43032281678a45"
       ],
       "reverse-engineer-anything/VENDORED.md": [
-        "10df8f45cd3c32dbd922583fe6551405e42990a13113f21c231e59fab96fbd48"
+        "10df8f45cd3c32dbd922583fe6551405e42990a13113f21c231e59fab96fbd48",
+        "d021e4c67817105b85b09cc7369b77b2a4c0f829671ebcde730c84fe6f8e7106"
       ],
       "secure-by-default/SKILL.md": [
         "63099b15987e8e9d36226e9ef8b2e63950be96a832896568d003ae7ac96f99b4",
@@ -545,7 +586,8 @@
         "b7e628472e7e9b75132e3efdc6d97e73158641d2d88a74712d43032281678a45"
       ],
       "reverse-engineer-anything/VENDORED.md": [
-        "10df8f45cd3c32dbd922583fe6551405e42990a13113f21c231e59fab96fbd48"
+        "10df8f45cd3c32dbd922583fe6551405e42990a13113f21c231e59fab96fbd48",
+        "d021e4c67817105b85b09cc7369b77b2a4c0f829671ebcde730c84fe6f8e7106"
       ],
       "secure-by-default/SKILL.md": [
         "63099b15987e8e9d36226e9ef8b2e63950be96a832896568d003ae7ac96f99b4",
