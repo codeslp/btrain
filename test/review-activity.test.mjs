@@ -481,8 +481,10 @@ describe("manual pickup under the handoff lock", () => {
     assert.equal((await run()).written, "review-pickup")
   })
 
-  it("permits notify without an eligible other lab, but stops after two same-lab change requests", async t => {
-    const { config, run, request, events } = await fixture(t, "local")
+  async function afterTwoSameLabChanges(t, runner) {
+    const state = await fixture(t, "local")
+    const { config, run, request, events } = state
+    config.agents.runners.local = runner
     config.agents.runners.peer = "notify"
     request()
     for (let i = 0; i < 2; i++) {
@@ -491,7 +493,35 @@ describe("manual pickup under the handoff lock", () => {
       events.push(ev("request-changes", { details: { attemptId: event.details.attemptId } }))
       request()
     }
-    assert.equal((await run()).written, "")
+    return state
+  }
+
+  it("permits notify without an eligible other lab, but stops after two same-lab change requests", async t => {
+    const { run, request, events } = await afterTwoSameLabChanges(t, "notify")
+    const requestId = events.at(-1).details.requestId
+    for (let i = 0; i < 2; i++) await assert.rejects(run(), /escalation required/i)
+    assert.deepEqual(events.filter(e => e.type === "review-escalation").map(e => e.details),
+      [{ requestId, reason: "same-lab-limit", by: "btrain-system" }])
+    assert.equal(events.filter(e => e.type === "review-attempt").length, 2)
+    events.push(ev("claim", { after: { owner: "writer", reviewer: "local" } }))
+    request()
+    assert.equal((await run()).written, "review-pickup")
+  })
+
+  it("shares one escalation across an assigned launch and manual pickup for the same request", async t => {
+    const { runAssignedReview } = await import("../src/brain_train/review/continuity.mjs")
+    const { repoRoot, config, lane, events, request, run } = await afterTwoSameLabChanges(t, "codex")
+    await assert.rejects(runAssignedReview({
+      repoRoot, config, lane, laneId: "e", agentName: "local", runner: { command: "fake" },
+      readEvents: () => events, readLane: () => lane, lock: { stillHeld: () => true },
+      underLock: fn => fn(), append: event => events.push(event), onEvent() {},
+      launch: async () => assert.fail("must not launch"),
+    }), /escalation required/i)
+    await assert.rejects(run(), /escalation required/i)
+    assert.equal(events.filter(e => e.type === "review-escalation").length, 1)
+    request()
+    await assert.rejects(run(), /escalation required/i)
+    assert.equal(events.filter(e => e.type === "review-escalation").length, 2)
   })
 
   it("limits a system fallback to the reviewer and request it actually selected", async t => {

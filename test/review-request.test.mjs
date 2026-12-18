@@ -462,6 +462,30 @@ describe("runReviewRequest", TIMEOUT, () => {
     assert.equal(world.events.filter((event) => event.type === "review-escalation").length, 1)
   })
 
+  it("blocks repeated assigned same-lab dispatches once per request and still accepts another lab", async () => {
+    const clock = createFakeClock()
+    const world = createWorld({ clock, reviewer: SAME, behaviors: { [SAME]: "exit0", [A]: "exit0" } })
+    for (const attemptId of ["one", "two"]) {
+      world.events.push(
+        { type: "review-attempt", details: { attemptId, reviewer: SAME, tier: "same-lab" } },
+        { type: "request-changes", actor: SAME, details: { attemptId } },
+      )
+    }
+    const binding = { key: "current" }
+    const assigned = { reviewer: SAME, tier: "same-lab", binding }
+    for (let i = 0; i < 2; i++) {
+      assert.deepEqual(await run(world, { assigned }), { outcome: "escalation", reason: "same-lab-limit" })
+    }
+    assert.equal(world.starts.length, 0)
+    assert.equal(world.lane.status, "needs-review")
+    const warnings = world.events.filter(e => e.type === "review-escalation")
+    assert.equal(warnings.length, 1)
+    assert.equal(warnings[0].details.requestId, foldReviewRecord(world.events).request.id)
+    world.lane.reviewer = A
+    await run(world, { assigned: { reviewer: A, tier: "other-lab", binding } })
+    assert.deepEqual(world.dispatched.map(item => item.reviewer), [A])
+  })
+
   it("makes exactly one dispatch with maxAttempts 1", async () => {
     const clock = createFakeClock()
     const world = createWorld({ clock })

@@ -8,8 +8,9 @@ import { resolveStateRoot } from "../worktree.mjs"
 import { activeAttempt, foldReviewRecord, eventsSinceLastClaim } from "./record.mjs"
 import { authorLabs, checkReviewerLab, listConfiguredAgents, resolveAgentLab, sameLabReviewerRefusal, tierOf } from "./labs.mjs"
 import { getReviewPolicy } from "./review-config.mjs"
-import { expiredPickup, FALLBACK_REASONS, pendingShutdown, runReviewRequest, SAME_LAB_CHANGE_REQUEST_LIMIT } from "./request.mjs"
+import { escalateSameLab, ESCALATION_REASONS, expiredPickup, FALLBACK_REASONS, pendingShutdown, runReviewRequest, SAME_LAB_CHANGE_REQUEST_LIMIT } from "./request.mjs"
 
+const sameLabWarning = "Review escalation required after two same-lab requests for changes. Ask another lab or a human to review."
 const exec = promisify(execFile)
 const identity = name => String(name || "").trim().toLowerCase()
 export const digest = value => createHash("sha256").update(JSON.stringify(value)).digest("hex")
@@ -127,6 +128,10 @@ export async function openManualAttempt({ repoRoot, laneId, readEvents, appendEv
       await appendEvent({ laneId, type: "review-attempt-ended", actor: lane.owner,
         details: { attemptId: open.id, outcome: "stopped-at-max", detail: "attempt_max", by: "btrain-system" } })
     }
+    if (details.tier === "same-lab" && record.sameLabChangeRequests >= SAME_LAB_CHANGE_REQUEST_LIMIT) {
+      await escalateSameLab(lane, record, event => appendEvent({ ...event, laneId }))
+      throw new Error(sameLabWarning)
+    }
     await appendEvent({ laneId, type: "review-attempt", actor: lane.owner, details })
     return details
   } finally {
@@ -151,7 +156,6 @@ async function manualAttempt({ repoRoot, config, lane, laneId, events, actor, no
   if (!reviewer) return null
   const { tier, authors } = reviewer
   if (tier === "same-lab") {
-    if (record.sameLabChangeRequests >= SAME_LAB_CHANGE_REQUEST_LIMIT) return null
     requirePickupPermission({ config, actor, authors, laneId, events, request })
   }
   const { attemptMaxMs } = getReviewPolicy(config)
@@ -209,6 +213,7 @@ export async function runAssignedReview({
     },
     runAttempt: ({ attemptId }) => ({ exit: launch({ ...lane, attemptId }) }),
   })
+  if (outcome.reason === ESCALATION_REASONS.SAME_LAB_LIMIT) throw new Error(sameLabWarning)
   if (!outcome.result) throw new Error("Review dispatch stopped: " + outcome.outcome)
   return outcome.result
 }
