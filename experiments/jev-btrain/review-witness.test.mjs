@@ -2,7 +2,7 @@ import { createHmac, randomBytes } from "node:crypto"
 import assert from "node:assert/strict"
 import test from "node:test"
 import { annotationCandidates, freezeLabeledManifest } from "../../src/brain_train/jev/manifest.mjs"
-import { reviewWitness } from "./review-witness.mjs"
+import { reviewWitness, reviewInventory } from "./review-witness.mjs"
 import { prReadiness } from "./pr-readiness.mjs"
 
 const secret = randomBytes(32)
@@ -88,4 +88,52 @@ test("readiness excludes stale and synthetic fixtures even with complete mock an
     assert.equal(result.counted, 0)
     assert.equal(result.excluded[reason], 1)
   }
+})
+
+const inventory = deliveries => reviewInventory({ repository, repositoryId: 12, secret, deliveries })
+function submission(n, change) {
+  const { body, signature, capturedAt } = receipt(change)
+  return { deliveryId: `aaaaaaaa-bbbb-cccc-dddd-${String(n).padStart(12, "0")}`, body, signature, capturedAt }
+}
+
+test("a signed inventory keeps the earliest source, independent of receipt order", () => {
+  const first = submission(1)
+  const later = { ...submission(2), capturedAt: "2026-12-15T10:00:03.001Z" }
+  const result = inventory([later, first])
+  assert.deepEqual(result, inventory([first, later]))
+  assert.deepEqual(result.sources, [reviewWitness(receipt()).source])
+  assert.deepEqual(result.excluded, { duplicateEvent: 1 })
+  assert.doesNotMatch(JSON.stringify(result), /sensitive|signature|secret|label|body|deliveryId/)
+})
+
+test("a stale submission cannot disappear before the conflict check", () => {
+  const stale = submission(2, p => { p.pull_request.head.sha = "b".repeat(40) })
+  assert.deepEqual(inventory([stale]), { sources: [], excluded: { staleCommit: 1 } })
+  const conflict = { sources: [], excluded: { conflictingVersions: 2 } }
+  assert.deepEqual(inventory([submission(1), stale]), conflict)
+  assert.deepEqual(inventory([submission(1), submission(2, p => { p.review.body = "changed" })]), conflict)
+})
+
+test("a conflict excludes only the disputed review", () => {
+  const independent = submission(3, p => {
+    p.review.id = 28
+    p.review.html_url = "https://github.com/org/demo/pull/23#pullrequestreview-28"
+  })
+  const disputed = submission(2, p => { p.review.state = "approved" })
+  const result = inventory([submission(1), independent, disputed])
+  assert.deepEqual(result.sources.map(source => source.eventId), ["28"])
+  assert.deepEqual(result.excluded, { conflictingVersions: 2 })
+})
+
+test("the batch fails closed on replay or a receipt that supplies its own trust settings", () => {
+  const first = submission(1)
+  const other = randomBytes(32)
+  for (const invalid of [
+    { deliveryId: first.deliveryId.toUpperCase() }, { deliveryId: "" }, { signature: "" },
+    { secret: other, signature: "sha256=" + createHmac("sha256", other).update(first.body).digest("hex") },
+  ]) {
+    assert.throws(() => inventory([first, { ...submission(2), ...invalid }]), /Invalid review/)
+  }
+  assert.throws(() => reviewInventory({ repository, repositoryId: 13, secret,
+    deliveries: [{ ...first, repositoryId: 12 }] }), /Invalid review/)
 })

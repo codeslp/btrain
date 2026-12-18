@@ -5,19 +5,30 @@ already has an original [submitted review delivery](https://docs.github.com/en/w
 Ordinary repository events can show a newer head. Leave their event-time head
 unknown. The reader does not register a webhook, open a port or fetch reviews.
 
-```js
-import { reviewWitness } from "./review-witness.mjs"
-import { prAnnotationCandidates } from "./pr-readiness.mjs"
+Pass the complete local set of submitted reviews to the inventory on each
+run. The trusted host supplies one repository identity and secret separately.
 
-const result = reviewWitness({
-  repository, repositoryId, capturedAt, body, signature, secret,
+```js
+import { reviewInventory } from "./review-witness.mjs"
+
+const { sources, excluded } = reviewInventory({
+  repository, repositoryId, secret, deliveries,
 })
-// Include earlier verified submissions for the repository when detecting conflicts.
-const { eligible, excluded } = prAnnotationCandidates([...previousSources, result.source])
 ```
 
-The trusted host keeps the previously verified sources in `previousSources`.
-It supplies the expected GitHub.com owner/name and numeric
+Each entry in `deliveries` contains the original `deliveryId` (UUID),
+`body`, `signature` and `capturedAt`. An invalid receipt or repeated
+delivery ID rejects the batch. Keep the original receipts in the trusted
+collector. This in-memory check cannot detect replay across partial batches.
+
+`sources` contains the earliest verified snapshot for each eligible review.
+`excluded` counts receipts by reason. A stale submission that conflicts
+with another version excludes both. The inventory writes nothing. Keep
+these sources separate from polling snapshots, which can share the same
+source ID without proving the event-time head. For one receipt, use
+`reviewWitness` to inspect the verified source and its candidate or stale status.
+
+The trusted host supplies the expected GitHub.com owner/name and numeric
 repository ID from its configuration. Use a UTC receipt timestamp ending
 in Z with seconds or milliseconds. Pass the original body bytes (at most
 1 MiB) and the repository webhook secret as Buffers. Supply the original
