@@ -219,7 +219,8 @@ describe("bundled reverse-engineering skills", () => {
       assert.match(text, /that record is never the firewall reviewer's confirmation/)
       assert.match(text, /issue lane, which locks exactly `<build-folder>\/spec\.md` and `<build-folder>\/spec\.sha`/)
       assert.match(text, /fixed only by a new firewall issue, never by editing `spec\.sha`/)
-      assert.match(text, /git log -1 --format='%an %s' -- <build-folder>\/spec\.md <build-folder>\/spec\.sha/)
+      assert.match(text, /test "\$\(git log -1 --format=%H -- <build-folder>\/spec\.md\)" = "\$issue"/, "each file's own last commit must be the issue commit")
+      assert.match(text, /git diff --quiet "\$issue" -- <build-folder>\/spec\.md <build-folder>\/spec\.sha/, "uncommitted bytes must match the issue commit")
       assert.match(text, /it writes `spec\.sha` only after comparing the copy with the hash in `provenance\.md`/)
       assert.match(text, /firewall reviewer compares the build folder's `spec\.sha`/)
       assert.match(await read("clean-room-rebuild", "references/obligation-ledger.md"), /`spec\.sha` in this folder/)
@@ -238,6 +239,7 @@ describe("bundled reverse-engineering skills", () => {
       assert.match(text, /After the squash merge, close `provenance\.md`/)
       assert.match(text, /Never record the pre-squash branch head anywhere/)
       assert.match(text, /update any test or fixture that asserts a rewritten string, then run the full suites on the rewritten tree/)
+      assert.match(text, /repeat the scan, the rewrite and the full suites over the whole tree/)
     })
 
     it("does not count unknown evidence as a pass", async () => {
