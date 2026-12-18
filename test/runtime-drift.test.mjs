@@ -79,7 +79,7 @@ test("the CLI isolates Git redirection and ignores a relative git executable", t
   const { root, bin } = fixture(t)
   const other = fixture(t)
   const script = join(process.cwd(), "scripts/runtime-drift.mjs")
-  const env = { ...process.env, PATH: bin + ":/usr/bin:/bin", GIT_DIR: join(other.root, ".git"),
+  const env = { ...process.env, BTRAIN_EXPECTED_ORIGIN: root, PATH: bin + ":/usr/bin:/bin", GIT_DIR: join(other.root, ".git"),
     GIT_WORK_TREE: other.root, GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "url./nonexistent/.insteadOf",
     GIT_CONFIG_VALUE_0: root }
   const run = () => spawnSync(process.execPath, [script, root, join(root, "repos.json")], { cwd: root, env })
@@ -94,7 +94,7 @@ test("CLI reports current, drift and invalid inputs without logging private valu
   const { root, bin } = fixture(t)
   const args = [root, join(root, "repos.json")]
   const run = (...extra) => spawnSync(process.execPath, ["scripts/runtime-drift.mjs", ...args, ...extra],
-    { encoding: "utf8", env: { ...process.env, PATH: bin + ":/usr/bin:/bin" } })
+    { encoding: "utf8", env: { ...process.env, BTRAIN_EXPECTED_ORIGIN: root, PATH: bin + ":/usr/bin:/bin" } })
   assert.equal(run().status, 0)
   const file = join(root, "receipt")
   writeFileSync(file, "{}")
@@ -143,4 +143,20 @@ test("Git failures retain an exit status and a safe reason without exposing the 
   assert.deepEqual(result.issues, ["upstream-unverified"])
   assert.match(result.upstreamError, /exit 128.*repository/)
   assert.equal(JSON.stringify(result).includes("private-missing-origin"), false)
+})
+
+test("a pinned origin refuses local URL changes and rewrites before remote lookup", t => {
+  const { root, check, git } = fixture(t)
+  const pinned = () => check({ expectedOrigin: root })
+  assert.deepEqual(pinned().issues, [])
+  const other = join(root, "untrusted-remote")
+  git("config", "url." + other + ".insteadOf", root)
+  for (const url of [root, other]) {
+    git("remote", "set-url", "origin", url)
+    const report = pinned()
+    assert.deepEqual(report.issues, ["origin-url"])
+    assert.equal(report.upstream, undefined)
+    assert.equal(report.upstreamError, undefined)
+    assert.equal(JSON.stringify(report).includes(root), false)
+  }
 })

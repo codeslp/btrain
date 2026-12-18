@@ -38,7 +38,7 @@ function started(pid) {
   }).trim()
 }
 
-export function inspectRuntime({ root, registry, searchPath = process.env.PATH ?? "", listener, processInfo = started }) {
+export function inspectRuntime({ root, registry, expectedOrigin, searchPath = process.env.PATH ?? "", listener, processInfo = started }) {
   const issues = new Set()
   const dirs = searchPath.split(delimiter)
   if (!dirs.every(isAbsolute)) issues.add("relative-path")
@@ -59,8 +59,14 @@ export function inspectRuntime({ root, registry, searchPath = process.env.PATH ?
   if (git("status", "--porcelain", "--untracked-files=all", "--", "src", "scripts", "package.json", "chat", "agentchattr", "bth")) issues.add("runtime-changed")
   let upstream, upstreamError
   try {
-    upstream = git("ls-remote", "--exit-code", "origin", "refs/heads/main").split(/\s/)[0]
-    if (head !== upstream) issues.add("upstream-differs")
+    if (expectedOrigin !== undefined && (!expectedOrigin ||
+        git("config", "--get-all", "remote.origin.url") !== expectedOrigin ||
+        git("remote", "get-url", "origin") !== expectedOrigin)) {
+      issues.add("origin-url")
+    } else {
+      upstream = git("ls-remote", "--exit-code", "origin", "refs/heads/main").split(/\s/)[0]
+      if (head !== upstream) issues.add("upstream-differs")
+    }
   } catch (error) {
     upstreamError = error.message
     issues.add("upstream-unverified")
@@ -114,6 +120,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     const [root, registry, receipt, ...extra] = process.argv.slice(2)
     if (!root || !registry || extra.length) throw Error("Invalid arguments")
     const result = inspectRuntime({ root: resolve(root), registry,
+      expectedOrigin: process.env.BTRAIN_EXPECTED_ORIGIN,
       listener: receipt ? readJson(receipt, "listener receipt") : undefined })
     console.log(JSON.stringify(result))
     process.exitCode = result.issues.length ? 1 : 0
