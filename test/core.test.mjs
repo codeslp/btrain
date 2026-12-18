@@ -2646,8 +2646,19 @@ describe("spec 016 WS3: repair decisions and the FR-5 advisory stage", () => {
     assert.equal(update.details["self-repair-audit"], true)
     assert.equal(update.details["transition-advisory"], undefined)
 
-    const cleared = await runBtrain(
+    // The reviewer requested changes immediately before repair (FR-7).
+    assert.match(ownerDeclares.stdout, /repair owner: reviewer/)
+    const refused = await runBtrain(
       ["handoff", "update", "--repo", tmpDir, "--lane", "a", "--status", "in-progress", "--actor", "writer"],
+      tmpDir,
+    )
+    assert.notEqual(refused.code, 0)
+    assert.match(refused.stderr, /Ask the recorded repair owner \(reviewer\)/)
+    assert.match(refused.stderr, /handoff update.*--status in-progress/)
+    assert.doesNotMatch(refused.stderr, /Ask the owner to update|guardian|override/i)
+    assert.deepEqual(await readLaneEvents(tmpDir, "a"), events)
+    const cleared = await runBtrain(
+      ["handoff", "update", "--repo", tmpDir, "--lane", "a", "--status", "in-progress", "--actor", "reviewer"],
       tmpDir,
     )
     assert.equal(cleared.code, 0, cleared.stderr)
@@ -3028,22 +3039,20 @@ describe("spec 016 WS4: designated rows and the remaining advisory legacy rows",
 
     // Roles bundled with a status change still meet the row 20 guards: the owner hands
     // off to needs-review while making a prior author (writer) the reviewer.
+    const beforeBundled = await readLaneEvents(tmpDir, "a")
     const bundled = await runBtrain([...laneNeedsReviewArgs(tmpDir, "a", "third"), "--reviewer", "writer"], tmpDir)
-    assert.equal(bundled.code, 0, bundled.stderr)
-    assert.match(bundled.stdout, /transition-advisory L10: handoff update --reassign \(with --status\)/)
+    assert.equal(bundled.code, 1, bundled.stderr)
+    assert.match(bundled.stderr, /spec 015 L10, enforced/)
     const bundledEvents = await readLaneEvents(tmpDir, "a")
-    const bundledUpdate = lastEventOfType(bundledEvents, "update")
-    assert.equal(bundledUpdate.details["role-advisory"], "L10")
-    assert.equal(bundledUpdate.details["transition-advisory"], "L10")
-    assert.equal(bundledUpdate.after.status, "needs-review")
+    assert.deepEqual(bundledEvents, beforeBundled)
+    assert.equal(lastEventOfType(bundledEvents, "update").after.owner, "third")
+    assert.equal(lastEventOfType(bundledEvents, "update").after.reviewer, "reviewer")
+    assert.equal(lastEventOfType(bundledEvents, "update").after.status, "in-progress")
 
     const priorAuthorAsReviewer = await runBtrain(["handoff", "update", "--repo", tmpDir, "--lane", "a", "--reviewer", "writer", "--actor", "third"], tmpDir)
-    assert.equal(priorAuthorAsReviewer.code, 0, priorAuthorAsReviewer.stderr)
-    assert.match(priorAuthorAsReviewer.stdout, /warning: transition-advisory L10/)
-    events = await readLaneEvents(tmpDir, "a")
-    update = lastEventOfType(events, "update")
-    assert.equal(update.details["transition-advisory"], "L10")
-    assert.ok(update.details.authorHistory.includes("writer"), "the author history persists across the sequence")
+    assert.equal(priorAuthorAsReviewer.code, 1)
+    assert.match(priorAuthorAsReviewer.stderr, /spec 015 L10, enforced/)
+    assert.deepEqual(await readLaneEvents(tmpDir, "a"), bundledEvents)
 
     // Authority alone, on a fresh lane so the author-history guard cannot also fire: the
     // reviewer (a lane agent, not the owner, never an author) hands ownership to a third agent
@@ -3053,15 +3062,13 @@ describe("spec 016 WS4: designated rows and the remaining advisory legacy rows",
       tmpDir,
     )
     assert.equal(freshClaim.code, 0, freshClaim.stderr)
+    const beforeTransfer = await readLaneEvents(tmpDir, "b")
     const ownerChangeByReviewer = await runBtrain(["handoff", "update", "--repo", tmpDir, "--lane", "b", "--owner", "third", "--actor", "reviewer"], tmpDir)
-    assert.equal(ownerChangeByReviewer.code, 0, ownerChangeByReviewer.stderr)
-    assert.match(ownerChangeByReviewer.stdout, /warning: transition-advisory L10/)
-    const freshEvents = await readLaneEvents(tmpDir, "b")
-    const freshUpdate = lastEventOfType(freshEvents, "update")
-    assert.equal(freshUpdate.details["transition-advisory"], "L10")
-    assert.deepEqual(freshUpdate.details.authorHistory, ["third", "writer"])
-    // Leave lane b free for the next test (the accepted advisory update made third the owner).
-    const release = await runBtrain(["handoff", "resolve", "--repo", tmpDir, "--lane", "b", "--summary", "authority probe done", "--actor", "third"], tmpDir)
+    assert.equal(ownerChangeByReviewer.code, 1)
+    assert.match(ownerChangeByReviewer.stderr, /spec 015 L10, enforced/)
+    assert.match(ownerChangeByReviewer.stderr, /Only the owner/)
+    assert.deepEqual(await readLaneEvents(tmpDir, "b"), beforeTransfer)
+    const release = await runBtrain(["handoff", "resolve", "--repo", tmpDir, "--lane", "b", "--summary", "authority probe done", "--actor", "writer"], tmpDir)
     assert.equal(release.code, 0, release.stderr)
   })
 
@@ -3151,17 +3158,17 @@ describe("spec 016 WS4: single-handoff claim over active work (L13)", () => {
     await setActiveAgents(tmpDir, ["WriterBot", "ReviewerBot", "ThirdBot"])
     const claim = await runBtrain(["handoff", "claim", "--repo", tmpDir, "--task", "single reassign", "--owner", "WriterBot", "--reviewer", "ReviewerBot"], tmpDir)
     assert.equal(claim.code, 0, claim.stderr)
+    const eventsFile = path.join(tmpDir, ".btrain", "events", "repo.jsonl")
+    const beforeTransfer = await fs.readFile(eventsFile, "utf8")
     const byReviewer = await runBtrain(["handoff", "update", "--repo", tmpDir, "--owner", "ThirdBot", "--actor", "ReviewerBot"], tmpDir, { BTRAIN_AGENT: "ReviewerBot" })
-    assert.equal(byReviewer.code, 0, byReviewer.stderr)
-    assert.match(byReviewer.stdout, /warning: transition-advisory L10/)
-    const eventsPath = path.join(tmpDir, ".btrain", "events", "repo.jsonl")
-    const events = (await fs.readFile(eventsPath, "utf8")).split("\n").filter(Boolean).map((line) => JSON.parse(line))
-    const update = [...events].reverse().find((event) => event.type === "update")
-    assert.equal(update.details["transition-advisory"], "L10")
-    assert.deepEqual(update.details.authorHistory, ["thirdbot", "writerbot"])
+    assert.equal(byReviewer.code, 1)
+    assert.match(byReviewer.stderr, /spec 015 L10, enforced/)
+    assert.equal(await fs.readFile(eventsFile, "utf8"), beforeTransfer)
+    const transferred = await runBtrain(["handoff", "update", "--repo", tmpDir, "--owner", "ThirdBot", "--actor", "WriterBot"], tmpDir, { BTRAIN_AGENT: "WriterBot" })
+    assert.equal(transferred.code, 0, transferred.stderr)
     const byOwner = await runBtrain(["handoff", "update", "--repo", tmpDir, "--reviewer", "WriterBot", "--actor", "ThirdBot"], tmpDir, { BTRAIN_AGENT: "ThirdBot" })
-    assert.equal(byOwner.code, 0, byOwner.stderr)
-    assert.match(byOwner.stdout, /warning: transition-advisory L10/, "a prior author cannot become the reviewer")
+    assert.equal(byOwner.code, 1)
+    assert.match(byOwner.stderr, /spec 015 L10, enforced/)
     // Leave the handoff resolved for the L13 test that follows (ThirdBot owns it now).
     const release = await runBtrain(["handoff", "resolve", "--repo", tmpDir, "--summary", "single reassign done", "--actor", "ThirdBot"], tmpDir, { BTRAIN_AGENT: "ThirdBot" })
     assert.equal(release.code, 0, release.stderr)

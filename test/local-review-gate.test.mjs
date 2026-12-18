@@ -5,7 +5,7 @@ import os from "node:os"
 import path from "node:path"
 import { execFile } from "node:child_process"
 import { promisify } from "node:util"
-import { checkHandoff, getRepoPaths, listActiveOverrides, readProjectConfig } from "../src/brain_train/core.mjs"
+import { patchHandoff, checkHandoff, getRepoPaths, listActiveOverrides, readProjectConfig } from "../src/brain_train/core.mjs"
 import {
   activateLocalReviewFallback,
   buildReviewerDispatchPrompt,
@@ -15,6 +15,7 @@ import {
   driveReviewerOutage,
   enforceLocalReview,
   evaluateLocalReviewFallback,
+  assignBackupReviewer,
   EVIDENCE_SOURCE_RUNNER_EXIT,
   FALLBACK_REFUSALS,
   EXCERPT_MAX_CHARS,
@@ -84,7 +85,7 @@ async function commit(repo, text) {
 // A PR-flow repo with lane a claimed by alpha and reviewed by beta, and a
 // real bare `origin` carrying `main`. The gate reads the base off the remote
 // on every path, so a repo without one cannot exercise it.
-async function withRepo(fn, { single = false } = {}) {
+async function withRepo(fn, { single = false, third = false } = {}) {
   const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "btrain-local-review-")))
   const home = path.join(root, "home")
   const repo = path.join(root, "repo")
@@ -95,7 +96,7 @@ async function withRepo(fn, { single = false } = {}) {
     await git(repo, "config", "user.name", "Test Bot")
     await git(repo, "config", "commit.gpgsign", "false")
     await fs.mkdir(path.join(repo, "src", "a"), { recursive: true })
-    const init = await btrain(["init", repo, "--tracked", "--agent", "alpha", "--agent", "beta", "--core-only", "--no-hooks"], { cwd: repo, home })
+    const init = await btrain(["init", repo, "--tracked", "--agent", "alpha", "--agent", "beta", ...(third ? ["--agent", "gamma"] : []), "--core-only", "--no-hooks"], { cwd: repo, home })
     assert.equal(init.code, 0, init.stderr)
     await fs.appendFile(path.join(repo, ".btrain", "project.toml"), '\n[pr_flow]\nenabled = true\nbase = "main"\n')
     if (single) {
@@ -382,6 +383,88 @@ describe("local peer-review workflow", () => {
     })
   })
 
+  it("allows single-lane re-review with an inferred peer but refuses explicit roles on a linked PR", async () => {
+    await withRepo(async ({ repo, home, headA, baseSha }) => {
+      await git(repo, "remote", "add", "upstream", "https://github.com/o/r.git")
+      const handoff = (args, agent = "alpha") => btrain(["handoff", ...args], { cwd: repo, home, agent })
+      const review = ["update", "--status", "needs-review", "--base", "main", "--no-dispatch", ...REVIEW_CONTEXT]
+      const accept = async (args, actor) => {
+        const result = await handoff(args, actor)
+        assert.equal(result.code, 0, result.stderr)
+      }
+      await accept(review)
+      await accept(["resolve", "--summary", "Peer checks passed"], "beta")
+      await accept(["update", "--status", "pr-review", "--pr", "7"])
+      await withGitHub(repo, headA, baseSha, async ({ setReview }) => {
+        await setReview("CHANGES_REQUESTED")
+        await runPrPoll(repo, { actor: "alpha", apply: true })
+        assert.equal((await laneA(repo)).status, "changes-requested")
+        const explicit = await handoff([...review, "--reviewer", "beta"])
+        assert.notEqual(explicit.code, 0)
+        assert.match(explicit.stderr, /L10/)
+        assert.equal((await laneA(repo)).status, "changes-requested")
+        // Preserve the recorded identity across a display-case change.
+        const config = path.join(repo, ".btrain", "project.toml")
+        await fs.writeFile(config, (await fs.readFile(config, "utf8")).replaceAll('"beta"', '"BETA"'))
+        await accept(review)
+        assert.equal((await laneA(repo)).status, "needs-review")
+        const events = await readLaneEvents(repo)
+        const backup = await assignBackupReviewer(repo, { actor: "alpha", reviewer: "gamma" })
+        assert.equal(backup.ok, false)
+        assert.match(backup.reason, /L10/)
+        assert.deepEqual(await readLaneEvents(repo), events)
+        assert.equal((await laneA(repo)).reviewer, "beta")
+      })
+    }, { single: true, third: true })
+  })
+
+  it("rechecks bundled reviewer authority after a concurrent ownership round trip", async (t) => {
+    await withRepo(async ({ repo, home }) => {
+      const mkdir = fs.mkdir
+      let published
+      // Interleave two real CLI writes just before the registry mutex.
+      t.mock.method(fs, "mkdir", async (file, ...args) => {
+        if (path.basename(file).startsWith("locks.json.lock.pending-") && !published) {
+          for (const [agent, owner] of [["alpha", "gamma"], ["gamma", "alpha"]]) {
+            const result = await btrain(["handoff", "update", "--lane", "a", "--owner", owner], { cwd: repo, home, agent })
+            assert.equal(result.code, 0, result.stderr)
+          }
+          published = await readLaneEvents(repo, "a")
+        }
+        return mkdir(file, ...args)
+      })
+      await assert.rejects(patchHandoff(repo, {
+        lane: "a", actor: "alpha", status: "needs-review", reviewer: "gamma", base: "main",
+        "no-dispatch": true, preflight: "read the lane", changed: "src/a/feature.mjs",
+        verification: ["node --test", "[X] code-simplifier passed"], gap: "none",
+        why: "check role authority", "review-ask": "check the race",
+      }), /reassignment inputs changed before publication/)
+      assert.ok(published)
+      assert.deepEqual(await readLaneEvents(repo, "a"), published)
+      assert.equal((await laneA(repo)).reviewer, "beta")
+    }, { third: true })
+  })
+
+  it("retains the linked lane reviewer after a roster rename or removal", async () => {
+    await withRepo(async ({ repo, home, headA, baseSha }) => {
+      await git(repo, "remote", "add", "upstream", "https://github.com/o/r.git")
+      await handOff(repo, home)
+      await finishPeerReview(repo, home)
+      await linkApprovedPr(repo, home)
+      await withGitHub(repo, headA, baseSha, async ({ setReview }) => {
+        await setReview("CHANGES_REQUESTED")
+        await poll(repo, { apply: true })
+        const config = path.join(repo, ".btrain", "project.toml")
+        const original = await fs.readFile(config, "utf8")
+        for (const name of ["BETA", "delta"]) {
+          await fs.writeFile(config, original.replaceAll('"beta"', JSON.stringify(name)))
+          await handOff(repo, home)
+          assert.equal((await laneA(repo)).reviewer, "beta")
+        }
+      })
+    }, { third: true })
+  })
+
   it("requires fresh local review after bot feedback before requests or clearance", async () => {
     await withRepo(async ({ repo, home, headA, baseSha }) => {
       await git(repo, "remote", "add", "upstream", "https://github.com/o/r.git")
@@ -588,12 +671,13 @@ describe("local peer-review workflow", () => {
   })
 
   for (const field of ["owner", "reviewer"]) {
-    it(`keeps a same-claim work grant after ${field} reassignment during pr-review`, async () => {
+    it(`keeps a same-claim work grant after rejected ${field} reassignment during pr-review`, async () => {
       await withRepo(async ({ repo, home }) => {
         await linkPr(repo, home)
         await grantLocalReview(repo, home)
         const update = await btrain(["handoff", "update", "--lane", "a", `--${field}`, field === "owner" ? "beta" : "alpha"], { cwd: repo, home })
-        assert.equal(update.code, 0, update.stderr)
+        assert.equal(update.code, 1)
+        assert.match(update.stderr, /spec 015 L10, enforced/)
         await gate(repo)
         await gate(repo)
         assert.equal((await readLaneEvents(repo, "a")).filter((event) => event.type === "override-consumed").length, 1)
@@ -609,7 +693,7 @@ describe("local peer-review workflow", () => {
           await grantLocalReview(repo, home)
           const [pending] = await listActiveOverrides(repo)
           const update = await btrain(["handoff", "update", "--lane", "a", `--${field}`,
-            field === "owner" ? "beta" : "alpha"], { cwd: repo, home })
+            "gamma"], { cwd: repo, home })
           assert.equal(update.code, 0, update.stderr)
           const ready = await btrain(["handoff", "update", "--lane", "a", "--status", "ready-for-pr"], { cwd: repo, home })
           assert.equal(ready.code, 0, ready.stderr)
@@ -624,7 +708,7 @@ describe("local peer-review workflow", () => {
           assert.ok(events.some((event) => event.type === "override-retired" && event.details.overrideId === pending.id))
           assert.equal(events.filter((event) => event.type === "override-consumed").length, 0)
           await assert.rejects(gate(repo), noPeerReview)
-        })
+        }, { third: true })
       })
     }
   }

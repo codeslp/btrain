@@ -67,10 +67,7 @@ for (const mode of ["contract", "implementation"]) {
   })
 }
 
-// The active-status slices of L6 and L10 are untouched by the idle
-// retirement: contract mode keeps its existing reasons for them, and the
-// implementation mirror still accepts them (they stay advisory).
-test("active lanes: the non-idle L6 and L10 slices keep their existing modeling", () => {
+test("active lanes reject reassignment by an outsider in both modes", () => {
   for (const mode of ["contract", "implementation"]) {
     const model = idleModel(mode)
     assert.deepEqual(model.claim({ lane: "x", owner: "alpha", reviewer: "beta", files: ["src/a/"] }), { ok: true })
@@ -82,7 +79,7 @@ test("active lanes: the non-idle L6 and L10 slices keep their existing modeling"
       assert.deepEqual(reassign, { ok: false, reason: "reassign-requires-lane-agent" })
     } else {
       assert.deepEqual(rescope, { ok: true })
-      assert.deepEqual(reassign, { ok: true })
+      assert.deepEqual(reassign, { ok: false, reason: "reassign-requires-lane-agent" })
     }
   }
 })

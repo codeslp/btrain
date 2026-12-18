@@ -5758,6 +5758,17 @@ function enteredChangesRequestedViaPrPoll(events, current) {
 }
 
 async function resolveReassignInputs(repoRoot, config, { laneId = "", existingCurrent, updates, transitionEvent, actor = "" }) {
+  // Lane mode normally infers a reviewer after validation. A replacement
+  // must pass the role guards first, including on a damaged linked lane.
+  if (laneId && updates.status === "needs-review" && updates.reviewer === undefined) {
+    const inferred = inferPeerReviewer({
+      actor, currentReviewer: existingCurrent.reviewer, owner: updates.owner,
+      currentOwner: existingCurrent.owner, configuredAgents: getConfiguredAgentNames(config),
+    })
+    if (inferred && inferred.toLowerCase() !== normalizeAgentName(existingCurrent.reviewer).toLowerCase()) {
+      updates.reviewer = inferred
+    }
+  }
   // Role guards apply whenever a role is supplied, even when a --status change
   // is the primary transition event (spec 015 row 20 rides along).
   const reassigning = updates.owner !== undefined || updates.reviewer !== undefined
@@ -5855,6 +5866,23 @@ async function resolveReassignInputs(repoRoot, config, { laneId = "", existingCu
     distinctReviewer: reassigning ? (!!nextOwnerKey && !!nextReviewerKey && nextOwnerKey !== nextReviewerKey) : undefined,
     responsibleActor,
     authorHistory: [...new Set([...authorHistory, nextOwnerKey].filter(Boolean))].sort(),
+    // The caller builds the event before taking the registry mutex. Refuse
+    // publication if any role input changed, including a new author after
+    // an ownership transfer back to the original owner. Do not spend the
+    // prepared override or publish a stale author list on that path.
+    assertCurrent: async (latest) => {
+      if (!reassigning) return
+      const history = authorHistorySinceClaim(await readWorkflowEvents(repoRoot, config, laneId), latest)
+      const changed = ["owner", "reviewer", "prNumber", "status", "lastUpdated"]
+        .some(key => latest[key] !== existingCurrent[key])
+      if (changed || history.size !== authorHistory.size || [...history].some(name => !authorHistory.has(name))) {
+        throw new BtrainError({
+          message: "Lane reassignment inputs changed before publication.",
+          reason: "The lane or its author history changed while the role update was pending.",
+          fix: "Read the lane and retry the update against its current roles.",
+        })
+      }
+    },
     // Row 20's guard inputs that patchHandoff spreads into its gate calls.
     gateFacts: reviewerLabAllowed === undefined ? {} : { reviewerLabAllowed },
     // Spends the same-lab-review override this reassignment relies on. Called
@@ -6833,6 +6861,7 @@ async function patchHandoff(repoRoot, options) {
         command: "btrain handoff update --status pr-review", actor: resolvedActor,
         allow: options["allow-pr"] === true, flag: "--allow-pr",
       })
+      return options["allow-pr"] === true && !!resolvedActor
     }
     if (getPrFlowConfig(config).enabled && current.status === "needs-review" &&
         nextStatus === "pr-review" && !options.transitionEvent) {
@@ -6842,7 +6871,6 @@ async function patchHandoff(repoRoot, options) {
       })
     }
   }
-
   // `--pr` is a PR acquisition at every status, and with no status at all:
   // the lane's own history has to authorize it (`local_review.mjs`).
   const requirePrLinkAuthorization = async (source) => {
@@ -6920,13 +6948,13 @@ async function patchHandoff(repoRoot, options) {
       const transitionEvent = classifyTransitionEvent(options, existingCurrent.status, nextStatus)
       // spec 005 FR-5 reassignment (Q8, swap policy A-i): who may change which
       // role, and whether the resulting reviewer was ever an author of this
-      // task. The history is read once here (FR-12: the gate reads no files).
+      // task. Recheck this snapshot under the mutex before publishing.
       const reassign = await resolveReassignInputs(repoRoot, config, { laneId, existingCurrent, updates, transitionEvent, actor: resolvedActor })
       const prFlowChangesRequested = existingCurrent.status === "changes-requested"
         ? enteredChangesRequestedViaPrPoll(await readWorkflowEvents(repoRoot, config, laneId), existingCurrent)
         : false
       // A role change bundled with another mutation still meets the row 20
-      // guards; a miss records L10 alongside the primary transition.
+      // guards. A rejected reassignment also stops the primary transition.
       const roleAdvisory = reassign.reassigning && transitionEvent !== "handoff update --reassign"
         ? advisoryRowId(applyTransition(existingCurrent, "handoff update --reassign", {
             to: existingCurrent.status,
@@ -6940,12 +6968,12 @@ async function patchHandoff(repoRoot, options) {
       const localReviewFallbackCurrent = await readFallbackCurrent(laneId)
       let matchedRow = null
       const validateStructuralTransition = (source) => {
-        checkLocalReview(source, nextStatus)
+        const prDelegate = checkLocalReview(source, nextStatus)
         const transition = applyTransition(source, transitionEvent, {
           to: nextStatus,
           actor: resolvedActor,
           prFlowEnabled: getPrFlowConfig(config).enabled,
-          localReviewFallbackCurrent,
+          localReviewFallbackCurrent, prDelegate,
           prLinked: !!(updates.prNumber || source.prNumber),
           prFlowChangesRequested,
           reasonCode: reasonMetadata.reasonCode,
@@ -7001,8 +7029,8 @@ async function patchHandoff(repoRoot, options) {
             fix: `Pass --reviewer <other-agent> explicitly, or add more agents with \`btrain agents add --repo . --agent <name>\`.`,
           })
         }
-
-        updates.reviewer = inferredReviewer
+        const samePeer = normalizeAgentName(inferredReviewer).toLowerCase() === normalizeAgentName(existingCurrent.reviewer).toLowerCase()
+        if (updates.reviewer !== undefined || !samePeer) updates.reviewer = inferredReviewer
       }
 
       if (options.status !== undefined && options.next === undefined) {
@@ -7193,7 +7221,6 @@ async function patchHandoff(repoRoot, options) {
           detail: "spec 005 FR-5 reassignment: owner-only owner changes, no prior author as reviewer, distinct roles",
         }))
       }
-
       // Publish the active-status handoff inside the lock mutex so that
       // a concurrent release-lane audit cannot observe stale (inactive)
       // status between lock acquisition and handoff publication.
@@ -7202,6 +7229,7 @@ async function patchHandoff(repoRoot, options) {
         const publishUpdate = async () => {
           const latestCurrent = await readLaneState(repoRoot, config, laneId)
           await requirePrLinkAuthorization(latestCurrent)
+          await reassign.assertCurrent(latestCurrent)
           validateStructuralTransition(latestCurrent)
           if (options.status === "needs-review" && (
             latestCurrent.reviewHead !== existingCurrent.reviewHead || latestCurrent.reviewBase !== existingCurrent.reviewBase
@@ -7252,8 +7280,8 @@ async function patchHandoff(repoRoot, options) {
         fix: `Pass --reviewer <other-agent> explicitly, or add more agents with \`btrain agents add --repo . --agent <name>\`.`,
       })
     }
-
-    updates.reviewer = inferredReviewer
+    const samePeer = normalizeAgentName(inferredReviewer).toLowerCase() === normalizeAgentName(existingCurrent.reviewer).toLowerCase()
+    if (updates.reviewer !== undefined || !samePeer) updates.reviewer = inferredReviewer
   }
 
   if (options.status !== undefined && options.next === undefined) {
@@ -7283,14 +7311,14 @@ async function patchHandoff(repoRoot, options) {
         distinctReviewer: singleReassign.distinctReviewer,
       }).row, existingCurrent, { to: existingCurrent.status })
     : ""
-  checkLocalReview(existingCurrent, nextStatus)
+  const prDelegate = checkLocalReview(existingCurrent, nextStatus)
   await requirePrLinkAuthorization(existingCurrent)
   await pinReviewRevision(existingCurrent)
   const singleTransition = applyTransition(existingCurrent, transitionEvent, {
     to: nextStatus,
     actor: resolvedActor,
     prFlowEnabled: getPrFlowConfig(config).enabled,
-    localReviewFallbackCurrent: await readFallbackCurrent(""),
+    prDelegate, localReviewFallbackCurrent: await readFallbackCurrent(""),
     prLinked: !!(updates.prNumber || existingCurrent.prNumber),
     prFlowChangesRequested: singlePrFlowChangesRequested,
     reasonCode: reasonMetadata.reasonCode,
@@ -8986,7 +9014,7 @@ function isConfiguredActor(configuredAgents, actor) {
 // own lane. Returns the event fields and the warning lines to print.
 function stageStatusUpdateAdvisory({ row, event, existingCurrent, nextStatus, statusChanging, resolvedActor, configuredAgents }) {
   if (!statusChanging) {
-    // spec 016 WS4: non-status updates (rescope/resync L6, reassignment L10,
+    // spec 016 WS4: non-status updates (rescope/resync L6,
     // metadata L12) and pr-poll outcomes from an undesignated source (L5) are
     // accepted with a record and a generic warning until enforcement.
     const advisory = advisoryRowId(row, existingCurrent, { to: nextStatus })
@@ -10974,7 +11002,7 @@ async function runLoop({
           //
           // A refusal is not an error here: the need is recorded, the
           // dispatch still runs, and its exit is the evidence the fallback
-          // needs. The owner can then reassign by hand.
+          // needs. Manual reassignment has the same no-linked-PR guard.
           const reassign = async ({ reviewer, actor }) => {
             const assigned = await local.assignBackupReviewer(repoRoot, { laneId, reviewer, actor })
             if (assigned.ok) {

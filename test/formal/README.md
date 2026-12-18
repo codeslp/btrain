@@ -331,7 +331,7 @@ direct PR-link shortcut. After enforcement of these two in-progress paths, the s
 98 tests with no candidate findings. Other L3 and L5 source states stay in
 advisory mode. Other seeds can still surface those or other legacy paths.
 
-Run from any checkout. This command reads the registry, the pruned-evidence
+Run from the root of the candidate checkout. This command reads the registry, the pruned-evidence
 snapshots, and event logs only. It includes disabled repositories and test
 registrations. Missing event directories have no events to inspect; missing
 checkouts or malformed logs are explicit gaps and cannot establish
@@ -339,12 +339,13 @@ quiescence unless the ledger explains them.
 
 ```sh
 node --input-type=module <<'JS'
+import { blocksAuthorityRollout } from "./src/brain_train/transitions.mjs"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 const home = process.env.BRAIN_TRAIN_HOME || path.join(os.homedir(), ".btrain")
 const { repos } = JSON.parse(fs.readFileSync(path.join(home, "repos.json"), "utf8"))
-const rows = {}, gaps = []
+const rows = {}, gaps = [], authority = {}
 let withEvents = 0, snapshotEvents = 0
 const tally = (event, repository) => {
   const ids = new Set([event.details?.["transition-advisory"], event.details?.["role-advisory"]].filter(Boolean))
@@ -355,6 +356,17 @@ const tally = (event, repository) => {
     }
     const row = rows[id] ??= { count: 0, idle: 0, last: "", lastIdle: "", repository: "" }
     row.count += 1
+    if (["L3", "L4", "L10"].includes(id)) {
+      const gate = authority[id] ??= { count: 0, latest: null, bound: null }
+      if (blocksAuthorityRollout(id, event)) {
+        gate.count++
+        const time = Date.parse(event.recordedAt)
+        if (!gate.latest || time > Date.parse(gate.latest)) {
+          gate.latest = new Date(time).toISOString()
+          gate.bound = new Date(time + 7 * 86400000).toISOString()
+        }
+      }
+    }
     if (String(event.before?.status ?? "").trim().toLowerCase() === "idle") {
       row.idle += 1
       if (event.recordedAt > row.lastIdle) row.lastIdle = event.recordedAt
@@ -388,7 +400,7 @@ for (const file of fs.existsSync(auditDir) ? fs.readdirSync(auditDir).filter(fil
     for (const gap of entryGaps) gaps.push(`Pruned ${entry.path}: ${gap}`)
   }
 }
-console.log(JSON.stringify({ registered: repos.length, withEvents, snapshotEvents, rows, gaps }, null, 2))
+console.log(JSON.stringify({ registered: repos.length, withEvents, snapshotEvents, rows, authority, gaps }, null, 2))
 JS
 ```
 
@@ -447,6 +459,69 @@ JS
     Use `handoff update` for a note on a resolved lane. A second resolve
     now fails without changing events or locks. Re-run the registry audit
     before merge. L3, L4 and L10 remain subject to their own audit.
+
+16. **Draft under FR-5 hold.** The December 14 audit covered all 25
+    registrations, 16 event directories and one preserved advisory event.
+    The same 11 historical gaps as entry 15 were reported. The 14-day
+    minimum has elapsed. The following rows still have recent activity.
+
+    | Row | Events | Latest event (UTC) | Seven-day bound (UTC) |
+    | --- | ---: | --- | --- |
+    | L3 | 160 | 2026-12-13T04:52:09.879Z | 2026-12-20T04:52:09.879Z |
+    | L4 | 449 | 2026-12-14T17:03:42.100Z | 2026-12-21T17:03:42.100Z |
+    | L10 | 105 | 2026-12-14T04:19:12.239Z | 2026-12-21T04:19:12.239Z |
+
+    **Merge audit under the December 14 FR-5 amendment.** The table
+    above preserves the full history. For this draft use the command's
+    `authority` bounds below. Recheck all registrations and snapshots
+    immediately before merge. A missing or invalid timestamp or any
+    unexplained gap prevents clearance. Keep the 14-day minimum and
+    require seven days since every applicable event. The 11 historical
+    gaps above are unchanged.
+
+    | Scope | Count | Latest applicable event (UTC) | Seven-day bound (UTC) |
+    | --- | ---: | --- | --- |
+    | L3 enforced sources | 38 | 2026-11-20T03:08:39.035Z | 2026-11-27T03:08:39.035Z |
+    | L4 actor checks | 54 | 2026-12-03T16:44:22.331Z | 2026-12-10T16:44:22.331Z |
+    | L10 all | 105 | 2026-12-14T04:19:12.239Z | 2026-12-21T04:19:12.239Z |
+
+    A legitimate owner resume remains in the raw L4 history without
+    extending the actor check window. Count uncertain cases, including
+    possible feedback returns by non-owners. The latest L10 event changed
+    the reviewer of a linked PR. That is a real enforcement conflict.
+
+    Seed `1812621964` exposed an omitted owner check in implementation
+    mode. A plain resolve from `ready-to-merge` runs `requirePrOwner`
+    even without a linked PR. The harness checks both paths for the
+    reviewer and a third agent. It never supplies `--allow-merge`.
+    Contract mode retains its stricter PR termination rule.
+
+    The generated commands model ordinary PR links only. They never
+    request `--allow-pr`. The delegate exception for initial linkage is
+    exercised separately by `test/cli-internal-options.test.mjs` and
+    `test/transitions.test.mjs`. Extend the mirror before generating that
+    flag or the owner-only predicate will report a false divergence.
+
+    Both modes preserve the recorded reviewer on an implicit re-review,
+    including after a roster case change or removal. A missing or invalid
+    reviewer that requires replacement must pass the role gate. An absent
+    repair owner can still cause the loop to nominate the lane owner, but
+    that nomination cannot authorize a repair clear. The L4 repair check
+    covers the exit to `in-progress` only. The separate L3 transition from
+    repair to `needs-review` remains advisory.
+    Neither a manual role flag nor `assignBackupReviewer` may reassign that
+    linked lane. Outage evidence and fallback retain their own gates.
+    A link update without an explicit PR number can reuse an existing
+    number without rechecking the local approval fold in that write.
+    The later request and clearance checks still require current approval.
+
+    Keep counting historical `role-advisory` records from earlier builds.
+    The draft rejects all L10 violations before publishing an event, so
+    the role warning branches in both paths of `patchHandoff` are dormant.
+    Remove them together with the function span update in the separately
+    maintained decomposition inventory. Explicit role flags still select
+    reassignment even if their values match. Row 19 covers status identity
+    without role flags.
 
 Mirror maintenance: after PR #33 the implementation mirror still accepted
 terminal PR outcomes from any status, so implementation mode reported a
@@ -522,12 +597,18 @@ that only carry another lane's reviewed work.
   FR-5 audit found the last L14 event on November 19 at 03:50 UTC across
   25 registrations and the preserved snapshots. The seven-day bound expired
   November 26. The historical checkout gaps are described above.
-- Reassignment (spec 015 row 20, Q8) is generated (`reassign` command; mirror
-  `reassign` with the author history); every contract rejection on an active
-  lane maps to the candidate label `reassign-authorization`, which persists
-  during the spec 015 FR-5 advisory window like the other legacy labels. An
-  idle source is `reassign-from-idle`, enforced since 2026-10-13 (entry 13)
-  and not a candidate: both sides reject it.
+- Reassignment (spec 015 row 20, Q8) now requires the same role, source,
+  linkage, distinctness and author-history checks in both modes. See
+  `test/core.test.mjs` for status updates bundled with role changes.
+- The status-update checks reject non-owner handoff and re-handoff, a
+  non-owner resuming work after changes or linking a PR, and a repair
+  clear by someone other than the responsible actor. Identity updates
+  remain row 19. Other L4 advisories retain their separate window.
+- **Merge prerequisite** Re-run the FR-5 audit above and use the
+  `authority` bounds in entry 16. The December 14 audit places the earliest
+  possible merge at 2026-12-21T04:19:12.239Z, subject to later events.
+  To check the original failing seed for regressions, expect no candidates from
+  `BTRAIN_FORMAL_SEED=1060033892 BTRAIN_FORMAL_RUNS=15 npm run test:formal`.
 - Metadata-only updates (spec 015 row 19) are generated as `metadata` (a
   reassign draw with neither role). A non-lane agent's update maps to the
   candidate label `metadata-actor-unchecked` (L12), which persists during the

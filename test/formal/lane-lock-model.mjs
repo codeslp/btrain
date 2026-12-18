@@ -169,7 +169,8 @@ export class LaneLockModel {
   #applyUpdateEffects(s, status, actor, reason) {
     if (status === "repair-needed") {
       s.reasonCode = reason || "invalid-handoff"
-      s.repairOwner = s.lastActor || s.owner || actor
+      // A reason-only rewrite preserves the actor assigned at entry.
+      s.repairOwner ||= s.lastActor || s.owner || actor
     } else {
       s.reasonCode = ""
       s.repairOwner = ""
@@ -254,31 +255,26 @@ export class LaneLockModel {
   // or changes-requested without a linked PR; the owner reassigns the owner;
   // either lane agent reassigns the reviewer; roles stay distinct; no author
   // of the task becomes its reviewer. Ownership transfer makes the new owner
-  // the responsible actor. Implementation mirror: during the spec 015 FR-5
-  // window every case is accepted with an L10 advisory record, so the
-  // mirror applies the same effects without the guards.
+  // the responsible actor. Both modes enforce the same reassignment guards.
   reassign({ lane, actor, owner, reviewer }) {
     const s = this.lane(lane)
     if (this.mode === "implementation" && !s.fileExists) return this.#reject("no-handoff-file")
-    // spec 015 FR-5 enforcement (2026-10-13): the idle source of L10 is
-    // retired. An unclaimed lane has no roles to reassign (spec 005 FR-5), and
-    // the transition gate rejects it in the implementation, so both modes do.
+    // Both modes enforce all of L10 (ledger entries 13 and 16).
+    // Idle and resolved lanes need a new claim before reassignment.
     if (s.status === "idle") return this.#reject("reassign-from-idle")
     if (s.status === "resolved") return this.#reject("resolved-via-update-forbidden")
     const newOwner = owner ?? s.owner
     const newReviewer = reviewer ?? s.reviewer
     const ownerChanged = newOwner !== s.owner
     const reviewerChanged = newReviewer !== s.reviewer
-    if (this.mode === "contract") {
-      if (!["in-progress", "needs-review", "changes-requested"].includes(s.status) || s.prNumber) {
-        return this.#reject("reassign-from-invalid-status")
-      }
-      if (ownerChanged && actor !== s.owner) return this.#reject("reassign-owner-requires-owner")
-      if (!ownerChanged && ![s.owner, s.reviewer].includes(actor)) return this.#reject("reassign-requires-lane-agent")
-      if (reviewerChanged && ![s.owner, s.reviewer].includes(actor)) return this.#reject("reassign-requires-lane-agent")
-      if (newOwner === newReviewer) return this.#reject("reassign-roles-not-distinct")
-      if (reviewerChanged && [...s.authors, newOwner].includes(newReviewer)) return this.#reject("reassign-reviewer-is-author")
+    if (!["in-progress", "needs-review", "changes-requested"].includes(s.status) || s.prNumber) {
+      return this.#reject("reassign-from-invalid-status")
     }
+    if (ownerChanged && actor !== s.owner) return this.#reject("reassign-owner-requires-owner")
+    if (!ownerChanged && ![s.owner, s.reviewer].includes(actor)) return this.#reject("reassign-requires-lane-agent")
+    if (reviewerChanged && ![s.owner, s.reviewer].includes(actor)) return this.#reject("reassign-requires-lane-agent")
+    if (newOwner === newReviewer) return this.#reject("reassign-roles-not-distinct")
+    if (reviewerChanged && [...s.authors, newOwner].includes(newReviewer)) return this.#reject("reassign-reviewer-is-author")
     s.owner = newOwner
     s.reviewer = newReviewer
     if (ownerChanged && !s.authors.includes(newOwner)) s.authors = [...s.authors, newOwner]
@@ -419,14 +415,21 @@ export class LaneLockModel {
       return this.#reject("lock-state-mismatch")
     }
 
-    // The implementation mirror enforces the L3 retirement for in-progress.
+    // The implementation mirror enforces the owner and repair-owner checks.
     // Other legacy updates keep their advisory behavior and lock checks.
     if (this.mode === "implementation") {
       if (!s.fileExists) return this.#reject("no-handoff-file")
       if (this.#coverageMismatch(lane)) return this.#reject("lock-state-mismatch")
-      if (s.status === "in-progress" && status === "needs-review" && actor !== s.owner) {
+      if (["in-progress", "changes-requested"].includes(s.status) && status === "needs-review" && actor !== s.owner) {
         return this.#reject("needs-review-requires-owner")
       }
+      if (status === "in-progress" && s.status === "changes-requested" && actor !== s.owner)
+        return this.#reject("in-progress-requires-owner")
+      if (status === "in-progress" && s.status === "repair-needed" && actor !== s.repairOwner)
+        return this.#reject("repair-clear-requires-repair-owner")
+      if (status === "pr-review" && actor !== s.owner &&
+          (s.status === "ready-for-pr" || (s.status === "changes-requested" && (s.prNumber || pr) && s.prFeedbackEntered)))
+        return this.#reject("pr-review-requires-owner")
       // Every modeled update target is an active status: patchHandoff
       // requires locked files and re-acquires them from the handoff record.
       if (s.lockedFiles.length === 0) return this.#reject("active-status-needs-locks")
@@ -519,7 +522,7 @@ export class LaneLockModel {
       }
       if (s.status === "repair-needed") {
         // spec 006 FR-15: the responsible repair actor clears the repair.
-        const responsible = s.repairOwner || s.owner
+        const responsible = s.repairOwner
         if (actor !== responsible) return this.#reject("repair-clear-requires-repair-owner")
       } else if (actor !== s.owner) {
         return this.#reject("in-progress-requires-owner")
@@ -598,6 +601,12 @@ export class LaneLockModel {
       // line 77 reconciliation): a linked lane, including PR-flow
       // changes-requested, terminates only through its PR outcome.
       return this.#reject("resolve-from-pr-flow-status")
+    }
+
+    // resolveHandoff checks requirePrOwner before a ready-to-merge
+    // resolve, even without a linked PR. Generated calls never delegate.
+    if (this.mode === "implementation" && this.prFlowEnabled && s.status === "ready-to-merge" && actor !== s.owner) {
+      return this.#reject("merge-requires-owner")
     }
 
     if (this.prFlowEnabled && s.status === "needs-review" && !final) {

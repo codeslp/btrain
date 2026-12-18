@@ -52,7 +52,7 @@ import {
 const SIGNAL_FIXTURES = path.resolve(
   path.dirname(new URL(import.meta.url).pathname), "..", "fixtures", "runner-signals",
 )
-import { TransitionRejection } from "../../src/brain_train/transitions.mjs"
+import { applyTransition, TransitionRejection } from "../../src/brain_train/transitions.mjs"
 import { LaneLockModel } from "./lane-lock-model.mjs"
 
 const ENABLED = process.env.BTRAIN_FORMAL === "1"
@@ -413,15 +413,12 @@ const CANDIDATE_REASON_LABELS = new Map([
   // `resolve-from-idle`, `rescope-from-idle`, and `reassign-from-idle` are
   // not candidates: the idle-lane legacy paths (spec 015 L2, and the idle
   // source of L6 and L10) are enforced since 2026-10-13 (README ledger entry
-  // 13), so an implementation that accepts one again is an unknown
+  // 13). Entry 16 covers all remaining L10 sources. Acceptance is an unknown
   // divergence and fails the run. `approve-uncovered-lane` (L9, retired by
   // spec 023 WS3, ledger entry 14) is not a candidate either.
   ["resolve-requires-lane-actor", "resolve-actor-unchecked"],
   ["ready-for-pr-entry-requires-reviewer", "resolve-actor-unchecked"],
   ["resolve-from-pr-flow-status", "resolve-from-pr-flow"],
-  ["needs-review-requires-owner", "update-actor-unchecked"],
-  ["pr-review-requires-owner", "update-actor-unchecked"],
-  ["in-progress-requires-owner", "update-actor-unchecked"],
   ["needs-review-from-invalid-status", "update-source-status"],
   ["pr-review-from-invalid-status", "update-source-status"],
   ["ready-to-merge-requires-clear-bots", "update-source-status"],
@@ -433,17 +430,10 @@ const CANDIDATE_REASON_LABELS = new Map([
   ["rescope-from-invalid-status", "rescope-authorization"],
   ["repair-rescope-requires-guardian", "rescope-authorization"],
   ["resync-requires-owner", "rescope-authorization"],
-  // spec 015 row 20 (Q8): accepted with an L10 record during the FR-5 window.
-  ["reassign-from-invalid-status", "reassign-authorization"],
-  ["reassign-owner-requires-owner", "reassign-authorization"],
-  ["reassign-requires-lane-agent", "reassign-authorization"],
-  ["reassign-roles-not-distinct", "reassign-authorization"],
-  ["reassign-reviewer-is-author", "reassign-authorization"],
   // spec 015 row 19 actor: a non-lane agent's metadata update is accepted with
   // an L12 record during the FR-5 window.
   ["metadata-update-requires-lane-agent", "metadata-actor-unchecked"],
   ["repair-resolve-before-escalation", "repair-resolve-before-escalation"],
-  ["repair-clear-requires-repair-owner", "update-actor-unchecked"],
 ])
 
 // No designated drift remains after the drift-repair lane — the three
@@ -1263,6 +1253,55 @@ for (const { name, modes = ["contract", "implementation"], steps, x } of [
   }
 }
 
+// Ledger entry 16. PR ownership and local approval are checked before row
+// selection, so also exercise both L4 link guards directly.
+test("lane authority checks the actor on initial PR linkage and feedback return", { skip: !ENABLED }, () => {
+  for (const status of ["ready-for-pr", "changes-requested"]) {
+    const link = (actor) => applyTransition({ status, owner: "alpha" }, "handoff update --status", {
+      actor, to: "pr-review", prFlowEnabled: true, prLinked: true, prFlowChangesRequested: status === "changes-requested",
+    })
+    assert.throws(() => link("gamma"), { rowId: "L4" })
+    assert.doesNotThrow(() => link("alpha"))
+  }
+})
+
+for (const mode of ["contract", "implementation"]) {
+  test(`lane authority rejects unauthorized writes without changing the lane (${mode} mode)`, { skip: !ENABLED }, async () => {
+    const update = (status, actorSel = "third") => ({ t: "update", lane: "x", status, actorSel })
+    const cases = [
+      [{ t: "claim", lane: "x", owner: "alpha", reviewer: "beta", files: ["src/a/"] }],
+      [{ t: "reassign", lane: "x", actorSel: "reviewer", owner: "gamma" }, /L10/],
+      [update("needs-review"), /L3/],
+      [update("repair-needed", "owner")],
+      [update("in-progress"), /L4/],
+      [update("in-progress", "owner")],
+      [xInReview],
+      [{ t: "requestChanges", lane: "x", actorSel: "reviewer" }],
+      [update("needs-review"), /L3/],
+      [update("in-progress"), /L4/],
+      [xInReview],
+      [{ t: "resolve", lane: "x", actorSel: "reviewer", final: false }],
+      [update("pr-review"), /requires the lane owner/],
+      [update("pr-review", "owner")],
+      [{ t: "prOutcome", lane: "x", actorSel: "owner", outcome: "feedback" }],
+      [update("pr-review"), /Local peer review must finish/],
+    ]
+    const { designatedTally, candidateTally, trace } = await executeSequence(mode, cases.map(([cmd]) => cmd))
+    assert.equal(designatedTally.size, 0)
+    assert.equal(candidateTally.size, 0)
+    assert.equal(trace.length, cases.length)
+    for (const [index, step] of trace.entries()) {
+      const [, rejection] = cases[index]
+      assert.equal(step.modelOk, !rejection, `step ${index}: ${step.modelReason}`)
+      assert.equal(step.realOk, step.modelOk, `step ${index}: ${step.realError}`)
+      if (rejection) {
+        assert.match(step.realError, rejection)
+        assert.deepEqual(step.realState.x, trace[index - 1].realState.x)
+      }
+    }
+  })
+}
+
 // Regression witness for ledger entry 14 (spec 023 WS3, L9 retired): the
 // reviewer's approval of a review lane whose registry entries are gone is
 // refused in both modes, re-acquires nothing, and leaves the lane in review.
@@ -1288,7 +1327,7 @@ for (const mode of ["contract", "implementation"]) {
 
 // Regression witnesses for ledger entry 13 (spec 015 FR-5 enforcement,
 // 2026-10-13): a lane nobody has claimed refuses resolve (L2), --files (the
-// idle source of L6), and --owner/--reviewer (the idle source of L10). Seed
+// idle source of L6), and --owner/--reviewer (L10, now enforced in full). Seed
 // 1167269621 tallied all three; the transition gate now rejects them before
 // any write, so model and implementation agree in both modes, the lane stays
 // idle with no records, and it is still claimable afterwards.
@@ -1740,3 +1779,28 @@ test(
     }
   },
 )
+
+// Seed 1812621964. The generator sends no --allow-merge delegation.
+// Exercise the normal path as well as the unlinked advisory entry.
+for (const [entry, steps] of Object.entries({
+  linked: sameStatusPaths["ready-to-merge"],
+  // Enter through an approved lane before linking a PR. This still
+  // exercises the owner check after premature merge updates are retired.
+  unlinked: [...toPrReview.slice(0, 2), { t: "update", lane: "x", actorSel: "owner", status: "ready-to-merge" }],
+})) {
+  for (const actorSel of ["reviewer", "third"]) {
+    test(`plain resolve from ready-to-merge requires the owner (${entry}, ${actorSel})`, { skip: !ENABLED }, async () => {
+      const { trace } = await executeSequence("implementation", [
+        { t: "claim", lane: "x", owner: "alpha", reviewer: "beta", files: ["src/a/"] },
+        ...steps,
+        { t: "resolve", lane: "x", actorSel, final: false },
+      ])
+      const step = trace.at(-1)
+      assert.equal(step.modelOk, false)
+      assert.equal(step.realOk, false)
+      assert.match(step.realError, /resolving the merged PR/)
+      assert.equal(step.realState.x.status, "ready-to-merge")
+      assert.deepEqual(step.realState.x.registry, ["src/a/"])
+    })
+  }
+}
