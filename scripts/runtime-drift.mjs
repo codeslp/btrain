@@ -56,7 +56,7 @@ export function inspectRuntime({ root, registry, searchPath = process.env.PATH ?
   const head = git("rev-parse", "HEAD")
   const tree = git("rev-parse", "HEAD:src/brain_train")
   if (git("rev-parse", "--abbrev-ref", "HEAD") !== "main") issues.add("not-main")
-  if (git("status", "--porcelain", "--", "src", "scripts", "package.json", "chat", "agentchattr", "bth")) issues.add("runtime-changed")
+  if (git("status", "--porcelain", "--untracked-files=all", "--", "src", "scripts", "package.json", "chat", "agentchattr", "bth")) issues.add("runtime-changed")
   let upstream, upstreamError
   try {
     upstream = git("ls-remote", "--exit-code", "origin", "refs/heads/main").split(/\s/)[0]

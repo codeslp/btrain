@@ -110,7 +110,8 @@ test("CLI reports current, drift and invalid inputs without logging private valu
 })
 
 test("chat code and other drift stay visible with malformed or empty registrations", t => {
-  const { root, check } = fixture(t)
+  const { root, git, check } = fixture(t)
+  git("config", "status.showUntrackedFiles", "no")
   mkdirSync(join(root, "agentchattr"))
   writeFileSync(join(root, "agentchattr", "wrapper.py"), "changed")
   const registry = join(root, "repos.json")
