@@ -26,11 +26,21 @@ Block bad review handoffs before they reach the reviewer.
    - Block when the tier requires context but there is neither a receipt nor an explicit
      skip/gap. Provider availability itself remains a soft gate.
 5. **Native advisory evidence** — inspect the planning hint in `btrain handoff --lane <id>`.
-   When enabled, confirm the rule on the final commit with `btrain formal decide` if the
-   inputs changed. The transition to needs-review assesses the committed diff and checks
-   applicable contracts once before dispatch. Use `btrain formal show --lane <id>` to inspect
-   the resulting packet. Keep private paths and traces local. Record missing observations
-   as gaps. The independent reviewer cites the current digest and disposition.
+   When the repository opts into native advisory checks, run this sequence. It is the same
+   sequence `speckit-formal` gives, so writer and reviewer use the same commands:
+   1. Operator, once, in an unscoped session: `btrain formal doctor`.
+   2. Writer, on the final commit: `final=$(git rev-parse HEAD)`, then
+      `btrain formal assess --lane <id> --base <Base> --head "$final"`.
+   3. Writer, for each finding ID the assessment reports:
+      `btrain formal decide --lane <id> --contract <finding-id> --action <model|covered|defer|ordinary> --head "$final"`
+      (with `--source` and `--heading` for `model`, and `--reason` and `--revisit` for the others).
+      A decision is valid only on its commit, so repeat steps 2 and 3 after any further commit.
+   4. btrain: the transition to needs-review checks the applicable contracts once before dispatch.
+   5. Writer: inspect the packet with `btrain formal show --lane <id>`.
+   6. Reviewer only: cite `formal <digest-prefix> accept`, `formal <digest-prefix> request changes`,
+      or `formal <digest-prefix> defer <reason>`. The writer never cites a disposition.
+
+   Keep private paths and traces local. Record missing observations as gaps.
    Preserve all existing project checks below.
 
    **Formal-impact gate** — classify the lane before you run verification:
