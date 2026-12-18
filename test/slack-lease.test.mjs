@@ -307,3 +307,26 @@ describe("stop and pause flags", () => {
     }
   })
 })
+
+it("a stop consumed immediately after creation still counts as a successful request", async t => {
+  const dir = await slackDir()
+  const target = path.join(dir, STOP_FILE)
+  const originalWrite = fs.writeFile
+  const originalOpen = fs.open
+  let consumed = false
+  async function consume(file) {
+    if (file === target) consumed = await consumeStop(dir)
+  }
+  t.mock.method(fs, "writeFile", async (file, ...args) => {
+    await originalWrite(file, ...args)
+    await consume(file)
+  })
+  t.mock.method(fs, "open", async (file, ...args) => {
+    const handle = await originalOpen(file, ...args)
+    await consume(file)
+    return handle
+  })
+  await requestStop(dir)
+  assert.equal(consumed, true)
+  assert.equal(await stopRequested(dir), false)
+})

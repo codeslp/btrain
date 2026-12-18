@@ -18,6 +18,7 @@ import { clearPause } from "./deliver.mjs"
 import { listEntries, readDeliveryState } from "./outbox.mjs"
 import { deliverToTarget, deliveryTarget } from "./target.mjs"
 import { getListenerSettings } from "./config.mjs"
+import { installListener } from "./install.mjs"
 import { createListener } from "./listen.mjs"
 import { clearPaused, leasePath, readLeaseHolder, requestStop } from "./lease.mjs"
 import { LOCK_STALE_MS } from "./lock.mjs"
@@ -290,6 +291,18 @@ async function status(readers, io) {
 // live lease, which it names. It prints one line for each action and never
 // message text or the token.
 async function listen(options, readers, io) {
+  if (options.install !== undefined) {
+    try {
+      if (options.install !== true || options.stop || options.resume) {
+        throw new Error("Use --install separately from listener controls.")
+      }
+      await installListener(readers, io)
+      return 0
+    } catch (error) {
+      io.err("btrain slack listen --install: " + error.message)
+      return 1
+    }
+  }
   const home = btrainHome(io.env)
   const slackDir = path.join(home, "slack")
   if (options.resume) {
