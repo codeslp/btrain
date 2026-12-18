@@ -1,3 +1,4 @@
+// See docs/runtime-drift.md for setup and exit codes.
 // Local, read-only probe. Never run an executable from a registered project.
 import { execFileSync } from "node:child_process"
 import { accessSync, constants, readFileSync, realpathSync, statSync } from "node:fs"
@@ -25,7 +26,7 @@ function started(pid) {
   }).trim()
 }
 
-export function inspectRuntime({ root, registry, searchPath = process.env.PATH, listener, processInfo = started }) {
+export function inspectRuntime({ root, registry, searchPath = process.env.PATH ?? "", listener, processInfo = started }) {
   const issues = new Set()
   const dirs = searchPath.split(delimiter)
   if (!dirs.every(isAbsolute)) issues.add("relative-path")
@@ -42,8 +43,8 @@ export function inspectRuntime({ root, registry, searchPath = process.env.PATH, 
   if (git("rev-parse", "--show-prefix")) throw Error("Expected checkout root")
   const head = git("rev-parse", "HEAD")
   const tree = git("rev-parse", "HEAD:src/brain_train")
-  if (git("branch", "--show-current") !== "main") issues.add("not-main")
-  if (git("status", "--porcelain", "--", "src", "scripts", "package.json", "chat", "bth")) issues.add("runtime-changed")
+  if (git("rev-parse", "--abbrev-ref", "HEAD") !== "main") issues.add("not-main")
+  if (git("status", "--porcelain", "--", "src", "scripts", "package.json", "chat", "agentchattr", "bth")) issues.add("runtime-changed")
   let upstream
   try {
     upstream = git("ls-remote", "--exit-code", "origin", "refs/heads/main").split(/\s/)[0]
@@ -51,7 +52,7 @@ export function inspectRuntime({ root, registry, searchPath = process.env.PATH, 
   } catch { issues.add("upstream-unverified") }
 
   const repos = readJson(registry, "registry")?.repos
-  if (!Array.isArray(repos) || !repos.length) throw Error("Empty registry")
+  if (!Array.isArray(repos)) throw Error("Invalid registry")
   const commands = new Map()
   const bins = readJson(join(root, "package.json"), "package metadata")?.bin
   if (!bins?.btrain || !bins.bth) throw Error("Missing btrain or bth command")
@@ -65,7 +66,10 @@ export function inspectRuntime({ root, registry, searchPath = process.env.PATH, 
   }
   let overrides = 0
   for (const repo of repos) {
-    if (typeof repo?.path !== "string" || !isAbsolute(repo.path)) throw Error("Expected absolute repository path")
+    if (typeof repo?.path !== "string" || !isAbsolute(repo.path)) {
+      issues.add("invalid-registration")
+      continue
+    }
     try {
       if (!statSync(repo.path).isDirectory()) issues.add("repository-unavailable")
     } catch { issues.add("repository-unavailable") }

@@ -29,7 +29,7 @@ function fixture(t) {
   return { root, git, bin, check }
 }
 
-test("a linked CLI needs no Slack setup and never executes consumer programs", t => {
+test("linked commands pass without a listener receipt and count overrides per project", t => {
   const { root, bin, check } = fixture(t)
   assert.deepEqual(check().issues, [])
   assert.equal(check().repositories, 1)
@@ -75,16 +75,16 @@ test("an unavailable registration and a relative PATH are never marked current",
   assert.equal(JSON.stringify(report).includes(root), false)
 })
 
-test("the CLI ignores inherited Git redirection and never runs a project-local git", t => {
+test("the CLI isolates Git redirection and ignores a relative git executable", t => {
   const { root, bin } = fixture(t)
   const other = fixture(t)
   const script = join(process.cwd(), "scripts/runtime-drift.mjs")
   const env = { ...process.env, PATH: bin + ":/usr/bin:/bin", GIT_DIR: join(other.root, ".git"),
-    GIT_WORK_TREE: other.root, GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "remote.origin.url",
-    GIT_CONFIG_VALUE_0: "/nonexistent" }
+    GIT_WORK_TREE: other.root, GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "url./nonexistent/.insteadOf",
+    GIT_CONFIG_VALUE_0: root }
   const run = () => spawnSync(process.execPath, [script, root, join(root, "repos.json")], { cwd: root, env })
   writeFileSync(join(root, "bth"), "edited")
-  assert.ok(JSON.parse(run().stdout).issues.includes("runtime-changed"))
+  assert.deepEqual(JSON.parse(run().stdout).issues, ["runtime-changed"])
   writeFileSync(join(root, "git"), "#!/bin/sh\nexit 17\n", { mode: 0o755 })
   env.PATH = ".:" + env.PATH
   assert.ok(JSON.parse(run().stdout).issues.includes("relative-path"))
@@ -107,4 +107,19 @@ test("CLI reports current, drift and invalid inputs without logging private valu
   }
   rmSync(join(bin, "btrain"))
   assert.ok(JSON.parse(run().stdout).issues.includes("btrain-link"))
+})
+
+test("chat code and other drift stay visible with malformed or empty registrations", t => {
+  const { root, check } = fixture(t)
+  mkdirSync(join(root, "agentchattr"))
+  writeFileSync(join(root, "agentchattr", "wrapper.py"), "changed")
+  const registry = join(root, "repos.json")
+  assert.ok(check().issues.includes("runtime-changed"))
+  writeFileSync(registry, JSON.stringify({ repos: [null, { path: root }] }))
+  const result = check({ searchPath: "" })
+  for (const issue of ["runtime-changed", "invalid-registration", "btrain-link", "relative-path"]) {
+    assert.ok(result.issues.includes(issue), issue)
+  }
+  writeFileSync(registry, JSON.stringify({ repos: [] }))
+  assert.equal(check().repositories, 0)
 })
