@@ -117,14 +117,20 @@ test("CLI performs one isolated fallback, persists recovery and never inherits A
   const head = git("rev-parse", "HEAD")
   const script = fileURLToPath(new URL("../scripts/review-route.mjs", import.meta.url))
   const invoke = (...args) => spawnSync(process.execPath, [script, ...args], { cwd, encoding: "utf8",
-    env: { HOME: cwd, PATH: cwd + path.delimiter + process.env.PATH, GIT_DIR: "/wrong-repository",
+    env: { HOME: cwd, PATH: cwd + path.delimiter + process.env.PATH, GIT_DIR: "/wrong-repository", USER: "untrusted-parent",
       OPENAI_API_KEY: randomUUID(), ANTHROPIC_BASE_URL: "sentinel", BTRAIN_AGENT: "sentinel" } })
   const run = () => invoke("run", base, head, "openai", "included")
   assert.notEqual(run().status, 0)
   writeFileSync(policy, JSON.stringify(routes), { mode: 0o600 })
   const auth = 'if (process.argv[2] === "auth") { console.log(JSON.stringify({loggedIn:true,authMethod:"claude.ai",apiProvider:"firstParty",subscriptionType:"max"})); process.exit(0) }'
-  install("claude", auth + ';console.error("HTTP 503 Service Unavailable"); process.exit(1)')
+  const nativeUser = `
+    if (process.env.USER !== require("node:os").userInfo().username ||
+        process.env.OPENAI_API_KEY || process.env.ANTHROPIC_BASE_URL || process.env.BTRAIN_AGENT ||
+        process.env.GIT_DIR) process.exit(1)
+  `
+  install("claude", nativeUser + auth + ';console.error("HTTP 503 Service Unavailable"); process.exit(1)')
   install("agent", `
+    if (process.env.USER) process.exit(1)
     if (process.argv[2] === "status") {
       console.log(JSON.stringify({status:"authenticated",isAuthenticated:true,hasAccessToken:true,hasRefreshToken:true}))
       process.exit(0)
@@ -162,6 +168,23 @@ test("CLI performs one isolated fallback, persists recovery and never inherits A
   assert.equal(denied.attemptMaxMs, 22 * 60000)
   assert.equal(denied.report, "private finding")
   assert.equal(JSON.parse(invoke("status").stdout).history.length, 4)
+  writeFileSync(statePath, JSON.stringify(state))
+  install("claude", `
+    if (process.argv[2] !== "auth") process.exit(2)
+    console.log(JSON.stringify({loggedIn:false, authMethod:"none", apiProvider:"firstParty"}))
+    process.exit(1)
+  `)
+  const signedOut = JSON.parse(run().stdout)
+  assert.equal(signedOut.attempts[0].outcome, "auth")
+  assert.equal(signedOut.attempts[0].retryAt - signedOut.attempts[0].finishedAt, 15 * 60000)
+  assert.equal(signedOut.report, "private finding")
+  writeFileSync(statePath, JSON.stringify(state))
+  // A failed probe cannot authorize the client, even if the JSON looks valid.
+  install("claude", auth.replace("exit(0)", "exit(1)") +
+    ';console.log(JSON.stringify({type:"result",subtype:"success",result:"wrong route"}))')
+  const failedProbe = JSON.parse(run().stdout)
+  assert.equal(failedProbe.attempts[0].outcome, "failure")
+  assert.equal(failedProbe.report, "private finding")
   writeFileSync(statePath, JSON.stringify(state))
   install("claude", auth + ';console.log(JSON.stringify({type:"result",subtype:"success",result:"unexpected",model:"gpt-5"}))')
   const mismatch = run()
