@@ -6,6 +6,8 @@ import os from "node:os"
 import { execFile } from "node:child_process"
 import { promisify } from "node:util"
 import { createHash } from "node:crypto"
+import { gunzipSync } from "node:zlib"
+import { pathToFileURL } from "node:url"
 import { lessonStore } from "../src/brain_train/harness/lessons.mjs"
 
 async function fixture(t) {
@@ -526,4 +528,39 @@ test("a missing detail ticket cannot mint a fresh pointer for an eligible note",
     assert.equal(await author.dispatch(query, item => item, missing), null)
     assert.equal(await author.expand(missing, query), null)
   }
+})
+
+test("a second npm installation receives the lesson code without the source project’s evidence", async t => {
+  const { root, author, reviewer, input, query } = await fixture(t)
+  const target = await fixture(t)
+  // Stage only package inputs. Never pack the developer's working directory.
+  for (const name of ["package.json", ".gitignore", "src"]) {
+    await fs.cp(path.resolve(name), path.join(root, name), { recursive: true })
+  }
+  if ((await fs.readdir(".")).includes(".npmignore")) await fs.copyFile(".npmignore", path.join(root, ".npmignore"))
+  const note = await author.propose(input)
+  await reviewer.change(note, "verify")
+  const pointer = await author.lookup(query)
+  assert.equal(await author.expand(pointer, query), input.observation)
+  await fs.mkdir(path.join(root, ".btrain"))
+  await fs.writeFile(path.join(root, ".btrain", "private-trace.json"), JSON.stringify({ id: note.id }))
+
+  const npm = async (...args) => (await promisify(execFile)("npm", [
+    ...args, "--offline", "--ignore-scripts", "--no-audit", "--no-fund",
+  ], { cwd: target.root, env: { HOME: target.root, PATH: process.env.PATH } })).stdout
+  const [pkg] = JSON.parse(await npm("pack", root, "--json"))
+  const tarball = path.join(target.root, pkg.filename)
+  const archive = gunzipSync(await fs.readFile(tarball))
+  for (const marker of [note.id, input.check, input.observation]) {
+    assert.equal(archive.includes(marker), false, "private evidence in package")
+  }
+
+  await npm("install", "--prefix", target.root, tarball)
+  const installed = path.join(target.root, "node_modules", "btrain", "src", "brain_train", "harness", "lessons.mjs")
+  const { lessonStore: installedStore } = await import(pathToFileURL(installed).href)
+  const consumer = installedStore(target.opts)
+  assert.equal(await consumer.lookup(query), null)
+  const local = await consumer.propose({ ...input, source: target.input.source, observation: "consumer only" })
+  await installedStore({ ...target.opts, actor: "beta" }).change(local, "verify")
+  assert.equal(await consumer.expand(await consumer.lookup(query), query), "consumer only")
 })
