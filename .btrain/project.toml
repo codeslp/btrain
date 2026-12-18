@@ -2,8 +2,14 @@
 name = "btrain"
 
 [agents]
-reviewer_default = "codex-reviewer"
-writer_default = "codex"
+# 2026-12-18: the codex CLI is not installed on the maintainer's Mac, where
+# only Claude and Grok run, so a lane that defaulted to codex or
+# codex-reviewer never dispatched. Claude writes and Grok (cursor-reviewer,
+# lab xai) reviews from another lab. The Codex agents stay in `active` for
+# any machine that has the CLI; assign them explicitly with --owner or
+# --reviewer.
+reviewer_default = "cursor-reviewer"
+writer_default = "claude"
 # PR #70 (2026-09-22) made this list Codex-only. Every lane since PR #92 has
 # been owned by claude and reviewed by claude-reviewer, so doctor reported the
 # repo unhealthy on each of them. The list now names the agents that work here.
@@ -118,12 +124,15 @@ advise_on = ["lock_overlap", "drift", "packet_truncated"]
 # The reviewers the evidenced reviewer-outage fallback must clear, in order
 # (spec 002, "The evidenced reviewer-outage fallback"). Without this list the
 # chain is derived from the roster, which gives the same two names here; it is
-# written down so a roster change cannot quietly leave the assigned Codex peer
-# as the only reviewer the fallback waits for. The fallback then needs a
-# provider quota error from Codex *and* from the cross-lab Cursor reviewer,
-# observed by btrain on each provider's own channel.
+# written down so a roster change cannot quietly leave one peer as the only
+# reviewer the fallback waits for. Grok (cursor-reviewer) is the default
+# reviewer and comes first; claude-reviewer is the backup, and as a same-lab
+# reviewer for a claude lane it still needs the audited same-lab override.
+# The fallback needs a provider quota error from each of them, observed by
+# btrain on each provider's own channel. codex-reviewer is left out because
+# the codex CLI is not installed here, so it never reports a quota error.
 [review]
-reviewer_order = ["codex-reviewer", "cursor-reviewer"]
+reviewer_order = ["cursor-reviewer", "claude-reviewer"]
 
 # Other features retain their defaults.
 # Owner opt-in for btrain only (specs 024 and 025). A listener must also
