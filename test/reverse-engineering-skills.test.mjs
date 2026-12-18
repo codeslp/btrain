@@ -224,6 +224,7 @@ describe("bundled reverse-engineering skills", () => {
       assert.doesNotMatch(text, /list of matching strings from \*our\* code goes back to the build side/)
       assert.match(text, /nothing about it goes to the build side: not the text, not file paths or line numbers, not the patch/)
       assert.match(text, /After the build lane releases its locks, the firewall reviewer rewrites each match/)
+      assert.match(text, /no build session may read the rewrite lane's commits or diffs/)
     })
 
     it("does not count unknown evidence as a pass", async () => {

@@ -12,7 +12,8 @@
       "clean-room-rebuild/SKILL.md": [
         "5c499ff37a9b6c3bec2b7efe23815dfcf68d7fd5daee5eaf669ea3a25bff9758",
         "cf758b32974da4c7fa63695a6b655ac0a203b8a72e96a20cf2a46c4bc6286f08",
-        "e954ff84b8e945ef73b554ace5de94734b8f0a5cb07de279b9c008130e22af55"
+        "e954ff84b8e945ef73b554ace5de94734b8f0a5cb07de279b9c008130e22af55",
+        "f626189d9180cb5a6e7f1c5275657f6c362c994701d390372038fe551ff31596"
       ],
       "clean-room-rebuild/references/behavior-spec-template.md": [
         "40b45c918c2f87201481be8a1436738d4dbf34f091aeb7bffdce84ac42442dec",
@@ -59,7 +60,8 @@
       "mutation-round/SKILL.md": [
         "296f565a39f218022c3162ed05333fcad33880323d3bc6450b0a8be2042c297a",
         "4b10e73f895237c064fac6aa941f03b1ffc56d752280f91a256871ef60c439b3",
-        "773ffc45a38476066e13cade0f8c18bc8250cff90fdf7bff3846953c2091daad"
+        "773ffc45a38476066e13cade0f8c18bc8250cff90fdf7bff3846953c2091daad",
+        "a3b185feadadb18e9e3e2dc0fb0c53aa6940f3ad914bf2f1dde5c870b9d99120"
       ],
       "pre-handoff/SKILL.md": [
         "00a9d52bc5c002bd88aabf71f7a483cdd0949ebb69847fe5920606b8223c42b8",
@@ -242,7 +244,8 @@
       "clean-room-rebuild/SKILL.md": [
         "5c499ff37a9b6c3bec2b7efe23815dfcf68d7fd5daee5eaf669ea3a25bff9758",
         "cf758b32974da4c7fa63695a6b655ac0a203b8a72e96a20cf2a46c4bc6286f08",
-        "e954ff84b8e945ef73b554ace5de94734b8f0a5cb07de279b9c008130e22af55"
+        "e954ff84b8e945ef73b554ace5de94734b8f0a5cb07de279b9c008130e22af55",
+        "f626189d9180cb5a6e7f1c5275657f6c362c994701d390372038fe551ff31596"
       ],
       "clean-room-rebuild/references/behavior-spec-template.md": [
         "40b45c918c2f87201481be8a1436738d4dbf34f091aeb7bffdce84ac42442dec",
@@ -289,7 +292,8 @@
       "mutation-round/SKILL.md": [
         "296f565a39f218022c3162ed05333fcad33880323d3bc6450b0a8be2042c297a",
         "4b10e73f895237c064fac6aa941f03b1ffc56d752280f91a256871ef60c439b3",
-        "773ffc45a38476066e13cade0f8c18bc8250cff90fdf7bff3846953c2091daad"
+        "773ffc45a38476066e13cade0f8c18bc8250cff90fdf7bff3846953c2091daad",
+        "a3b185feadadb18e9e3e2dc0fb0c53aa6940f3ad914bf2f1dde5c870b9d99120"
       ],
       "pre-handoff/SKILL.md": [
         "47437358f36c3942c21ec7e68a4ac2a5b0594eac43fae5a580ef8ba78b1661c8",

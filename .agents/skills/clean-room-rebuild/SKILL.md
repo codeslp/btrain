@@ -108,7 +108,7 @@ For each module in build order:
 ### Phase 5. Distinctiveness and close-out
 
 1. Give the rebuild its own name, branding, and copy. If the repo has a voice or brand skill, write user-facing copy with it.
-2. The firewall reviewer (never the build side, and never the study author, who does not write product code) scans our code and UI strings against the study-side captures for long verbatim matches. A long match is the target's expression, so nothing about it goes to the build side: not the text, not file paths or line numbers, not the patch. After the build lane releases its locks, the firewall reviewer rewrites each match that is not a short functional term, in our own words, in a separate rewrite lane that locks only those files. The build lane does not resume work on those files after the rewrite.
+2. The firewall reviewer (never the build side, and never the study author, who does not write product code) scans our code and UI strings against the study-side captures for long verbatim matches. A long match is the target's expression, so nothing about it goes to the build side: not the text, not file paths or line numbers, not the patch. After the build lane releases its locks, the firewall reviewer rewrites each match that is not a short functional term, in our own words, in a separate rewrite lane that locks only those files. A rewrite commit's deleted lines are the matched text, so no build session may read the rewrite lane's commits or diffs (`git show`, `git log -p`, the PR diff). Phase 5 runs after the build work is finished. If build work on those files must continue later, start a new build session from the current tree, and do not tell it which lines the rewrite changed.
 3. Revisit the Phase 1 checklist and the ledger. Report answered, partial, and unresolved items honestly.
 4. Close `provenance.md` with a dated closing entry: the spec content hash the build used and the commit the build branched from. Do not try to record the commit that contains the closing entry; a file cannot name the commit that adds it. Record the final implementation commit outside the tracked file, in the btrain handoff (`Verification run`) or the PR description.
 
@@ -120,7 +120,7 @@ For each module in build order:
 - The study folder is outside the repo, and its path appears nowhere the build session reads.
 - Every in-scope obligation has an owner, fixtures for each required case type, and a passing test that names its ID.
 - End-to-end parity has no unexplained divergence.
-- The verbatim-match scan is clean, and no matched target text reached the build side.
+- The verbatim-match scan is clean, no matched target text reached the build side, and no build session read the rewrite lane's commits or diffs.
 - The study and build sessions were different agents, and the build session never had the target in context.
 
 ## btrain handoff

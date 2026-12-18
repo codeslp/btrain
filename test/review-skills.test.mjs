@@ -86,7 +86,8 @@ describe("bundled review skills", () => {
     // no .git, so `git` inside it walks up to the author's tree.
     it("mutation-round restores a snapshot by copy and never runs git there", async () => {
       const text = await read("mutation-round")
-      assert.match(text, /In a snapshot, never run `git checkout`, `git status`, or `git stash`/)
+      assert.match(text, /In a snapshot, never run any `git` command/)
+      assert.match(text, /\*\*Snapshot path\.\*\* Extract a fresh snapshot at the pin commit/, "step 7 needs a git-free revert check")
       assert.match(text, /cp <file>\.orig <file>/)
       assert.match(text, /The revert check in step 7 needs a full run without fail-fast/)
     })

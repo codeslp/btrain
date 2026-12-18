@@ -28,7 +28,7 @@ Show that the tests fail when the code is wrong. Change one thing at a time in t
 
    Install its dependencies there, for example with `npm ci`, or in a venv for Python. Do not run an installer through a symlinked `node_modules`. When you finish, remove the worktree with `git worktree remove --force "${TMPDIR:-/tmp}/mut-<lane>"`.
 
-   If you may not add a worktree, for example because a lane rule keeps you out of the shared `.git`, extract a snapshot instead: `mkdir -p "${TMPDIR:-/tmp}/mut-<lane>" && git archive <lane-head-sha> | tar -x -C "${TMPDIR:-/tmp}/mut-<lane>"`. A snapshot has no `.git` of its own, so any `git` command run inside it walks up to the nearest parent repository, which is the author's tree when `TMPDIR` sits inside the workspace. In a snapshot, never run `git checkout`, `git status`, or `git stash`. Before the first mutant, copy each target to `<file>.orig` inside the snapshot, and restore with `cp <file>.orig <file>`. Check that the restore worked with `cmp <file>.orig <file>`.
+   If you may not add a worktree, for example because a lane rule keeps you out of the shared `.git`, extract a snapshot instead: `mkdir -p "${TMPDIR:-/tmp}/mut-<lane>" && git archive <lane-head-sha> | tar -x -C "${TMPDIR:-/tmp}/mut-<lane>"`. A snapshot has no `.git` of its own, so any `git` command run inside it walks up to the nearest parent repository, which is the author's tree when `TMPDIR` sits inside the workspace. In a snapshot, never run any `git` command (not `checkout`, `status`, `stash`, `restore`, `reset`, `clean`, or any other). Before the first mutant, copy each target to `<file>.orig` inside the snapshot, and restore with `cp <file>.orig <file>`. Check that the restore worked with `cmp <file>.orig <file>`.
 3. **Record the baseline.** Find every suite that imports each target, not only the sibling test, for example with `rg -l "<module name>" test/`. Run them. Record the command, the pass count, and the time. That command is the kill check for every mutant.
 4. **Write the mutants.** Before you run any, write 15 to 30 numbered mutants, M1 to Mn. Give each one a location, the original code, and the change. Use these operators:
    - Negate a guard: `if (!x)` to `if (x)`, or to `if (false)`.
@@ -60,13 +60,18 @@ Show that the tests fail when the code is wrong. Change one thing at a time in t
 
    In Python, use `# M22. ...`.
 
-   Commit the pinning tests before you revert-check them. Then make a throwaway worktree at that commit (or a snapshot, as in step 2), never your own tree:
+   Commit the pinning tests before you revert-check them. Then revert-check them outside your own tree, on the same path you used in step 2:
 
-   ```bash
-   git worktree add --detach "${TMPDIR:-/tmp}/revert-<lane>" <pin-sha>
-   ```
+   - **Worktree path.** Make a throwaway worktree at the pin commit:
 
-   There, run the full suites once without fail-fast to confirm a green baseline at the pin commit. Then apply each survivor's mutant again, run the full suites without fail-fast, confirm that only its new test fails, and restore the file as in step 5 before the next one. Then remove the worktree. Your own tree never holds a mutant, so it has nothing to restore.
+     ```bash
+     git worktree add --detach "${TMPDIR:-/tmp}/revert-<lane>" <pin-sha>
+     ```
+
+     Restore each file with `git checkout -- <file>`, in the throwaway worktree only: in the author's tree that command destroys their uncommitted edits.
+   - **Snapshot path.** Extract a fresh snapshot at the pin commit, as in step 2: `mkdir -p "${TMPDIR:-/tmp}/revert-<lane>" && git archive <pin-sha> | tar -x -C "${TMPDIR:-/tmp}/revert-<lane>"`. Copy each target to `<file>.orig` before the first mutant, restore with `cp <file>.orig <file>`, and check with `cmp`. Never run any `git` command inside it.
+
+   There, run the full suites once without fail-fast to confirm a green baseline at the pin commit. Then apply each survivor's mutant again, run the full suites without fail-fast, confirm that only its new test fails, and restore the file before the next one. Then remove the worktree or the snapshot. Your own tree never holds a mutant, so it has nothing to restore.
 8. **Record the result** in the handoff with `--verification`, for example:
 
    ```bash
