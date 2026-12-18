@@ -3,6 +3,7 @@
 import { createHmac, timingSafeEqual } from "node:crypto"
 import { createSourceSnapshot } from "../../src/brain_train/jev/evidence.mjs"
 import { validCodeRevision } from "../../src/brain_train/jev/manifest.mjs"
+import { prAnnotationCandidates } from "./pr-readiness.mjs"
 
 const positive = n => Number.isSafeInteger(n) && n > 0
 function instant(value) {
@@ -48,4 +49,27 @@ export function reviewWitness(input = {}) {
   })
   return { status: review.commit_id === pr.head.sha ? "candidate" : "stale",
     source: { ...source, eventHead: pr.head.sha } }
+}
+
+// Process the complete local receipt set. Trust settings belong to the host,
+// never individual receipts. Include stale versions when detecting conflicts.
+export function reviewInventory({ repository, repositoryId, secret, deliveries }) {
+  const seen = new Set()
+  const submissions = []
+  for (const { deliveryId, body, signature, capturedAt } of deliveries) {
+    if (typeof deliveryId !== "string" || !/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(deliveryId) ||
+        seen.has(deliveryId.toLowerCase())) throw Error("Invalid review delivery ID")
+    seen.add(deliveryId.toLowerCase())
+    submissions.push(reviewWitness({ repository, repositoryId, secret, body, signature, capturedAt }).source)
+  }
+  submissions.sort((a, b) => Date.parse(a.capturedAt) - Date.parse(b.capturedAt) ||
+    a.capturedAt.localeCompare(b.capturedAt) || a.id.localeCompare(b.id))
+  const { eligible, excluded } = prAnnotationCandidates(submissions)
+  const reasons = {}
+  for (const { reason } of excluded) reasons[reason] = (reasons[reason] ?? 0) + 1
+  const earliest = new Map()
+  for (const source of submissions) {
+    if (!earliest.has(source.id)) earliest.set(source.id, source)
+  }
+  return { sources: eligible.map(item => earliest.get(item.sourceId)), excluded: reasons }
 }
