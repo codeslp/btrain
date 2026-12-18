@@ -230,6 +230,9 @@ describe("bundled reverse-engineering skills", () => {
       assert.match(text, /After the build lane releases its locks, the firewall reviewer rewrites each match/)
       assert.match(text, /no build session may read the branch's history or diffs/)
       assert.match(text, /squash-merge the branch after the rewrite/)
+      assert.match(text, /From the scan on, no build session may read/)
+      assert.match(text, /must not fetch `refs\/pull\/<n>\/head`/)
+      assert.match(text, /the squash commit from step 2, once it exists/)
     })
 
     it("does not count unknown evidence as a pass", async () => {

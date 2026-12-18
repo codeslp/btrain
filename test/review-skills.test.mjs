@@ -90,6 +90,7 @@ describe("bundled review skills", () => {
       assert.match(text, /\*\*Snapshot path\.\*\* Extract a fresh snapshot at the pin commit/, "step 7 needs a git-free revert check")
       assert.match(text, /rm -rf "\$\{TMPDIR:-\/tmp\}\/mut-<lane>"/, "a snapshot needs a non-git removal")
       assert.match(text, /GIT_CEILING_DIRECTORIES/, "a suite run in a snapshot must not reach the author's repo")
+      assert.match(text, /including the dependency install, guard the shell[^\n]*unset GIT_DIR GIT_WORK_TREE[^\n]*Then install its dependencies/, "guard the shell before the install, which can run git")
       assert.match(text, /rm -rf "\$\{TMPDIR:-\/tmp\}\/revert-<lane>"/)
       assert.match(text, /cp <file>\.orig <file>/)
       assert.match(text, /The revert check in step 7 needs a full run without fail-fast/)
