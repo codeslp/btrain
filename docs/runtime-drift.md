@@ -8,7 +8,9 @@ Run the probe from the trusted installation checkout with the same PATH used by 
 node scripts/runtime-drift.mjs "$PWD" "$HOME/.btrain/repos.json"
 ```
 
-The probe reads the upstream main commit with `git ls-remote`. It checks the branch, tracked and untracked runtime changes visible to Git, the resolved btrain and bth executables, registered repository availability and project-local npm overrides. Disabled registrations still get a filesystem check. The probe never runs a consumer's code. It cannot inspect aliases, unrelated shell environments, remote machines or generated template contents.
+The probe reads the upstream main commit with `git ls-remote`. It checks the branch, tracked and untracked runtime changes visible to Git, all declared package executables, registered repository availability and project-local npm overrides. Overrides count affected registrations once. Disabled registrations still get a filesystem check. A detached external drive reports `repository-unavailable` until remounted. This indicates missing coverage. The probe never runs a consumer's code. It cannot inspect aliases, unrelated shell environments, remote machines or generated template contents.
+
+The probe uses system Git and ps from `/usr/bin:/bin`. Git ignores inherited configuration and global URL rewrites. A private origin that needs those settings may report `upstream-unverified`.
 
 Exit 0 means the checks matched. Exit 1 reports differences or incomplete verification. Exit 2 means the probe failed. Treat a missing or stale scheduled report as unknown. An unreachable upstream needs a fresh check once connectivity returns.
 

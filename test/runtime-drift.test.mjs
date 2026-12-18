@@ -1,6 +1,6 @@
 import test from "node:test"
 import assert from "node:assert/strict"
-import { execFileSync } from "node:child_process"
+import { execFileSync, spawnSync } from "node:child_process"
 import { mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -14,11 +14,13 @@ function fixture(t) {
   mkdirSync(join(root, "src/brain_train"), { recursive: true })
   const bin = join(root, "bin")
   mkdirSync(bin)
-  for (const [name, file] of [["btrain", "src/brain_train/cli.mjs"], ["bth", "bth"]]) {
+  const commands = { btrain: "src/brain_train/cli.mjs", bth: "bth", "btrain-chat": "chat" }
+  writeFileSync(join(root, "package.json"), JSON.stringify({ bin: commands }))
+  for (const [name, file] of Object.entries(commands)) {
     writeFileSync(join(root, file), "fixture", { mode: 0o755 })
     symlinkSync(join(root, file), join(bin, name))
   }
-  git("add", "src", "bth")
+  git("add", "src", "bth", "chat", "package.json")
   git("-c", "user.name=test", "-c", "user.email=t@example.org", "-c", "commit.gpgsign=false", "commit", "-qm", "base")
   git("remote", "add", "origin", root)
   const registry = join(root, "repos.json")
@@ -34,7 +36,11 @@ test("a linked CLI needs no Slack setup and never executes consumer programs", t
   const local = join(root, "node_modules/.bin")
   mkdirSync(local, { recursive: true })
   writeFileSync(join(local, "btrain"), "wrong", { mode: 0o755 })
+  writeFileSync(join(local, "bth"), "wrong", { mode: 0o755 })
   assert.ok(check().issues.includes("local-override"))
+  assert.equal(check().overrides, 1)
+  rmSync(join(bin, "btrain-chat"))
+  assert.ok(check().issues.includes("btrain-chat-link"))
   rmSync(join(bin, "bth"))
   assert.ok(check().issues.includes("bth-link"))
 })
@@ -46,6 +52,7 @@ test("checkout changes, a different upstream tip and offline checks stay visible
   git("checkout", "-qb", "other")
   git("-c", "user.name=test", "-c", "user.email=t@example.org", "-c", "commit.gpgsign=false", "commit", "-qam", "different")
   assert.ok(check().issues.includes("upstream-differs"))
+  assert.ok(check().issues.includes("not-main"))
   git("remote", "remove", "origin")
   assert.ok(check().issues.includes("upstream-unverified"))
 })
@@ -66,4 +73,38 @@ test("an unavailable registration and a relative PATH are never marked current",
   assert.ok(report.issues.includes("repository-unavailable"))
   assert.ok(report.issues.includes("relative-path"))
   assert.equal(JSON.stringify(report).includes(root), false)
+})
+
+test("the CLI ignores inherited Git redirection and never runs a project-local git", t => {
+  const { root, bin } = fixture(t)
+  const other = fixture(t)
+  const script = join(process.cwd(), "scripts/runtime-drift.mjs")
+  const env = { ...process.env, PATH: bin + ":/usr/bin:/bin", GIT_DIR: join(other.root, ".git"),
+    GIT_WORK_TREE: other.root, GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "remote.origin.url",
+    GIT_CONFIG_VALUE_0: "/nonexistent" }
+  const run = () => spawnSync(process.execPath, [script, root, join(root, "repos.json")], { cwd: root, env })
+  writeFileSync(join(root, "bth"), "edited")
+  assert.ok(JSON.parse(run().stdout).issues.includes("runtime-changed"))
+  writeFileSync(join(root, "git"), "#!/bin/sh\nexit 17\n", { mode: 0o755 })
+  env.PATH = ".:" + env.PATH
+  assert.ok(JSON.parse(run().stdout).issues.includes("relative-path"))
+})
+
+test("CLI reports current, drift and invalid inputs without logging private values", t => {
+  const { root, bin } = fixture(t)
+  const args = [root, join(root, "repos.json")]
+  const run = (...extra) => spawnSync(process.execPath, ["scripts/runtime-drift.mjs", ...args, ...extra],
+    { encoding: "utf8", env: { ...process.env, PATH: bin + ":/usr/bin:/bin" } })
+  assert.equal(run().status, 0)
+  const file = join(root, "receipt")
+  writeFileSync(file, "{}")
+  assert.equal(run(file).status, 1)
+  writeFileSync(file, "private-receipt")
+  for (const failure of [run(file), run(file, "extra")]) {
+    assert.equal(failure.status, 2)
+    assert.ok(failure.stderr.trim())
+    assert.doesNotMatch(failure.stderr + failure.stdout, /private-receipt/)
+  }
+  rmSync(join(bin, "btrain"))
+  assert.ok(JSON.parse(run().stdout).issues.includes("btrain-link"))
 })
