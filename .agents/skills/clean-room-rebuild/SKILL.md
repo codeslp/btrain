@@ -65,14 +65,14 @@ A reviewer who is neither the study author nor the builder checks `spec.md` for 
 
 Fix and re-review until clean. Record the approved spec's content hash (`git hash-object spec.md`) in `provenance.md`. Then the firewall reviewer copies `spec.md` into the build folder and writes the same hash to `spec.sha` beside it. Only that version crosses the wall.
 
-- Only the firewall reviewer writes `spec.md` and `spec.sha` in the build folder. The build lane does not lock or edit either file, so a re-issued spec never overlaps its locks; a change to either one comes back through the firewall as a spec revision.
-- Before using the spec, the build side checks its copy against `spec.sha` in its own folder, never against the study folder. A mismatch, or a `spec.sha` with no matching firewall confirmation (below), stops the build side until the firewall reviewer re-issues the spec:
+- Only the firewall reviewer writes `spec.md` and `spec.sha` in the build folder, and it writes `spec.sha` only after comparing the copy with the hash in `provenance.md`. So `spec.sha` is the firewall reviewer's confirmation. The build lane does not lock or edit either file, so a re-issued spec never overlaps its locks; a change to either one comes back through the firewall as a spec revision.
+- Before using the spec, the build side checks its copy against `spec.sha` in its own folder, never against the study folder. A mismatch stops the build side until the firewall reviewer re-issues the spec. The build lane records this check in its `Verification run` as its own check; that record is never the firewall reviewer's confirmation:
 
   ```bash
   test "$(git hash-object <build-folder>/spec.md)" = "$(cat <build-folder>/spec.sha)"
   ```
 
-- At each issue or re-issue and at close-out, the firewall reviewer compares the build folder's `spec.sha` and `git hash-object` of its `spec.md` with the hash in `provenance.md`, on the study side, and records the result in `provenance.md`. It then posts a confirmation to the build lane that names only the hash, for example in the build lane's handoff. The build side starts or resumes only after that confirmation names the hash in its `spec.sha`, because a matching `spec.md` and `spec.sha` pair only proves the pair matches itself.
+- At each issue or re-issue and at close-out, the firewall reviewer compares the build folder's `spec.sha` and `git hash-object` of its `spec.md` with the hash in `provenance.md`, on the study side, and records the result in `provenance.md`. The build side never writes `spec.sha`, so a `spec.sha` that matches its `spec.md` means the firewall reviewer confirmed that version.
 
 A content hash names the spec without depending on the commit that records it.
 
