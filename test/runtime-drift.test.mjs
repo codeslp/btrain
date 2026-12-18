@@ -123,3 +123,23 @@ test("chat code and other drift stay visible with malformed or empty registratio
   writeFileSync(registry, JSON.stringify({ repos: [] }))
   assert.equal(check().repositories, 0)
 })
+
+test("the system process check recognizes this process and detects a departed process", t => {
+  const { git, check } = fixture(t)
+  const started = execFileSync("ps", ["-p", String(process.pid), "-o", "lstart="],
+    { encoding: "utf8", env: { PATH: "/usr/bin:/bin", LC_ALL: "C" } }).trim()
+  const listener = { pid: process.pid, tree: git("rev-parse", "HEAD:src/brain_train"), started }
+  assert.deepEqual(check({ listener }).issues, [])
+  const gone = spawnSync(process.execPath, ["-e", ""])
+  assert.equal(gone.status, 0)
+  assert.ok(check({ listener: { ...listener, pid: gone.pid } }).issues.includes("listener-restart"))
+})
+
+test("Git failures retain an exit status and a safe reason without exposing the remote", t => {
+  const { git, check, root } = fixture(t)
+  git("remote", "set-url", "origin", join(root, "private-missing-origin"))
+  const result = check()
+  assert.deepEqual(result.issues, ["upstream-unverified"])
+  assert.match(result.upstreamError, /exit 128.*repository/)
+  assert.equal(JSON.stringify(result).includes("private-missing-origin"), false)
+})

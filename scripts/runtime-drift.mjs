@@ -20,6 +20,18 @@ function executable(file) {
   } catch { /* Not on PATH or unavailable. */ }
 }
 
+// Git stderr can include a private URL. Only return fixed classifications.
+function gitFailure(command, error) {
+  const diagnostics = String(error.stderr ?? "")
+  const status = error.code ?? ("exit " + error.status)
+  let reason = "command failed"
+  if (/could not resolve|failed to connect|network is unreachable|timed out/i.test(diagnostics)) reason = "network"
+  else if (/authentication|could not read username|permission denied/i.test(diagnostics)) reason = "credentials"
+  else if (/not appear to be a git repository|repository .*not found|not a git repository/i.test(diagnostics)) reason = "repository unavailable"
+  else if (command === "ls-remote" && error.status === 2) reason = "missing main ref"
+  return Error("Git " + command + " failed (" + status + "): " + reason)
+}
+
 function started(pid) {
   return execFileSync("ps", ["-p", String(pid), "-o", "lstart="], {
     encoding: "utf8", env: tools, stdio: ["ignore", "pipe", "ignore"],
@@ -33,23 +45,26 @@ export function inspectRuntime({ root, registry, searchPath = process.env.PATH ?
   const git = (...args) => {
     try {
       return execFileSync("git", args, {
-        cwd: root, encoding: "utf8", timeout: 15000, stdio: ["ignore", "pipe", "ignore"],
+        cwd: root, encoding: "utf8", timeout: 15000, stdio: ["ignore", "pipe", "pipe"],
         env: { ...tools, GIT_TERMINAL_PROMPT: "0", GIT_OPTIONAL_LOCKS: "0",
           GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null",
           GIT_NO_REPLACE_OBJECTS: "1", GIT_LITERAL_PATHSPECS: "1" },
       }).trim()
-    } catch (error) { throw Error("Git " + args[0] + " failed (" + (error.code || "exit") + ")") }
+    } catch (error) { throw gitFailure(args[0], error) }
   }
   if (git("rev-parse", "--show-prefix")) throw Error("Expected checkout root")
   const head = git("rev-parse", "HEAD")
   const tree = git("rev-parse", "HEAD:src/brain_train")
   if (git("rev-parse", "--abbrev-ref", "HEAD") !== "main") issues.add("not-main")
   if (git("status", "--porcelain", "--", "src", "scripts", "package.json", "chat", "agentchattr", "bth")) issues.add("runtime-changed")
-  let upstream
+  let upstream, upstreamError
   try {
     upstream = git("ls-remote", "--exit-code", "origin", "refs/heads/main").split(/\s/)[0]
     if (head !== upstream) issues.add("upstream-differs")
-  } catch { issues.add("upstream-unverified") }
+  } catch (error) {
+    upstreamError = error.message
+    issues.add("upstream-unverified")
+  }
 
   const repos = readJson(registry, "registry")?.repos
   if (!Array.isArray(repos)) throw Error("Invalid registry")
@@ -91,7 +106,7 @@ export function inspectRuntime({ root, registry, searchPath = process.env.PATH ?
     } catch { /* Missing process or invalid receipt. */ }
     if (!live) issues.add("listener-restart")
   }
-  return { head, upstream, tree, repositories: repos.length, overrides, issues: [...issues] }
+  return { head, upstream, upstreamError, tree, repositories: repos.length, overrides, issues: [...issues] }
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
