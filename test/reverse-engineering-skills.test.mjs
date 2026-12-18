@@ -204,6 +204,7 @@ describe("bundled reverse-engineering skills", () => {
       const text = await read("clean-room-rebuild")
       assert.doesNotMatch(text, /research\/rebuilds\/<target>\/`/, "the study folder must not be a repo path named after the target")
       assert.doesNotMatch(text, /Read\(research\/rebuilds\/<target>\/\*\*\)/, "a deny rule must not name the study path")
+      assert.doesNotMatch(text, /Deny it the target's domain and the study folder|sandbox path rule/, "no instruction may deny the study folder by path")
       assert.match(text, /outside the shared repo and outside the build sandbox/)
       assert.match(text, /opaque `<study-id>`/)
       assert.doesNotMatch(text, /STUDY_ROOT|\$HOME\/clean-room/, "the shared skill must not name a default study location")
@@ -212,8 +213,10 @@ describe("bundled reverse-engineering skills", () => {
     it("lets the build side check the spec hash from its own folder", async () => {
       const text = await read("clean-room-rebuild")
       assert.match(text, /git hash-object <build-folder>\/spec\.md\)" = "\$\(cat <build-folder>\/spec\.sha\)/)
-      assert.match(text, /Only the study side or the firewall reviewer writes `spec\.md` and `spec\.sha`/)
-      assert.match(text, /A mismatch stops the build side/)
+      assert.match(text, /Only the firewall reviewer writes `spec\.md` and `spec\.sha`/)
+      assert.match(text, /The build side starts or resumes only after that confirmation names the hash/)
+      assert.match(text, /Build lane locks `ledger\.md`[^\n]*but not `spec\.md` or `spec\.sha`/)
+      assert.match(text, /A mismatch, or a `spec\.sha` with no matching firewall confirmation \(below\), stops the build side/)
       assert.match(text, /firewall reviewer compares the build folder's `spec\.sha`/)
       assert.match(await read("clean-room-rebuild", "references/obligation-ledger.md"), /`spec\.sha` in this folder/)
       assert.doesNotMatch(await read("clean-room-rebuild", "references/obligation-ledger.md"), /recorded in provenance\.md/)
@@ -224,7 +227,8 @@ describe("bundled reverse-engineering skills", () => {
       assert.doesNotMatch(text, /list of matching strings from \*our\* code goes back to the build side/)
       assert.match(text, /nothing about it goes to the build side: not the text, not file paths or line numbers, not the patch/)
       assert.match(text, /After the build lane releases its locks, the firewall reviewer rewrites each match/)
-      assert.match(text, /no build session may read the rewrite lane's commits or diffs/)
+      assert.match(text, /no build session may read the branch's history or diffs/)
+      assert.match(text, /squash-merge the branch after the rewrite/)
     })
 
     it("does not count unknown evidence as a pass", async () => {

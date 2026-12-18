@@ -88,6 +88,8 @@ describe("bundled review skills", () => {
       const text = await read("mutation-round")
       assert.match(text, /In a snapshot, never run any `git` command/)
       assert.match(text, /\*\*Snapshot path\.\*\* Extract a fresh snapshot at the pin commit/, "step 7 needs a git-free revert check")
+      assert.match(text, /rm -rf "\$\{TMPDIR:-\/tmp\}\/mut-<lane>"/, "a snapshot needs a non-git removal")
+      assert.match(text, /rm -rf "\$\{TMPDIR:-\/tmp\}\/revert-<lane>"/)
       assert.match(text, /cp <file>\.orig <file>/)
       assert.match(text, /The revert check in step 7 needs a full run without fail-fast/)
     })
