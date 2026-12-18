@@ -11,7 +11,8 @@
       ],
       "clean-room-rebuild/SKILL.md": [
         "5c499ff37a9b6c3bec2b7efe23815dfcf68d7fd5daee5eaf669ea3a25bff9758",
-        "cf758b32974da4c7fa63695a6b655ac0a203b8a72e96a20cf2a46c4bc6286f08"
+        "cf758b32974da4c7fa63695a6b655ac0a203b8a72e96a20cf2a46c4bc6286f08",
+        "e954ff84b8e945ef73b554ace5de94734b8f0a5cb07de279b9c008130e22af55"
       ],
       "clean-room-rebuild/references/behavior-spec-template.md": [
         "40b45c918c2f87201481be8a1436738d4dbf34f091aeb7bffdce84ac42442dec",
@@ -65,6 +66,7 @@
         "47437358f36c3942c21ec7e68a4ac2a5b0594eac43fae5a580ef8ba78b1661c8",
         "52a54edb598e98ae83313f5bf9e8c702a51c4ebc30b41ef8a9b7c33bd3f31f0e",
         "6fbc7810896e26afae04dac808d8da86160d6fb5d28bcd355604f81ebe405ec4",
+        "72f502658e02892f289efa159c5f3296d154f9c668bff2f67007ae11f46996c2",
         "90310ff91b1477d89da83a8b73fe052c30812918f78dc6f248d02ca88fe07c02",
         "93d176f81dce03e20ad92646df89ada5719cf731974fbcb688e2921fd9b4d957",
         "aa293cfadb6d854de6a53e89d609a4c69774c0cc39f3469390e16d6dff973071",
@@ -239,7 +241,8 @@
       ],
       "clean-room-rebuild/SKILL.md": [
         "5c499ff37a9b6c3bec2b7efe23815dfcf68d7fd5daee5eaf669ea3a25bff9758",
-        "cf758b32974da4c7fa63695a6b655ac0a203b8a72e96a20cf2a46c4bc6286f08"
+        "cf758b32974da4c7fa63695a6b655ac0a203b8a72e96a20cf2a46c4bc6286f08",
+        "e954ff84b8e945ef73b554ace5de94734b8f0a5cb07de279b9c008130e22af55"
       ],
       "clean-room-rebuild/references/behavior-spec-template.md": [
         "40b45c918c2f87201481be8a1436738d4dbf34f091aeb7bffdce84ac42442dec",
@@ -292,6 +295,7 @@
         "47437358f36c3942c21ec7e68a4ac2a5b0594eac43fae5a580ef8ba78b1661c8",
         "52a54edb598e98ae83313f5bf9e8c702a51c4ebc30b41ef8a9b7c33bd3f31f0e",
         "6fbc7810896e26afae04dac808d8da86160d6fb5d28bcd355604f81ebe405ec4",
+        "72f502658e02892f289efa159c5f3296d154f9c668bff2f67007ae11f46996c2",
         "90310ff91b1477d89da83a8b73fe052c30812918f78dc6f248d02ca88fe07c02",
         "93d176f81dce03e20ad92646df89ada5719cf731974fbcb688e2921fd9b4d957",
         "aa293cfadb6d854de6a53e89d609a4c69774c0cc39f3469390e16d6dff973071",

@@ -206,11 +206,15 @@ describe("bundled reverse-engineering skills", () => {
       assert.doesNotMatch(text, /Read\(research\/rebuilds\/<target>\/\*\*\)/, "a deny rule must not name the study path")
       assert.match(text, /outside the shared repo and outside the build sandbox/)
       assert.match(text, /opaque `<study-id>`/)
+      assert.doesNotMatch(text, /STUDY_ROOT|\$HOME\/clean-room/, "the shared skill must not name a default study location")
     })
 
     it("lets the build side check the spec hash from its own folder", async () => {
       const text = await read("clean-room-rebuild")
-      assert.match(text, /git hash-object research\/rebuilds\/<target>-build\/spec\.md\)" = "\$\(cat research\/rebuilds\/<target>-build\/spec\.sha\)/)
+      assert.match(text, /git hash-object <build-folder>\/spec\.md\)" = "\$\(cat <build-folder>\/spec\.sha\)/)
+      assert.match(text, /Only the study side or the firewall reviewer writes `spec\.md` and `spec\.sha`/)
+      assert.match(text, /A mismatch stops the build side/)
+      assert.match(text, /firewall reviewer compares the build folder's `spec\.sha`/)
       assert.match(await read("clean-room-rebuild", "references/obligation-ledger.md"), /`spec\.sha` in this folder/)
       assert.doesNotMatch(await read("clean-room-rebuild", "references/obligation-ledger.md"), /recorded in provenance\.md/)
     })
@@ -218,7 +222,8 @@ describe("bundled reverse-engineering skills", () => {
     it("never sends matched target text back to the build side", async () => {
       const text = await read("clean-room-rebuild")
       assert.doesNotMatch(text, /list of matching strings from \*our\* code goes back to the build side/)
-      assert.match(text, /A long match is the target's expression, so it never goes back to the build side/)
+      assert.match(text, /nothing about it goes to the build side: not the text, not file paths or line numbers, not the patch/)
+      assert.match(text, /After the build lane releases its locks, the firewall reviewer rewrites each match/)
     })
 
     it("does not count unknown evidence as a pass", async () => {

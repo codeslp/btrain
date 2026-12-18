@@ -121,18 +121,18 @@ describe("bundled review skills", () => {
 // speckit-formal named different formal-advisory commands. Both must give the
 // same writer sequence and leave the disposition citation to the reviewer.
 describe("pre-handoff and speckit-formal share one formal-advisory sequence", () => {
-  const read = (name) => fs.readFile(path.resolve(SURFACES[0], name, "SKILL.md"), "utf8")
   const steps = [
     "`btrain formal doctor`",
     "`btrain formal assess --lane <id> --base <Base> --head \"$final\"`",
     "`btrain formal decide --lane <id> --contract <finding-id> --action <model|covered|defer|ordinary> --head \"$final\"`",
     "`btrain formal show --lane <id>`",
+    "Reviewer only: read `btrain formal show --lane <id>` before the verdict. Verify the source, bounds, control witness and implementation observations.",
     "The writer never cites a disposition.",
   ]
 
-  for (const name of ["pre-handoff", "speckit-formal"]) {
-    it(`${name} gives every step in order`, async () => {
-      const text = (await read(name)).replace(/\n\s+/g, " ")
+  for (const [surface, name] of SURFACES.flatMap((s) => ["pre-handoff", "speckit-formal"].map((n) => [s, n]))) {
+    it(`${surface}/${name} gives every step in order`, async () => {
+      const text = (await fs.readFile(path.resolve(surface, name, "SKILL.md"), "utf8")).replace(/\n\s+/g, " ")
       let last = -1
       for (const step of steps) {
         const at = text.indexOf(step, last + 1)

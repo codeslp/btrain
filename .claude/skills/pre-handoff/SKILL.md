@@ -37,8 +37,10 @@ Block bad review handoffs before they reach the reviewer.
       A decision is valid only on its commit, so repeat steps 2 and 3 after any further commit.
    4. btrain: the transition to needs-review checks the applicable contracts once before dispatch.
    5. Writer: inspect the packet with `btrain formal show --lane <id>`.
-   6. Reviewer only: cite `formal <digest-prefix> accept`, `formal <digest-prefix> request changes`,
-      or `formal <digest-prefix> defer <reason>`. The writer never cites a disposition.
+   6. Reviewer only: read `btrain formal show --lane <id>` before the verdict. Verify the source,
+      bounds, control witness and implementation observations. Cite
+      `formal <digest-prefix> accept`, `formal <digest-prefix> request changes`, or
+      `formal <digest-prefix> defer <reason>`. The writer never cites a disposition.
 
    Keep private paths and traces local. Record missing observations as gaps.
    Preserve all existing project checks below.
