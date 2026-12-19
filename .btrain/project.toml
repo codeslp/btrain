@@ -125,14 +125,17 @@ advise_on = ["lock_overlap", "drift", "packet_truncated"]
 # (spec 002, "The evidenced reviewer-outage fallback"). This list is
 # narrower than the chain btrain derives from the roster: for a claude lane
 # reviewed by cursor-reviewer, an empty list gives cursor-reviewer, codex,
-# codex-reviewer, claude-reviewer. The codex CLI is not installed here, and a
-# missing binary is not a quota error, so that derived chain could never open
-# the fallback. The explicit list keeps the Codex agents out of it, and also
-# out of the reviewer btrain picks when a claim omits --reviewer.
-# Grok (cursor-reviewer) comes first. claude-reviewer is the backup; on a
-# claude lane it is same-lab, so assigning it still needs the audited
-# same-lab override. The fallback needs a provider quota error from each of
-# them, observed by btrain on each provider's own channel.
+# codex-reviewer, claude-reviewer. The explicit list keeps the Codex agents
+# out of that chain and out of the reviewer btrain picks when a claim omits
+# --reviewer.
+#
+# The fallback cannot open on a machine without the codex CLI, and that is
+# deliberate. It needs a sourced provider quota error from every name here,
+# and btrain's runner table has quota signatures only for codex and the
+# Cursor agent, not for claude. So when Grok is out of quota, a lane waits
+# for Grok or for a human's audited `btrain override grant --action
+# local-review`. claude-reviewer stays second as the backup reviewer; on a
+# claude lane it is same-lab, so assigning it needs the same-lab override.
 [review]
 reviewer_order = ["cursor-reviewer", "claude-reviewer"]
 
