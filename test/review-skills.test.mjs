@@ -129,9 +129,11 @@ describe("pre-handoff and speckit-formal share one formal-advisory sequence", ()
   const steps = [
     "`btrain formal doctor`",
     "`btrain formal assess --lane <id> --base <Base> --head \"$final\"`",
+    "A lane-locked session (`BTRAIN_LANE_LOCKED=1`, as the loop dispatches) cannot run `assess`",
     "`btrain formal decide --lane <id> --contract <finding-id> --action <model|covered|defer|ordinary> --head \"$final\"`",
     "`btrain formal show --lane <id>`",
-    "Reviewer only: read `btrain formal show --lane <id>` before the verdict. Verify the source, bounds, control witness and implementation observations.",
+    "Reviewer only: read `btrain formal show --lane <id>` before the verdict. A scoped review session gets only the status, digest, head and summary",
+    "ask the writer or operator for the source, bounds, control witness and implementation observations",
     "The writer never cites a disposition.",
   ]
 
