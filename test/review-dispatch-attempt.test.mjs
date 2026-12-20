@@ -505,6 +505,37 @@ describe("one automatic coordinator round", () => {
     assert.deepEqual(launches.map(item => item.reviewer), [same])
   })
 
+
+  it("opens a new request after changes and a later needs-review transition in the same claim", async () => {
+    const { run, events, launches, lane, options } = fixture()
+    await run()
+    const previous = events.find(event => event.type === "review-request")
+    events.push({ type: "request-changes", actor: B, before: { ...lane }, after: { status: "in-progress" } })
+    await options.sleep(60_000)
+    const recordedAt = new Date(options.now()).toISOString()
+    lane.lastUpdated = "owner " + recordedAt
+    events.push({ type: "update", laneId: "a", actor: OWNER, recordedAt,
+      before: { status: "in-progress" }, after: { ...lane } })
+    await options.sleep(30_000)
+    await run()
+    const requests = events.filter(event => event.type === "review-request")
+    assert.equal(requests.length, 2)
+    assert.notEqual(requests[1].details.requestId, previous.details.requestId)
+    assert.equal(requests[1].details.requestedAt, recordedAt)
+    assert.equal(launches.length, 2)
+  })
+
+  it("does not overwrite a concurrent request during initial publication", async () => {
+    const { run, options, events, launches } = fixture()
+    const locked = options.underLock
+    options.underLock = fn => locked(() => {
+      events.push({ type: "review-request", details: { requestId: "racing" } })
+      return fn()
+    })
+    await assert.rejects(run(), /changed/)
+    assert.equal(launches.length, 0)
+    assert.equal(events.filter(event => event.type === "review-request").length, 1)
+  })
   it("records no-candidate and linked PR escalation without a worker", async () => {
     for (const linked of [true, false]) {
       const { run, lane, events, launches } = fixture([OWNER])

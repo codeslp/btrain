@@ -480,26 +480,52 @@ export async function runCoordinatorReviewRound({
     orderCandidates(policy, { owner: latest.owner, authorHistory: [...authors(history, latest)] })
   const candidates = candidatesFor(config, lane, events)
   const requestOf = history => eventsSinceLastClaim(history).findLast(e => e.type === "review-request")
-  let requestId = requestOf(events)?.details?.requestId
+  // A prior round in this claim can have the very same head. Only an
+  // explicit later transition supersedes its request, never policy drift.
+  const roundOf = history => eventsSinceLastClaim(history).findLast(e =>
+    e.after?.status === "needs-review" && e.before?.status !== "needs-review")
+  const round = roundOf(events)
+  const previous = requestOf(events)
+  const superseded = previous && events.indexOf(previous) < events.indexOf(round)
+  let requestId = superseded ? undefined : previous?.details?.requestId
   let published
   const validate = async (latest, history) => {
     assertReviewerPublication(latest, history, laneId)
     const policy = await readPolicy()
     const source = requestOf(history)
     const request = source?.details
+    if (!isDeepStrictEqual(roundOf(history), round)) throw changed
     if (!policy || latest.status !== "needs-review" || latest.prNumber !== lane.prNumber ||
         (!published && (lane.lastUpdated !== latest.lastUpdated || lane.reviewer !== latest.reviewer)) ||
         bindingFor(repoRoot, policy, latest, history, laneId).key !== binding.key ||
         !isDeepStrictEqual(candidatesFor(policy, latest, history), candidates) ||
-        pendingShutdown(history) || request?.requestId !== requestId) throw changed
-    if (source && (!requestId || source.actor !== latest.owner || source.laneId !== laneId ||
+        pendingShutdown(history)) throw changed
+    if (!requestId) {
+      if (!isDeepStrictEqual(source, previous) || (source && !superseded)) throw changed
+    } else if (request?.requestId !== requestId || source.actor !== latest.owner || source.laneId !== laneId ||
         Object.entries(binding).some(([field, value]) => request[field] !== value) ||
-        !isDeepStrictEqual(request.otherLab, candidates.otherLab) || !isDeepStrictEqual(request.sameLab, candidates.sameLab))) throw changed
+        !isDeepStrictEqual(request.otherLab, candidates.otherLab) || !isDeepStrictEqual(request.sameLab, candidates.sameLab)) throw changed
     await checkHead(repoRoot, binding)
     if (!await lock.stillHeld() || lock.nonce !== nonce) throw changed
     return { policy, binding }
   }
-  await validate(lane, events)
+  if (requestId) {
+    await validate(lane, events)
+  } else {
+    await underLock(async () => {
+      const latest = await readLane()
+      const history = await readEvents()
+      await validate(latest, history)
+      if (activeAttempt(foldReviewRecord(history))) throw changed
+      const requestedAt = round?.recordedAt || new Date(now()).toISOString()
+      if (!Number.isFinite(Date.parse(requestedAt))) throw changed
+      requestId = randomUUID()
+      await append({ type: "review-request", laneId, actor: latest.owner, details: {
+        ...binding, requestId, requestedAt, by: "btrain-system",
+        otherLab: candidates.otherLab, sameLab: candidates.sameLab,
+      } })
+    })
+  }
   const current = async () => {
     const latest = await readLane()
     return { ...latest, head: latest.reviewHead, branch: latest.headBranch }
@@ -515,10 +541,9 @@ export async function runCoordinatorReviewRound({
           !await lock.stillHeld() || lock.nonce !== nonce) throw changed
     } else {
       await validate(latest, history)
-      if (active || (event.type === "review-request" ? requestId : event.details.requestId !== requestId)) throw changed
+      if (active || event.type !== "review-escalation" || event.details.requestId !== requestId) throw changed
     }
     await append({ ...event, laneId })
-    if (event.type === "review-request") requestId = event.details.requestId
   })
   let launchError
   const outcome = await runReviewRequest({
