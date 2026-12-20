@@ -471,8 +471,13 @@ export async function runCoordinatorReviewRound({
   const binding = bindingFor(repoRoot, config, lane, events, laneId)
   const limits = getReviewPolicy(config)
   if (!binding.head || limits.errors.length || pendingShutdown(events) || activeAttempt(foldReviewRecord(events))) throw changed
+  // Use the same history at selection and row 20. Include the outgoing
+  // owner even when the host only records the incoming owner of an update.
+  const authors = (history, latest) => new Set([
+    ...authorHistorySinceClaim(history, latest), ...reviewAuthors(latest, history).map(identity),
+  ])
   const candidatesFor = (policy, latest, history) =>
-    orderCandidates(policy, { owner: latest.owner, authorHistory: reviewAuthors(latest, history) })
+    orderCandidates(policy, { owner: latest.owner, authorHistory: [...authors(history, latest)] })
   const candidates = candidatesFor(config, lane, events)
   const requestOf = history => eventsSinceLastClaim(history).findLast(e => e.type === "review-request")
   let requestId = requestOf(events)?.details?.requestId
@@ -515,7 +520,8 @@ export async function runCoordinatorReviewRound({
     await append({ ...event, laneId })
     if (event.type === "review-request") requestId = event.details.requestId
   })
-  return runReviewRequest({
+  let launchError
+  const outcome = await runReviewRequest({
     binding, candidates, policy: limits, lock, now, sleep, probe, maxAttempts: 1,
     readLane: current, readEvents, writeEvent,
     startAttempt: async details => {
@@ -527,14 +533,14 @@ export async function runCoordinatorReviewRound({
         if (!group.includes(details.reviewer) || !live.command || live.command !== worker.command ||
             live.type !== "cli" || !live.peerReview || live.reviewReport) throw changed
         if (details.tier === "same-lab" && details.reason !== FALLBACK_REASONS.OTHER_LAB_UNAVAILABLE) {
-          requirePickupPermission({ config: checked.policy, actor: details.reviewer, authors: reviewAuthors(latest, history),
+          requirePickupPermission({ config: checked.policy, actor: details.reviewer, authors: [...authors(history, latest)],
             laneId, events: history, request: requestOf(history).details })
         }
         return checked
       }
       const result = await writeReviewDispatchAttempt({
         repoRoot, config, laneId, handoffPath, lock, details, runner: worker.command, expectedLastUpdated: lane.lastUpdated,
-      }, { updateHandoff, readEvents, validate: checkSelection, getConfiguredAgentNames, authorHistorySinceClaim, normalizeAgentName })
+      }, { updateHandoff, readEvents, validate: checkSelection, getConfiguredAgentNames, authorHistorySinceClaim: authors, normalizeAgentName })
       if (result.ok) published = { attemptId: details.attemptId, command: worker.command }
       return result
     },
@@ -555,9 +561,12 @@ export async function runCoordinatorReviewRound({
       } catch (error) {
         // No child exists yet. Only a failure after entering launch can
         // require the coordinator to quarantine an unconfirmed process.
+        launchError = error
         return { exit: Promise.resolve({ status: "failed", error }) }
       }
       return launch({ ...args, worker, attemptNonce: nonce })
     },
   })
+  if (launchError) throw launchError
+  return outcome
 }

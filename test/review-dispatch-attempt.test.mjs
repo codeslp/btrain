@@ -498,6 +498,13 @@ describe("one automatic coordinator round", () => {
     assert.equal(events.at(-2).details.reason, "other-lab-unavailable")
   })
 
+  it("uses the same prior authors at selection and publication, including the outgoing owner", async () => {
+    const { run, events, launches } = fixture()
+    events.splice(1, 0, { type: "update", before: { owner: B }, after: { owner: OWNER } })
+    assert.equal((await run()).outcome, "same-lab-ended")
+    assert.deepEqual(launches.map(item => item.reviewer), [same])
+  })
+
   it("records no-candidate and linked PR escalation without a worker", async () => {
     for (const linked of [true, false]) {
       const { run, lane, events, launches } = fixture([OWNER])
@@ -540,7 +547,7 @@ describe("one automatic coordinator round", () => {
     const resolve = options.resolveWorker
     options.resolveWorker = name => events.some(event => event.type === "review-attempt")
       ? { ...resolve(name), command: "different" } : resolve(name)
-    await run()
+    await assert.rejects(run(), /changed/)
     assert.equal(launches.length, 0)
     assert.equal(events.at(-1).type, "review-attempt-ended")
     assert.equal(events.at(-1).details.detail, "launch-failed")
