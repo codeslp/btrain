@@ -298,8 +298,7 @@ export class LaneLockModel {
   // spec 015 row 19 (spec 002 update authority, designated 2026-09-09): an
   // update with none of --status, --files, --owner, or --reviewer changes only
   // metadata, in any status, `resolved` included. Contract: a lane agent acts;
-  // any other actor is L12, accepted with a `transition-advisory` record during
-  // the spec 015 FR-5 window. Status, locks, reason, repair records, and PR
+  // L12 requires a lane agent even for a note on an idle lane. Status, locks, reason, repair records, and PR
   // provenance are unchanged, but the update is a recorded workflow event, so
   // its actor becomes the spec 006 FR-7 canonical actor. Implementation
   // mirror: patchHandoff keeps the current status and reruns its lock guards,
@@ -307,6 +306,7 @@ export class LaneLockModel {
   // (re-acquired), and an inactive lane drops both lock records.
   metadata({ lane, actor }) {
     const s = this.lane(lane)
+    if (actor !== s.owner && actor !== s.reviewer) return this.#reject("metadata-update-requires-lane-agent")
     if (this.mode === "implementation") {
       if (!s.fileExists) return this.#reject("no-handoff-file")
       if (ACTIVE_STATUSES.has(s.status)) {
@@ -318,8 +318,6 @@ export class LaneLockModel {
         s.lockedFiles = []
         this.#releaseRegistry(lane)
       }
-    } else if (actor !== s.owner && actor !== s.reviewer) {
-      return this.#reject("metadata-update-requires-lane-agent")
     }
     s.lastActor = actor
     return this.#accept()
@@ -429,6 +427,23 @@ export class LaneLockModel {
       return this.#reject("lock-state-mismatch")
     }
 
+    // Row 19 treats same-status updates as metadata. Active implementation
+    // updates still need their PR, repair and lock checks below.
+    // An explicit idle rewrite has no active lock requirement (row 19).
+    if (status === s.status && (status === "idle" || this.mode === "contract")) {
+      const result = this.metadata({ lane, actor })
+      if (result.ok) {
+        if (reason) s.reasonCode = reason
+        if (pr) s.prNumber = String(pr)
+      }
+      return result
+    }
+    if (s.status === status && actor !== s.owner && actor !== s.reviewer) return this.#reject("metadata-update-requires-lane-agent")
+
+
+    if (status === "ready-to-merge" && ["in-progress", "needs-review"].includes(s.status)) {
+      return this.#reject("ready-to-merge-requires-clear-bots")
+    }
     // The implementation mirror enforces the owner and repair-owner checks.
     // Other legacy updates keep their advisory behavior and lock checks.
     if (this.mode === "implementation") {
@@ -444,7 +459,7 @@ export class LaneLockModel {
       if (status === "pr-review" && actor !== s.owner &&
           (s.status === "ready-for-pr" || (s.status === "changes-requested" && (s.prNumber || pr) && s.prFeedbackEntered)))
         return this.#reject("pr-review-requires-owner")
-      // Every modeled update target is an active status: patchHandoff
+      // Every remaining modeled update target is an active status: patchHandoff
       // requires locked files and re-acquires them from the handoff record.
       if (s.lockedFiles.length === 0) return this.#reject("active-status-needs-locks")
       if (this.#conflicts(lane, s.lockedFiles)) return this.#reject("lock-conflict")
@@ -459,26 +474,6 @@ export class LaneLockModel {
       if (repairEntry) this.#recordRepairEntry(s, s.reasonCode)
       if (pr) s.prNumber = String(pr)
       return this.#accept()
-    }
-
-    // spec 015 row 19 also covers a --status equal to the lane's current
-    // status (spec 002 Resolve, update, and claim authority, designated
-    // 2026-10-06): an identity update, not a transition.
-    // classifyTransitionEvent records it as `handoff update --metadata`, and
-    // spec 015 keeps identity updates accepted, so `metadata` decides: a lane
-    // agent acts, and any other agent is L12. Status, locks, and the repair
-    // records stay as they are, so a repair-needed re-write is no FR-18 entry
-    // (spec 006 FR-29; row 13's CLI source excludes repair-needed). Like
-    // patchHandoff, the write still records a supplied PR number and reason
-    // code (resolveReasonMetadata, which refuses a reason code on a status
-    // that takes none; the harness sends one only with repair-needed).
-    if (status === s.status) {
-      const result = this.metadata({ lane, actor })
-      if (result.ok) {
-        if (reason) s.reasonCode = reason
-        if (pr) s.prNumber = String(pr)
-      }
-      return result
     }
 
     if (status === "needs-review") {
@@ -580,9 +575,7 @@ export class LaneLockModel {
     // rejected. The implementation enforced it on 2026-10-13 (spec 015 L2
     // retired; the transition gate rejects it), so both modes reject it. The
     // implementation still resolves from other statuses outside the
-    // designated review path. During L8's advisory
-    // window, implementation mode also accepts non-reviewer approval while
-    // contract mode rejects it.
+    // designated review path. Both modes enforce reviewer-only approval.
     if (s.status === "idle") {
       return this.#reject("resolve-from-idle")
     }
@@ -600,7 +593,7 @@ export class LaneLockModel {
       return this.#reject("final-from-review-flow")
     }
 
-    if (this.mode === "contract" && s.status === "needs-review" && actor !== s.reviewer) {
+    if (s.status === "needs-review" && actor !== s.reviewer) {
       return this.#reject("ready-for-pr-entry-requires-reviewer")
     }
 
@@ -628,39 +621,28 @@ export class LaneLockModel {
       // L9 retired): the reviewer's approval of a lane whose registry
       // coverage differs from its record is refused until the owner's
       // resync, and the gate rejects it in the implementation, so both modes
-      // do. A non-reviewer's approval stays L8 (advisory) in implementation
-      // mode, which still re-acquires below.
-      if (actor === s.reviewer && this.#coverageMismatch(lane)) {
-        return this.#reject("approve-uncovered-lane")
-      }
-      if (this.mode === "implementation" && this.#coverageMismatch(lane)) {
-        if (!this.#reacquireFromHandoff(lane)) return this.#reject("reacquire-conflict")
-      }
+      // do. Only the reviewer can reach this point.
+      if (this.#coverageMismatch(lane)) return this.#reject("approve-uncovered-lane")
       s.status = "ready-for-pr"
       s.fileExists = true
       s.reasonCode = ""
       // The peer ran: a fallback has nothing left to stand in for
       // (LaneLock PeerResolve).
       s.fallbackAdmitted = false
-      // Only the assigned reviewer's own approval authorizes a PR link. In
-      // implementation mode an owner's resolve still reaches ready-for-pr
-      // (L8 advisory), and it is no approval.
-      s.localApproved = actor === s.reviewer
+      s.localApproved = true
       s.lastActor = actor
       return this.#accept()
     }
 
-    if (this.mode === "contract" && actor !== s.owner && actor !== s.reviewer) {
+    const abandon = s.status === "repair-needed" || s.status === "in-progress" || (s.status === "changes-requested" && !s.prNumber)
+    if ((abandon || this.mode === "contract") && actor !== s.owner && actor !== s.reviewer) {
       return this.#reject("resolve-requires-lane-actor")
     }
     // spec 006 FR-29 (row 15): repair-needed exits to resolved only with a
     // recorded human decision: a disposition written after the FR-18
     // escalation (the harness path) or an audited override (never granted in
-    // throwaway repos). The escalation flag alone is not a decision. During
-    // L7's advisory window the implementation still accepts the plain
-    // resolve with a `transition-advisory: L7` record, so this stays a
-    // candidate finding until enforcement lands.
-    if (this.mode === "contract" && s.status === "repair-needed" && !s.disposition) {
+    // throwaway repos). The escalation flag alone is not a decision.
+    if (s.status === "repair-needed" && !s.disposition) {
       return this.#reject("repair-resolve-before-escalation")
     }
     s.status = "resolved"
@@ -765,7 +747,7 @@ export class LaneLockModel {
     }
 
     if (this.mode === "implementation") {
-      if (s.status === "in-progress") return this.#reject("pr-outcome-from-invalid-status")
+      if (["in-progress", "needs-review"].includes(s.status)) return this.#reject("pr-outcome-from-invalid-status")
       // Non-terminal outcomes route through patchHandoff and inherit its
       // guards: crash on a missing handoff file, rejection while the handoff
       // record and registry disagree, locked files required for every active
@@ -823,25 +805,7 @@ export class LaneLockModel {
     // transition gate rejects an idle one before patchHandoff's inactive
     // branch can release records, so both modes reject it.
     if (s.status === "idle") return this.#reject("rescope-from-idle")
-    if (this.mode === "implementation") {
-      if (s.status === "resolved") {
-        // patchHandoff computes nextStatus from the current status when
-        // --status is absent, and rejects resolved outright.
-        return this.#reject("resolved-via-update-forbidden")
-      }
-      if (!ACTIVE_STATUSES.has(s.status)) {
-        // patchHandoff's inactive branch releases both records.
-        s.lockedFiles = []
-        this.#releaseRegistry(lane)
-        return this.#accept()
-      }
-      if (normalized.length === 0) return this.#reject("active-status-needs-locks")
-      if (this.#conflicts(lane, normalized)) return this.#reject("lock-conflict")
-      s.lockedFiles = [...normalized].sort()
-      this.#setRegistry(lane, normalized)
-      s.uncovered = false
-      return this.#accept()
-    }
+    if (s.status === "resolved") return this.#reject("resolved-via-update-forbidden")
     // spec 014 rescope/resync split (spec 015 row 17; Q2 Option B, designated
     // 2026-09-09): the same set is a resync, which restores registry coverage
     // without changing scope. The owner may resync in any active status.

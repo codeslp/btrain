@@ -188,11 +188,9 @@ describe("btrain CLI rejects internal-only transition gate inputs", () => {
 
         await assertRejected(repo, btrain(agent, "handoff", "update", "--lane", "x", "--files", "src/b/", "--transitionEvent", label), "--transitionEvent")
 
-        await ok(btrain(agent, "handoff", "update", "--lane", "x", "--files", "src/b/"))
-        const event = await lastUpdate(repo)
-        assert.deepEqual(event.after.lockedFiles, ["src/b/"])
-        assert.equal(event.details.transitionEvent, "handoff update --files")
-        assert.equal(event.details["transition-advisory"], "L6")
+        const denied = await btrain(agent, "handoff", "update", "--lane", "x", "--files", "src/b/")
+        assert.notEqual(denied.code, 0)
+        assert.match(denied.stderr, /L6, enforced/)
       })
     })
   }

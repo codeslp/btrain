@@ -96,8 +96,8 @@ non-terminal outcome on a `changes-requested` reached by a local
 `request-changes` (not PR-flow feedback); `rescope-authorization` also covers a
 resync by a non-owner (`resync-requires-owner`).
 
-4. `resolveHandoff` still permits non-reviewer approval from `needs-review`
-   while legacy row L8 is in its advisory stage. It also permits a
+4. Entry 17 rejects non-reviewer approval from `needs-review` (L8).
+   The separate L1 advisory still permits a
    lane agent to resolve from PR-flow statuses and terminally release retained
    locks. The designated contract assigns `ready-for-pr` entry to the reviewer
    and terminates PR-flow lanes through merge or closure.
@@ -140,26 +140,18 @@ resync by a non-owner (`resync-requires-owner`).
    removes the shortcut from the workflow (the designated route is
    `needs-review`, peer resolve, `pr create`). The
    `pr-outcome-source-status` tally persists until that decision.
-10. `patchHandoff --files` (the designated rescope path) enforces no actor
-    or source-status restrictions: any agent can rescope any active lane,
-    including during `needs-review` and PR-flow retention, against the
-    spec 014 rescope designation. **Idle source enforced 2026-10-13 (entry
-    13):** `--files` on an idle lane is rejected by the gate. The
-    active-status slice (rescope in review or the PR flow, by any agent) is
-    still advisory and still tallies `rescope-authorization`; both
-    registered repositories used it in the last 7 days (ai_sales lanes b, c,
-    d on 2026-10-07 and 2026-10-10).
-11. `resolveHandoff` resolves a `repair-needed` lane before the FR-18
-    escalation, releasing contained locks early. Spec 014 designates repair
+10. Entry 13 enforced the idle source of L6. Entry 17 rejects a scope
+    change while in review or PR flow, a non-owner resync and an
+    unauthorized scope change bundled with a status update.
+11. Before entry 17, `resolveHandoff` could release repair locks before
+    a human decision. Spec 014 designates repair
     exit-to-resolved only as a terminal disposition after escalation.
     **WS3 (2026-09-08):** spec 006 FR-29 now owns the rule and both exits
     exist in code: `btrain repair dispose --lane <id> --confirmed-by <human>
     --reason "..."` writes the `repair-disposition` event (only after the
     escalation), and `btrain override grant --action repair-resolve` is
     consumed by the resolve. A plain resolve that meets neither condition is
-    accepted with `transition-advisory: L7` until enforcement; contract mode
-    rejects it (`repair-resolve-before-escalation`, now meaning "before a
-    recorded human decision"), so the tally persists by design. The model's
+    rejected by L7 in both modes. The model's
     `dispose` op and the harness's `dispose` command exercise the legal path.
 
 Harness-found implementation defect, repaired 2026-09-30:
@@ -333,7 +325,7 @@ registrations. Missing event directories have no events to inspect; missing
 checkouts or malformed logs are explicit gaps and cannot establish
 coverage unless the ledger explains them. This local inventory check compares
 the multiset of applicable events (including their source) and the exact gaps
-with the evidence investigated in entry 16. A mismatch exits 1. Examine
+with the evidence investigated in entries 16 and 17. A mismatch exits 1. Examine
 changed records, update the dispositions and tests, and submit a new digest
 for review. Never copy a digest simply to clear a mismatch. A match alone
 does not authorize a merge. See spec 015 FR-5 for the independent checks.
@@ -343,12 +335,13 @@ Earlier ledger dates and waiting periods are historical only.
 node --input-type=module <<'JS'
 import { blocksAuthorityRollout } from "./src/brain_train/transitions.mjs"
 import { createHash } from "node:crypto"
-const reviewed = "26824ad0214d72f3db137c570d26d3f603dc807dbb02b231941942484a861743"
+const reviewed = "15f8dfe8e2b2eb47d2f49cb857c66d5d5e2ed73a67eae8206aae7cc28824dd56"
 const evidence = []
 const hash = value => createHash("sha256").update(JSON.stringify(value)).digest("hex")
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
+const known = new Set(["idle", "in-progress", "needs-review", "changes-requested", "repair-needed", "ready-for-pr", "pr-review", "ready-to-merge", "resolved"])
 const home = process.env.BRAIN_TRAIN_HOME || path.join(os.homedir(), ".btrain")
 const { repos } = JSON.parse(fs.readFileSync(path.join(home, "repos.json"), "utf8"))
 const rows = {}, gaps = [], authority = {}
@@ -366,9 +359,13 @@ const tally = (event, repository) => {
     }
     const row = rows[id] ??= { count: 0, idle: 0, last: "", lastIdle: "", repository: "" }
     row.count += 1
-    if (["L3", "L4", "L10"].includes(id)) {
+    const extra = ["L6", "L7", "L8", "L11", "L12"].includes(id)
+      || (["in-progress", "needs-review"].includes(event.before?.status)
+        && (id === "L5" || (id === "L4" && event.after?.status === "ready-to-merge")))
+      || (id === "L5" && !known.has(event.before?.status))
+    if (extra || ["L3", "L4", "L10"].includes(id)) {
       const gate = authority[id] ??= { count: 0, latest: null }
-      if (blocksAuthorityRollout(id, event)) {
+      if (extra || blocksAuthorityRollout(id, event)) {
         evidence.push(hash([repository, id, event]))
         gate.count++
         const time = Date.parse(event.recordedAt)
@@ -473,7 +470,7 @@ JS
     covered 25 registrations, 16 event directories and one preserved advisory.
     It includes the 11 documented gaps from entry 15 (ten deleted Cursor
     fixtures and one missing reviewer fixture). These cannot prove an
-    absence of violations. The digest above binds those exact gap reports
+    absence of violations. The expanded entry 17 digest binds those exact gap reports
     and all 127 applicable records to the following dispositions. Review the
     raw totals separately. Ordinary authorized work does not reset the audit.
 
@@ -528,6 +525,49 @@ JS
     maintained decomposition inventory. Explicit role flags still select
     reassignment except for the linked owner review repeat in FR-5.
     Row 19 covers status identity without role flags.
+
+17. **Follow-up draft, subject to FR-5.** Reject manual merge readiness
+    (L4) and nonterminal PR poll outcomes (L5) from `in-progress` and
+    `needs-review`. Enforce file scope and owner
+    resync authority on active lanes (L6), configured reviewer approval
+    (L8), human-authorized repair closure (L7), lane-agent abandonment of unlinked work (L11) and metadata by
+    recorded lane agents only (L12). Claim an idle lane before editing it. An explicit status
+    change cannot carry a file scope change past row 16. A CLI name does
+    not authorize a system repair. The earlier L6 and L8 advisory entries
+    describe historical behavior.
+
+    Repeat the inventory above. The entry 17 digest includes the entry 16
+    records plus these additional dispositions, with the same 11 known gaps.
+    Require fresh independent review of this scope, tests and rollback.
+
+    | Row | Count | Disposition |
+    | --- | ---: | --- |
+    | L4 | 0 | No manual transition to merge readiness from either targeted source. Require clear bot results. |
+    | L5 | 2 | Both early polls need local approval and PR linkage before polling. |
+    | L6 | 60 | 23 owner updates in work states can rescope. For the other 37 require an owner resync of recorded paths or return to a work state for a scope change. Verify repair authority separately. |
+    | L7 | 0 | Keep the repair decision or audited override requirement. |
+    | L8 | 258 | 191 recorded reviewers require configuration checks. Reject 39 owner and 28 other actor approvals. Route to the assigned configured reviewer. |
+    | L11 | 13 | 12 lane actors can close unlinked work. Reject the outside actor and require a lane agent. |
+    | L12 | 40 | 29 owner updates retain metadata access. Reject the 11 other writes and require a lane agent. Claim an idle lane first. |
+
+Recovery checks for entries 16 and 17
+
+- For a legacy repair with a recorded lane owner and no repair owner, a
+  direct resume fails. A lane agent may repeat the repair status with
+  `btrain handoff update --lane <id> --status repair-needed`. Check the
+  recorded repair owner using `btrain handoff --lane <id>`. That actor
+  can resume work after repair. The CLI regression in the repair routing
+  suite checks outsider refusal, state retention and the two-step recovery.
+- A linked PR keeps its reviewer. For an unavailable runner the same
+  assigned reviewer can use another supported client with the correct
+  model and lab. Restore the original collaborator if removed. When
+  no assigned reviewer can act, escalate to the operator under 023 FR-7.
+  A transfer to a different identity remains inactive until the separate
+  005 proposal is implemented. An outage grant requires its own evidence.
+  Never repurpose a reviewer identity to clear this check.
+- The L10 audit accepts only a linked, unchanged role repeat in the
+  re-review exception. Unlinked role changes must independently satisfy
+  the ordinary reassignment checks.
 
 Mirror maintenance: after PR #33 the implementation mirror still accepted
 terminal PR outcomes from any status, so implementation mode reported a
@@ -615,9 +655,9 @@ that only carry another lane's reviewed work.
   To check the original failing seed for regressions, expect no candidates from
   `BTRAIN_FORMAL_SEED=1060033892 BTRAIN_FORMAL_RUNS=15 npm run test:formal`.
 - Metadata-only updates (spec 015 row 19) are generated as `metadata` (a
-  reassign draw with neither role). A non-lane agent's update maps to the
-  candidate label `metadata-actor-unchecked` (L12), which persists during the
-  spec 015 FR-5 advisory stage like the other legacy labels. On a
+  reassign draw with neither role). L12 (entry 17) rejects metadata edits by a
+  non-lane agent. An idle lane has no lane agent, so claim it before
+  editing a note or repeating its status. On a
   `needs-review` lane the implementation reruns the needs-review gate
   (reviewer context and reviewable diff), which row 19 does not name; the
   throwaway repos have no git history, so the diff half always passes and

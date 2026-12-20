@@ -53,16 +53,10 @@ for (const mode of ["contract", "implementation"]) {
     assert.equal(idleSnapshot(model, "y").status, "idle")
   })
 
-  test(`idle lane: a metadata-only update is still row 19 territory, not an idle rejection (${mode} mode)`, () => {
+  test(`idle lane: metadata requires a recorded lane agent (${mode} mode)`, () => {
     const model = idleModel(mode)
     const result = model.metadata({ lane: "x", actor: "alpha" })
-    if (mode === "implementation") {
-      assert.deepEqual(result, { ok: true })
-    } else {
-      // No lane agent exists on an idle lane, so every actor is L12 in
-      // contract mode (a candidate label during the FR-5 window).
-      assert.deepEqual(result, { ok: false, reason: "metadata-update-requires-lane-agent" })
-    }
+    assert.deepEqual(result, { ok: false, reason: "metadata-update-requires-lane-agent" })
     assert.equal(idleSnapshot(model).status, "idle")
   })
 }
@@ -74,12 +68,7 @@ test("active lanes reject reassignment by an outsider in both modes", () => {
     assert.deepEqual(model.update({ lane: "x", actor: "alpha", status: "needs-review" }), { ok: true })
     const rescope = model.rescope({ lane: "x", actor: "alpha", files: ["src/b/"] })
     const reassign = model.reassign({ lane: "x", actor: "gamma", reviewer: "gamma" })
-    if (mode === "contract") {
-      assert.deepEqual(rescope, { ok: false, reason: "rescope-from-invalid-status" })
-      assert.deepEqual(reassign, { ok: false, reason: "reassign-requires-lane-agent" })
-    } else {
-      assert.deepEqual(rescope, { ok: true })
-      assert.deepEqual(reassign, { ok: false, reason: "reassign-requires-lane-agent" })
-    }
+    assert.deepEqual(rescope, { ok: false, reason: "rescope-from-invalid-status" })
+    assert.deepEqual(reassign, { ok: false, reason: "reassign-requires-lane-agent" })
   }
 })

@@ -7786,7 +7786,6 @@ async function resolveHandoff(repoRoot, options) {
     })
   }
 
-  const reviewerResolveTarget = prFlow.enabled ? "ready-for-pr" : "resolved"
   // spec 002 Force-release override (spec 015 L9, retired by spec 023 WS3):
   // local approval does not re-acquire coverage suspended by an audited
   // force-release. The gate sees laneCovered and refuses an uncovered lane
@@ -7798,28 +7797,18 @@ async function resolveHandoff(repoRoot, options) {
     ? decorateLaneState(existingCurrent, getLaneLocks(await listLocks(repoRoot), laneId)).lockState
     : "active"
   const preReadLaneCovered = laneCoverage !== "missing" && laneCoverage !== "mismatch"
-  let peerResolveAdvisory = ""
-  const normalizedResolveActor = normalizeAgentName(resolvedActor).toLowerCase()
-  const normalizedReviewer = normalizeAgentName(existingCurrent.reviewer).toLowerCase()
-  const actorIsConfigured = agentCheck.configuredAgents.some(
-    (agentName) => normalizeAgentName(agentName).toLowerCase() === normalizedResolveActor,
+  const configuredActor = agentCheck.configuredAgents.some(
+    name => normalizeAgentName(name).toLowerCase() === normalizeAgentName(resolvedActor).toLowerCase(),
   )
-  const reviewerAuthorityAdvisory =
-    existingCurrent.status === "needs-review"
-    && (
-      !normalizedResolveActor
-      || !normalizedReviewer
-      || normalizedResolveActor !== normalizedReviewer
-      || !actorIsConfigured
-    )
-    ? `warning: transition-advisory L8: only the recorded reviewer should apply \`needs-review -> ${reviewerResolveTarget}\`; acting agent is \`${resolvedActor || "unknown"}\` and reviewer is \`${existingCurrent.reviewer || "unassigned"}\`.`
-    : ""
+  // An unconfigured identity cannot approve a review even if the lane
+  // retains its old roster name. Row L8 rejects an absent actor.
+  const resolveActor = existingCurrent.status === "needs-review" && !configuredActor ? "" : resolvedActor
 
   // spec 006 FR-29 (spec 015 row 15): a repair-needed lane resolves only with
   // a recorded human decision: a `repair-disposition` event written after the
   // FR-18 escalation for the current repair, or a consumed audited
   // `repair-resolve` override. Both inputs are gathered here (FR-12: the gate
-  // itself reads no files) and the L7 advisory is recorded when neither holds.
+  // itself reads no files) and L7 rejects a repair resolve when neither holds.
   let humanDisposition = false
   let repairOverrideRecord = null
   if (existingCurrent.status === "repair-needed") {
@@ -7840,11 +7829,6 @@ async function resolveHandoff(repoRoot, options) {
       })
     }
   }
-  const repairResolveAdvisory =
-    existingCurrent.status === "repair-needed" && !humanDisposition && !repairOverrideRecord
-      ? `warning: transition-advisory L7: resolving \`repair-needed\` without a recorded human decision (spec 006 FR-29). Record one with \`btrain repair dispose --lane ${laneId || "<id>"} --confirmed-by <human> --reason "..."\` after the FR-18 escalation, or grant \`btrain override grant --action repair-resolve --lane ${laneId || "<id>"} ...\`. Enforcement lands after the spec 015 FR-5 advisory window.`
-      : ""
-
   const finalResolve = !!options.final || !!options["final"]
   // spec 002 v1.1.2: `--final` is the merge/closure path, not a review
   // bypass. From needs-review the reviewer's plain resolve enters
@@ -7878,7 +7862,8 @@ async function resolveHandoff(repoRoot, options) {
         ? samePathList(lockContext.priorLanePaths, retainedFiles)
         : preReadLaneCovered
       if (
-        latestCurrent.owner !== existingCurrent.owner
+        latestCurrent.status !== existingCurrent.status
+        || latestCurrent.owner !== existingCurrent.owner
         || latestCurrent.reviewer !== existingCurrent.reviewer
         || latestCurrent.reviewHead !== existingCurrent.reviewHead
         || latestCurrent.reviewBase !== existingCurrent.reviewBase
@@ -7886,21 +7871,17 @@ async function resolveHandoff(repoRoot, options) {
       ) {
         throw new BtrainError({
           message: `Lane ${laneId || "(single)"} changed while the review approval was waiting to publish.`,
-          reason: "The lane owner, reviewer, locked files, or review range changed.",
+          reason: `The lane is now ${latestCurrent.status}. Its status, owner, reviewer, locked files, or review range changed.`,
           fix: `Re-read lane ${laneId || "(single)"}, verify the current review range and lane scope, then run the resolve command again.`,
         })
       }
-      const peerTransition = applyTransition(latestCurrent, "handoff resolve", {
+      applyTransition(latestCurrent, "handoff resolve", {
         to: "ready-for-pr",
-        actor: resolvedActor,
+        actor: resolveActor,
         prFlowEnabled: true,
         prLinked: !!latestCurrent.prNumber,
         laneCovered,
       })
-      // Rows 4, L8 (advisory), or a refusal: L9 is retired.
-      peerResolveAdvisory = reviewerAuthorityAdvisory
-        ? "L8"
-        : advisoryRowId(peerTransition.row, latestCurrent, { to: "ready-for-pr" })
       resolvedCurrent = await updateHandoff(
         repoRoot,
         {
@@ -7923,7 +7904,6 @@ async function resolveHandoff(repoRoot, options) {
             summary: options.summary || "",
             localReviewApproved: true,
             nextStatus: "ready-for-pr",
-            ...(peerResolveAdvisory ? { "transition-advisory": peerResolveAdvisory } : {}),
           },
           overrideHandoffPath,
         },
@@ -7940,7 +7920,6 @@ async function resolveHandoff(repoRoot, options) {
     } else {
       await publishResolve()
     }
-    if (reviewerAuthorityAdvisory) options.onEvent?.(reviewerAuthorityAdvisory)
     return resolvedCurrent
   }
 
@@ -7969,22 +7948,17 @@ async function resolveHandoff(repoRoot, options) {
     const terminalEvent = options.viaPrOutcome === true ? "pr-poll" : "handoff resolve"
     const terminalTransition = applyTransition(latestCurrent, terminalEvent, {
       to: "resolved",
-      actor: resolvedActor,
+      actor: resolveActor,
       prFlowEnabled: prFlow.enabled,
       prLinked: !!(latestCurrent.prNumber || normalizePrNumber(options.pr)),
       humanDisposition,
       override: !!repairOverrideRecord,
     })
     // spec 015 FR-5 advisory stage (spec 016 WS4): L1 (plain resolve from the
-    // PR flow) and L11 (non-lane-agent abandon) are accepted with a
-    // record until enforcement. L7 and L8 keep their bespoke messages above.
-    const genericAdvisory = advisoryRowId(terminalTransition.row, latestCurrent, { to: "resolved" })
-    terminalAdvisory =
-      repairResolveAdvisory ? "L7"
-      : reviewerAuthorityAdvisory ? "L8"
-      : genericAdvisory
-    if (genericAdvisory && !repairResolveAdvisory && !reviewerAuthorityAdvisory) {
-      terminalAdvisoryWarning = formatAdvisoryWarning(genericAdvisory, {
+    // PR flow) remains advisory.
+    terminalAdvisory = advisoryRowId(terminalTransition.row, latestCurrent, { to: "resolved" })
+    if (terminalAdvisory) {
+      terminalAdvisoryWarning = formatAdvisoryWarning(terminalAdvisory, {
         event: terminalEvent,
         from: latestCurrent.status || "idle",
         to: "resolved",
@@ -8032,8 +8006,6 @@ async function resolveHandoff(repoRoot, options) {
   } else {
     await publishTerminalResolve()
   }
-  if (reviewerAuthorityAdvisory) options.onEvent?.(reviewerAuthorityAdvisory)
-  if (repairResolveAdvisory) options.onEvent?.(repairResolveAdvisory)
   if (terminalAdvisoryWarning) options.onEvent?.(terminalAdvisoryWarning)
   if (isCgraphEnabled(config)) {
     await reconcileCgraphAdvisories(repoRoot, laneId || "repo", [], {

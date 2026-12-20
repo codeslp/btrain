@@ -146,6 +146,12 @@ async function withPath(binDir, fn) {
   }
 }
 
+// A legacy status write lacks the reviewer verdict required for publication.
+async function readyWithoutApproval(repo, home) {
+  const result = await btrain(["handoff", "update", "--lane", "a", "--status", "ready-for-pr"], { cwd: repo, home })
+  assert.equal(result.code, 0, result.stderr)
+}
+
 async function finishPeerReview(repo, home) {
   const result = await btrain(["handoff", "resolve", "--lane", "a", "--summary", "Peer checks passed"], { cwd: repo, home, agent: "beta" })
   assert.equal(result.code, 0, result.stderr)
@@ -360,11 +366,14 @@ describe("local peer-review workflow", () => {
     })
   }
 
-  it("refuses an owner advisory resolve before creating or pushing a PR", async () => {
+  it("refuses owner approval before creating or pushing a PR", async () => {
     await withRepo(async ({ repo, home, bare }) => {
       await handOff(repo, home)
-      const resolve = await btrain(["handoff", "resolve", "--lane", "a", "--summary", "Owner update"], { cwd: repo, home })
-      assert.equal(resolve.code, 0, resolve.stderr)
+      const denied = await btrain(["handoff", "resolve", "--lane", "a", "--summary", "Owner update"], { cwd: repo, home })
+      assert.notEqual(denied.code, 0)
+      assert.match(denied.stderr, /L8, enforced/)
+      assert.equal((await laneA(repo)).status, "needs-review")
+      await readyWithoutApproval(repo, home)
       assert.equal((await laneA(repo)).status, "ready-for-pr")
       await assert.rejects(runPrCreate(repo, { lane: "a", actor: "alpha" }), noPeerReview)
       await assert.rejects(git(bare, "show-ref", "--verify", "refs/heads/feat/gate"))
@@ -518,8 +527,7 @@ describe("local peer-review workflow", () => {
         : config + "\n[features]\nlocal_review = false\n")
       assert.equal((await readProjectConfig(repo)).features.local_review, false)
       await handOff(repo, home)
-      const resolve = await btrain(["handoff", "resolve", "--lane", "a", "--summary", "Owner update"], { cwd: repo, home })
-      assert.equal(resolve.code, 0, resolve.stderr)
+      await readyWithoutApproval(repo, home)
       await assert.rejects(runPrCreate(repo, { lane: "a", actor: "alpha" }), noPeerReview)
       await git(repo, "remote", "add", "upstream", "https://github.com/o/r.git")
       await linkPr(repo, home)
@@ -537,8 +545,7 @@ describe("local peer-review workflow", () => {
   it("consumes one audited override for creation, requests, and clearance in one PR cycle", async () => {
     await withRepo(async ({ repo, home, headA, baseSha }) => {
       await handOff(repo, home)
-      const resolve = await btrain(["handoff", "resolve", "--lane", "a", "--summary", "Owner update"], { cwd: repo, home })
-      assert.equal(resolve.code, 0, resolve.stderr)
+      await readyWithoutApproval(repo, home)
       await grantLocalReview(repo, home)
       const headB = await commit(repo, "export const feature = 2\n")
       assert.equal((await laneA(repo)).reviewHead, headA)
@@ -623,8 +630,7 @@ describe("local peer-review workflow", () => {
           }) + "\n")
         }
         await handOff(repo, home)
-        const ownerResolve = await btrain(["handoff", "resolve", "--lane", "a", "--summary", "Owner route"], { cwd: repo, home })
-        assert.equal(ownerResolve.code, 0, ownerResolve.stderr)
+        await readyWithoutApproval(repo, home)
         assert.equal((await laneA(repo)).status, "ready-for-pr")
         await assert.rejects(gate(repo), /grant.*(predates|missing).*new grant/i)
         assert.equal((await listActiveOverrides(repo)).length, 0)
@@ -638,6 +644,16 @@ describe("local peer-review workflow", () => {
     })
   }
 
+  async function enterUnapprovedCycle(repo, home, status) {
+    if (status === "idle" || status === "resolved") {
+      const claim = await btrain(["handoff", "claim", "--lane", "a", "--task", "next cycle",
+        "--owner", "alpha", "--reviewer", "beta", "--files", "src/a/"], { cwd: repo, home })
+      assert.equal(claim.code, 0, claim.stderr)
+    }
+    await readyWithoutApproval(repo, home)
+    await linkPr(repo, home)
+  }
+
   for (const status of ["idle", "in-progress", "needs-review", "changes-requested", "repair-needed", "resolved", "ready-for-pr", "pr-review", "ready-to-merge"]) {
     it(`checks hand-run consumption at ${status}`, async () => {
       await withRepo(async ({ repo, home }) => {
@@ -648,9 +664,7 @@ describe("local peer-review workflow", () => {
         if (["ready-for-pr", "pr-review", "ready-to-merge"].includes(status)) await gate(repo)
         else {
           await assert.rejects(gate(repo), noPeerReview)
-          const ready = await btrain(["handoff", "update", "--lane", "a", "--status", "ready-for-pr", "--files", "src/a/"], { cwd: repo, home })
-          assert.equal(ready.code, 0, ready.stderr)
-          await linkPr(repo, home)
+          await enterUnapprovedCycle(repo, home, status)
           await assert.rejects(gate(repo), noPeerReview)
         }
       })
@@ -665,9 +679,7 @@ describe("local peer-review workflow", () => {
         assert.equal(consumed.code, 1, consumed.stderr)
         assert.match(consumed.stderr, /stale grant was retired without authorization/)
         assert.equal((await listActiveOverrides(repo)).length, 0)
-        const ready = await btrain(["handoff", "update", "--lane", "a", "--status", "ready-for-pr", "--files", "src/a/"], { cwd: repo, home })
-        assert.equal(ready.code, 0, ready.stderr)
-        await linkPr(repo, home)
+        await enterUnapprovedCycle(repo, home, status)
         await assert.rejects(gate(repo), noPeerReview)
       })
     })
@@ -2229,6 +2241,7 @@ async function setFixtureStatus(repo, home, status) {
   // A `pr-review` fixture needs a linked PR, and the link gate now refuses to
   // produce one without an approval. The lane is seeded with the legacy link
   // instead, so these fixtures still start where they always did.
+  if (status === "ready-to-merge") await linkPr(repo, home)
   if (status === "pr-review") await seedLegacyPrLink(repo)
   const result = await btrain(status === "resolved"
     ? ["handoff", "resolve", "--lane", "a", "--final", "--summary", "Abandoned work"]

@@ -418,8 +418,7 @@ const CANDIDATE_REASON_LABELS = new Map([
   // 13). Entry 16 covers all remaining L10 sources. Acceptance is an unknown
   // divergence and fails the run. `approve-uncovered-lane` (L9, retired by
   // spec 023 WS3, ledger entry 14) is not a candidate either.
-  ["resolve-requires-lane-actor", "resolve-actor-unchecked"],
-  ["ready-for-pr-entry-requires-reviewer", "resolve-actor-unchecked"],
+  ["metadata-update-requires-lane-agent", "metadata-actor-unchecked"],
   ["resolve-from-pr-flow-status", "resolve-from-pr-flow"],
   ["needs-review-from-invalid-status", "update-source-status"],
   ["pr-review-from-invalid-status", "update-source-status"],
@@ -428,14 +427,6 @@ const CANDIDATE_REASON_LABELS = new Map([
   ["in-progress-from-invalid-status", "update-source-status"],
   ["no-linked-pr", "pr-outcome-source-status"],
   ["pr-outcome-from-invalid-status", "pr-outcome-source-status"],
-  ["rescope-requires-owner", "rescope-authorization"],
-  ["rescope-from-invalid-status", "rescope-authorization"],
-  ["repair-rescope-requires-guardian", "rescope-authorization"],
-  ["resync-requires-owner", "rescope-authorization"],
-  // spec 015 row 19 actor: a non-lane agent's metadata update is accepted with
-  // an L12 record during the FR-5 window.
-  ["metadata-update-requires-lane-agent", "metadata-actor-unchecked"],
-  ["repair-resolve-before-escalation", "repair-resolve-before-escalation"],
 ])
 
 // No designated drift remains after the drift-repair lane — the three
@@ -897,6 +888,19 @@ test(
       await asAgent("alpha", () =>
         claimHandoff(repo, { lane: "x", task: "legacy PR witness", owner: "alpha", reviewer: "beta", files: "src/a/" }),
       )
+      await assert.rejects(asAgent("alpha", () =>
+        patchHandoff(repo, { lane: "x", actor: "alpha", status: "ready-to-merge", "no-dispatch": true }),
+      ), { rowId: "L4" })
+      await asAgent("alpha", () =>
+        patchHandoff(repo, { lane: "x", actor: "alpha", status: "needs-review", "no-dispatch": true, ...NEEDS_REVIEW_CONTEXT }),
+      )
+      await assert.rejects(asAgent("alpha", () =>
+        applyPrStatusToHandoff(repo, { lane: "x", pr: PR_NUMBER, actor: "alpha" }, { overall: "waiting", bots: [] }),
+      ), { rowId: "L5" })
+      await asAgent("beta", () =>
+        resolveHandoff(repo, { lane: "x", actor: "beta", summary: "peer approval" }),
+      )
+      // Reproduce an old unlinked PR snapshot after local approval.
       await asAgent("alpha", () =>
         patchHandoff(repo, {
           lane: "x",
@@ -1255,6 +1259,22 @@ for (const { name, modes = ["contract", "implementation"], steps, x } of [
   }
 }
 
+// Seed -692386630. Entry 17 includes the idle source of L12.
+for (const mode of ["contract", "implementation"]) {
+  for (const op of [{ t: "metadata" }, { t: "update", status: "idle" }]) {
+    test(`idle metadata requires a claim (${op.t}, ${mode} mode)`, { skip: !ENABLED }, async () => {
+      const { trace, candidateTally } = await executeSequence(mode, [
+        { ...op, lane: "x", actorSel: "third" },
+      ])
+      const [step] = trace
+      assert.equal(step.realOk, false)
+      assert.equal(step.modelOk, false)
+      assert.deepEqual([...candidateTally], [])
+      assert.equal(step.realState.x.status, "idle")
+    })
+  }
+}
+
 // Ledger entry 16. PR ownership and local approval are checked before row
 // selection, so also exercise both L4 link guards directly.
 test("lane authority checks the actor on initial PR linkage and feedback return", { skip: !ENABLED }, () => {
@@ -1404,24 +1424,44 @@ test("row 19: a metadata update's actor becomes the FR-7 repair owner (contract 
   assert.equal(trace.at(-1).realRepair.x.owner, "beta")
 })
 
-// Advisory-window witness for the row 19 actor (L12): the implementation
-// accepts a third agent's metadata update with a record, and contract mode
-// tallies it as a candidate instead of failing as an unknown divergence.
-// When L12 enforcement lands, the tally empties and this witness must change.
-test("row 19 actor: a third agent's metadata update tallies the L12 candidate (contract mode)", { skip: !ENABLED }, async () => {
-  const { candidateTally } = await executeSequence("contract", [
-    { t: "claim", lane: "x", owner: "alpha", reviewer: "beta", files: ["src/a/"] },
-    { t: "metadata", lane: "x", actorSel: "third" },
-  ])
-  assert.deepEqual([...candidateTally], [["metadata-actor-unchecked", 1]])
-})
+for (const mode of ["contract", "implementation"]) {
+  test(`repair closure requires a human decision (${mode})`, { skip: !ENABLED }, async () => {
+    const { trace } = await executeSequence(mode, [
+      { t: "claim", lane: "x", owner: "alpha", reviewer: "beta", files: ["src/a/"] },
+      { t: "update", lane: "x", actorSel: "owner", status: "repair-needed", reason: "invalid-handoff" },
+      { t: "resolve", lane: "x", actorSel: "owner", final: false },
+    ])
+    assert.equal(trace.at(-1).modelOk, false)
+    assert.match(trace.at(-1).realError, /L7/)
+    assert.deepEqual(trace.at(-1).realState.x, trace.at(-2).realState.x)
+  })
+
+  test(`unauthorized lane writes preserve state and locks (${mode})`, { skip: !ENABLED }, async () => {
+    const { trace, candidateTally } = await executeSequence(mode, [
+      { t: "claim", lane: "x", owner: "alpha", reviewer: "beta", files: ["src/a/"] },
+      { t: "metadata", lane: "x", actorSel: "third" },
+      { t: "rescope", lane: "x", actorSel: "third", files: ["src/b/"] },
+      { t: "resolve", lane: "x", actorSel: "third", final: false },
+      xInReview,
+      { t: "rescope", lane: "x", actorSel: "owner", files: ["src/b/"] },
+      { t: "resolve", lane: "x", actorSel: "owner", final: false },
+    ])
+    assert.equal(candidateTally.size, 0)
+    assert.equal(trace.length, 7)
+    for (const [index, rowId] of [[1, "L12"], [2, "L6"], [3, "L11"], [5, "L6"], [6, "L8"]]) {
+      assert.equal(trace[index].modelOk, false)
+      assert.equal(trace[index].realOk, false)
+      assert.match(trace[index].realError, new RegExp(rowId))
+      assert.deepEqual(trace[index].realState.x, trace[index - 1].realState.x)
+    }
+  })
+}
 
 // spec 015 row 19 for a same-status --status (designated 2026-10-06):
 // classifyTransitionEvent records `handoff update --status X` on a lane already
 // in X as `handoff update --metadata`, in every status. A lane agent's write
 // changes no status, lock, or repair record (a repair-needed re-write is no
-// FR-18 entry), and a third agent's write is accepted with an L12 record during
-// the spec 015 FR-5 window. Until 2026-10-06 contract mode treated the write as
+// FR-18 entry), and a third agent's write is rejected under L12. Until 2026-10-06 contract mode treated the write as
 // a transition and tallied update-source-status (needs-review, pr-review,
 // ready-to-merge), update-actor-unchecked (the reviewer's in-progress), or the
 // unlisted repair-escalation-missing (a same-reason repair-needed re-write).
@@ -1446,11 +1486,11 @@ for (const mode of ["contract", "implementation"]) {
           ...steps,
           { t: "update", lane: "x", actorSel, status, reason: "invalid-handoff" },
         ])
-        const l12 = mode === "contract" && actorSel === "third"
+        const l12 = actorSel === "third"
         assert.equal(designatedTally.size, 0, "no designated drift on the same-status write")
-        assert.deepEqual([...candidateTally], l12 ? [["metadata-actor-unchecked", 1]] : [])
+        assert.equal(candidateTally.size, 0)
         const write = trace.at(-1)
-        assert.equal(write.realOk, true, `runtime: ${write.realError || "accepted"}`)
+        assert.equal(write.realOk, !l12, `runtime: ${write.realError || "accepted"}`)
         assert.equal(write.realState.x.status, status)
         assert.deepEqual(write.realState.x.registry, ["src/a/"])
         assert.equal(write.realRepair.x.escalation, "", "no FR-18 escalation")
@@ -1674,30 +1714,9 @@ test(
   },
 )
 
-// Deterministic implementation-mirror witness for L8's advisory window. The
-// owner approval remains accepted temporarily and keeps the registry locks.
 test(
-  "implementation mirror: owner approval follows L8 advisory with locks retained",
-  { skip: ENABLED ? false : "set BTRAIN_FORMAL=1 to run the formal harness" },
-  async () => {
-    const { trace } = await executeSequence("implementation", [
-      { t: "claim", lane: "x", owner: "alpha", reviewer: "beta", files: ["src/a/"] },
-      { t: "update", lane: "x", actorSel: "owner", status: "needs-review" },
-      { t: "resolve", lane: "x", actorSel: "owner", final: false },
-    ])
-    const approval = trace.at(-1)
-    assert.equal(approval.modelOk, true, "the implementation mirror accepts L8 during advisory")
-    assert.equal(approval.realOk, true, "the runtime accepts L8 during advisory")
-    assert.equal(approval.expectedState.x.status, "ready-for-pr")
-    assert.deepEqual(approval.expectedState.x.registry, ["src/a/"])
-    assert.equal(approval.realState.x.status, "ready-for-pr")
-    assert.deepEqual(approval.realState.x.registry, ["src/a/"])
-  },
-)
-
-test(
-  "implementation mirror: non-PR-flow owner approval remains accepted during L8 advisory",
-  { skip: ENABLED ? false : "set BTRAIN_FORMAL=1 to run the formal harness" },
+  "non-PR-flow owner approval is rejected under L8",
+  { skip: !ENABLED },
   () => {
     const model = new LaneLockModel({
       lanes: ["x"],
@@ -1715,9 +1734,9 @@ test(
     )
 
     const approval = model.resolve({ lane: "x", actor: "alpha", final: false })
-    assert.equal(approval.ok, true)
-    assert.equal(model.lane("x").status, "resolved")
-    assert.deepEqual(model.registryPaths("x"), [])
+    assert.equal(approval.ok, false)
+    assert.equal(model.lane("x").status, "needs-review")
+    assert.deepEqual(model.registryPaths("x"), ["src/a/"])
   },
 )
 

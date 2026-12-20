@@ -114,24 +114,13 @@ describe("handoff update on a resolved lane (spec 015 row 19)", () => {
     })
   })
 
-  it("accepts a non-lane agent's metadata update with the L12 advisory record", async () => {
+  it("refuses an outsider metadata update on a resolved lane", async () => {
     await withResolvedLane(async (repo) => {
-      const warnings = []
-      await asAgent("gamma", () =>
-        patchHandoff(repo, {
-          lane: "x",
-          actor: "gamma",
-          next: "noted by a third agent",
-          "no-dispatch": true,
-          onEvent: (line) => warnings.push(line),
-        }),
-      )
-      const lane = await laneX(repo)
-      assert.equal(lane.status, "resolved")
-      assert.equal(lane.nextAction, "noted by a third agent")
-      const event = await lastUpdateEvent(repo)
-      assert.equal(event.details["transition-advisory"], "L12")
-      assert.match(warnings.join("\n"), /transition-advisory L12: handoff update --metadata `resolved`/)
+      const before = await laneX(repo)
+      await assert.rejects(asAgent("gamma", () =>
+        patchHandoff(repo, { lane: "x", actor: "gamma", next: "third agent", "no-dispatch": true }),
+      ), { rowId: "L12" })
+      assert.deepEqual(await laneX(repo), before)
     })
   })
 

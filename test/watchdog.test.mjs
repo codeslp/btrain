@@ -124,7 +124,11 @@ describe("btrain watchdog repairs", () => {
       tmpDir,
       { BTRAIN_AGENT: "btrain doctor" },
     )
-    assert.equal(recoveryResult.code, 0, recoveryResult.stderr)
+    // A CLI display name does not establish the trusted system event.
+    assert.notEqual(recoveryResult.code, 0)
+    assert.match(recoveryResult.stderr, /L6, enforced/)
+    const unchanged = await runBtrain(["handoff", "--repo", tmpDir, "--lane", "c"], tmpDir)
+    assert.match(unchanged.stdout, /status: repair-needed/)
   })
 
   it("does not escalate a repair-needed lane on its own repeated runs (FR-18, Q4)", async () => {
