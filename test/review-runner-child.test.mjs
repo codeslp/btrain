@@ -304,3 +304,29 @@ test("non-streaming cancellation is distinct from timeout", async () => {
   assert.equal(result.aborted, true)
   assert.notEqual(result.timedOut, true)
 })
+
+for (const descendant of [false, true]) {
+  test(`buffered abort waits for the TERM-resistant ${descendant ? "descendant" : "runner"}`,
+    { skip: process.platform === "win32" }, async t => {
+      const dir = await mkdtemp(join(tmpdir(), "bt-buffered-"))
+      t.after(() => rm(dir, { recursive: true, force: true }))
+      const pidFile = join(dir, "pid")
+      const probe = `process.on("SIGTERM", () => {})
+        require("fs").writeFileSync(${JSON.stringify(pidFile)}, String(process.pid))
+        setTimeout(() => process.exit(1), 6000)`
+      const leader = `require("child_process").spawn(process.execPath, ["-e", ${JSON.stringify(probe)}],
+        { stdio: "ignore" })
+        setTimeout(() => process.exit(1), 6000)`
+      const controller = new AbortController()
+      const exit = executeLoopCliRunner("probe", {
+        command: process.execPath, args: ["-e", descendant ? leader : probe], streamMode: null,
+      }, { repoRoot: dir, timeoutMs: 8000, onEvent: () => {}, abortSignal: controller.signal })
+      await waitForPath(pidFile)
+      const pid = Number(await readFile(pidFile, "utf8"))
+      assert.ok(pidAlive(pid))
+      controller.abort()
+      const result = await exit
+      assert.equal(result.aborted, true)
+      assert.equal(pidAlive(pid), false, "exit must confirm shutdown")
+    })
+}
