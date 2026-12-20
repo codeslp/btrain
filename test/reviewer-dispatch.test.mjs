@@ -384,6 +384,27 @@ describe("needs-review reviewer dispatch", () => {
       }
     })
   }
+  it("stops before dispatch if a system reviewer snapshot lacks its assignment event", async () => {
+    const { tmpDir } = await setupRepo()
+    try {
+      const { appendWorkflowEvent, checkHandoff, readProjectConfig } = await import("../src/brain_train/core.mjs")
+      const ready = await runBtrain([...needsReviewArgs(tmpDir), "--no-dispatch"], tmpDir)
+      assert.equal(ready.code, 0, ready.stderr)
+      const config = await readProjectConfig(tmpDir)
+      const { current } = await checkHandoff(tmpDir, { laneId: "a" })
+      const lastUpdated = "btrain-system review=missing " + new Date(Date.now() + 30000).toISOString()
+      await appendWorkflowEvent(tmpDir, config, {
+        laneId: "a", type: "update", actor: "owner", before: current, after: { ...current, lastUpdated },
+      })
+      const result = await runBtrain(["loop", "--lane", "a", "--max-rounds", "1"], tmpDir)
+      assert.notEqual(result.code, 0)
+      assert.match(result.stderr, /publication is incomplete/)
+      assert.equal((await readLaneEvents(tmpDir, "a")).some(e => e.type === "review-request"), false)
+    } finally {
+      await rmDir(tmpDir)
+    }
+  })
+
   it("lets only the owner reconcile an identified stopped attempt with a lost lock and never approves it", async () => {
     const { tmpDir } = await setupRepo()
     try {

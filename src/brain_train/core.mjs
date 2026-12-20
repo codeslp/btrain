@@ -81,7 +81,7 @@ import {
 import { needsReviewGateScope } from "./needs_review_gate.mjs"
 import { withReviewDispatch } from "./review/request.mjs"
 import { exited as groupExited } from "./review/request-lock.mjs"
-import { isReviewerChange, writeReviewDispatchAttempt } from "./review/dispatch-attempt.mjs"
+import { assertReviewerPublication, checkReviewerWrite, isReviewerChange, writeReviewDispatchAttempt } from "./review/dispatch-attempt.mjs"
 import { runAssignedReview, verdictAttempt, verifyAttempt, verifyManualVerdict } from "./review/continuity.mjs"
 import { getReviewPolicy } from "./review/review-config.mjs"
 import { collectReviewDoctorFindings } from "./review/doctor.mjs"
@@ -4405,7 +4405,13 @@ async function readCurrentState(repoRoot, options = {}) {
   }
 
   const events = await readWorkflowEvents(repoRoot, config, laneId)
-  return resolveCurrentStateFromWorkflowEvents(current, events)
+  const resolved = resolveCurrentStateFromWorkflowEvents(current, events)
+  if (options.checkReviewerPublication) {
+    // A newer log snapshot must not conceal an incomplete packet write.
+    assertReviewerPublication(current, events, laneId)
+    assertReviewerPublication(resolved, events, laneId)
+  }
+  return resolved
 }
 
 function buildReviewResponseNote(summary, actorLabel) {
@@ -6345,6 +6351,8 @@ async function updateHandoff(repoRoot, updates, options = {}) {
       ...parseCurrentSection(existingContent),
       delegationPacket: parseDelegationPacketSection(existingContent),
     }
+    await checkReviewerWrite(existingCurrent, updates, options.laneId || "",
+      () => readWorkflowEvents(repoRoot, config, options.laneId || ""))
     if (["resolve", "request-changes"].includes(options.eventType)
       && (existingCurrent.status === "needs-review" || options.expectedAttempt || process.env.BTRAIN_PEER_REVIEW === "1")) {
       const laneId = options.laneId || ""
@@ -10857,7 +10865,7 @@ async function runLoop({
   const handoffPath = laneId
     ? getLaneHandoffPath(repoRoot, config, laneId)
     : getConfiguredRepoPaths(repoRoot, config).handoffPath
-  const readLoopState = () => readCurrentState(repoRoot, { config, handoffPath, laneId })
+  const readLoopState = () => readCurrentState(repoRoot, { config, handoffPath, laneId, checkReviewerPublication: true })
   const harnessProfile = await resolveActiveHarnessProfile(repoRoot, config)
   const baseLoopPrompt = harnessProfile.loop.dispatchPrompt || LOOP_PROMPT
   const loopPrompt = laneId ? `${baseLoopPrompt} --lane ${laneId}` : baseLoopPrompt

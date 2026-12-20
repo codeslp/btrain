@@ -394,6 +394,26 @@ describe("manual pickup under the handoff lock", () => {
     }
   })
 
+  it("refuses interrupted reassignment before pickup, evidence, verdict or launch", async t => {
+    const { repoRoot, config, events, lane, run } = await fixture(t)
+    const { runAssignedReview, verifyAttempt, verifyManualVerdict, openManualAttempt } =
+      await import("../src/brain_train/review/continuity.mjs")
+    const before = structuredClone(events)
+    lane.lastUpdated = "btrain-system review=unpublished " + new Date(T0).toISOString()
+    const base = { repoRoot, config, lane, laneId: "e", actor: "peer", events }
+    const readEvents = () => events
+    await assert.rejects(run(), /publication is incomplete/)
+    await assert.rejects(openManualAttempt({ ...base, readEvents, now: new Date(T0 + 1) }), /publication is incomplete/)
+    await assert.rejects(verifyAttempt(base), /publication is incomplete/)
+    await assert.rejects(verifyManualVerdict(base), /publication is incomplete/)
+    await assert.rejects(runAssignedReview({
+      ...base, agentName: "peer", readEvents, readLane: () => lane,
+      underLock: fn => fn(), lock: { stillHeld: async () => true }, runner: { command: "fake" },
+      append: event => events.push(event), launch: () => assert.fail("started worker"), onEvent() {},
+    }), /publication is incomplete/)
+    assert.deepEqual(events, before)
+  })
+
   it("checks live policy before writing the first request", async t => {
     const { runAssignedReview } = await import("../src/brain_train/review/continuity.mjs")
     const { repoRoot, config, lane, events } = await fixture(t)

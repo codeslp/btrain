@@ -9,6 +9,7 @@ import { promisify } from "node:util"
 import { resolveStateRoot } from "../worktree.mjs"
 import { activeAttempt, foldReviewRecord, eventsSinceLastClaim } from "./record.mjs"
 import { authorLabs, checkReviewerLab, listConfiguredAgents, orderCandidates, resolveAgentLab, sameLabReviewerRefusal, tierOf } from "./labs.mjs"
+import { assertReviewerPublication } from "./dispatch-attempt.mjs"
 import { getReviewPolicy } from "./review-config.mjs"
 import { escalateSameLab, ESCALATION_REASONS, expiredPickup, FALLBACK_REASONS, pendingShutdown, runReviewRequest, SAME_LAB_CHANGE_REQUEST_LIMIT } from "./request.mjs"
 
@@ -55,6 +56,7 @@ async function checkHead(repoRoot, binding) {
 // Called inside the handoff write lock by both verdict paths, and before
 // publishing or reusing evidence. A previous runner may have the same name.
 export async function verifyAttempt({ repoRoot, config, lane, laneId, events, actor }) {
+  assertReviewerPublication(lane, events, laneId)
   const round = reviewRound()
   const active = activeAttempt(foldReviewRecord(events))
   const attempts = eventsSinceLastClaim(events)
@@ -126,6 +128,7 @@ export async function openManualAttempt({ repoRoot, laneId, readEvents, appendEv
   if (!lock.acquired) return null
   try {
     const events = await readEvents()
+    assertReviewerPublication(lane, events, laneId)
     const record = foldReviewRecord(events)
     const open = activeAttempt(record)
     if (open && !expiredPickup(events, open, now.getTime())) return null
@@ -218,6 +221,7 @@ export function verdictAttempt(events, lane, actor) {
 // Called inside the handoff write lock for resolve/request-changes on pickup
 // attempts. Only a non-dispatched reviewer may use this path.
 export async function verifyManualVerdict({ repoRoot, config, lane, laneId, events, actor, now = new Date() }) {
+  assertReviewerPublication(lane, events, laneId)
   const ended = new Error("This review attempt ended or its inputs changed. Recheck the lane before continuing.")
   if (process.env.BTRAIN_PEER_REVIEW === "1" || process.env.BTRAIN_PEER_REVIEW_ROUND) throw ended
   const needPickup = new Error(`Run \`btrain handoff${laneId ? ` --lane ${laneId}` : ""}\` before resolving or requesting changes.`)
@@ -285,6 +289,7 @@ async function observeAssigned({ repoRoot, config, laneId, binding, runner, agen
   const snapshot = () => underLock(async () => {
     const lane = await readLane()
     const events = await readEvents()
+    assertReviewerPublication(lane, events, laneId)
     const active = activeAttempt(foldReviewRecord(events))
     const attempt = events.findLast(e => e.type === "review-attempt")?.details
     if (process.env.BTRAIN_CURSOR_OBSERVE !== "1" || !await lock.stillHeld() ||
@@ -376,6 +381,7 @@ export async function runAssignedReview({
   underLock, append, publishAttempt, resolveWorker, launch, onEvent, now = Date.now, readPolicy = () => config,
 }) {
   const events = await readEvents()
+  assertReviewerPublication(lane, events, laneId)
   const binding = bindingFor(repoRoot, config, lane, events, laneId)
   const reviewer = reviewerContext(lane, events, config, agentName)
   if (!reviewer) throw new Error("A review attempt cannot run as a lane author.")
@@ -385,6 +391,7 @@ export async function runAssignedReview({
     return { ...latest, head: latest.reviewHead, branch: latest.headBranch }
   }
   const validate = async (latest, history) => {
+    assertReviewerPublication(latest, history, laneId)
     const policy = await readPolicy()
     if (latest.status !== "needs-review" || latest.lastUpdated !== lane.lastUpdated || latest.prNumber !== lane.prNumber
       || identity(latest.reviewer) !== identity(agentName) || !await lock.stillHeld()

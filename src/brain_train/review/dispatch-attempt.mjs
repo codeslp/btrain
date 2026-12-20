@@ -3,7 +3,7 @@ import { applyTransition, TransitionRejection } from "../transitions.mjs"
 import { checkReviewerLab, resolveAgentLab } from "./labs.mjs"
 import { getReviewPolicy } from "./review-config.mjs"
 import { ESCALATION_REASONS } from "./request.mjs"
-import { activeAttempt, foldReviewRecord } from "./record.mjs"
+import { activeAttempt, eventsSinceLastClaim, foldReviewRecord } from "./record.mjs"
 
 export const REVIEW_SYSTEM_ACTOR = "btrain-system"
 
@@ -15,6 +15,48 @@ export function isReviewerChange(event) {
     && event.after.reviewer === event.details.reviewer
 }
 
+// Only a system reviewer change sets this marker. A later worker exit does
+// not undo the assignment, so publication and active-attempt checks differ.
+const stampPrefix = REVIEW_SYSTEM_ACTOR + " review="
+
+function validStampInputs(details) {
+  return typeof details.attemptId === "string" && Boolean(details.attemptId.trim())
+    && typeof details.startedAt === "string" && Number.isFinite(Date.parse(details.startedAt))
+    && new Date(details.startedAt).toISOString() === details.startedAt
+}
+
+function reviewerStamp(details) {
+  return stampPrefix + encodeURIComponent(details.attemptId) + " " + details.startedAt
+}
+
+function hasReviewerStamp(lane) {
+  return lane?.status === "needs-review" && typeof lane.lastUpdated === "string" && lane.lastUpdated.startsWith(stampPrefix)
+}
+
+export function assertReviewerPublication(lane, events, laneId) {
+  if (!hasReviewerStamp(lane)) return
+  const history = eventsSinceLastClaim(events)
+  const index = history.findLastIndex(event => event.type === "review-attempt" && event.details?.changesReviewer)
+  const change = history[index]
+  const request = history.slice(0, index).findLast(event => event.type === "review-request")
+  if (!change || !isReviewerChange(change) || change.laneId !== laneId || change.actor !== lane.owner ||
+      request?.laneId !== laneId || request?.actor !== lane.owner || request?.details?.requestId !== change.details.requestId ||
+      request?.details?.head !== lane.reviewHead || change.before.reviewer !== change.details.previousReviewer ||
+      change.after.status !== "needs-review" || change.after.reviewHead !== lane.reviewHead ||
+      change.details.opened !== "dispatch" || !validStampInputs(change.details) || !change.details.requestId ||
+      change.details.head !== lane.reviewHead || change.after.reviewer !== lane.reviewer ||
+      change.after.lastUpdated !== lane.lastUpdated || reviewerStamp(change.details) !== lane.lastUpdated) {
+    throw new Error("Reviewer assignment publication is incomplete. Stop review and have the owner enter repair-needed with reason state-conflict.")
+  }
+}
+
+// This does not authorize a repair. It leaves the existing row 13 gate
+// intact and prevents routine metadata writes from erasing an orphan stamp.
+export async function checkReviewerWrite(lane, updates, laneId, readEvents) {
+  if (!hasReviewerStamp(lane) || updates.status === "repair-needed") return
+  assertReviewerPublication(lane, await readEvents(), laneId)
+}
+
 class ReviewAttemptRefused extends Error {
   constructor() {
     super(ESCALATION_REASONS.REASSIGNMENT_REFUSED)
@@ -23,7 +65,7 @@ class ReviewAttemptRefused extends Error {
 }
 
 export function buildReviewAttemptPrecondition({
-  details, validate, expectedLastUpdated, config, readEvents, lock,
+  details, validate, expectedLastUpdated, laneId, config, readEvents, lock,
   getConfiguredAgentNames, authorHistorySinceClaim, normalizeAgentName,
 }) {
   const key = name => normalizeAgentName(name).toLowerCase()
@@ -33,6 +75,7 @@ export function buildReviewAttemptPrecondition({
       throw new ReviewAttemptRefused()
     }
     const events = await readEvents()
+    assertReviewerPublication(lane, events, laneId)
     // The coordinator also verifies the claim, policy, branch tip and scope.
     if (validate) await validate(lane, events)
     const record = foldReviewRecord(events, { status: lane.status })
@@ -55,7 +98,8 @@ export function buildReviewAttemptPrecondition({
     }
     if (!changes) return
     // Legacy headless requests can retain the recorded reviewer only.
-    if (!head) throw new ReviewAttemptRefused()
+    if (!head || (details.previousReviewer !== undefined && details.previousReviewer !== lane.reviewer)
+      || (laneId !== undefined && request.laneId !== laneId)) throw new ReviewAttemptRefused()
     const authors = authorHistorySinceClaim(events, lane)
     const lab = checkReviewerLab(config, {
       owner: lane.owner, authorHistory: [...authors], reviewer: details.reviewer, configuredAgents,
@@ -80,11 +124,12 @@ export async function writeReviewDispatchAttempt({
   const refused = { ok: false, reason: ESCALATION_REASONS.REASSIGNMENT_REFUSED }
   if (lock && !await lock.stillHeld()) return refused
   const changesReviewer = details.changesReviewer === true
+  if (changesReviewer && (!validStampInputs(details) || !details.previousReviewer)) return refused
   const updates = changesReviewer
-    ? { reviewer: details.reviewer, lastUpdated: REVIEW_SYSTEM_ACTOR + " " + details.startedAt }
+    ? { reviewer: details.reviewer, lastUpdated: reviewerStamp(details) }
     : {}
   const precondition = buildReviewAttemptPrecondition({
-    ...checks, details, config, lock, expectedLastUpdated,
+    ...checks, details, laneId, config, lock, expectedLastUpdated,
   })
   const deadline = details.deadline ?? new Date(
     Date.parse(details.startedAt) + getReviewPolicy(config).attemptMaxMs,

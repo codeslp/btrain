@@ -24,6 +24,7 @@
 // WS5 step 6 is opt-in. Until the host connects manual verdict binding,
 // calls without manualPickup continue to signal only existing attempts.
 
+import { assertReviewerPublication } from "./dispatch-attempt.mjs"
 import { expiredPickup } from "./request.mjs"
 import { activeAttempt, foldReviewRecord } from "./record.mjs"
 
@@ -124,6 +125,7 @@ export async function recordReviewActivity({
   return withLaneLock(async () => {
     const lane = await readLane()
     const events = await readEvents()
+    assertReviewerPublication(lane, events, laneId)
     if (attemptId && activeAttempt(foldReviewRecord(events))?.id !== attemptId) return NOTHING
     const at = now()
     let planned = planReviewActivity({ kind, agentName: identity.agentName, lane, events, now: at })
