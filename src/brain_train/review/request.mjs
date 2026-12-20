@@ -207,6 +207,7 @@ export async function runReviewRequest({
   const lastOutputAt = new Map()
   // When each candidate last failed its presence probe, by lower-case name.
   const probeFailedAt = new Map()
+  let probeRequestId
   // The start of the current pass over the other-lab list. A candidate is
   // untried in this pass when its last attempt or failed probe is older. The
   // first pass covers the whole request; a re-probe starts a new one, so every
@@ -229,8 +230,13 @@ export async function runReviewRequest({
   const stopRunner = async (attemptId) => {
     const entry = running.get(attemptId)
     if (!entry) return null
-    const outputAt = toMs(entry.handle?.lastOutputAt?.())
-    if (outputAt !== null) lastOutputAt.set(attemptId, outputAt)
+    const rememberOutput = () => {
+      const outputAt = toMs(entry.handle?.lastOutputAt?.())
+      if (outputAt !== null && outputAt > (lastOutputAt.get(attemptId) ?? -Infinity)) {
+        lastOutputAt.set(attemptId, outputAt)
+      }
+    }
+    rememberOutput()
     entry.controller.abort()
     running.delete(attemptId)
     // The assigned CLI path already awaited launch, including process cleanup.
@@ -245,6 +251,8 @@ export async function runReviewRequest({
         }))
         return stopUnconfirmed
       }
+      // Count output while draining, even if the runner cleared older samples.
+      rememberOutput()
     }
     return entry
   }
@@ -478,8 +486,6 @@ export async function runReviewRequest({
           if (ended === stopUnconfirmed) return stopUnconfirmed
           continue
         }
-        probeFailedAt.clear()
-        passStart = -Infinity
         await writeRequest(lane)
         continue
       }
@@ -502,6 +508,13 @@ export async function runReviewRequest({
       if (started >= maxAttempts) return { outcome: "attempts-done" }
 
       const t = now()
+      // A new request can also arrive from another writer during a probe.
+      // Never count failures or re-probe passes from the previous request.
+      if (probeRequestId !== record.request.id) {
+        probeRequestId = record.request.id
+        probeFailedAt.clear()
+        passStart = -Infinity
+      }
       const requestedAt = toMs(record.request.requestedAt) ?? t
       const windowPassed = t - requestedAt >= limits.otherLabWindowMs
       const attempts = attemptsForCurrentRequest(record)
