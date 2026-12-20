@@ -25,7 +25,9 @@ Consider the user input before proceeding, when it is not empty.
    If that script is absent, use `bash .specify/scripts/bash/check-prerequisites.sh --json`.
    Parse FEATURE_DIR and AVAILABLE_DOCS. Stop if the installed script fails.
    Retain `TASKS_TEMPLATE_CONTENT` and `TASKS_TEMPLATE` from the JSON for step 4.
-   Stop if a supplied template field is empty. Use legacy fallback only for older scripts.
+   Stop on empty resolved content. When content is present, the optional
+   `TASKS_TEMPLATE` path may be empty. Use legacy fallback only for older scripts
+   that omit `TASKS_TEMPLATE_CONTENT`.
 
 2. **Load design documents**: Read from FEATURE_DIR:
    - **Required**: plan.md (tech stack, libraries, structure), spec.md (user stories with priorities)
