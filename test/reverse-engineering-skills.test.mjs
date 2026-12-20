@@ -275,6 +275,9 @@ describe("bundled reverse-engineering skills", () => {
       assert.match(text, /before the lane goes to review or to a new builder, update any test or fixture that asserts a rewritten string/)
       assert.match(text, /That other peer reviews the lane only after a scan with no new matches and a passing suite run/)
       assert.doesNotMatch(text, /in our own words\. That other peer reviews the lane\./, "review comes after tests are rewritten")
+      // Grok lane c round 3: a merge commit or rebase merge publishes the matched lines.
+      assert.match(text, /The build lane is the exception in both modes: it is published only by squash/)
+      assert.match(text, /squash-merge the branch after the rewrite, never with a merge commit or a rebase merge/)
     })
 
     it("does not count unknown evidence as a pass", async () => {
