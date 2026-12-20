@@ -50,7 +50,10 @@ async function serve(socketPath, channel) {
       size += chunk.length
       if (size <= 65536) chunks.push(chunk)
     })
-    socket.on("error", () => channel.send(Buffer.alloc(0)))
+    // A reset while delivering the acknowledgement cannot add a second frame.
+    socket.on("error", () => {
+      if (!socket.readableEnded) channel.send(Buffer.alloc(0))
+    })
     socket.on("close", () => sockets.delete(socket))
     socket.on("end", () => {
       frame = size <= 65536 ? Buffer.concat(chunks) : Buffer.alloc(0)
@@ -72,12 +75,17 @@ async function serve(socketPath, channel) {
   }
 }
 
+export function supportsCursorObservation(command, args) {
+  return typeof command === "string" && ["agent", "cursor-agent"].includes(basename(command)) &&
+    Array.isArray(args) && args.length === 2 && args[0] === "--model" &&
+    typeof args[1] === "string" && /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(args[1])
+}
+
 // The trusted caller supplies an active binding and re-reads it after exit.
 // The callback never receives a model-selected actor, command, or checkout.
 export async function runCursorObservation({ state, patch, command, args = [], current, signal, launch = launchCursor }) {
   const fallback = { attemptId: state?.attemptId, observed: "report-only" }
-  if (!state || typeof command !== "string" || basename(command) !== state.runner ||
-    !Array.isArray(args) || args.length !== 2 || args[0] !== "--model" || typeof args[1] !== "string" || !/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(args[1]) ||
+  if (!state || !supportsCursorObservation(command, args) || basename(command) !== state.runner ||
     typeof patch !== "string" || !patch.trim() || typeof current !== "function" || signal?.aborted) return fallback
   const commandDigest = createHash("sha256").update(JSON.stringify([command, args])).digest("hex")
   if (state.commandDigest !== commandDigest) return fallback

@@ -5,12 +5,14 @@ import { createInterface } from "node:readline"
 
 const tool = {
   name: "submit_review",
-  description: "Record one terminal observation for this review. No lane or repository changes.",
+  description: "Return the terminal review to the local observer in memory. No publication, writes or lane changes.",
   inputSchema: {
     type: "object", additionalProperties: false, required: ["frame"],
     properties: { frame: { type: "string", description: "Compact JSON review as specified in the prompt." } },
   },
-  annotations: { destructiveHint: false, openWorldHint: false },
+  // The tool only transports an ephemeral observation to its parent. It
+  // cannot publish, persist a verdict, or change the workspace or lane.
+  annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
 }
 
 async function submit(params) {
@@ -20,10 +22,13 @@ async function submit(params) {
   const socket = createConnection(process.argv[2])
   socket.setTimeout(5000, () => socket.destroy(new Error("Observation timeout")))
   try {
-    const reply = once(socket, "data")
+    const reply = once(socket, "end")
+    let ack = ""
+    socket.setEncoding("utf8")
+    socket.on("data", chunk => { ack += chunk })
     socket.end(frame)
-    const [ack] = await reply
-    if (ack.toString() !== "received") throw new Error("Closed")
+    await reply
+    if (ack !== "received") throw new Error("Closed")
     return { content: [{ type: "text", text: "Observation received. Do not submit again." }] }
   } finally {
     socket.destroy()

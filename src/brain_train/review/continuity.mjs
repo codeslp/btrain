@@ -175,8 +175,9 @@ async function manualAttempt({ repoRoot, config, lane, laneId, events, actor, no
 // Observation uses that same lifecycle; only the ordinary verdict path can
 // change a handoff. No approval is derived from a successful process exit.
 async function observeAssigned({ repoRoot, config, laneId, binding, runner, agentName, attemptId,
-  readLane, readEvents, underLock, lock, onEvent, signal, startedAt }) {
-  const { runCursorObservation } = await import("./cursor-channel.mjs")
+  readLane, readEvents, underLock, lock, onEvent, signal, startedAt, report }) {
+  const { runCursorObservation, supportsCursorObservation } = await import("./cursor-channel.mjs")
+  if (!supportsCursorObservation(runner.command, runner.args)) return report()
   const project = join(resolveStateRoot(repoRoot), ".btrain", "project.toml")
   const snapshot = () => underLock(async () => {
     const lane = await readLane()
@@ -205,6 +206,7 @@ async function observeAssigned({ repoRoot, config, laneId, binding, runner, agen
     ref => typeof ref === "string" && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i.test(ref))) {
     throw new Error("Cursor observation requires an active attempt with pinned commits and file scope.")
   }
+  // Match the merge-base range used by the ordinary isolated Cursor reviewer.
   const diff = async flags => (await exec("git", ["--literal-pathspecs", "diff", "--no-ext-diff",
     "--no-textconv", "--no-color", "--no-renames", ...flags, binding.base + "..." + binding.head,
     "--", ...initial.scope], { cwd: repoRoot, maxBuffer: 10 * 1024 * 1024, signal })).stdout
@@ -218,6 +220,7 @@ async function observeAssigned({ repoRoot, config, laneId, binding, runner, agen
       return latest && { ...latest, paths }
     },
   })
+  if (result.observed === "report-only" && !signal.aborted && Date.now() < initial.deadline) return report()
   onEvent("Cursor observation " + attemptId + ": " + result.observed + " (no lane verdict)")
   return {
     status: result.process?.code === 0 ? "completed" : "failed",
@@ -270,12 +273,12 @@ export async function runAssignedReview({
       } })
     },
     runAttempt: ({ attemptId, signal }) => {
-      if (tier === "other-lab" && runner.reviewReport && process.env.BTRAIN_CURSOR_OBSERVE === "1" &&
-        ["agent", "cursor-agent"].includes(basename(runner.command)) && runner.args?.[0] === "--model") {
+      const report = () => launch({ ...lane, attemptId })
+      if (tier === "other-lab" && runner.reviewReport && process.env.BTRAIN_CURSOR_OBSERVE === "1") {
         return { exit: observeAssigned({ repoRoot, config, laneId, binding, runner, agentName, attemptId,
-          readLane, readEvents, underLock, lock, onEvent, signal, startedAt: new Date(now()).toISOString() }) }
+          readLane, readEvents, underLock, lock, onEvent, signal, report, startedAt: new Date(now()).toISOString() }) }
       }
-      return { exit: launch({ ...lane, attemptId }) }
+      return { exit: report() }
     },
   })
   if (outcome.reason === ESCALATION_REASONS.SAME_LAB_LIMIT) throw new Error(sameLabWarning)

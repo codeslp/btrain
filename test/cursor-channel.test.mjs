@@ -36,6 +36,7 @@ async function deliver(cwd, frames) {
   assert.equal((await closed)[0], 0)
   const messages = out.trim().split("\n").map(line => JSON.parse(line))
   assert.equal(messages[1].result.tools[0].name, "submit_review")
+  assert.equal(messages[1].result.tools[0].annotations.readOnlyHint, true)
   assert.equal(messages.length, 2 + frames.length)
 }
 
@@ -135,11 +136,11 @@ console.log("advisory text")
   const config = { agents: { active: ["writer", reviewer], runners: { writer: "codex", [reviewer]: binary },
     labs: { writer: "openai", [reviewer]: "xai" } } }
   const reads = { laneId: "e", readEvents: () => events, readLane: () => lane }
-  const dispatch = () => withReviewDispatch({
+  const dispatch = (args = command.args) => withReviewDispatch({
     ...reads, reviewsDir: join(repoRoot, ".btrain", "reviews"), matches: () => true, observe: assert.fail,
     dispatch: lock => runAssignedReview({
       ...reads, repoRoot, config, lane, lock, agentName: reviewer,
-      runner: { ...command, command: binary, reviewReport: true }, timeoutMs: 30000,
+      runner: { command: binary, args, reviewReport: true }, timeoutMs: 30000,
       onEvent() {}, underLock: fn => fn(), append: e => events.push(e), launch: async () => "standard report",
     }),
   })
@@ -156,6 +157,8 @@ console.log("advisory text")
   assert.equal(await readFile(binary + ".log", "utf8"), "enable\ndisable\n")
   assert.equal(lane.status, "needs-review")
   assert.equal(events.some(e => ["resolve", "request-changes"].includes(e.type)), false)
+  assert.equal(await dispatch(["--model", "grok", "--extra"]), "standard report")
+  assert.equal(await dispatch(["--model", "--force"]), "standard report")
   delete process.env.BTRAIN_CURSOR_OBSERVE
   assert.equal(await dispatch(), "standard report")
 })
