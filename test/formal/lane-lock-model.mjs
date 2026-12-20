@@ -452,6 +452,11 @@ export class LaneLockModel {
     // patchHandoff reads the lane's handoff file before it runs the gate.
     if (this.mode === "implementation" && !s.fileExists) return this.#reject("no-handoff-file")
 
+    // FR-29 requires a repair clear before row 2 can request review.
+    if (s.status === "repair-needed" && status === "needs-review") {
+      return this.#reject("review-before-repair-clear")
+    }
+
     // spec 023 WS3 (spec 015 L4's PR-flow target slices retired, README
     // ledger entry 18): no `handoff update --status` enters the PR flow
     // outside rows 7 and 12. Row 4 (the reviewer's approval) and row 21 (the

@@ -341,7 +341,7 @@ Earlier ledger dates and waiting periods are historical only.
 node --input-type=module <<'JS'
 import { blocksAuthorityRollout } from "./src/brain_train/transitions.mjs"
 import { createHash } from "node:crypto"
-const reviewed = "b8c18211b6fa344931a17056919504f386a9b333753890a5e3c2e00d7b889df2"
+const reviewed = "c85adb38eac3147c806735e7ebc22833a3346b408c286dbd21848738b81a0a69"
 const evidence = []
 const hash = value => createHash("sha256").update(JSON.stringify(value)).digest("hex")
 import fs from "node:fs"
@@ -570,12 +570,13 @@ JS
     The inventory ran on the same 25 registrations, 16 event directories and
     one preserved advisory as entries 15 to 17, with the same 11 documented
     gaps (ten deleted Cursor fixtures and one missing reviewer fixture).
-    It counted 97 L4 records overall, 96 of them with a PR-flow or unknown
+    It counted 98 relevant L4 records, 96 of them with a PR-flow or unknown
     target, and produced digest
-    `b8c18211b6fa344931a17056919504f386a9b333753890a5e3c2e00d7b889df2`.
+    `c85adb38eac3147c806735e7ebc22833a3346b408c286dbd21848738b81a0a69`.
 
     | Row | Records | Finding and supported path |
     | --- | ---: | --- |
+    | L4 | 1 | Seed 1060033892 exposed a direct repair exit to review. One historical AI Sales owner update used it. L3 now refuses this source for every actor. The repair owner clears to `in-progress` under row 14 before the owner requests review under row 2. Audit these exits under L4, their historical event label. |
     | L4 | 96 | Manual writes into the PR flow, or into an unrecorded target. Reach `ready-for-pr` through the reviewer's `btrain handoff resolve` or the evidenced outage fallback (row 21), link the PR with `btrain pr create` (row 7), return after bot feedback with `handoff update --status pr-review` (row 12), and let `btrain pr poll --apply` record merge readiness. |
     | L4 | 0 | No remaining manual merge readiness from `in-progress` or `needs-review`, the entry 17 slice. |
 

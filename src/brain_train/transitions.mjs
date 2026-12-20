@@ -68,7 +68,7 @@ export const TRANSITION_ROWS = Object.freeze([
   // ledger entry 13. Recheck them before merging this enforcement change.
   // L6 also rejects unauthorized file updates on active lanes.
   row("L2", "legacy", "handoff resolve", ["idle"], "resolved", "any", "none", "none", "forbidden by 002 CLI Commands", "enforced", "legacy", "$all"),
-  row("L3", "legacy", "handoff update --status", ACTIVE_STATUSES, "needs-review", "any", "actor unchecked", "retain", "forbidden by 005 FR-5 and FR-7", "advisory", "legacy", ["in-progress", "changes-requested"]),
+  row("L3", "legacy", "handoff update --status", ACTIVE_STATUSES, "needs-review", "any", "actor unchecked", "retain", "forbidden by 005 FR-5 and FR-7", "advisory", "legacy", ["in-progress", "changes-requested", "repair-needed"]),
   // spec 023 WS3 (T013, T015): L4 no longer carries a lane into the PR flow.
   // Rows 4, 7, 12 and 21 are its only entries, and `checkLocalReview`'s
   // explicit `--allow-pr` delegate keeps the initial link it already had.
@@ -309,7 +309,7 @@ function enforcedRejection(row, state, event, input) {
     L8: "Ask the configured, recorded reviewer to resolve this review.",
     L11: "Have the owner or reviewer close the unlinked lane.",
     L12: state.status === "idle" ? "Claim the lane before updating its metadata." : "Ask the owner or reviewer to update the lane metadata.",
-    L3: "Have the lane owner request peer review.",
+    L3: from === "repair-needed" ? repairFix : "Have the lane owner request peer review.",
     L4: PR_FLOW_ENTRY_FIXES[target !== from ? target : ""]
       || (from === "repair-needed" ? repairFix : "Ask the owner to update the lane."),
     L10: from === "resolved"
@@ -426,6 +426,8 @@ export function blocksAuthorityRollout(id, event) {
     return after.status !== "needs-review" || (legacyRowEnforced(TRANSITION_ROWS.find(row => row.id === id), before, { to: after.status })
       && !authorizedReviewRequest(event))
   }
+  // FR-29 repair exits were logged as L4 even when L3 matched first.
+  if (before.status === "repair-needed" && after.status === "needs-review") return true
   if (before.status === "repair-needed" && typeof before.repairOwner !== "string") return true
   return unauthorizedUpdate(before, { actor, to: after.status, prLinked: true, prFlowChangesRequested: true })
 }

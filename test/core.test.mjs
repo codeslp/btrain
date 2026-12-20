@@ -2870,13 +2870,12 @@ describe("spec 016 WS3: L4 repair advisories, Q6 fix text, and finding 8", () =>
     assert.equal(lastEventOfType(events, "update").details["transition-advisory"], "L4")
   })
 
-  it("stages the L4 advisory for a direct repair-needed -> needs-review exit (FR-29) instead of rejecting yet", async () => {
+  it("requires repair clearance before requesting review (FR-29)", async () => {
+    const before = await readLaneEvents(tmpDir, "a")
     const result = await runBtrain(laneNeedsReviewArgs(tmpDir, "a", "writer"), tmpDir)
-    assert.equal(result.code, 0, result.stderr)
-    assert.match(result.stdout, /warning: transition-advisory L4: `repair-needed -> needs-review` is not a legal exit/)
-    assert.doesNotMatch(result.stdout, /transition-advisory L3/)
-    const events = await readLaneEvents(tmpDir, "a")
-    assert.equal(lastEventOfType(events, "update").details["transition-advisory"], "L4")
+    assert.notEqual(result.code, 0)
+    assert.match(result.stderr, /repair owner/)
+    assert.deepEqual(await readLaneEvents(tmpDir, "a"), before)
   })
 
   it("reports a missing lane handoff file as a BtrainError, never a raw ENOENT (finding 8)", async () => {

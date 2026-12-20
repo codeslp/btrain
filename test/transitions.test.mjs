@@ -118,6 +118,9 @@ describe("lane transition contract", () => {
       assert.equal(blocksAuthorityRollout("L4", event(status, "pr-review", "other")), true)
       assert.equal(blocksAuthorityRollout("L4", event(status, "pr-review")), false)
     }
+    for (const id of ["L3", "L4"]) {
+      assert.equal(blocksAuthorityRollout(id, event("repair-needed", "needs-review")), true)
+    }
     assert.equal(blocksAuthorityRollout("L3", event("pr-review", "needs-review")), false)
     for (const status of ["in-progress", "changes-requested"]) {
       assert.equal(blocksAuthorityRollout("L3", event(status, "needs-review", "peer")), true)
@@ -556,7 +559,7 @@ describe("lane transition contract", () => {
     // FR-5 retirement covers the complete L2 row and selected source states.
     assert.equal(byId.get("L2").state, "enforced")
     assert.equal(byId.get("L2").enforced, "$all")
-    assert.deepEqual(byId.get("L3").enforced, ["in-progress", "changes-requested"])
+    assert.deepEqual(byId.get("L3").enforced, ["in-progress", "changes-requested", "repair-needed"])
     // spec 023 WS3 (T013, T015): L4 keeps its actor slice and retires the
     // three PR-flow targets.
     assert.deepEqual(byId.get("L4").enforced, {
@@ -589,13 +592,11 @@ describe("lane transition contract", () => {
     const changesRequested = { ...lane, status: "changes-requested" }
     assert.throws(() => applyTransition(changesRequested, "handoff update --status", { to: "needs-review", actor: "claude" }), { rowId: "L3" })
 
-    const repairExit = applyTransition(
-      { status: "repair-needed", owner: "codex", reviewer: "claude" },
-      "handoff update --status",
-      { to: "needs-review", actor: "codex" },
-    )
-    assert.equal(repairExit.row.kind, "legacy")
-    assert.equal(advisoryRowId(repairExit.row, { status: "repair-needed" }, { to: "needs-review" }), "L4")
+    const repair = { status: "repair-needed", owner: "codex", reviewer: "claude", repairOwner: "beta" }
+    for (const actor of ["codex", "claude", "beta", "alpha"]) {
+      assert.throws(() => applyTransition(repair, "handoff update --status", { to: "needs-review", actor }),
+        { rowId: "L3", message: /repair owner/ })
+    }
 
     const repairEntryFromResolved = applyTransition(
       { status: "resolved", owner: "codex", reviewer: "claude" },
