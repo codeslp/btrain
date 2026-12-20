@@ -82,7 +82,7 @@ import { needsReviewGateScope } from "./needs_review_gate.mjs"
 import { withReviewDispatch } from "./review/request.mjs"
 import { exited as groupExited } from "./review/request-lock.mjs"
 import { assertReviewerPublication, checkReviewerWrite, isReviewerChange, writeReviewDispatchAttempt } from "./review/dispatch-attempt.mjs"
-import { runAssignedReview, verdictAttempt, verifyAttempt, verifyManualVerdict } from "./review/continuity.mjs"
+import { runAssignedReview, transitionReviewRequest, verdictAttempt, verifyAttempt, verifyManualVerdict } from "./review/continuity.mjs"
 import { getReviewPolicy } from "./review/review-config.mjs"
 import { collectReviewDoctorFindings } from "./review/doctor.mjs"
 import { prepareSameLabPeerRunner, freshReviewParentEnv } from "./review/fresh-session.mjs"
@@ -6472,6 +6472,16 @@ async function updateHandoff(repoRoot, updates, options = {}) {
         after: nextCurrent,
         details: options.eventDetails || {},
       })
+      if (options.eventType === "update" && existingCurrent.status !== "needs-review" &&
+          nextCurrent.status === "needs-review" && nextCurrent.reviewHead) {
+        const laneId = options.laneId || nextCurrent._laneId || ""
+        const request = await transitionReviewRequest({
+          repoRoot, laneId, config: await readProjectConfig(repoRoot),
+          lane: { ...parseCurrentSection(nextContent), delegationPacket: parseDelegationPacketSection(nextContent) },
+          events: await readWorkflowEvents(repoRoot, config, laneId),
+        })
+        if (request) await appendWorkflowEvent(repoRoot, config, request)
+      }
     }
 
     return nextCurrent
