@@ -82,9 +82,38 @@ The workflow log records check arguments, timestamps and receipt hashes. Keep se
 
 Validate schema, bounded size, mutually consistent findings, clean process completion, authorized runner, exact scope, command identity, current eligibility and pinned revision under the existing write lock. Reject conflicts, late output, duplicate envelopes and ordinary discussion. A repeated identical already-committed result is idempotent. Use the existing resolve or request-changes path and preserve review reasons. A successful approval in PR flow advances only to `ready-for-pr`. Keep the old report path when the runner lacks this capability. Never run shell commands supplied in a finding. Disable the adapter to return to report-only mode.
 
+#### Assigned Cursor observations
+
+Set `BTRAIN_CURSOR_OBSERVE=1` for a single dispatch to observe an assigned
+other-lab Cursor reviewer with an explicit model. Unset the variable to
+return to ordinary report-only dispatch. Neither mode changes a lane verdict.
+Do not set it for an unattended rollout. The observer requires a pinned base,
+head, branch and scope, a current claim and an active assigned attempt.
+
+The host builds a literal-path patch from the pinned range. In a private
+temporary workspace it enables only the workspace's `btrain_review` MCP
+server by name, runs Cursor in ask mode, then disables the server and removes
+the workspace. This does not disable existing user-level tools. The reviewer
+must use `submit_review` once with a compact JSON string in `frame`. A private
+socket delivers the frame separately from both stdout and stderr. No tool
+server can write a verdict. See [the transport](../src/brain_train/review/cursor-channel.mjs)
+and [the process tests](../test/cursor-channel.test.mjs).
+
+The coordinator rechecks the attempt and lane under the handoff lock and
+compares the claim, pinned head, scope, command, project configuration and
+deadline. It emits an observation with the attempt ID and returns the
+review details in the dispatch result. The ordinary loop still stops at a
+report. Do not count a report as an approval. An attempt can fail or abstain
+when the local Cursor version lacks the required MCP support.
+
+Before live authority, finish B1 and T10, pair observations with independent
+decisions under T12 and review the locked verdict implementation. Neither an
+observation nor a score enables this channel to publish. An already linked PR
+retains the assigned reviewer under spec 005 FR-5.
+
 #### Offline decision replay
 
-[The observation adapter](../src/brain_train/review/cursor-result.mjs) exercises the proposed boundary without starting a process or writing a verdict. Run `node --test test/cursor-result.test.mjs`. The live Cursor runner still emits a read-only report. Live wiring requires B1, contract review, a verified dedicated transport and the ordinary locked verdict checks.
+[The observation adapter](../src/brain_train/review/cursor-result.mjs) exercises the proposed boundary without starting a process or writing a verdict. Run `node --test test/cursor-result.test.mjs`. The live Cursor runner defaults to a read-only report. Publishing a verdict still requires B1, contract review and the ordinary locked verdict checks.
 
 For a synthetic invocation, supply `openObservation` with the host's continuity key (including the claim, revisions, scope and policy), request and attempt IDs, reviewer, runner basename, command digest, eligible paths, state and deadline in epoch milliseconds. The host decides eligibility. Only `cursor-result-v1` enables a sink. Send one Buffer containing compact UTF-8 JSON in JavaScript serialization form. The adapter rejects additional fields and duplicate frames. After channel closure, supply fresh host state, process completion and the current time to `finish`. Disabling the capability removes the sink. Never feed this sink a patch, stdout or reconstructed prose.
 

@@ -1,5 +1,6 @@
-import { join } from "node:path"
+import { basename, join } from "node:path"
 import { acquireRequestLock, requestLockPath } from "./request-lock.mjs"
+import { readFile } from "node:fs/promises"
 import { realpathSync } from "node:fs"
 import { createHash, randomUUID } from "node:crypto"
 import { execFile } from "node:child_process"
@@ -170,6 +171,63 @@ async function manualAttempt({ repoRoot, config, lane, laneId, events, actor, no
   }
 }
 
+// The assigned request already owns the lane lock and records its attempt.
+// Observation uses that same lifecycle; only the ordinary verdict path can
+// change a handoff. No approval is derived from a successful process exit.
+async function observeAssigned({ repoRoot, config, laneId, binding, runner, agentName, attemptId,
+  readLane, readEvents, underLock, lock, onEvent, signal, startedAt }) {
+  const { runCursorObservation } = await import("./cursor-channel.mjs")
+  const project = join(resolveStateRoot(repoRoot), ".btrain", "project.toml")
+  const snapshot = () => underLock(async () => {
+    const lane = await readLane()
+    const events = await readEvents()
+    const active = activeAttempt(foldReviewRecord(events))
+    const attempt = events.findLast(e => e.type === "review-attempt")?.details
+    if (process.env.BTRAIN_CURSOR_OBSERVE !== "1" || !await lock.stillHeld() ||
+      lane.status !== "needs-review" || identity(lane.reviewer) !== identity(agentName) ||
+      reviewerContext(lane, events, config, agentName)?.tier !== "other-lab" ||
+      !listConfiguredAgents(config).some(name => identity(name) === identity(agentName)) ||
+      active?.id !== attemptId || attempt?.attemptId !== attemptId || attempt.nonce !== lock.nonce ||
+      identity(active.reviewer) !== identity(agentName) ||
+      bindingFor(repoRoot, config, lane, events, laneId).key !== binding.key) return null
+    await checkHead(repoRoot, binding)
+    return {
+      capability: "cursor-result-v1", key: binding.key, reviewer: agentName,
+      requestId: active.requestId, attemptId, active: true, eligible: true, status: lane.status,
+      runner: basename(runner.command), deadline: Date.parse(attempt.deadline),
+      project: digest(await readFile(project, "utf8")),
+      updated: lane.lastUpdated, commandDigest: digest([runner.command, runner.args]),
+      scope: [...lane.lockedFiles],
+    }
+  })
+  const initial = await snapshot()
+  if (!initial || !initial.scope.length || ![binding.base, binding.head].every(
+    ref => typeof ref === "string" && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i.test(ref))) {
+    throw new Error("Cursor observation requires an active attempt with pinned commits and file scope.")
+  }
+  const diff = async flags => (await exec("git", ["--literal-pathspecs", "diff", "--no-ext-diff",
+    "--no-textconv", "--no-color", "--no-renames", ...flags, binding.base + "..." + binding.head,
+    "--", ...initial.scope], { cwd: repoRoot, maxBuffer: 10 * 1024 * 1024, signal })).stdout
+  const paths = (await diff(["--name-only", "-z"])).split("\0").filter(Boolean)
+  const patch = await diff([])
+  await lock.setWorker("untracked")
+  const result = await runCursorObservation({
+    state: { ...initial, paths }, patch, command: runner.command, args: runner.args, signal,
+    current: async () => {
+      const latest = await snapshot()
+      return latest && { ...latest, paths }
+    },
+  })
+  onEvent("Cursor observation " + attemptId + ": " + result.observed + " (no lane verdict)")
+  return {
+    status: result.process?.code === 0 ? "completed" : "failed",
+    exitCode: result.process?.code ?? 1, startedAt, completedAt: new Date().toISOString(),
+    stdout: result.report || "", stderr: result.process?.stderr || "", providerStderr: result.process?.stderr || "",
+    providerEvents: "", streamedStdout: false, streamedStderr: false,
+    observation: { attemptId, observed: result.observed, review: result.review },
+  }
+}
+
 export async function runAssignedReview({
   repoRoot, config, laneId, lane, agentName, runner, timeoutMs, lock, readLane, readEvents,
   underLock, append, launch, onEvent, now = Date.now,
@@ -211,7 +269,14 @@ export async function runAssignedReview({
         lab: resolveAgentLab(config, agentName), runner: runner.command, deadline,
       } })
     },
-    runAttempt: ({ attemptId }) => ({ exit: launch({ ...lane, attemptId }) }),
+    runAttempt: ({ attemptId, signal }) => {
+      if (tier === "other-lab" && runner.reviewReport && process.env.BTRAIN_CURSOR_OBSERVE === "1" &&
+        ["agent", "cursor-agent"].includes(basename(runner.command)) && runner.args?.[0] === "--model") {
+        return { exit: observeAssigned({ repoRoot, config, laneId, binding, runner, agentName, attemptId,
+          readLane, readEvents, underLock, lock, onEvent, signal, startedAt: new Date(now()).toISOString() }) }
+      }
+      return { exit: launch({ ...lane, attemptId }) }
+    },
   })
   if (outcome.reason === ESCALATION_REASONS.SAME_LAB_LIMIT) throw new Error(sameLabWarning)
   if (!outcome.result) throw new Error("Review dispatch stopped: " + outcome.outcome)
