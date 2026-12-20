@@ -10,24 +10,31 @@ upstream notice is in `LICENSE` next to this file and must stay with every copy.
 
 - Verbatim upstream, pinned by git blob hash in
   `test/reverse-engineering-skills.test.mjs`: `LICENSE`,
-  `references/upstream-SKILL.md` (upstream's `SKILL.md`, moved so its links stay
-  relative to this skill's root), and the six guides
+  `references/upstream-SKILL.md` (upstream's `SKILL.md`, moved under
+  `references/`; its links were written for a file at the skill root, so they
+  resolve correctly only from the skill root, and btrain's `SKILL.md` lists the
+  guide paths), and the six guides
   `references/android-applications.md`, `references/connection-and-recovery.md`,
   `references/evidence-workflows.md`, `references/javascript-applications.md`,
   `references/native-and-artifacts.md`, `references/runtime-observation.md`.
 - btrain-owned: `SKILL.md` and this file. `SKILL.md` is the frontmatter the harness
   reads when it picks a skill. It excludes rebuilds and reimplementations (those go
   to `clean-room-rebuild`, which runs a legal gate first), states that the skill is
-  for software you are authorized to analyze, and then defers to the upstream text.
-  Upstream's own description triggers on "guide a reconstruction" and its close-out
-  says to build with normal coding tools, which would let "reverse engineer X and
-  rebuild it" skip the gate.
+  for software you are authorized to analyze, and then defers to the upstream text
+  with three overrides. Upstream's own description triggers on "guide a
+  reconstruction" and its close-out says to build with normal coding tools, which
+  would let "reverse engineer X and rebuild it" skip the gate, so `SKILL.md` sends
+  builds to `clean-room-rebuild`. The upstream text runs npm's `latest` tag, so
+  `SKILL.md` pins the version below. `references/connection-and-recovery.md`
+  applies `rea setup --yes` without `--skill=false`, so `SKILL.md` forbids agents
+  from running setup and leaves registration to the operator steps below.
 
 Do not edit the verbatim files. To update, copy the upstream files at a new commit
 into `references/` (upstream `SKILL.md` becomes `references/upstream-SKILL.md`) on
 both `.claude/skills/` and `.agents/skills/`, refresh the blob hashes in the test,
-and update the commit above. Re-read the new upstream description and close-out
-and keep btrain's `SKILL.md` exclusion current with them.
+and update the commit above. Re-read the new upstream description, close-out,
+package tag and setup steps, and keep btrain's `SKILL.md` overrides current with
+them. If you move the npm pin below, change it in `SKILL.md` too.
 
 ## What this skill needs
 

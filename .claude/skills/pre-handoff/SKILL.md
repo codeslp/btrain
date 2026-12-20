@@ -13,9 +13,9 @@ Block bad review handoffs before they reach the reviewer.
 
 ## Workflow
 
-1. Run `btrain handoff` and confirm the lane is yours, still `in-progress`, and the locked files match the work you actually did.
+1. Run `btrain handoff` and confirm the lane is yours, `in-progress` or `changes-requested` (the owner hands either one to `needs-review`), and the locked files match the work you actually did.
 2. If needed, run `btrain locks` or `btrain status` to confirm lane and lock state. Do not read `HANDOFF_*.md` directly.
-3. Check the locked-file diff with `git diff -- <locked files>`. If the diff is empty, whitespace-only, or superseded by a priority change, do not hand it off. Mark it stale or keep working.
+3. Check the locked-file diff that `needs-review` reviews, the committed change plus any uncommitted edits: `git diff <Base>...HEAD -- <locked files>` and `git diff -- <locked files>`. If both are empty, whitespace-only, or superseded by a priority change, do not hand it off. Mark it stale or keep working.
 4. **Context receipt gate** — classify the lane with `context-scout`:
    - For `none`, record in `--preflight` why current local evidence fully answers the task.
    - For `targeted` or `deep`, confirm the receipt names questions, cited sources,
@@ -26,11 +26,33 @@ Block bad review handoffs before they reach the reviewer.
    - Block when the tier requires context but there is neither a receipt nor an explicit
      skip/gap. Provider availability itself remains a soft gate.
 5. **Native advisory evidence** — inspect the planning hint in `btrain handoff --lane <id>`.
-   When enabled, confirm the rule on the final commit with `btrain formal decide` if the
-   inputs changed. The transition to needs-review assesses the committed diff and checks
-   applicable contracts once before dispatch. Use `btrain formal show --lane <id>` to inspect
-   the resulting packet. Keep private paths and traces local. Record missing observations
-   as gaps. The independent reviewer cites the current digest and disposition.
+   When the repository opts into native advisory checks, run this sequence. It is the same
+   sequence `speckit-formal` gives, so writer and reviewer use the same commands:
+   1. Operator, once, in an unscoped session: `btrain formal doctor`.
+   2. Writer, on the final commit: `final=$(git rev-parse HEAD)`. In an unscoped session, run
+      `btrain formal assess --lane <id> --base <Base> --head "$final"` to list the finding IDs.
+      A lane-locked session (`BTRAIN_LANE_LOCKED=1`, as the loop dispatches) cannot run `assess`,
+      and its `show` returns only a summary, so it cannot list finding IDs. Run steps 2 and 3 from
+      an unscoped session as the lane owner, or record the missing decisions as a `--gap`; the
+      needs-review transition still assesses the committed diff (step 4).
+   3. Writer, while the lane is `in-progress` (btrain accepts `decide` only from the owner of an
+      `in-progress` lane, and no designated transition leads from `changes-requested` back to
+      `in-progress`; on a fix commit after a change request, record each decision you could not
+      renew as a `--gap`), for each finding ID the assessment reports:
+      `btrain formal decide --lane <id> --contract <finding-id> --action <model|covered|defer|ordinary> --head "$final"`
+      (with `--source` and `--heading` for `model`, and `--reason` and `--revisit` for the others).
+      A decision is valid only on its commit, so repeat steps 2 and 3 after any further commit.
+   4. btrain: the transition to needs-review checks the applicable contracts once before dispatch.
+   5. Writer: inspect the packet with `btrain formal show --lane <id>`.
+   6. Reviewer only: read `btrain formal show --lane <id>` before the verdict. A scoped review
+      session gets only the status, digest, head and summary; raw witnesses stay local. Check that
+      the head is the lane's review head and that the summary covers each applicable contract, and
+      ask the writer or operator for the source, bounds, control witness and implementation
+      observations when the summary is not enough. Cite
+      `formal <digest-prefix> accept`, `formal <digest-prefix> request changes`, or
+      `formal <digest-prefix> defer <reason>`. The writer never cites a disposition.
+
+   Keep private paths and traces local. Record missing observations as gaps.
    Preserve all existing project checks below.
 
    **Formal-impact gate** — classify the lane before you run verification:

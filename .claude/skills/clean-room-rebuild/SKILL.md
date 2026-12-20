@@ -29,10 +29,12 @@ In btrain, run each side in its own lane, owned by different agents (for example
 
 ## Workflow
 
-Use two folders that do not overlap, so each side can lock its own (or the same pair under `specs/` in spec-driven repos):
+Use two folders that do not overlap, so each side can lock its own:
 
-- **Study folder** `research/rebuilds/<target>/`: `legal-gate.md`, `provenance.md`, `spec.md`, and `captures/` (reduced HARs, screenshots, scenario scripts).
-- **Build folder** `research/rebuilds/<target>-build/`: a copy of the approved `spec.md` and `ledger.md`. The build side reads only this folder and the product code, never the study folder.
+- **Study folder**, outside the shared repo and outside the build sandbox: `legal-gate.md`, `provenance.md`, `spec.md`, and `captures/` (reduced HARs, screenshots, scenario scripts). The study lane picks its location and records it only in the study lane. This skill names no default location, because the build session reads this skill too. The build session must not be able to list or read the folder's parent. Name the folder with an opaque `<study-id>`, not the target's name, so the build session cannot work out its path from the spec title. Keep captures and screenshots here only; they never enter the repo.
+- **Build folder** `<build-folder>` in the repo, for example `research/rebuilds/<target>-build/` (or under `specs/` in spec-driven repos): a copy of the approved `spec.md`, its `spec.sha` hash file, and `ledger.md`. The build side reads only this folder and the product code, never the study folder.
+
+Never write the study folder's path into anything the build session loads: the build folder, the build lane's handoff, the PR, or product code. Name it only in the study lane.
 
 ### Phase 0. Intake and legal gate (study side)
 
@@ -61,7 +63,22 @@ A reviewer who is neither the study author nor the builder checks `spec.md` for 
 - a description of distinctive look (trade dress) instead of function;
 - any credential, token, or personal data.
 
-Fix and re-review until clean. Record the approved spec's content hash (`git hash-object spec.md`) in `provenance.md`, then copy that file into the build folder. Only that version crosses the wall. The build side checks that its copy has the recorded hash. A content hash names the spec without depending on the commit that records it.
+Fix and re-review until clean. Record the approved spec's content hash (`git hash-object spec.md`) in `provenance.md`. Then the firewall reviewer copies `spec.md` into the build folder and writes the same hash to `spec.sha` beside it. Only that version crosses the wall.
+
+- Only the firewall reviewer writes `spec.md` and `spec.sha` in the build folder, and it writes `spec.sha` only after comparing the copy with the hash in `provenance.md`. So `spec.sha` is the firewall reviewer's confirmation. Each issue or re-issue is its own short issue lane: the firewall reviewer claims exactly `<build-folder>/spec.md` and `<build-folder>/spec.sha`, commits both in one issue commit, and takes that lane through review to merge, which releases its locks before the next issue. The build lane then merges the base branch to pick up the issued spec. The build lane does not lock or edit either file, so a re-issued spec never overlaps its locks. A mismatch, or any change to either file, is fixed only by a new firewall issue, never by editing `spec.sha`.
+- Before using the spec, the build side checks its copy against `spec.sha` in its own folder, never against the study folder. A mismatch stops the build side until the firewall reviewer re-issues the spec. Matching files only show that the pair agrees. Only issue lanes edit the pair, and their commits reach the base branch only through a reviewed, merged issue PR, so the build side also checks that the last commit to touch the pair is already on the base branch, and that the working files have no uncommitted changes. That holds after a squash or rebase merge too, and needs no Git author, which any session can set. The build lane records both checks in its `Verification run` as its own checks; that record is never the firewall reviewer's confirmation:
+
+  ```bash
+  test "$(git hash-object <build-folder>/spec.md)" = "$(cat <build-folder>/spec.sha)"
+  git diff --quiet HEAD -- <build-folder>/spec.md <build-folder>/spec.sha
+  git fetch origin <base>
+  issue=$(git log -1 --format=%H -- <build-folder>/spec.md <build-folder>/spec.sha)
+  git merge-base --is-ancestor "$issue" "origin/<base>"   # reached the base through a merged issue PR
+  ```
+
+- At each issue or re-issue and at close-out, the firewall reviewer compares the build folder's `spec.sha` and `git hash-object` of its `spec.md` with the hash in `provenance.md`, on the study side, and records the result in `provenance.md`. The build side never writes `spec.sha`, so a matching pair whose last commit reached the base branch through a merged issue PR means the firewall reviewer confirmed that version.
+
+A content hash names the spec without depending on the commit that records it.
 
 ### Phase 2. Architecture and obligation ledger (build side)
 
@@ -70,14 +87,14 @@ Fix and re-review until clean. Record the approved spec's content hash (`git has
 
 ### Phase 3. Implementation loop (build side)
 
-The build session must not see the target. Deny it the target's domain and the study folder, for example in the build session's `.claude/settings.local.json`:
+The build session must not see the target. Deny it the target's domain, for example in the build session's `.claude/settings.local.json`:
 
 ```json
-{ "permissions": { "deny": ["WebFetch(domain:target.example)", "Read(research/rebuilds/<target>/**)"] } }
+{ "permissions": { "deny": ["WebFetch(domain:target.example)"] } }
 ```
 
-Use the equivalent setting for other agents (a browser blocklist, a sandbox path rule).
-This deny pattern is advisory: the build agent can edit its own `settings.local.json`, so the wall holds only because the build session never receives the study folder's path or contents and the spec firewall review (Phase 1.5) and the parity reviewer check what crossed it.
+Use the equivalent setting for other agents (a browser blocklist).
+This deny pattern is advisory: the build agent can edit its own `settings.local.json`. The wall holds because the study folder is outside the repo and the build sandbox, its path appears nowhere the build session reads, and the spec firewall review (Phase 1.5) and the parity reviewer check what crossed it. Do not add a deny rule that names the study folder's path: the rule itself would tell the build session where to look.
 
 For each module in build order:
 
@@ -95,24 +112,25 @@ For each module in build order:
 ### Phase 5. Distinctiveness and close-out
 
 1. Give the rebuild its own name, branding, and copy. If the repo has a voice or brand skill, write user-facing copy with it.
-2. The study side or the firewall reviewer (never the build side) scans our code and UI strings against the study-side captures for long verbatim matches. Only the list of matching strings from *our* code goes back to the build side, which rewrites any that are not short functional terms.
+2. The firewall reviewer (never the build side, and never the study author, who does not write product code) scans our code and UI strings against the study-side captures for long verbatim matches. A long match is the target's expression, so nothing about it goes to the build side: not the text, not file paths or line numbers, not the patch. A lane keeps its locks until its PR merges, so the rewrite happens in the build lane itself, before that lane goes to review: when the build session has finished, reassign the build lane's owner to the firewall reviewer and, in the same command, name a reviewer who is neither the firewall reviewer nor a build author (`btrain handoff update --lane <id> --owner <firewall reviewer> --reviewer <other peer>`), because btrain refuses an owner who is also the lane's reviewer. The build session stops. Inside the build lane's existing locks, the firewall reviewer rewrites each match that is not a short functional term, in our own words. That other peer reviews the lane. The matched text is in the branch history twice: as added lines in the build commits and as deleted lines in the rewrite commit. Phase 5 runs after the build session has finished. From the scan on, no build session may read the branch's history or diffs (`git show`, `git log -p`, `git diff <base>...<head>`, the PR diff or commits tab), for build commits and rewrite commits alike. In the same lane, update any test or fixture that asserts a rewritten string, then run the full suites on the rewritten tree; a failure that needs a behavior change goes back to a new build session as a spec question, never with the matched text. Reassign the build lane to that new builder in one command (`btrain handoff update --lane <id> --owner <new builder> --reviewer <other peer>`) so it can edit the locked files; it starts from the current tree and follows the history ban above. That session's commits are new code, so after it finishes, reassign the lane back to the firewall reviewer the same way, then repeat the scan, the rewrite and the full suites over the whole tree. Publish only the rewritten tree, after a scan with no new matches and a passing suite run on that same tree: squash-merge the branch after the rewrite, so the published history never carries the matched lines, and then delete the unsquashed branch. Squashing does not remove a pull request's own refs, so a later build session must not fetch `refs/pull/<n>/head` or the deleted branch. If build work on those files must continue later, start a new build session from the published tree, and do not tell it which lines the rewrite changed.
 3. Revisit the Phase 1 checklist and the ledger. Report answered, partial, and unresolved items honestly.
-4. Close `provenance.md` with a dated closing entry: the spec content hash the build used and the commit the build branched from. Do not try to record the commit that contains the closing entry; a file cannot name the commit that adds it. Record the final implementation commit outside the tracked file, in the btrain handoff (`Verification run`) or the PR description.
+4. After the squash merge, close `provenance.md` with a dated closing entry: the spec content hash the build used, the commit the build branched from, and the published implementation commit, which is the squash commit from step 2. `provenance.md` is outside the repo, so it can name that commit. Never record the pre-squash branch head anywhere: it is the history later build sessions must not read. A handoff field written before the merge cannot hold the squash commit, so if the PR description should name it, edit the description after the merge.
 
 ## Acceptance checks
 
 - The legal gate is filled, no hard-stop item is red, and every other red item has a recorded human decision.
 - Every spec claim has a label and an evidence reference. No raw HAR, cookie, token, or personal data is committed.
-- The firewall review passed, and the spec's content hash is in `provenance.md`.
+- The firewall review passed, the spec's content hash is in `provenance.md`, and the firewall reviewer recorded that the build folder's `spec.sha` and `spec.md` match it.
+- The study folder is outside the repo, and its path appears nowhere the build session reads.
 - Every in-scope obligation has an owner, fixtures for each required case type, and a passing test that names its ID.
 - End-to-end parity has no unexplained divergence.
-- The verbatim-match scan is clean.
+- The verbatim-match scan is clean, no matched target text reached the build side, no build session read the branch's history or diffs after the scan, and the matched lines were rewritten before the squash merge that published them.
 - The study and build sessions were different agents, and the build session never had the target in context.
 
 ## btrain handoff
 
-- Study lane locks the study folder `research/rebuilds/<target>/`. Build lane locks the build folder `research/rebuilds/<target>-build/` plus the product code and tests. The two lock sets do not overlap.
-- Study lane hands the firewall review to a reviewer who is not the builder. The build lane's `Why this was done` field names the spec content hash it built from.
+- The study folder is outside the repo, but a lane claim needs `--files` and a handoff needs a repo diff. So the study lane locks and commits one status file that no other lane uses, `clean-room/<study-id>.md`. It holds only dated status lines and the spec content hash, never anything about the target, the study folder's path, or the captures. Build lane locks `ledger.md` in the build folder `<build-folder>` plus the product code and tests, but not `spec.md` or `spec.sha`. Each issue lane locks only `spec.md` and `spec.sha`, and holds them only until its own PR merges. Phase 5 adds no lane: the firewall reviewer takes over the build lane and its locks, so no two lock sets overlap.
+- Study lane hands the firewall review to a reviewer who is not the builder. The build lane's `Verification run` field records the `spec.sha` check it ran.
 - Put open spec questions in the build lane's `Remaining gaps`, not in a side channel.
 
 ## Related skills
