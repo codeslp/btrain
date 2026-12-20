@@ -36,6 +36,20 @@ const execFileAsync = promisify(execFile)
 
 const run = promisify(execFile)
 
+// `btrain pr create` is the designated route into pr-review and it needs
+// GitHub, so a test that only needs a lane already under review seeds the
+// snapshot. Spec 023 WS3 retired the L4 shortcut that used to stand in for it.
+async function seedPrReview(repoRoot, lane, prNumber) {
+  const file = path.join(repoRoot, ".claude", "collab", `HANDOFF_${lane.toUpperCase()}.md`)
+  const content = await fs.readFile(file, "utf8")
+  const start = content.indexOf("## Current")
+  assert.ok(start >= 0, "the handoff file has a Current section")
+  const current = content.slice(start)
+    .replace(/^Status: .*$/m, "Status: pr-review")
+    .replace(/^Last Updated: /m, `PR: ${prNumber}\nLast Updated: `)
+  await fs.writeFile(file, content.slice(0, start) + current)
+}
+
 const prFlowConfig = {
   enabled: true,
   base: "main",
@@ -1591,7 +1605,7 @@ describe("PR review flow handoff application", () => {
       await initRepo(repoRoot, { agent: ["Codex", "Claude"] })
       await fs.writeFile(path.join(repoRoot, "README.md"), "# row 12\n", "utf8")
       await claimHandoff(repoRoot, { lane: "a", task: "Row 12", owner: "Codex", reviewer: "Claude", files: "README.md" })
-      await patchHandoff(repoRoot, { lane: "a", actor: "Codex", status: "pr-review", pr: "12" })
+      await seedPrReview(repoRoot, "a", "12")
       await applyPrStatusToHandoff(repoRoot, { lane: "a" }, {
         overall: "feedback",
         bots: [{ id: "codex", state: "feedback" }],
@@ -1635,12 +1649,7 @@ describe("PR review flow handoff application", () => {
         reviewer: "Claude",
         files: "README.md",
       })
-      await patchHandoff(repoRoot, {
-        lane: "a",
-        actor: "Codex",
-        status: "pr-review",
-        pr: "22",
-      })
+      await seedPrReview(repoRoot, "a", "22")
 
       await applyPrStatusToHandoff(repoRoot, { lane: "a" }, {
         overall: "feedback",

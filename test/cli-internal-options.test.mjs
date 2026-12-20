@@ -141,14 +141,14 @@ describe("btrain CLI rejects internal-only transition gate inputs", () => {
 
       await assertRejected(repo, btrain("alpha", "handoff", "update", "--lane", "x", "--transitionEvent", "pr-poll", "--status", "ready-to-merge"), "--transitionEvent")
 
-      // The same move without the label is what btrain records: a legacy
-      // status update, accepted with the L4 advisory until enforcement.
-      await ok(btrain("alpha", "handoff", "update", "--lane", "x", "--status", "ready-to-merge"))
-      const event = await lastUpdate(repo)
-      assert.equal(event.before.status, "pr-review")
-      assert.equal(event.after.status, "ready-to-merge")
-      assert.equal(event.details.transitionEvent, "handoff update --status")
-      assert.equal(event.details["transition-advisory"], "L4")
+      // The same move without the label is refused too: spec 023 WS3 retired
+      // L4 for the three PR-flow targets, so merge readiness comes from
+      // `btrain pr poll --apply` alone.
+      const denied = await btrain("alpha", "handoff", "update", "--lane", "x", "--status", "ready-to-merge")
+      assert.notEqual(denied.code, 0, denied.stdout)
+      assert.match(denied.stderr, /L4, enforced/)
+      assert.match(denied.stderr, /btrain pr poll --apply/)
+      assert.equal((await lastUpdate(repo)).after.status, "pr-review")
     })
   })
 
@@ -163,18 +163,18 @@ describe("btrain CLI rejects internal-only transition gate inputs", () => {
       )
 
       await ok(btrain("alpha", "handoff", "update", "--lane", "x", "--status", "changes-requested", "--reason-code", "pr-review-feedback"))
-      let event = await lastUpdate(repo)
+      const event = await lastUpdate(repo)
       assert.equal(event.after.status, "changes-requested")
       assert.equal(event.details.transitionEvent, "handoff update --status")
       assert.equal(event.details["transition-advisory"], "L4")
 
       // Only a real pr-poll entry makes this changes-requested PR-flow
-      // feedback, so the owner's return to pr-review misses row 12's guard.
-      await ok(btrain("alpha", "handoff", "update", "--lane", "x", "--status", "pr-review"))
-      event = await lastUpdate(repo)
-      assert.equal(event.after.status, "pr-review")
-      assert.equal(event.details.transitionEvent, "handoff update --status")
-      assert.equal(event.details["transition-advisory"], "L4")
+      // feedback, so the owner's return to pr-review misses row 12's guard
+      // and falls to the L4 target slice spec 023 WS3 retired.
+      const denied = await btrain("alpha", "handoff", "update", "--lane", "x", "--status", "pr-review")
+      assert.notEqual(denied.code, 0, denied.stdout)
+      assert.match(denied.stderr, /L4, enforced/)
+      assert.equal((await lastUpdate(repo)).after.status, "changes-requested")
     })
   })
 

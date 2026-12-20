@@ -89,12 +89,12 @@ const CASES = [
     disposes: false,
     steps: [repair("invalid-handoff"), repair("invalid-handoff")],
   },
-  // Contract mode has no update from repair-needed to needs-review (L3).
+  // FR-29 requires repair clearance before requesting review.
   {
     name: "a doctor entry recomputes the escalation",
-    modes: ["implementation"],
+    modes: BOTH,
     disposes: false,
-    steps: [repair("invalid-handoff"), clear, repair("invalid-handoff"), ...doctorEntry],
+    steps: [repair("invalid-handoff"), clear, repair("invalid-handoff"), clear, ...doctorEntry],
   },
   // Contract mode has no PR outcome from repair-needed (L5).
   {

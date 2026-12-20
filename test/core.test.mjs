@@ -72,6 +72,21 @@ async function seedLegacyPrLink(repoRoot, lane, prNumber, { stateRoot = ".claude
     : content.replace(/^Last Updated: /m, `PR: ${prNumber}\nLast Updated: `))
 }
 
+// A PR-flow status with no designated transition behind it: the state an
+// older btrain could leave in a handoff file. Spec 023 WS3 retired L4 for
+// these targets, so the CLI no longer produces it and the snapshot is
+// written straight into the file, as seedLegacyPrLink above does.
+async function seedLaneStatus(repoRoot, lane, status, { stateRoot = ".claude/collab" } = {}) {
+  const file = path.join(repoRoot, stateRoot, `HANDOFF_${String(lane).toUpperCase()}.md`)
+  const content = await fs.readFile(file, "utf8")
+  const current = content.indexOf("## Current")
+  assert.ok(current >= 0, "the handoff file has a Current section")
+  await fs.writeFile(
+    file,
+    content.slice(0, current) + content.slice(current).replace(/^Status: .*$/m, `Status: ${status}`),
+  )
+}
+
 async function runGit(args, cwd, envOverrides = {}) {
   const { execFile } = await import("node:child_process")
   const { promisify } = await import("node:util")
@@ -1625,6 +1640,23 @@ describe("btrain PR flow handoff lifecycle", () => {
     const needsReview = await runBtrain(buildNeedsReviewArgs(tmpDir, { actor: "TestBot", lane: "a" }), tmpDir)
     assert.equal(needsReview.code, 0, needsReview.stderr)
 
+    // Only a verdict can advance this request. A direct status write must
+    // leave the original review and its locks intact for the real reviewer.
+    const before = await readLaneEvents(tmpDir, "a")
+    const locksPath = path.join(tmpDir, ".btrain", "locks.json")
+    const held = await fs.readFile(locksPath, "utf8")
+    for (const actor of ["TestBot", "ReviewBot", "UnconfiguredBot"]) {
+      const denied = await runBtrain(
+        ["handoff", "update", "--repo", tmpDir, "--lane", "a", "--status", "ready-for-pr", "--actor", actor],
+        tmpDir,
+        { BTRAIN_AGENT: actor },
+      )
+      assert.notEqual(denied.code, 0, actor)
+      assert.match(denied.stderr, /L4, enforced/, actor)
+      assert.deepEqual(await readLaneEvents(tmpDir, "a"), before, actor)
+      assert.equal(await fs.readFile(locksPath, "utf8"), held, actor)
+    }
+
     const resolved = await runBtrain(
       [
         "handoff",
@@ -1716,16 +1748,9 @@ console.log("ready-for-pr owner ran")
 
   it("only exposes Claude merge tools once the lane is ready-to-merge", async () => {
     await seedLegacyPrLink(tmpDir, "a", "22")
-    const updated = await runBtrain(
-      [
-        "handoff", "update", "--repo", tmpDir,
-        "--lane", "a",
-        "--status", "ready-to-merge",
-        "--actor", "TestBot",
-      ],
-      tmpDir,
-    )
-    assert.equal(updated.code, 0, updated.stderr)
+    // `btrain pr poll --apply` is the only route to ready-to-merge and it
+    // needs GitHub, so the lane snapshot is seeded instead.
+    await seedLaneStatus(tmpDir, "a", "ready-to-merge")
 
     const { stdout, code } = await runBtrain(
       ["loop", "--repo", tmpDir, "--lane", "a", "--dry-run", "--poll-interval", "0.05"],
@@ -2845,13 +2870,12 @@ describe("spec 016 WS3: L4 repair advisories, Q6 fix text, and finding 8", () =>
     assert.equal(lastEventOfType(events, "update").details["transition-advisory"], "L4")
   })
 
-  it("stages the L4 advisory for a direct repair-needed -> needs-review exit (FR-29) instead of rejecting yet", async () => {
+  it("requires repair clearance before requesting review (FR-29)", async () => {
+    const before = await readLaneEvents(tmpDir, "a")
     const result = await runBtrain(laneNeedsReviewArgs(tmpDir, "a", "writer"), tmpDir)
-    assert.equal(result.code, 0, result.stderr)
-    assert.match(result.stdout, /warning: transition-advisory L4: `repair-needed -> needs-review` is not a legal exit/)
-    assert.doesNotMatch(result.stdout, /transition-advisory L3/)
-    const events = await readLaneEvents(tmpDir, "a")
-    assert.equal(lastEventOfType(events, "update").details["transition-advisory"], "L4")
+    assert.notEqual(result.code, 0)
+    assert.match(result.stderr, /repair owner/)
+    assert.deepEqual(await readLaneEvents(tmpDir, "a"), before)
   })
 
   it("reports a missing lane handoff file as a BtrainError, never a raw ENOENT (finding 8)", async () => {
@@ -2975,7 +2999,7 @@ describe("spec 016 WS4: designated rows and the remaining advisory legacy rows",
     assert.deepEqual(await readLaneEvents(tmpDir, "a"), events)
   })
 
-  it("designates the owner's return to pr-review from PR-flow changes-requested (row 12) and records L1 on a plain PR-flow resolve", async () => {
+  it("refuses a hand-rolled return to pr-review (L4 retired) and records L1 on a plain PR-flow resolve", async () => {
     const claim = await runBtrain(
       ["handoff", "claim", "--repo", tmpDir, "--lane", "b", "--task", "WS4 PR flow", "--owner", "writer", "--reviewer", "reviewer", "--files", "docs/"],
       tmpDir,
@@ -2989,23 +3013,22 @@ describe("spec 016 WS4: designated rows and the remaining advisory legacy rows",
     assert.equal(feedback.code, 0, feedback.stderr)
     assert.match(feedback.stdout, /transition-advisory L4/)
 
-    const byReviewer = await runBtrain(["handoff", "update", "--repo", tmpDir, "--lane", "b", "--status", "pr-review", "--actor", "reviewer", "--no-dispatch"], tmpDir)
-    assert.equal(byReviewer.code, 0, byReviewer.stderr)
-    assert.match(byReviewer.stdout, /transition-advisory L4/)
-    const back = await runBtrain(["handoff", "update", "--repo", tmpDir, "--lane", "b", "--status", "changes-requested", "--reason-code", "pr-review-feedback", "--actor", "writer"], tmpDir)
-    assert.equal(back.code, 0, back.stderr)
-
     // A changes-requested entered by hand, even with the pr-review-feedback reason code, is
-    // not PR-flow changes-requested: provenance comes from the pr-poll event, so the owner's
-    // shortcut is L4 here. The genuine path is covered in test/pr-flow.test.mjs.
-    const shortcut = await runBtrain(["handoff", "update", "--repo", tmpDir, "--lane", "b", "--status", "pr-review", "--actor", "writer", "--no-dispatch"], tmpDir)
-    assert.equal(shortcut.code, 0, shortcut.stderr)
-    assert.match(shortcut.stdout, /transition-advisory L4/)
-    assert.match(shortcut.stdout, /status: pr-review/)
+    // not PR-flow changes-requested: provenance comes from the pr-poll event, so neither the
+    // reviewer nor the owner meets row 12 here. Spec 023 WS3 retired the L4 target slice that
+    // used to carry them. The genuine row 12 path is covered in test/pr-flow.test.mjs.
     let events = await readLaneEvents(tmpDir, "b")
-    assert.equal(lastEventOfType(events, "update").details["transition-advisory"], "L4")
-    assert.equal(lastEventOfType(events, "update").details.transitionEvent, "handoff update --status")
+    for (const actor of ["reviewer", "writer"]) {
+      const denied = await runBtrain(["handoff", "update", "--repo", tmpDir, "--lane", "b", "--status", "pr-review", "--actor", actor, "--no-dispatch"], tmpDir)
+      assert.notEqual(denied.code, 0, denied.stdout)
+      assert.match(denied.stderr, /L4, enforced/)
+      assert.match(denied.stderr, /btrain pr create --lane <id>/)
+      assert.deepEqual(await readLaneEvents(tmpDir, "b"), events, `${actor}'s refused return wrote an event`)
+    }
 
+    // L1 needs a lane inside the PR flow, which only the designated rows now
+    // reach, so the snapshot is seeded.
+    await seedLaneStatus(tmpDir, "b", "pr-review")
     const plainResolve = await runBtrain(["handoff", "resolve", "--repo", tmpDir, "--lane", "b", "--summary", "done early", "--actor", "writer"], tmpDir)
     assert.equal(plainResolve.code, 0, plainResolve.stderr)
     assert.match(plainResolve.stdout, /warning: transition-advisory L1: handoff resolve `pr-review -> resolved`/)
@@ -6560,6 +6583,11 @@ describe("multi-lane handoff lifecycle", () => {
     const doctorResult = await runBtrain(["doctor", "--repo", tmpDir], tmpDir)
     assert.ok(doctorResult.stdout.includes("Lane a is `repair-needed` and assigned to Claude."), doctorResult.stdout)
 
+    const clearResult = await runBtrain(
+      ["handoff", "update", "--repo", tmpDir, "--lane", "a", "--status", "in-progress", "--actor", "Claude"],
+      tmpDir,
+    )
+    assert.equal(clearResult.code, 0, clearResult.stderr)
     const resetResult = await runBtrain(
       ["handoff", "update", "--repo", tmpDir, "--lane", "a", "--status", "needs-review", "--actor", "Claude"],
       tmpDir,

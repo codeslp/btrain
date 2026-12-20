@@ -146,11 +146,45 @@ async function withPath(binDir, fn) {
   }
 }
 
-// A legacy status write lacks the reviewer verdict required for publication.
-async function readyWithoutApproval(repo, home) {
-  const result = await btrain(["handoff", "update", "--lane", "a", "--status", "ready-for-pr"], { cwd: repo, home })
-  assert.equal(result.code, 0, result.stderr)
+// A PR-flow snapshot with no reviewer verdict and no designated transition
+// behind it: the state a btrain older than the gates could leave in a handoff
+// file. The CLI now refuses to produce it — spec 023 WS3 retired the L4 target
+// slice, and the link gate refuses an unapproved PR — so it is written straight
+// into the file. What these fixtures cover is how the override fold and the bot
+// gates read such a lane, not how it came to exist.
+async function seedLaneSnapshot(repo, { lane = "a", status = "", prNumber = "", single = false } = {}) {
+  const file = path.join(repo, ".claude", "collab", `HANDOFF_${lane.toUpperCase()}.md`)
+  const content = await fs.readFile(file, "utf8")
+  const start = content.indexOf("## Current")
+  assert.ok(start >= 0, "the handoff file has a Current section")
+  let current = content.slice(start)
+  assert.match(current, /^Last Updated: /m)
+  const before = current.match(/^Status: (.*)$/m)?.[1].trim() || ""
+  if (status) current = current.replace(/^Status: .*$/m, `Status: ${status}`)
+  if (prNumber) {
+    current = /^PR: /m.test(current)
+      ? current.replace(/^PR: .*$/m, `PR: ${prNumber}`)
+      : current.replace(/^Last Updated: /m, `PR: ${prNumber}\nLast Updated: `)
+  }
+  await fs.writeFile(file, content.slice(0, start) + current)
+  // The old write left a status event behind as well, and the override fold
+  // reads the event log, so the fixture leaves the same pair of records.
+  if (status && status !== before) {
+    // A single-handoff repository keeps its events in `repo.jsonl`, which is
+    // the log the repo-scoped fold reads.
+    await fs.appendFile(path.join(getRepoPaths(repo).eventsDir, single ? "repo.jsonl" : `lane-${lane}.jsonl`), JSON.stringify({
+      type: "update",
+      laneId: single ? "" : lane,
+      actor: "alpha",
+      at: new Date().toISOString(),
+      before: { status: before },
+      after: { status },
+      details: { transitionEvent: "handoff update --status", "transition-advisory": "L4" },
+    }) + "\n")
+  }
 }
+
+const readyWithoutApproval = (repo) => seedLaneSnapshot(repo, { status: "ready-for-pr" })
 
 async function finishPeerReview(repo, home) {
   const result = await btrain(["handoff", "resolve", "--lane", "a", "--summary", "Peer checks passed"], { cwd: repo, home, agent: "beta" })
@@ -164,25 +198,7 @@ async function linkApprovedPr(repo, home) {
   assert.equal(result.code, 0, result.stderr)
 }
 
-// A PR number on a lane with no local approval behind it: the state a btrain
-// older than the link gate could leave in a handoff file. It is written
-// straight into the file, because the CLI now refuses to produce it, and what
-// these fixtures cover is how the override fold and the bot gates behave on
-// such a lane — not how it came to exist.
-async function seedLegacyPrLink(repo, lane = "a", prNumber = "7") {
-  const file = path.join(repo, ".claude", "collab", `HANDOFF_${lane.toUpperCase()}.md`)
-  const content = await fs.readFile(file, "utf8")
-  assert.match(content, /^Last Updated: /m)
-  await fs.writeFile(file, /^PR: /m.test(content)
-    ? content.replace(/^PR: .*$/m, `PR: ${prNumber}`)
-    : content.replace(/^Last Updated: /m, `PR: ${prNumber}\nLast Updated: `))
-}
-
-async function linkPr(repo, home) {
-  await seedLegacyPrLink(repo)
-  const result = await btrain(["handoff", "update", "--lane", "a", "--status", "pr-review"], { cwd: repo, home })
-  assert.equal(result.code, 0, result.stderr)
-}
+const linkPr = (repo) => seedLaneSnapshot(repo, { status: "pr-review", prNumber: "7" })
 
 async function withGitHub(repo, headA, baseSha, fn) {
   const root = path.dirname(repo)
@@ -257,7 +273,7 @@ describe("local peer-review workflow", () => {
         const headB = await commit(repo, "export const feature = 2\n")
         if (stage !== "create") {
           await git(repo, "remote", "add", "upstream", "https://github.com/o/r.git")
-          await linkPr(repo, home)
+          await linkPr(repo)
         }
         await withGitHub(repo, headB, baseSha, async ({ posts, setReview }) => {
           await setReview("APPROVED")
@@ -373,7 +389,7 @@ describe("local peer-review workflow", () => {
       assert.notEqual(denied.code, 0)
       assert.match(denied.stderr, /L8, enforced/)
       assert.equal((await laneA(repo)).status, "needs-review")
-      await readyWithoutApproval(repo, home)
+      await readyWithoutApproval(repo)
       assert.equal((await laneA(repo)).status, "ready-for-pr")
       await assert.rejects(runPrCreate(repo, { lane: "a", actor: "alpha" }), noPeerReview)
       await assert.rejects(git(bare, "show-ref", "--verify", "refs/heads/feat/gate"))
@@ -383,7 +399,7 @@ describe("local peer-review workflow", () => {
   it("blocks both ways to request bots when the PR was linked without local approval", async () => {
     await withRepo(async ({ repo, home, headA, baseSha }) => {
       await git(repo, "remote", "add", "upstream", "https://github.com/o/r.git")
-      await linkPr(repo, home)
+      await linkPr(repo)
       await withGitHub(repo, headA, baseSha, async ({ posts }) => {
         await assert.rejects(request(repo), noPeerReview)
         await assert.rejects(poll(repo, { "request-review": true }), noPeerReview)
@@ -500,7 +516,7 @@ describe("local peer-review workflow", () => {
         await poll(repo, { apply: true })
         assert.equal((await laneA(repo)).status, "changes-requested")
 
-        await linkPr(repo, home)
+        await linkPr(repo)
         await assert.rejects(request(repo), noPeerReview)
         assert.equal(await posts(), "")
         await setReview("APPROVED")
@@ -527,10 +543,10 @@ describe("local peer-review workflow", () => {
         : config + "\n[features]\nlocal_review = false\n")
       assert.equal((await readProjectConfig(repo)).features.local_review, false)
       await handOff(repo, home)
-      await readyWithoutApproval(repo, home)
+      await readyWithoutApproval(repo)
       await assert.rejects(runPrCreate(repo, { lane: "a", actor: "alpha" }), noPeerReview)
       await git(repo, "remote", "add", "upstream", "https://github.com/o/r.git")
-      await linkPr(repo, home)
+      await linkPr(repo)
       await withGitHub(repo, headA, baseSha, async ({ posts, setReview }) => {
         await assert.rejects(request(repo), noPeerReview)
         await assert.rejects(poll(repo, { "request-review": true }), noPeerReview)
@@ -545,7 +561,7 @@ describe("local peer-review workflow", () => {
   it("consumes one audited override for creation, requests, and clearance in one PR cycle", async () => {
     await withRepo(async ({ repo, home, headA, baseSha }) => {
       await handOff(repo, home)
-      await readyWithoutApproval(repo, home)
+      await readyWithoutApproval(repo)
       await grantLocalReview(repo, home)
       const headB = await commit(repo, "export const feature = 2\n")
       assert.equal((await laneA(repo)).reviewHead, headA)
@@ -583,19 +599,19 @@ describe("local peer-review workflow", () => {
             ...(target === "pr-review" ? ["--pr", "7"] : []),
           ], { cwd: repo, home })
           assert.equal((await listActiveOverrides(repo)).length, 0)
-          if (target === "pr-review") {
-            // The link gate rejects this route before the gate runs, from
-            // every source status: a consumed grant is not an approval, and
-            // `--pr` needs one.
-            assert.equal(update.code, 1, update.stderr)
-            assert.match(update.stderr, /Local peer review must finish before linking a PR\./)
-            assert.equal((await laneA(repo)).status, status)
-            return
-          }
-          assert.equal(update.code, 0, update.stderr)
-          assert.equal((await laneA(repo)).status, target)
-          // These CLI routes still reach the event fold, preserving coverage
-          // of overrides consumed before the lane entered its PR cycle.
+          // A consumed grant is not an approval, so neither gate admits the
+          // lane: the link gate turns back `--pr` from every source status,
+          // and spec 023 WS3 retired the L4 slice that used to carry a direct
+          // write to ready-for-pr.
+          assert.equal(update.code, 1, update.stdout)
+          assert.match(update.stderr, target === "pr-review"
+            ? /Local peer review must finish before linking a PR\./
+            : /L4, enforced/)
+          assert.equal((await laneA(repo)).status, status)
+          if (target === "pr-review") return
+          // The records the old write left still reach the event fold,
+          // preserving coverage of overrides consumed before the PR cycle.
+          await readyWithoutApproval(repo)
           await assert.rejects(gate(repo), noPeerReview)
         })
       })
@@ -630,7 +646,7 @@ describe("local peer-review workflow", () => {
           }) + "\n")
         }
         await handOff(repo, home)
-        await readyWithoutApproval(repo, home)
+        await readyWithoutApproval(repo)
         assert.equal((await laneA(repo)).status, "ready-for-pr")
         await assert.rejects(gate(repo), /grant.*(predates|missing).*new grant/i)
         assert.equal((await listActiveOverrides(repo)).length, 0)
@@ -650,8 +666,8 @@ describe("local peer-review workflow", () => {
         "--owner", "alpha", "--reviewer", "beta", "--files", "src/a/"], { cwd: repo, home })
       assert.equal(claim.code, 0, claim.stderr)
     }
-    await readyWithoutApproval(repo, home)
-    await linkPr(repo, home)
+    await readyWithoutApproval(repo)
+    await linkPr(repo)
   }
 
   for (const status of ["idle", "in-progress", "needs-review", "changes-requested", "repair-needed", "resolved", "ready-for-pr", "pr-review", "ready-to-merge"]) {
@@ -692,7 +708,7 @@ describe("local peer-review workflow", () => {
       await grantLocalReview(repo, home)
       const claim = await btrain(["handoff", "claim", "--lane", "a", "--task", "new work", "--owner", "alpha", "--reviewer", "beta", "--files", "src/a/"], { cwd: repo, home })
       assert.equal(claim.code, 0, claim.stderr)
-      await linkPr(repo, home)
+      await linkPr(repo)
       await assert.rejects(gate(repo), /new grant is needed/)
     })
   })
@@ -700,7 +716,7 @@ describe("local peer-review workflow", () => {
   for (const field of ["owner", "reviewer"]) {
     it(`keeps a same-claim work grant after rejected ${field} reassignment during pr-review`, async () => {
       await withRepo(async ({ repo, home }) => {
-        await linkPr(repo, home)
+        await linkPr(repo)
         await grantLocalReview(repo, home)
         const update = await btrain(["handoff", "update", "--lane", "a", `--${field}`, field === "owner" ? "beta" : "alpha"], { cwd: repo, home })
         assert.equal(update.code, 1)
@@ -722,8 +738,7 @@ describe("local peer-review workflow", () => {
           const update = await btrain(["handoff", "update", "--lane", "a", `--${field}`,
             "gamma"], { cwd: repo, home })
           assert.equal(update.code, 0, update.stderr)
-          const ready = await btrain(["handoff", "update", "--lane", "a", "--status", "ready-for-pr"], { cwd: repo, home })
-          assert.equal(ready.code, 0, ready.stderr)
+          await readyWithoutApproval(repo)
           await assert.rejects(gate(repo), (error) => {
             assert.match(error.message, /new claim, change request, watchdog repair, or any non-PR status after the grant/)
             assert.match(error.message, /missing grant event/)
@@ -743,7 +758,7 @@ describe("local peer-review workflow", () => {
   // M1. Earlier claim/status events masked a fail-open initial state when only the grant event was removed.
   it("retires and denies a pending grant when the entire lane event log is absent", async () => {
     await withRepo(async ({ repo, home }) => {
-      await linkPr(repo, home)
+      await linkPr(repo)
       await grantLocalReview(repo, home)
       const [pending] = await listActiveOverrides(repo)
       await fs.rm(path.join(getRepoPaths(repo).eventsDir, "lane-a.jsonl"))
@@ -768,8 +783,7 @@ describe("local peer-review workflow", () => {
 
   it("uses and withdraws a repo-scoped grant in a single-lane repository", async () => {
     await withRepo(async ({ repo, home }) => {
-      const update = await btrain(["handoff", "update", "--status", "ready-for-pr", "--files", "src/a/"], { cwd: repo, home })
-      assert.equal(update.code, 0, update.stderr)
+      await seedLaneSnapshot(repo, { status: "ready-for-pr", single: true })
       const grant = await btrain(["override", "grant", "--action", "local-review", "--requested-by", "alpha", "--confirmed-by", "human", "--reason", "Single work"], { cwd: repo, home })
       assert.equal(grant.code, 0, grant.stderr)
       const singleGate = async () => enforceLocalReview(repo, await readProjectConfig(repo), { lane: await laneA(repo), laneId: "", stage: "Create PR" })
@@ -785,13 +799,12 @@ describe("local peer-review workflow", () => {
   for (const transition of ["needs-review"]) {
     it(`checks a consumed grant after ${transition}`, async () => {
       await withRepo(async ({ repo, home }) => {
-        await linkPr(repo, home)
+        await linkPr(repo)
         await grantLocalReview(repo, home)
         await gate(repo)
         if (transition === "needs-review") await handOff(repo, home)
-        const ready = await btrain(["handoff", "update", "--lane", "a", "--status", "ready-for-pr", "--files", "src/a/"], { cwd: repo, home })
-        assert.equal(ready.code, 0, ready.stderr)
-        await linkPr(repo, home)
+        await readyWithoutApproval(repo)
+        await linkPr(repo)
         await assert.rejects(gate(repo), noPeerReview)
       })
     })
@@ -801,7 +814,7 @@ describe("local peer-review workflow", () => {
     it(`withdraws a ${consumed ? "consumed" : "pending"} grant after PR close and re-claim`, async () => {
       await withRepo(async ({ repo, home, headA, baseSha }) => {
         await git(repo, "remote", "add", "upstream", "https://github.com/o/r.git")
-        await linkPr(repo, home)
+        await linkPr(repo)
         await grantLocalReview(repo, home)
         if (consumed) await gate(repo)
         await withGitHub(repo, headA, baseSha, async ({ setState }) => {
@@ -811,7 +824,7 @@ describe("local peer-review workflow", () => {
           await setState("OPEN")
           const claim = await btrain(["handoff", "claim", "--lane", "a", "--task", "Reopened work", "--owner", "alpha", "--reviewer", "beta", "--files", "src/a/"], { cwd: repo, home })
           assert.equal(claim.code, 0, claim.stderr)
-          await linkPr(repo, home)
+          await linkPr(repo)
           await assert.rejects(gate(repo), consumed ? noPeerReview : /new grant is needed/)
         })
       })
@@ -829,7 +842,7 @@ describe("local peer-review workflow", () => {
 
   it("does not consume an override for another lane or at repo scope", async () => {
     await withRepo(async ({ repo, home }) => {
-      await linkPr(repo, home)
+      await linkPr(repo)
       await grantLocalReview(repo, home, "b")
       // Simulate a pre-existing repo-scoped grant. The CLI must reject new ones.
       await fs.writeFile(path.join(getRepoPaths(repo).overridesDir, "repo-scope.json"), JSON.stringify({
@@ -845,7 +858,7 @@ describe("local peer-review workflow", () => {
   for (const withdrawal of ["claim", "request-changes", "watchdog-repair", "status"]) {
     it(`withdraws a consumed override after ${withdrawal}`, async () => {
       await withRepo(async ({ repo, home }) => {
-        await linkPr(repo, home)
+        await linkPr(repo)
         await grantLocalReview(repo, home)
         await gate(repo)
         // Keep the current PR status to prove the event history withdraws approval.
@@ -2021,12 +2034,13 @@ describe("pending integration: early PR links, detection, and the fallback", () 
   it("lets a current fallback authorize PR creation and bot requests", async () => {
     await withRepo(async ({ repo, home, headA, baseSha }) => {
       await withBackupReviewer(repo)
+      await handOff(repo, home)
       const config = await readProjectConfig(repo)
       const activation = await activateLocalReviewFallback(repo, config, {
         lane: await laneA(repo), laneId: "a", actor: "alpha", evidence: await bothReviewersOutOfUsage(),
       })
       assert.equal(activation.ok, true, JSON.stringify(activation))
-      const ready = await btrain(["handoff", "update", "--lane", "a", "--status", "ready-for-pr", "--files", "src/a/"], { cwd: repo, home })
+      const ready = await btrain(["handoff", "update", "--lane", "a", "--status", "ready-for-pr"], { cwd: repo, home })
       assert.equal(ready.code, 0, ready.stderr)
       await withGitHub(repo, headA, baseSha, async () => {
         const created = await runPrCreate(repo, { lane: "a", actor: "alpha", bots: "all" })
@@ -2152,10 +2166,11 @@ describe("pending integration: early PR links, detection, and the fallback", () 
   it("still needs bot review of the new head while the fallback is active", async () => {
     await withRepo(async ({ repo, home, headA, baseSha }) => {
       await withBackupReviewer(repo)
+      await handOff(repo, home)
       assert.equal((await activateLocalReviewFallback(repo, await readProjectConfig(repo), {
         lane: await laneA(repo), laneId: "a", actor: "alpha", evidence: await bothReviewersOutOfUsage(),
       })).ok, true)
-      const ready = await btrain(["handoff", "update", "--lane", "a", "--status", "ready-for-pr", "--files", "src/a/"], { cwd: repo, home })
+      const ready = await btrain(["handoff", "update", "--lane", "a", "--status", "ready-for-pr"], { cwd: repo, home })
       assert.equal(ready.code, 0, ready.stderr)
 
       await withGitHub(repo, headA, baseSha, async ({ setReview, setHead }) => {
@@ -2186,11 +2201,12 @@ describe("pending integration: early PR links, detection, and the fallback", () 
   it("stops authorizing PR steps once the fallback expires", async () => {
     await withRepo(async ({ repo, home, headA, baseSha }) => {
       await withBackupReviewer(repo)
+      await handOff(repo, home)
       const config = await readProjectConfig(repo)
       assert.equal((await activateLocalReviewFallback(repo, config, {
         lane: await laneA(repo), laneId: "a", actor: "alpha", evidence: await bothReviewersOutOfUsage(),
       })).ok, true)
-      const ready = await btrain(["handoff", "update", "--lane", "a", "--status", "ready-for-pr", "--files", "src/a/"], { cwd: repo, home })
+      const ready = await btrain(["handoff", "update", "--lane", "a", "--status", "ready-for-pr"], { cwd: repo, home })
       assert.equal(ready.code, 0, ready.stderr)
       await withGitHub(repo, headA, baseSha, async ({ posts }) => {
         // Inside the window the fallback authorizes creation and the request.
@@ -2238,11 +2254,13 @@ async function gate(repo) {
 
 async function setFixtureStatus(repo, home, status) {
   if (status === "needs-review") return handOff(repo, home)
-  // A `pr-review` fixture needs a linked PR, and the link gate now refuses to
-  // produce one without an approval. The lane is seeded with the legacy link
-  // instead, so these fixtures still start where they always did.
-  if (status === "ready-to-merge") await linkPr(repo, home)
-  if (status === "pr-review") await seedLegacyPrLink(repo)
+  // A PR-flow fixture needs a linked PR and a designated transition behind it,
+  // and neither the link gate nor the retired L4 slice will produce one for an
+  // unapproved lane. It is seeded instead, so these fixtures still start where
+  // they always did.
+  if (["ready-for-pr", "pr-review", "ready-to-merge"].includes(status)) {
+    return seedLaneSnapshot(repo, { status, ...(status === "ready-for-pr" ? {} : { prNumber: "7" }) })
+  }
   const result = await btrain(status === "resolved"
     ? ["handoff", "resolve", "--lane", "a", "--final", "--summary", "Abandoned work"]
     : ["handoff", "update", "--lane", "a", "--status", status,

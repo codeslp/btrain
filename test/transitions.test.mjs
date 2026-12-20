@@ -118,6 +118,9 @@ describe("lane transition contract", () => {
       assert.equal(blocksAuthorityRollout("L4", event(status, "pr-review", "other")), true)
       assert.equal(blocksAuthorityRollout("L4", event(status, "pr-review")), false)
     }
+    for (const id of ["L3", "L4"]) {
+      assert.equal(blocksAuthorityRollout(id, event("repair-needed", "needs-review")), true)
+    }
     assert.equal(blocksAuthorityRollout("L3", event("pr-review", "needs-review")), false)
     for (const status of ["in-progress", "changes-requested"]) {
       assert.equal(blocksAuthorityRollout("L3", event(status, "needs-review", "peer")), true)
@@ -243,12 +246,19 @@ describe("lane transition contract", () => {
     assert.equal(accepted.next.status, "ready-for-pr")
 
     // No evidence, the reviewer instead of the owner, an uncovered lane, and
-    // PR flow off are all outside the row.
-    assert.notEqual(act({ actor: "codex" }).row.id, "21")
-    assert.notEqual(act({ actor: "codex", localReviewFallbackCurrent: false }).row.id, "21")
-    assert.notEqual(act({ actor: "claude", localReviewFallbackCurrent: true }).row.id, "21")
-    assert.notEqual(act({ actor: "codex", localReviewFallbackCurrent: true, laneCovered: false }).row.id, "21")
-    assert.notEqual(act({ actor: "codex", localReviewFallbackCurrent: true, prFlowEnabled: false }).row.id, "21")
+    // PR flow off are all outside the row, and spec 023 WS3 retired the L4
+    // target slice that used to carry them, so each one is refused.
+    for (const input of [
+      { actor: "codex" },
+      { actor: "codex", localReviewFallbackCurrent: false },
+      { actor: "claude", localReviewFallbackCurrent: true },
+      { actor: "codex", localReviewFallbackCurrent: true, laneCovered: false },
+      { actor: "codex", localReviewFallbackCurrent: true, prFlowEnabled: false },
+    ]) {
+      assert.throws(() => act(input), (error) =>
+        error instanceof TransitionRejection && error.rowId === "L4"
+        && /btrain handoff resolve --lane <id>/.test(error.message))
+    }
     // The reviewer's own approval still matches row 4, not row 21.
     assert.equal(applyTransition(lane, "handoff resolve", {
       to: "ready-for-pr", actor: "claude", prFlowEnabled: true, localReviewFallbackCurrent: true,
@@ -473,12 +483,16 @@ describe("lane transition contract", () => {
   })
 
   it("rejects unsatisfied data guards instead of selecting designated rows", () => {
-    const unlinked = applyTransition(
-      { status: "ready-for-pr", owner: "codex", reviewer: "claude" },
-      "handoff update --status",
-      { to: "pr-review", actor: "codex", prLinked: false },
+    // Row 7 wants the PR number. Without it the request falls to L4, whose
+    // pr-review target slice spec 023 WS3 retired.
+    assert.throws(
+      () => applyTransition(
+        { status: "ready-for-pr", owner: "codex", reviewer: "claude" },
+        "handoff update --status",
+        { to: "pr-review", actor: "codex", prLinked: false },
+      ),
+      { rowId: "L4" },
     )
-    assert.equal(unlinked.row.id, "L4")
 
     assert.throws(
       () => applyTransition(
@@ -545,8 +559,13 @@ describe("lane transition contract", () => {
     // FR-5 retirement covers the complete L2 row and selected source states.
     assert.equal(byId.get("L2").state, "enforced")
     assert.equal(byId.get("L2").enforced, "$all")
-    assert.deepEqual(byId.get("L3").enforced, ["in-progress", "changes-requested"])
-    assert.equal(byId.get("L4").enforced, "$update-actor")
+    assert.deepEqual(byId.get("L3").enforced, ["in-progress", "changes-requested", "repair-needed"])
+    // spec 023 WS3 (T013, T015): L4 keeps its actor slice and retires the
+    // three PR-flow targets.
+    assert.deepEqual(byId.get("L4").enforced, {
+      targets: ["ready-for-pr", "pr-review", "ready-to-merge"],
+      actor: "$update-actor",
+    })
     assert.deepEqual(byId.get("L5").enforced, ["in-progress", "needs-review"])
     assert.ok(byId.get("L6").enforced.includes("needs-review"))
     assert.equal(byId.get("L10").enforced, "$all")
@@ -573,13 +592,11 @@ describe("lane transition contract", () => {
     const changesRequested = { ...lane, status: "changes-requested" }
     assert.throws(() => applyTransition(changesRequested, "handoff update --status", { to: "needs-review", actor: "claude" }), { rowId: "L3" })
 
-    const repairExit = applyTransition(
-      { status: "repair-needed", owner: "codex", reviewer: "claude" },
-      "handoff update --status",
-      { to: "needs-review", actor: "codex" },
-    )
-    assert.equal(repairExit.row.kind, "legacy")
-    assert.equal(advisoryRowId(repairExit.row, { status: "repair-needed" }, { to: "needs-review" }), "L4")
+    const repair = { status: "repair-needed", owner: "codex", reviewer: "claude", repairOwner: "beta" }
+    for (const actor of ["codex", "claude", "beta", "alpha"]) {
+      assert.throws(() => applyTransition(repair, "handoff update --status", { to: "needs-review", actor }),
+        { rowId: "L3", message: /repair owner/ })
+    }
 
     const repairEntryFromResolved = applyTransition(
       { status: "resolved", owner: "codex", reviewer: "claude" },
@@ -623,6 +640,60 @@ describe("lane transition contract", () => {
     }
   })
 
+  // spec 023 WS3 (T015): L4 no longer carries a lane into the PR flow from
+  // any source, for any actor. Rows 4, 7, 12 and 21 keep their entries.
+  it("retires the L4 PR-flow target slices and keeps rows 7, 12 and 21", () => {
+    const sources = ["idle", "in-progress", "needs-review", "changes-requested",
+      "ready-for-pr", "pr-review", "ready-to-merge", "repair-needed", "resolved"]
+    const fix = {
+      "ready-for-pr": /btrain handoff resolve --lane <id>/,
+      "pr-review": /btrain pr create --lane <id>/,
+      "ready-to-merge": /btrain pr poll --apply/,
+    }
+    for (const to of ["ready-for-pr", "pr-review", "ready-to-merge"]) {
+      for (const from of sources.filter((status) => status !== to)) {
+        const lane = { status: from, owner: "writer", reviewer: "peer", repairOwner: "writer" }
+        for (const actor of ["writer", "peer", "outside", ""]) {
+          const designated = (to === "pr-review" && actor === "writer"
+            && (from === "ready-for-pr" || from === "changes-requested"))
+            || (to === "ready-for-pr" && actor === "writer" && from === "needs-review")
+          const act = () => applyTransition(lane, "handoff update --status", {
+            actor, to, prFlowEnabled: true, prLinked: true,
+            prFlowChangesRequested: true, localReviewFallbackCurrent: true, laneCovered: true,
+          })
+          if (designated) {
+            assert.equal(act().row.kind, "contract", `${from} -> ${to} by ${actor}`)
+            continue
+          }
+          assert.throws(act, (error) => {
+            assert.ok(error instanceof TransitionRejection, `${from} -> ${to} by ${actor}`)
+            assert.equal(error.rowId, "L4")
+            // An idle lane has nothing to enter the PR flow with, so it keeps
+            // the shared "claim it first" fix.
+            assert.match(error.message, from === "idle" ? /btrain handoff claim --lane <id>/ : fix[to])
+            return true
+          }, `${from} -> ${to} by ${actor}`)
+        }
+      }
+    }
+    // Rows 7 and 12 keep the owner's designated links, and `pr create` and
+    // `pr poll` never reach L4 at all.
+    const linked = { status: "changes-requested", owner: "writer", reviewer: "peer", prNumber: "42" }
+    assert.equal(applyTransition({ status: "ready-for-pr", owner: "writer", reviewer: "peer" },
+      "pr-create", { to: "pr-review", actor: "peer", prFlowEnabled: true, prLinked: true, structuralCompatibility: true }).row.id, "7")
+    assert.equal(applyTransition(linked, "handoff update --status",
+      { to: "pr-review", actor: "writer", prLinked: true, prFlowChangesRequested: true }).row.id, "12")
+    assert.equal(applyTransition({ status: "pr-review", owner: "writer", reviewer: "peer" },
+      "pr-poll", { to: "ready-to-merge", actor: "system", prLinked: true }).row.id, "10")
+    // An identity update stays row 19 territory: the slice retires the entry,
+    // not a lane that is already there.
+    for (const status of ["ready-for-pr", "pr-review", "ready-to-merge"]) {
+      const lane = { status, owner: "writer", reviewer: "peer" }
+      assert.equal(applyTransition(lane, "handoff update --metadata", { to: status, actor: "writer" }).row.id, "19")
+      assert.doesNotThrow(() => applyTransition(lane, "handoff update --status", { to: status, actor: "writer" }))
+    }
+  })
+
   it("distinguishes repair closure from resuming without a recorded repair owner", () => {
     assert.throws(() => applyTransition({ status: "repair-needed", owner: "writer" },
       "handoff update --status", { actor: "writer", to: "in-progress" }), /No repair owner is recorded.*repair-resolve.*handoff resolve.*cannot resume/)
@@ -643,8 +714,9 @@ describe("lane transition contract", () => {
     const prFlow = { prLinked: true, prFlowChangesRequested: true }
     assert.equal(applyTransition(linked, "handoff update --status", { to: "pr-review", actor: "codex", ...prFlow }).row.id, "12")
     assert.throws(() => applyTransition(linked, "handoff update --status", { to: "pr-review", actor: "claude", ...prFlow }), { rowId: "L4" })
-    // A local request-changes withdraws approval: the shortcut falls back to L4.
-    assert.equal(applyTransition(linked, "handoff update --status", { to: "pr-review", actor: "codex", prLinked: true, prFlowChangesRequested: false }).row.id, "L4")
+    // A local request-changes withdraws approval: the shortcut falls back to
+    // L4, and spec 023 WS3 retired that target slice, so it is refused.
+    assert.throws(() => applyTransition(linked, "handoff update --status", { to: "pr-review", actor: "codex", prLinked: true, prFlowChangesRequested: false }), { rowId: "L4" })
     assert.equal(applyTransition(linked, "pr-poll", { to: "pr-review", actor: "system", ...prFlow }).row.id, "8")
     assert.equal(applyTransition(linked, "pr-poll", { to: "ready-to-merge", actor: "system", ...prFlow }).row.id, "10")
     assert.equal(applyTransition(linked, "pr-poll", { to: "pr-review", actor: "system", prLinked: true, prFlowChangesRequested: false }).row.id, "L5")

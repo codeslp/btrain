@@ -6978,9 +6978,13 @@ async function patchHandoff(repoRoot, options) {
         : ""
       const localReviewFallbackCurrent = await readFallbackCurrent(laneId)
       let matchedRow = null
+      // The advisory classifier reads the same facts the gate matched on, so
+      // a slice the gate accepted (the explicit `--allow-pr` delegate link,
+      // spec 015 L4) is still recorded as the advisory it is.
+      let matchedGateInput = null
       const validateStructuralTransition = (source) => {
         const prDelegate = checkLocalReview(source, nextStatus)
-        const transition = applyTransition(source, transitionEvent, {
+        const gateInput = {
           to: nextStatus,
           actor: resolvedActor,
           prFlowEnabled: getPrFlowConfig(config).enabled,
@@ -7000,8 +7004,10 @@ async function patchHandoff(repoRoot, options) {
               : JSON.stringify(normalizePathList(updates.lockedFiles)) !==
                 JSON.stringify(normalizePathList(source.lockedFiles)),
           changes: updates,
-        })
+        }
+        const transition = applyTransition(source, transitionEvent, gateInput)
         matchedRow = transition.row
+        matchedGateInput = gateInput
         return transition
       }
       await requirePrLinkAuthorization(existingCurrent)
@@ -7015,6 +7021,7 @@ async function patchHandoff(repoRoot, options) {
         warnings: advisoryWarnings,
       } = stageStatusUpdateAdvisory({
         row: matchedRow,
+        gateInput: matchedGateInput,
         event: transitionEvent,
         existingCurrent,
         nextStatus,
@@ -7325,7 +7332,7 @@ async function patchHandoff(repoRoot, options) {
   const prDelegate = checkLocalReview(existingCurrent, nextStatus)
   await requirePrLinkAuthorization(existingCurrent)
   await pinReviewRevision(existingCurrent)
-  const singleTransition = applyTransition(existingCurrent, transitionEvent, {
+  const singleGateInput = {
     to: nextStatus,
     actor: resolvedActor,
     prFlowEnabled: getPrFlowConfig(config).enabled,
@@ -7343,13 +7350,15 @@ async function patchHandoff(repoRoot, options) {
       ? undefined
       : JSON.stringify(normalizePathList(updates.lockedFiles)) !== JSON.stringify(normalizePathList(existingCurrent.lockedFiles)),
     changes: updates,
-  })
+  }
+  const singleTransition = applyTransition(existingCurrent, transitionEvent, singleGateInput)
   const {
     advisory: singleAdvisory,
     selfRepairAudit: singleSelfRepairAudit,
     warnings: singleWarnings,
   } = stageStatusUpdateAdvisory({
     row: singleTransition.row,
+    gateInput: singleGateInput,
     event: transitionEvent,
     existingCurrent,
     nextStatus,
@@ -8995,12 +9004,13 @@ function isConfiguredActor(configuredAgents, actor) {
 // configured agent (row 13 enforcement will reject it per FR-6). Also flags
 // the spec 006 FR-29 self-repair audit when the owner declares repair on their
 // own lane. Returns the event fields and the warning lines to print.
-function stageStatusUpdateAdvisory({ row, event, existingCurrent, nextStatus, statusChanging, resolvedActor, configuredAgents }) {
+function stageStatusUpdateAdvisory({ row, gateInput, event, existingCurrent, nextStatus, statusChanging, resolvedActor, configuredAgents }) {
+  const advisoryInput = { ...gateInput, to: nextStatus }
   if (!statusChanging) {
     // spec 016 WS4: non-status updates (rescope/resync L6,
     // metadata L12) and pr-poll outcomes from an undesignated source (L5) are
     // accepted with a record and a generic warning until enforcement.
-    const advisory = advisoryRowId(row, existingCurrent, { to: nextStatus })
+    const advisory = advisoryRowId(row, existingCurrent, advisoryInput)
     if (!advisory) return { advisory: "", selfRepairAudit: false, warnings: [] }
     return {
       advisory,
@@ -9014,7 +9024,7 @@ function stageStatusUpdateAdvisory({ row, event, existingCurrent, nextStatus, st
       })],
     }
   }
-  let advisory = advisoryRowId(row, existingCurrent, { to: nextStatus })
+  let advisory = advisoryRowId(row, existingCurrent, advisoryInput)
   const actorConfigured = isConfiguredActor(configuredAgents, resolvedActor)
   if (!advisory && nextStatus === "repair-needed" && row?.id === "13" && !actorConfigured) {
     advisory = "L4"

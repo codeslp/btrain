@@ -120,7 +120,14 @@ resync by a non-owner (`resync-requires-owner`).
    it (`needs-review-requires-owner`), so the tally persists by design.
 7. `patchHandoff` validates the target status name but not the source
    status: `needs-review` from `resolved`, `pr-review` from `in-progress`,
-   and direct `ready-to-merge` updates are all accepted.
+   and direct `ready-to-merge` updates are all accepted. **Enforced
+   2026-12-20 (entry 18):** L4's PR-flow target slices are retired, so
+   `pr-review` and `ready-to-merge` writes, and manual `ready-for-pr`
+   entry, are rejected from every source. Both modes share the rule, so
+   `pr-review-from-invalid-status` and `ready-to-merge-requires-clear-bots`
+   are no longer candidate labels. L3 also refuses `needs-review` from
+   `repair-needed` under FR-29. Clear the repair before requesting review.
+   Other unretired sources remain advisory.
 8. `patchHandoff` crashes with a raw `ENOENT` (not a `BtrainError`) when the
    lane has never been claimed. **Closed (WS2/WS3):** a missing lane handoff
    file is a `BtrainError` naming the restore step in `patchHandoff`,
@@ -335,13 +342,14 @@ Earlier ledger dates and waiting periods are historical only.
 node --input-type=module <<'JS'
 import { blocksAuthorityRollout } from "./src/brain_train/transitions.mjs"
 import { createHash } from "node:crypto"
-const reviewed = "15f8dfe8e2b2eb47d2f49cb857c66d5d5e2ed73a67eae8206aae7cc28824dd56"
+const reviewed = "c85adb38eac3147c806735e7ebc22833a3346b408c286dbd21848738b81a0a69"
 const evidence = []
 const hash = value => createHash("sha256").update(JSON.stringify(value)).digest("hex")
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 const known = new Set(["idle", "in-progress", "needs-review", "changes-requested", "repair-needed", "ready-for-pr", "pr-review", "ready-to-merge", "resolved"])
+const prFlow = new Set(["ready-for-pr", "pr-review", "ready-to-merge"])
 const home = process.env.BRAIN_TRAIN_HOME || path.join(os.homedir(), ".btrain")
 const { repos } = JSON.parse(fs.readFileSync(path.join(home, "repos.json"), "utf8"))
 const rows = {}, gaps = [], authority = {}
@@ -360,8 +368,8 @@ const tally = (event, repository) => {
     const row = rows[id] ??= { count: 0, idle: 0, last: "", lastIdle: "", repository: "" }
     row.count += 1
     const extra = ["L6", "L7", "L8", "L11", "L12"].includes(id)
-      || (["in-progress", "needs-review"].includes(event.before?.status)
-        && (id === "L5" || (id === "L4" && event.after?.status === "ready-to-merge")))
+      || (id === "L5" && ["in-progress", "needs-review"].includes(event.before?.status))
+      || (id === "L4" && (prFlow.has(event.after?.status) || !known.has(event.after?.status)))
       || (id === "L5" && !known.has(event.before?.status))
     if (extra || ["L3", "L4", "L10"].includes(id)) {
       const gate = authority[id] ??= { count: 0, latest: null }
@@ -511,7 +519,7 @@ JS
     repair owner can still cause the loop to nominate the lane owner, but
     that nomination cannot authorize a repair clear. The L4 repair check
     covers the exit to `in-progress` only. The separate L3 transition from
-    repair to `needs-review` remains advisory.
+    repair to `needs-review` remained advisory until entry 18.
     Neither a manual role flag nor `assignBackupReviewer` may reassign that
     linked lane. Outage evidence and fallback retain their own gates.
     A link update without an explicit PR number can reuse an existing
@@ -526,7 +534,8 @@ JS
     reassignment except for the linked owner review repeat in FR-5.
     Row 19 covers status identity without role flags.
 
-17. **Follow-up draft, subject to FR-5.** Reject manual merge readiness
+17. **Merged.** `transitions.mjs` carries each retirement below as
+    `enforced`. Reject manual merge readiness
     (L4) and nonterminal PR poll outcomes (L5) from `in-progress` and
     `needs-review`. Enforce file scope and owner
     resync authority on active lanes (L6), configured reviewer approval
@@ -549,6 +558,52 @@ JS
     | L8 | 258 | 191 recorded reviewers require configuration checks. Reject 39 owner and 28 other actor approvals. Route to the assigned configured reviewer. |
     | L11 | 13 | 12 lane actors can close unlinked work. Reject the outside actor and require a lane agent. |
     | L12 | 40 | 29 owner updates retain metadata access. Reject the 11 other writes and require a lane agent. Claim an idle lane first. |
+
+18. **PR entry authority under FR-5, 2026-12-20 (spec 023 WS3, T013 and
+    T015).** L4's three PR-flow target slices are retired: no
+    `handoff update --status` enters `ready-for-pr`, `pr-review` or
+    `ready-to-merge`. Rows 7, 12 and 21, `btrain pr create` and
+    `btrain pr poll --apply` keep every designated entry, and the explicit
+    `--allow-pr` delegate link stays an L4 advisory. The `extra` condition
+    above now binds every L4 record whose target is a PR-flow status or
+    unknown, which supersedes entry 17's narrower merge-readiness slice.
+
+    The inventory ran on the same 25 registrations, 16 event directories and
+    one preserved advisory as entries 15 to 17, with the same 11 documented
+    gaps (ten deleted Cursor fixtures and one missing reviewer fixture).
+    It counted 98 relevant L4 records, 96 of them with a PR-flow or unknown
+    target, and produced digest
+    `c85adb38eac3147c806735e7ebc22833a3346b408c286dbd21848738b81a0a69`.
+
+    | Row | Records | Finding and supported path |
+    | --- | ---: | --- |
+    | L4 | 1 | A historical AI Sales lane owner resumed work from repair without being its recorded repair owner. Entry 16 already requires the repair owner, system or authorized override for row 14. |
+    | L4 | 1 | Seed 1060033892 exposed a direct repair exit to review. One historical AI Sales owner update used it. L3 now refuses this source for every actor. The repair owner clears to `in-progress` under row 14 before the owner requests review under row 2. Audit these exits under L4, their historical event label. |
+    | L4 | 96 | Manual writes into the PR flow, or into an unrecorded target. Reach `ready-for-pr` through the reviewer's `btrain handoff resolve` or the evidenced outage fallback (row 21), link the PR with `btrain pr create` (row 7), return after bot feedback with `handoff update --status pr-review` (row 12), and let `btrain pr poll --apply` record merge readiness. |
+    | L4 | 0 | No remaining manual merge readiness from `in-progress` or `needs-review`, the entry 17 slice. |
+
+    `test/transitions.test.mjs` covers every source, target and actor of the
+    retired slices and the preserved rows 7, 12, 19 and 21.
+    `test/core.test.mjs`, `test/cli-internal-options.test.mjs` and
+    `test/local-review-gate.test.mjs` cover the CLI refusals and the
+    delegate link. `test/formal/lane-lock-model.mjs` shares the rule between
+    both modes, so the PR-entry reasons are no longer candidate findings.
+    Roll back atomically to release `7e987af`, not by editing L4's record in
+    place. The `targets` slice replaced entry 17's `in-progress` and
+    `needs-review` source slices, which it subsumes, so dropping `targets`
+    alone would leave premature merge readiness accepted from both of those
+    sources. The contract mirror moved with it — `lane-lock-model.mjs` now
+    shares the PR-entry rule between its two modes, and the harness fixtures
+    seed the snapshots the retired writes used to produce — so a revert of
+    `transitions.mjs` by itself desynchronizes the model and the tests. Take
+    `transitions.mjs`, `core.mjs`, the mirror, the fixtures and this ledger
+    entry back together.
+
+    The round trip was verified candidate to `7e987af` and back on an
+    archived overflow lane and a repair lane: both lanes kept their locks and
+    both event-log prefixes were preserved in each direction. Run the
+    regression suite, verify the rollback and obtain independent review
+    before merging.
 
 Recovery checks for entries 16 and 17
 
@@ -647,9 +702,11 @@ that only carry another lane's reviewed work.
   linkage, distinctness and author-history checks in both modes. See
   `test/core.test.mjs` for status updates bundled with role changes.
 - The status-update checks reject non-owner handoff and re-handoff, a
-  non-owner resuming work after changes or linking a PR, and a repair
-  clear by someone other than the responsible actor. Identity updates
-  remain row 19. Other L4 advisories retain their own evidence checks.
+  non-owner resuming work after changes, a repair clear by someone other
+  than the responsible actor, and (entry 18) every status update that would
+  enter the PR flow outside rows 7, 12 and 21. Identity updates remain
+  row 19, and the `--allow-pr` delegate link remains the one accepted L4
+  entry. Other L4 advisories retain their own evidence checks.
 - **Merge prerequisite** Repeat the entry 16 inventory check and verify all
   spec 015 FR-5 evidence on the proposed head before merging.
   To check the original failing seed for regressions, expect no candidates from

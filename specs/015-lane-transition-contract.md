@@ -179,8 +179,8 @@ uses `explicitPr || linkedPr`, `pr-flow.mjs:394-420`).
 | 21 | FallbackResolve | `handoff update --status ready-for-pr` | `needs-review` | `ready-for-pr` | owner | PR flow enabled; the lane's coverage must not be suspended by a force-release; a current evidenced reviewer outage (spec 002 "The evidenced reviewer-outage fallback"): btrain observed a terminal provider quota error of its own, on that provider's own channel, from every configured reviewer, inside `[review].local_review_fallback_window`. An agent's report is never evidence, and the flag is absent by default, so the row fails closed | retain | 002 The evidenced reviewer-outage fallback; `LaneLock.tla` `FallbackResolve` | designated (2026-12-02) |
 | L1 | legacy | `handoff resolve` | PrFlow, and `changes-requested` with a linked PR | `resolved` | any | PR-flow status, or `changes-requested` with a linked PR (an unlinked `changes-requested` abandon by a non-lane-agent is L11) | release | forbidden by 002 Lock Enforcement (locks held until merge or close) | advisory (#4; FR-5 evidence required) |
 | L2 | legacy | `handoff resolve` | `idle` | `resolved` | any | none | none | forbidden by 002 CLI Commands (Resolve, update, and claim authority: "Resolving an `idle` lane ... is rejected") | enforced (2026-10-13; #5. Apply the FR-5 evidence checks. The complete 2026-10-13 audit found a registered test-fixture L2 event at 19:15:31.714Z (ledger entry 13). `applyTransition` rejects the match; `transitions.mjs` carries `enforced: "$all"`) |
-| L3 | legacy | `handoff update --status needs-review` | any Active | `needs-review` | any | none (FR-9 fix: the reviewer is no longer reassigned) | retain | forbidden by 005 FR-5, FR-7 | advisory (#6; FR-5 evidence required) This draft enforces the `in-progress` and `changes-requested` sources. Merge requires a fresh FR-5 audit (ledger entry 16). |
-| L4 | legacy | `handoff update --status <X>` | any | `<X>` | any | target name valid | per target | forbidden by 002 PR-flow states, 006 FR-29 repair entry and exits | advisory (#7; every case since spec 016 WS4, the repair cases since WS3). This draft rejects wrong-actor resumptions from changes-requested, repair clears and PR links or returns. Entry 17 also rejects manual merge readiness from `in-progress` and `needs-review`. Other L4 paths stay advisory. |
+| L3 | legacy | `handoff update --status needs-review` | any Active | `needs-review` | any | none (FR-9 fix: the reviewer is no longer reassigned) | retain | forbidden by 005 FR-5, FR-7 | advisory (#6; FR-5 evidence required) This draft enforces the `in-progress` and `changes-requested` sources. Entry 18 adds `repair-needed` for every actor under FR-29. Clear repair under row 14 before requesting review. Historical exits use the L4 advisory label. |
+| L4 | legacy | `handoff update --status <X>` | any | `<X>` | any | target name valid | per target | forbidden by 002 PR-flow states, 006 FR-29 repair entry and exits | advisory (#7; every case since spec 016 WS4, the repair cases since WS3). This draft rejects wrong-actor resumptions from changes-requested and repair clears. Spec 023 WS3 retires the three PR-flow targets (`ready-for-pr`, `pr-review`, `ready-to-merge`), so no `handoff update --status` enters the PR flow outside rows 7, 12 and 21 and the explicit `--allow-pr` delegate link; the FR-5 registry audit of 2026-12-20 is ledger entry 18, and it supersedes entry 17's `in-progress` and `needs-review` merge-readiness slices. An identity update stays row 19, and other L4 paths stay advisory. |
 | L5 | legacy | `pr-poll` waiting, feedback, clear | any Active with a linked PR (recorded or `--pr`), or an inactive lane whose registry still holds stale locks (`patchHandoff` falls back to `currentLane.lockPaths`) | per outcome | system | none | retain | forbidden by 002 PR-flow states | advisory (#9 residual; FR-5 evidence required) Entry 17 extends enforcement from `in-progress` to `needs-review`. Merge requires a fresh FR-5 audit. |
 | L6 | legacy | `handoff update --files` | any status | same | any | non-empty when Active | replace when Active; release both records when `idle` (`core.mjs:5292-5295`); in single-handoff mode set `lockedFiles` only | forbidden by 014 rescope designation | advisory (#10; FR-5 evidence required). Idle source enforced 2026-10-13: a rescope is an update on an active lane (spec 014), the complete 2026-10-13 registry audit found no idle `--files` event (ledger entry 13; recheck before merge), and `applyTransition` rejects it (`enforced: ["idle"]`); the active-status slice (rescope in review or the PR flow, non-owner rescope) stays advisory, last recorded 2026-10-10. Follow-up draft enforces idle and active file updates subject to a fresh whole-row FR-5 audit (ledger entry 17). |
 | L7 | legacy | `handoff resolve` | `repair-needed` | `resolved` | any | row 15 not satisfied: no recorded human disposition and no consumed override (the escalation flag alone does not satisfy row 15), or a disposition presented by an actor row 15 does not authorize | release | forbidden by 006 FR-29 | advisory (#11; FR-5 evidence required). Follow-up draft enforces row 15 subject to the FR-5 audit (ledger entry 17). |
@@ -203,7 +203,10 @@ with the legacy rows only because it was found in the same audit. Each legacy ro
 semantic half once its owning prose lands, in two FR-5 steps: advisory, then
 enforced. `transitions.mjs` records the second step per row as `enforced`
 (`"$all"` for a whole row, or the retired source statuses while the rest of
-the row stays advisory, or `"$update-actor"` for L4 actor checks), and
+the row stays advisory, or a record of slices `{ sources, targets, actor }`
+whose `targets` retires the entry into those statuses and whose `actor` names
+the predicate that picks out the retired actor violations — `"$update-actor"`
+for L4 — inside the slices still in advisory mode), and
 `applyTransition` rejects a retired match
 instead of accepting it with a record. The first retirements are implemented on this branch on
 2026-10-13, subject to the FR-5 merge audit: L2 as a whole, and the idle source of L6 and L10
@@ -212,13 +215,14 @@ as whole rows on 2026-11-25 (ledger entry 14). L14 retired as a whole row on
 2026-12-14 (ledger entry 15). Spec 019 Workstream 0 has
 started L8's advisory stage. Retire L8 after the FR-5 evidence checks.
 
-In the draft, `$update-actor` marks partial L4 enforcement. An explicitly
-authorized `--allow-pr` delegate may link from `ready-for-pr` after
-the identity check. Supplying `--pr` invokes the local review check.
-Reusing a recorded number without that flag does not repeat it here. This remains an
-L4 advisory. The internal `pr create` path validates PR authority before
-using row 7 compatibility. Neither path delegates resumption, repair or
-return from PR feedback. L10 previously recorded an active reassignment
+In the draft, L4's record carries both partial forms: `targets` holds the
+three PR-flow statuses and `$update-actor` marks the actor checks that stay
+in the advisory slices. An explicitly authorized `--allow-pr` delegate may
+link from `ready-for-pr` after the identity check, and that one entry stays
+an L4 advisory: supplying `--pr` invokes the local review check, and reusing
+a recorded number without that flag does not repeat it here. The internal
+`pr create` path validates PR authority before using row 7 compatibility.
+Neither path delegates resumption, repair or return from PR feedback. L10 previously recorded an active reassignment
 at 2026-10-13T20:19:54.268Z. Ledger entry 16 supersedes that bound.
 
 ## Functional Requirements

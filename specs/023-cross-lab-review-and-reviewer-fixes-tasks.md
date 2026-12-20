@@ -46,6 +46,14 @@ all I/O injected). Its call in `cli.mjs`, the exports of T008, the
 `doctorRepo` call of T007, and T011 wait for lane a (PR #112), which holds
 `core.mjs` and `cli.mjs`.
 
+**Status 2026-12-20:** T014 is done. Ledger entry 17 merged, which retired
+L8 along with the L9 and L15 retirements of entry 14, so `transitions.mjs`
+carries `enforced: "$all"` for all three. T013 and T015 are implemented on
+this branch under ledger entry 18: L4's `enforced` record gained a `targets`
+slice and L4 no longer carries any lane into `ready-for-pr`, `pr-review` or
+`ready-to-merge`. T016's spec, mirror and test updates are in the same
+change. T013, T015 and T016 stay unchecked until that PR merges.
+
 T007 is done: `doctorRepo` appends the findings of `review/doctor.mjs`.
 `btrain doctor` prints a `labs` line with every agent's lab and its source.
 Lab warnings are warnings and never change the exit code; a review setting
@@ -98,7 +106,7 @@ with a TLC run, then the gate.
 
 - [x] T012 [WS3] Run the spec 015 FR-5 audit for L4, L8, L9, and L15 over every registered repository: no `transition-advisory` event for the row in the last 7 days. Record it in the ledger in `test/formal/README.md`.
 - [ ] T013 [WS3] Extend the `enforced` field of a legacy row in `src/brain_train/transitions.mjs` to hold target slices as well as source slices, with a rejection message for each new slice.
-- [ ] T014 [WS3] Retire L8 and L15. An approval or a request for changes by an actor that is not the recorded reviewer, or with no recorded reviewer, is refused. Remove the advisory branches for both rows in `resolveHandoff` and `requestChangesHandoff`. Retire L9: the reviewer's approval of a lane whose lock coverage is suspended is refused until the owner's resync.
+- [x] T014 [WS3] Retire L8 and L15. An approval or a request for changes by an actor that is not the recorded reviewer, or with no recorded reviewer, is refused. Remove the advisory branches for both rows in `resolveHandoff` and `requestChangesHandoff`. Retire L9: the reviewer's approval of a lane whose lock coverage is suspended is refused until the owner's resync.
 - [ ] T015 [WS3] Retire L4 for the targets `ready-for-pr`, `pr-review`, and `ready-to-merge`. Row 7 and row 12 keep working.
 - [ ] T016 [WS3] Update the row table in `specs/015-lane-transition-contract.md` and the mirror in `test/formal/lane-lock-model.mjs`. Test in `test/transitions.test.mjs` and a CLI test: the owner's `handoff resolve` from `needs-review` is refused; `handoff update --status ready-for-pr` is refused for the owner, the reviewer, and an unconfigured actor; `btrain pr create`, `btrain pr poll --apply`, and row 12 still work; a resolve on a force-released lane is refused and succeeds after the resync; TLC passes and the formal harness reports no new candidate finding.
 
