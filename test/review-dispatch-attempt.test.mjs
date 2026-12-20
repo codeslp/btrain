@@ -14,7 +14,7 @@ import { mkdtemp, readFile, rm } from "node:fs/promises"
 import { basename, join } from "node:path"
 import { tmpdir } from "node:os"
 import { setTimeout as delay } from "node:timers/promises"
-import { acquireRequestLock, exited } from "../src/brain_train/review/request-lock.mjs"
+import { acquireRequestLock, exited, requestLockPath } from "../src/brain_train/review/request-lock.mjs"
 import { loadRunner } from "./helpers/review-core.mjs"
 import { execFileSync } from "node:child_process"
 import { bindingFor, launchCoordinatorWorker, runCoordinatorReviewRound } from "../src/brain_train/review/continuity.mjs"
@@ -629,6 +629,106 @@ describe("one automatic coordinator round", () => {
     await assert.rejects(run(), /changed/)
   })
 
+
+  async function interrupted(t, { manual = false, otherLane = false } = {}) {
+    const world = fixture()
+    const { options, events, lane } = world
+    const root = await mkdtemp(join(tmpdir(), "review-recovery-"))
+    t.after(() => rm(root, { recursive: true, force: true }))
+    execFileSync("git", ["init", "-q", root])
+    const git = (...args) => execFileSync("git", args, { cwd: root, encoding: "utf8" }).trim()
+    const tree = git("write-tree")
+    const commit = git("-c", "user.name=Fixture", "-c", "user.email=test@example.invalid",
+      "-c", "commit.gpgSign=false", "commit-tree", tree, "-m", "fixture")
+    git("update-ref", "HEAD", commit)
+    options.repoRoot = root
+    lane.reviewHead = commit
+    events[1].after.reviewHead = commit
+    events[0].laneId = "a"
+    const file = requestLockPath(join(root, ".btrain", "reviews"), otherLane ? "b" : "a")
+    // Let a real dispatcher and a detached process group exit without a release.
+    const prior = manual ? "" : execFileSync(process.execPath, ["--input-type=module", "-e", `
+      import { acquireRequestLock } from "./src/brain_train/review/request-lock.mjs"
+      import { spawn } from "node:child_process"
+      import { once } from "node:events"
+      const holder = await acquireRequestLock(process.argv[1], { heartbeatMs: 0 })
+      const worker = spawn(process.execPath, ["-e", ""], { detached: true, stdio: "ignore" })
+      const done = once(worker, "close")
+      await holder.setWorker(worker.pid)
+      await done
+      process.stdout.write(holder.nonce)
+    `, file], { encoding: "utf8" })
+    options.lock = await acquireRequestLock(file, { serialize: (_, fn) => fn(), guardReviewGroup: true })
+    const holder = options.lock
+    t.after(() => holder.release())
+    const at = new Date(options.now()).toISOString()
+    const binding = bindingFor(root, options.config, lane, events, "a")
+    events.push({ type: "review-request", laneId: "a", actor: OWNER, recordedAt: at,
+      details: { ...binding, requestId: "prior", by: "btrain-system", requestedAt: at, otherLab: [A, B], sameLab: [same] } })
+    const details = {
+      by: "btrain-system", schema: 1, requestId: "prior", attemptId: "open", reviewer: A, head: commit,
+      previousReviewer: A, changesReviewer: false, tier: "other-lab", lab: "openai", startedAt: at,
+      deadline: new Date(options.now() + 45 * 60_000).toISOString(),
+      ...(manual ? { opened: "pickup" } : { opened: "dispatch", nonce: prior, runner: "codex" }),
+    }
+    events.push({ type: "review-attempt", laneId: "a", actor: OWNER, recordedAt: at, details })
+    return { ...world, details }
+  }
+
+  it("retires the matching recovered generation before dispatching a replacement", { skip: process.platform === "win32" }, async t => {
+    const { run, events, launches } = await interrupted(t)
+    assert.equal((await run()).outcome, "attempts-done")
+    assert.equal(events[4].type, "review-attempt-ended")
+    assert.equal(events[4].details.attemptId, "open")
+    assert.equal(events[4].details.detail, "dispatcher-lost")
+    assert.deepEqual(launches.map(item => item.reviewer), [B])
+  })
+
+  it("requires the real recovery holder and matching lane, nonce and locked attempt", { skip: process.platform === "win32" }, async t => {
+    for (const drift of ["copy", "lane", "nonce", "owner", "shutdown", "attempt"]) {
+      const { run, events, options, launches, details } = await interrupted(t, { otherLane: drift === "lane" })
+      if (drift === "copy") options.lock = { ...options.lock }
+      if (drift === "nonce") details.nonce = "different"
+      if (drift === "owner") events[3].actor = B
+      const locked = options.underLock
+      options.underLock = fn => locked(() => {
+        if (drift === "shutdown") events.push({ type: "review-escalation",
+          details: { requestId: "prior", attemptId: "open", reason: "stop-unconfirmed" } })
+        if (drift === "attempt") details.attemptId = "another"
+        return fn()
+      })
+      await assert.rejects(run(), /changed/, drift)
+      assert.equal(events.some(e => e.type === "review-attempt-ended"), false)
+      assert.equal(launches.length, 0)
+    }
+  })
+
+  it("cannot expire another lane's pickup or replace a request changed under lock", async t => {
+    for (const otherLane of [true, false]) {
+      const { run, events, options } = await interrupted(t, { manual: true, otherLane })
+      await options.sleep(45 * 60_000)
+      const locked = options.underLock
+      if (!otherLane) options.underLock = fn => locked(() => {
+        events[2].details.requestedAt = new Date(options.now()).toISOString()
+        return fn()
+      })
+      await assert.rejects(run(), /changed/)
+      assert.equal(events.length, 4)
+    }
+  })
+
+  it("retires a manual attempt only at its original policy deadline", async t => {
+    const { run, events, options, details } = await interrupted(t, { manual: true })
+    const deadline = details.deadline
+    await assert.rejects(run(), /changed/)
+    await options.sleep(45 * 60_000)
+    details.deadline = details.startedAt
+    await assert.rejects(run(), /changed/)
+    details.deadline = deadline
+    await run()
+    assert.equal(events[4].details.detail, "attempt_max")
+    assert.equal(events[4].details.attemptId, "open")
+  })
   async function processFixture(t, source) {
     const { executeLoopCliRunner } = await loadRunner(t)
     const dir = await mkdtemp(join(tmpdir(), "review-round-"))
