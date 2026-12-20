@@ -293,7 +293,6 @@
       "hasRunnerArg",
       "isClaudeRunnerCommand",
       "isCodexRunnerCommand",
-      "launchCoordinatorWorker",
       "listReviewArtifacts",
       "normalizeLoopCliRunner",
       "pushAgentPrompt",

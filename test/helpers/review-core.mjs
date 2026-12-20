@@ -13,6 +13,6 @@ export async function loadRunner(t = test) {
   await cp(join(repoRoot, "src"), join(root, "src"), { recursive: true })
   await symlink(join(repoRoot, "node_modules"), join(root, "node_modules"), "junction")
   const file = join(root, "src", "brain_train", "core.mjs")
-  await appendFile(file, "\nexport { buildLoopRunnerEnv, executeLoopCliRunner, normalizeLoopCliRunner, launchCoordinatorWorker }\n")
+  await appendFile(file, "\nexport { buildLoopRunnerEnv, executeLoopCliRunner, normalizeLoopCliRunner }\n")
   return import(pathToFileURL(file).href)
 }

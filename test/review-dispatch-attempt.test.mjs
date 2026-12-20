@@ -17,7 +17,7 @@ import { setTimeout as delay } from "node:timers/promises"
 import { acquireRequestLock, exited } from "../src/brain_train/review/request-lock.mjs"
 import { loadRunner } from "./helpers/review-core.mjs"
 import { execFileSync } from "node:child_process"
-import { bindingFor, runCoordinatorReviewRound } from "../src/brain_train/review/continuity.mjs"
+import { bindingFor, launchCoordinatorWorker, runCoordinatorReviewRound } from "../src/brain_train/review/continuity.mjs"
 import { ESCALATION_REASONS, runReviewRequest } from "../src/brain_train/review/request.mjs"
 import { foldReviewRecord } from "../src/brain_train/review/record.mjs"
 
@@ -630,7 +630,7 @@ describe("one automatic coordinator round", () => {
   })
 
   async function processFixture(t, source) {
-    const { launchCoordinatorWorker } = await loadRunner(t)
+    const { executeLoopCliRunner } = await loadRunner(t)
     const dir = await mkdtemp(join(tmpdir(), "review-round-"))
     const file = join(dir, "lease")
     const lock = await acquireRequestLock(file, { guardReviewGroup: true })
@@ -648,7 +648,7 @@ describe("one automatic coordinator round", () => {
     options.sleep = () => delay(25)
     options.now = Date.now
     options.launch = args => {
-      const handle = launchCoordinatorWorker(args)
+      const handle = launchCoordinatorWorker(executeLoopCliRunner, args)
       world.handle = handle
       return handle
     }
@@ -688,6 +688,21 @@ describe("one automatic coordinator round", () => {
     assert.equal(world.events.at(-1).type, "review-escalation")
     assert.ok(Number.isInteger(await world.worker()))
     await assert.rejects(world.run(), /changed/)
+  })
+
+  it("reaps a survivor with closed pipes after a natural leader exit", { skip: process.platform === "win32" }, async t => {
+    const world = await processFixture(t, `
+      const child = require("node:child_process").spawn(process.execPath,
+        ["-e", "setTimeout(() => {}, 8000)"], { stdio: "ignore" })
+      process.stdout.write(String(child.pid))
+      child.unref()
+    `)
+    await world.run()
+    const result = await world.handle.exit
+    const pid = Number(result.stdout)
+    assert.ok(Number.isInteger(pid) && pid > 1)
+    assert.equal(exited(pid), true)
+    assert.equal(await world.worker(), "idle")
   })
 
   it("aborts and reaps the CLI group on reviewer supersession", { timeout: 15_000, skip: process.platform === "win32" }, async t => {
