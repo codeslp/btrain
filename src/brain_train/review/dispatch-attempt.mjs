@@ -134,7 +134,7 @@ export function buildReviewAttemptPrecondition({
 }
 
 export async function writeReviewDispatchAttempt({
-  repoRoot, config, laneId = "", handoffPath, lock, expectedLastUpdated, details,
+  repoRoot, config, laneId = "", handoffPath, lock, expectedLastUpdated, details, runner,
 }, { updateHandoff, ...checks }) {
   const refused = { ok: false, reason: ESCALATION_REASONS.REASSIGNMENT_REFUSED }
   if (lock && !await lock.stillHeld()) return refused
@@ -154,7 +154,7 @@ export async function writeReviewDispatchAttempt({
       config, laneId, overrideHandoffPath: handoffPath, expectedUpdate: expectedLastUpdated,
       precondition, eventType: "review-attempt",
       eventDetails: {
-        ...details, schema: 1, by: REVIEW_SYSTEM_ACTOR, opened: "dispatch", changesReviewer,
+        ...details, ...(runner ? { runner } : {}), schema: 1, by: REVIEW_SYSTEM_ACTOR, opened: "dispatch", changesReviewer,
         lab: resolveAgentLab(config, details.reviewer), deadline, nonce: lock?.nonce,
       },
     })
