@@ -2,8 +2,14 @@
 name = "btrain"
 
 [agents]
-reviewer_default = "codex-reviewer"
-writer_default = "codex"
+# 2026-12-18: the codex CLI is not installed on the maintainer's Mac, where
+# only Claude and Grok run, so a lane that defaulted to codex or
+# codex-reviewer never dispatched. Claude writes and Grok (cursor-reviewer,
+# lab xai) reviews from another lab. The Codex agents stay in `active` for
+# any machine that has the CLI; assign them explicitly with --owner or
+# --reviewer.
+reviewer_default = "cursor-reviewer"
+writer_default = "claude"
 # PR #70 (2026-09-22) made this list Codex-only. Every lane since PR #92 has
 # been owned by claude and reviewed by claude-reviewer, so doctor reported the
 # repo unhealthy on each of them. The list now names the agents that work here.
@@ -116,14 +122,22 @@ enabled = true
 advise_on = ["lock_overlap", "drift", "packet_truncated"]
 
 # The reviewers the evidenced reviewer-outage fallback must clear, in order
-# (spec 002, "The evidenced reviewer-outage fallback"). Without this list the
-# chain is derived from the roster, which gives the same two names here; it is
-# written down so a roster change cannot quietly leave the assigned Codex peer
-# as the only reviewer the fallback waits for. The fallback then needs a
-# provider quota error from Codex *and* from the cross-lab Cursor reviewer,
-# observed by btrain on each provider's own channel.
+# (spec 002, "The evidenced reviewer-outage fallback"). This list is
+# narrower than the chain btrain derives from the roster: for a claude lane
+# reviewed by cursor-reviewer, an empty list gives cursor-reviewer, codex,
+# codex-reviewer, claude-reviewer. The explicit list keeps the Codex agents
+# out of that chain and out of the reviewer btrain picks when a claim omits
+# --reviewer.
+#
+# The fallback cannot open on a machine without the codex CLI, and that is
+# deliberate. It needs a sourced provider quota error from every name here,
+# and btrain's runner table has quota signatures only for codex and the
+# Cursor agent, not for claude. So when Grok is out of quota, a lane waits
+# for Grok or for a human's audited `btrain override grant --action
+# local-review`. claude-reviewer stays second as the backup reviewer; on a
+# claude lane it is same-lab, so assigning it needs the same-lab override.
 [review]
-reviewer_order = ["codex-reviewer", "cursor-reviewer"]
+reviewer_order = ["cursor-reviewer", "claude-reviewer"]
 
 # Other features retain their defaults.
 # Owner opt-in for btrain only (specs 024 and 025). A listener must also
