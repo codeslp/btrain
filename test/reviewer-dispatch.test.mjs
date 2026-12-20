@@ -1359,6 +1359,13 @@ describe("lane-scope stripping keeps pace with the runner env", () => {
         `a backup that reviewed needs no fallback: ${output}`)
       assert.deepEqual(events.filter((event) => event.type === "reviewer-unavailable")
         .map((event) => event.details.agent), ["reviewer"], output)
+      const [request] = events.filter(event => event.type === "review-request")
+      assert.deepEqual(request.details.otherLab, ["reviewer", "backup"])
+      assert.deepEqual(request.details.sameLab, ["cursor"])
+      const workers = events.filter(event => event.type === "review-attempt").map(event => event.details)
+      assert.deepEqual(workers.map(worker => worker.reviewer), ["reviewer", "backup"])
+      assert.equal(workers[1].requestId, request.details.requestId)
+      assert.equal(workers[1].runner, path.join(tmpDir, "bin", "backup", "codex"))
       const lane = await readLane(tmpDir)
       assert.match(lane, /Status: resolved/, output)
       // The lane names the backup, so its verdict is the assigned peer's.

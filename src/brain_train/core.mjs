@@ -9837,6 +9837,7 @@ function resolveLoopRunner(agentName, config, repoRoot, {
 
   return {
     ...cliRunner,
+    ...(peerReview ? { reviewPrompt: prompt } : {}),
     configuredValue,
     fallback: false,
   }
@@ -10227,7 +10228,7 @@ async function executeLoopCliRunner(
   { repoRoot, laneId = "", timeoutMs, onEvent, reviewState, reviewLock, abortSignal, sameLabReview = false, config },
 ) {
   if (reviewLock && !reviewState.attemptId && agentName.toLowerCase() === reviewState.reviewer.toLowerCase()) {
-    const config = await readProjectConfig(repoRoot)
+    config ??= await readProjectConfig(repoRoot)
     const handoffPath = getLaneHandoffPath(repoRoot, config, laneId) || getConfiguredRepoPaths(repoRoot, config).handoffPath
     return runAssignedReview({
       repoRoot, config, laneId, lane: reviewState, agentName, runner, timeoutMs, lock: reviewLock, onEvent,
@@ -10236,8 +10237,11 @@ async function executeLoopCliRunner(
       readEvents: () => readWorkflowEvents(repoRoot, config, laneId),
       underLock: fn => withFileLock(handoffPath + ".lock", fn),
       append: event => appendWorkflowEvent(repoRoot, config, event),
-      // This adapter launches the already selected runner only. A replacement
-      // must get its own resolved runner and binding in the selection loop.
+      // Keep the round prompt, but resolve the actual assigned identity
+      // from the validated policy. Same-lab session preparation happens once below.
+      resolveWorker: (name, policy) => resolveLoopRunner(name, policy, repoRoot, {
+        prompt: runner.reviewPrompt, permissionPhase: "read", peerReview: true,
+      }),
       publishAttempt: (details, validate) => writeReviewDispatchAttempt({
         repoRoot, config, laneId, handoffPath, details, lock: reviewLock,
         expectedLastUpdated: reviewState.lastUpdated,
@@ -10246,7 +10250,7 @@ async function executeLoopCliRunner(
         readEvents: () => readWorkflowEvents(repoRoot, config, laneId),
         validate,
       }),
-      launch: (state, launchOptions = {}) => executeLoopCliRunner(agentName, runner, {
+      launch: (state, launchOptions) => executeLoopCliRunner(state.reviewer, launchOptions.worker, {
         repoRoot, laneId, timeoutMs, onEvent, reviewState: state, reviewLock,
         abortSignal: launchOptions.abortSignal,
         sameLabReview: launchOptions.sameLabReview, config,
@@ -11094,7 +11098,7 @@ async function runLoop({
           timeoutMs,
           onEvent,
           reviewState: before,
-          reviewLock,
+          reviewLock, config,
         })
       } catch (error) {
         onEvent(`loop error: ${error.message}`)
@@ -11194,7 +11198,7 @@ async function runLoop({
               // is: a review that only exists in a dropped stdout is no review.
               execute: async (candidate, candidateRunner, options) => {
                 const attempt = await executeLoopCliRunner(candidate, candidateRunner, {
-                  repoRoot, laneId, timeoutMs, onEvent, ...options, reviewLock,
+                  repoRoot, laneId, timeoutMs, onEvent, ...options, reviewLock, config,
                 })
                 emitLoopOutput(onEvent, attempt.streamedStdout
                   ? `${candidate} stdout (unparsed):` : `${candidate} stdout:`, attempt.stdout)
