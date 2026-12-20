@@ -46,6 +46,18 @@ describe("lane transition contract", () => {
     }
   })
 
+  it("model rejects ambiguous linked role repeats and case variants of prior authors", () => {
+    for (const mode of ["contract", "implementation"]) {
+      const model = new LaneLockModel({ lanes: ["x"], agents: ["alpha", "Beta"], prFlowEnabled: true, mode })
+      for (const invalid of [{ authors: ["alpha", "beta"] }, { authors: [] }, { prNumber: "0" }, { reviewer: " Beta" }]) {
+        const lane = model.lane("x")
+        Object.assign(lane, { status: "in-progress", owner: "alpha", reviewer: "Beta", authors: ["alpha"], prNumber: "7" }, invalid)
+        assert.deepEqual(model.update({ lane: "x", actor: "alpha", status: "needs-review", repeatRoles: { reviewer: lane.reviewer } }),
+          { ok: false, reason: "invalid-linked-review-repeat" })
+      }
+    }
+  })
+
   it("excludes only proven linked owner re-review repeats from the L10 clock", () => {
     const roles = { owner: "writer", reviewer: "peer", prNumber: "7" }
     const repeat = {

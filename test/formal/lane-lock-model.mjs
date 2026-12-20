@@ -403,10 +403,18 @@ export class LaneLockModel {
   update({ lane, actor, status, pr, reason, repeatRoles }) {
     const s = this.lane(lane)
     // Linked re-review witness only. A genuine reassignment is forbidden.
-    if (repeatRoles && (!s.prNumber || !["in-progress", "changes-requested"].includes(s.status)
-        || status !== "needs-review" || actor !== s.owner || s.authors.includes(s.reviewer)
-        || (repeatRoles.owner ?? s.owner) !== s.owner || (repeatRoles.reviewer ?? s.reviewer) !== s.reviewer)) {
-      return this.#reject("invalid-linked-review-repeat")
+    if (repeatRoles) {
+      const identities = [s.owner, s.reviewer, ...s.authors]
+      if (!identities.every(name => typeof name === "string" && name.trim() && name === name.trim())
+          || typeof s.prNumber !== "string" || !/^[1-9][0-9]*$/.test(s.prNumber)
+          || !["in-progress", "changes-requested"].includes(s.status)
+          || status !== "needs-review" || actor !== s.owner
+          || !s.authors.some(name => name.toLowerCase() === s.owner.toLowerCase())
+          || s.authors.some(name => name.toLowerCase() === s.reviewer.toLowerCase())
+          || (repeatRoles.owner !== undefined && repeatRoles.owner !== s.owner)
+          || (repeatRoles.reviewer !== undefined && repeatRoles.reviewer !== s.reviewer)) {
+        return this.#reject("invalid-linked-review-repeat")
+      }
     }
     if (status === "resolved") return this.#reject("resolved-via-update-forbidden")
     // spec 002 "Local peer review before a PR": a hand-run `--pr` is a PR

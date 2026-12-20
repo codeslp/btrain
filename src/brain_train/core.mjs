@@ -6428,6 +6428,12 @@ async function updateHandoff(repoRoot, updates, options = {}) {
 
     // Only unarchive at publication. A later event-log failure must leave
     // the committed packet live, consistent with acquireLocks.
+    // Single-handoff updates have no registry mutex. Revalidate under the
+    // handoff lock before spending any override or publishing a role write.
+    if (options.singleReassign) {
+      await options.singleReassign.assertCurrent(existingCurrent)
+      await options.singleReassign.consumeOverride()
+    }
     if (options.restoreArchive) await moveOverflow(source, handoffPath)
     try {
       await writeText(handoffPath, nextContent)
@@ -7449,8 +7455,8 @@ async function patchHandoff(repoRoot, options) {
         })
       : null
 
-  await singleReassign.consumeOverride()
   const updatedCurrent = await updateHandoff(repoRoot, updates, {
+    singleReassign,
     actorLabel: singleReassign.responsibleActor || resolvedActor || updates.owner || existingCurrent.owner || "btrain",
     delegationPacketSectionText:
       delegationPacketUpdated
