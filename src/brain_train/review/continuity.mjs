@@ -35,8 +35,8 @@ export function bindingFor(repoRoot, config, lane, events, laneId) {
   return { ...fields, key: digest(fields) }
 }
 
-async function checkHead(repoRoot, binding) {
-  if (!binding.head) return
+async function matchesHead(repoRoot, binding) {
+  if (!binding.head) return true
   const branch = binding.branch
   const args = !branch || branch === "HEAD"
     ? ["rev-parse", "--verify", "HEAD"]
@@ -45,7 +45,11 @@ async function checkHead(repoRoot, binding) {
     if (typeof error.code !== "number") throw error
     return { stdout: "" }
   })
-  if (stdout.trim() !== binding.head) throw new Error("The review head changed. Request review of the current revision.")
+  return stdout.trim() === binding.head
+}
+
+async function checkHead(repoRoot, binding) {
+  if (!await matchesHead(repoRoot, binding)) throw new Error("The review head changed. Request review of the current revision.")
 }
 
 // Called inside the handoff write lock by both verdict paths, and before
@@ -211,7 +215,7 @@ async function observeAssigned({ repoRoot, config, laneId, binding, runner, agen
       active?.id !== attemptId || attempt?.attemptId !== attemptId || attempt.nonce !== lock.nonce ||
       identity(active.reviewer) !== identity(agentName) ||
       bindingFor(repoRoot, config, lane, events, laneId).key !== binding.key) return null
-    await checkHead(repoRoot, binding)
+    if (!await matchesHead(repoRoot, binding)) return null
     return {
       capability: "cursor-result-v1", key: binding.key, reviewer: agentName,
       requestId: active.requestId, attemptId, active: true, eligible: true, status: lane.status,

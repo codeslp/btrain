@@ -95,9 +95,9 @@ test("disabled capabilities and unsupported commands cannot launch a decision to
   }
 })
 
-for (const scenario of ["approve", "rejected", "disable failure"]) test(`assigned Cursor dispatch records ${scenario} privately, never resolves and rolls back`, async t => {
+for (const scenario of ["approve", "rejected", "disable failure", "branch moved"]) test(`assigned Cursor dispatch records ${scenario} privately, never resolves and rolls back`, async t => {
   const disableFails = scenario === "disable failure"
-  const outcome = disableFails ? "approve" : scenario
+  const outcome = scenario === "branch moved" || scenario === "rejected" ? "rejected" : "approve"
   const { execFileSync } = await import("node:child_process")
   const { mkdir, mkdtemp, rm, rmdir, stat, writeFile } = await import("node:fs/promises")
   const { tmpdir } = await import("node:os")
@@ -130,7 +130,7 @@ if (process.argv[2] === "mcp") {
   if (${disableFails} && process.argv[3] === "disable") process.exit(3)
   process.exit(0)
 }
-if (${JSON.stringify(outcome)} === "rejected") {
+if (${JSON.stringify(scenario)} === "rejected") {
   console.log("advisory text: tool rejected, approve")
   process.exit(0)
 }
@@ -139,6 +139,10 @@ const tool = config.mcpServers.btrain_review
 const input = JSON.stringify({ jsonrpc:"2.0",id:1,method:"tools/call",params:{name:"submit_review",arguments:{frame:${JSON.stringify(JSON.stringify(approval))}}}})+"\\n"
 const result = spawnSync(tool.command, tool.args, {input})
 if (result.status || !result.stdout.includes("received")) process.exit(1)
+if (${JSON.stringify(scenario)} === "branch moved") {
+  const moved = spawnSync("git", ["-C", ${JSON.stringify(repoRoot)}, "update-ref", "refs/heads/review", ${JSON.stringify(reviewBase)}])
+  if (moved.status !== 0) process.exit(2)
+}
 console.log("advisory text")
 `, { mode: 0o700 })
   const config = { agents: { active: ["writer", reviewer], runners: { writer: "codex", [reviewer]: binary },
@@ -186,6 +190,7 @@ console.log("advisory text")
   assert.equal(await readFile(binary + ".log", "utf8"), "enable\ndisable\n")
   assert.equal(lane.status, "needs-review")
   assert.equal(events.some(e => ["resolve", "request-changes"].includes(e.type)), false)
+  if (scenario === "branch moved") git("update-ref", "refs/heads/review", lane.reviewHead, reviewBase)
   assert.equal(await dispatch(["--model", "grok", "--extra"]), "standard report")
   assert.equal(await dispatch(["--model", "--force"]), "standard report")
   delete process.env.BTRAIN_CURSOR_OBSERVE
