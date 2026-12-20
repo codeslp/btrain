@@ -9895,7 +9895,7 @@ function buildLoopRunnerEnv(agentName, laneId = "", repoRoot = "", reviewState, 
   if (reviewState) {
     env.BTRAIN_PEER_REVIEW = "1"
     env.BTRAIN_PEER_REVIEW_ROUND = reviewState.attemptId
-      ? JSON.stringify({ updated: reviewState.lastUpdated, id: reviewState.attemptId })
+      ? JSON.stringify({ updated: reviewState.lastUpdated, id: reviewState.attemptId, nonce: reviewState.attemptNonce })
       : reviewState.lastUpdated
   }
 
@@ -10217,6 +10217,7 @@ async function executeLoopCliRunner(
     const handoffPath = getLaneHandoffPath(repoRoot, config, laneId) || getConfiguredRepoPaths(repoRoot, config).handoffPath
     return runAssignedReview({
       repoRoot, config, laneId, lane: reviewState, agentName, runner, timeoutMs, lock: reviewLock, onEvent,
+      readPolicy: () => readProjectConfig(repoRoot),
       readLane: () => readCurrentState(repoRoot, { config, handoffPath, laneId }),
       readEvents: () => readWorkflowEvents(repoRoot, config, laneId),
       underLock: fn => withFileLock(handoffPath + ".lock", fn),
@@ -10229,7 +10230,7 @@ async function executeLoopCliRunner(
       }, {
         updateHandoff, getConfiguredAgentNames, authorHistorySinceClaim, normalizeAgentName,
         readEvents: () => readWorkflowEvents(repoRoot, config, laneId),
-        validate: async (current, events) => validate(current, events, await readProjectConfig(repoRoot)),
+        validate,
       }),
       launch: (state, launchOptions = {}) => executeLoopCliRunner(agentName, runner, {
         repoRoot, laneId, timeoutMs, onEvent, reviewState: state, reviewLock,
