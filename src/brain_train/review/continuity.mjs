@@ -106,6 +106,8 @@ export async function transitionReviewRequest({ repoRoot, config, laneId, lane, 
   if (transition?.type !== "update" || transition.laneId !== laneId ||
       transition.before?.status === "needs-review" || transition.after?.status !== "needs-review" ||
       transition.after.reviewHead !== lane.reviewHead || !lane.owner || !lane.reviewer ||
+      !listConfiguredAgents(config).some(name => identity(name) === identity(lane.reviewer)) ||
+      !reviewerContext(lane, events, config, lane.reviewer) ||
       !/^[a-f0-9]{40}$/.test(lane.reviewHead) || pendingShutdown(events) ||
       activeAttempt(foldReviewRecord(events))) return null
   const binding = bindingFor(repoRoot, config, lane, events, laneId)
