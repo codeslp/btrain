@@ -26,7 +26,7 @@ The text the user typed after `/speckit.specify` in the triggering message **is*
 
 Given that feature description, do this:
 
-1. **Generate a concise short name** (2-4 words) for the branch:
+1. **Generate a concise short name** (2-4 words) for the feature:
    - Analyze the feature description and extract the most meaningful keywords
    - Create a 2-4 word short name that captures the essence of the feature
    - Use action-noun format when possible (e.g., "add-user-auth", "fix-payment-bug")
@@ -38,39 +38,51 @@ Given that feature description, do this:
      - "Create a dashboard for analytics" → "analytics-dashboard"
      - "Fix payment processing timeout bug" → "fix-payment-timeout"
 
-2. **Check for existing branches before creating new one**:
+2. **Resolve the feature once**. A bare description starts a new spec even if
+   a feature is active. Update only when the user targets an existing spec or
+   asks to revise a feature. Ask if intent or target is ambiguous.
 
-   a. First, fetch all remote branches to ensure we have the latest information:
+   For an update, skip both creation paths. Honor an explicit path.
+   For a feature name, find a unique match under `specs/`.
+   With no match, stop without creating anything. Ask if ambiguous.
+   For a revision request without a target, use `feature_directory` from
+   `.specify/feature.json` or ask which spec to edit if no feature is active.
+   For a directory, set `FEATURE_DIR` to it and `SPEC_FILE` to `FEATURE_DIR/spec.md`.
+   For a file, set `SPEC_FILE` to it and `FEATURE_DIR` to its parent.
+   Stop if the spec is missing. Read it and stay on the current branch.
+   Update `feature_directory` after the edit only if the project supports the feature pointer
+   and the user requested a switch. Preserve unrelated keys. Otherwise keep the
+   active feature and report any difference from the edited target.
+   For follow-up work on the edited spec, pass its path directly or use a supported
+   non-persisting directory override. Check the resolved path before writing.
+   If only a persistent switch can select the target, ask before switching.
 
-      ```bash
-      git fetch --all --prune
-      ```
+   For a new spec only, choose one creation path.
 
-   b. Find the highest feature number across all sources for the short-name:
-      - Remote branches: `git ls-remote --heads origin | grep -E 'refs/heads/[0-9]+-<short-name>$'`
-      - Local branches: `git branch | grep -E '^[* ]*[0-9]+-<short-name>$'`
-      - Specs directories: Check for directories matching `specs/[0-9]+-<short-name>`
+   - When the resolver is installed, run
+     `bash .specify/scripts/bash/resolve-template.sh spec-template --json`.
+     Stop on failure or empty `TEMPLATE_CONTENT`. Use an explicit
+     `SPECIFY_FEATURE_DIRECTORY` if provided. Otherwise read `feature_numbering`
+     from `.specify/init-options.json` (legacy key `branch_numbering`). For
+     `timestamp`, use `YYYYMMDD-HHMMSS`. Otherwise increment the highest sequential
+     prefix in `specs/` and pad to at least three digits. Ignore timestamp
+     names (`YYYYMMDD-HHMMSS-...`) and directories without a numeric prefix.
+     Create `specs/<prefix>-<short-name>/spec.md` or the explicit directory's
+     `spec.md` from the resolved content. Stop if that spec existed
+     before this run. Fill the newly created file in step 5.
+     Set `feature_directory` in `.specify/feature.json` to the actual feature directory,
+     preserving unrelated keys. Leave the current branch unchanged.
+   - For older projects without the resolver, check existing feature
+     names and numeric prefixes in local branches, `git ls-remote --heads origin`
+     and `specs/`. Stop on lookup failure or a conflicting feature name.
+     Set `NUMBER` to the next unused sequential number across all three
+     sources, ignoring timestamp prefixes. Confirm that the creation script
+     accepts `--number`. Stop on a collision or unsupported option. Run
+     `bash .specify/scripts/bash/create-new-feature.sh --json --number "$NUMBER" --short-name "<short-name>" "$ARGUMENTS"`
+     once for a new feature. Read `BRANCH_NAME` and `SPEC_FILE` from its JSON.
 
-   c. Determine the next available number:
-      - Extract all numbers from all three sources
-      - Find the highest number N
-      - Use N+1 for the new branch number
-
-   d. Run the script `.specify/scripts/bash/create-new-feature.sh --json "$ARGUMENTS"` with the calculated number and short-name:
-      - Pass `--number N+1` and `--short-name "your-short-name"` along with the feature description
-      - Bash example: `.specify/scripts/bash/create-new-feature.sh --json "$ARGUMENTS" --json --number 5 --short-name "user-auth" "Add user authentication"`
-      - PowerShell example: `.specify/scripts/bash/create-new-feature.sh --json "$ARGUMENTS" -Json -Number 5 -ShortName "user-auth" "Add user authentication"`
-
-   **Script rules**:
-   - Check all three sources (remote branches, local branches, specs directories) to find the highest number
-   - Only match branches/directories with the exact short-name pattern
-   - If no existing branches/directories found with this short-name, start with number 1
-   - You must only ever run this script once per feature
-   - The JSON is provided in the terminal as output - always refer to it to get the actual content you're looking for
-   - The JSON output will contain BRANCH_NAME and SPEC_FILE paths
-   - For single quotes in args like "I'm Groot", use escape syntax: e.g 'I'\''m Groot' (or double-quote if possible: "I'm Groot")
-
-3. Load `.specify/templates/spec-template.md` to understand required sections.
+3. For a new spec only, set `SPEC_FILE` to the resolved spec path and `FEATURE_DIR` to its parent. Use the composed template when
+   available. For older projects, use `.specify/templates/spec-template.md`.
 
 4. Follow this execution flow:
 
@@ -98,7 +110,7 @@ Given that feature description, do this:
     7. Identify Key Entities (if data involved)
     8. Return: SUCCESS (spec ready for planning)
 
-5. Write the specification to SPEC_FILE using the template structure, replacing placeholders with concrete details derived from the feature description (arguments) while preserving section order and headings.
+5. For an update, edit the existing spec in place. Preserve everything outside the requested changes. For a new spec, write the specification to SPEC_FILE using the template structure, replacing placeholders with concrete details derived from the feature description (arguments) while preserving section order and headings.
 
 6. **Specification Quality Validation**: After writing the initial spec, validate it against quality criteria:
 
@@ -192,9 +204,9 @@ Given that feature description, do this:
 
    d. **Update Checklist**: After each validation iteration, update the checklist file with current pass/fail status
 
-7. Report completion with branch name, spec file path, checklist results, and readiness for the next phase (`/speckit.clarify` or `/speckit.plan`).
+7. Report the branch only if the legacy script created one. Include the spec file path, checklist results, and readiness for the next phase (`/speckit.clarify` or `/speckit.plan`).
 
-**NOTE:** The script creates and checks out the new branch and initializes the spec file before writing.
+Only the legacy creation script may also create and check out a branch.
 
 ## General Guidelines
 

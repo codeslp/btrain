@@ -22,9 +22,9 @@ Consider the user input before proceeding, when it is not empty.
 
 ## Outline
 
-1. **Setup**: Run `.specify/scripts/bash/setup-plan.sh --json` from repo root and parse JSON for FEATURE_SPEC, IMPL_PLAN, SPECS_DIR, BRANCH. For single quotes in args like "I'm Groot", use escape syntax: e.g 'I'\''m Groot' (or double-quote if possible: "I'm Groot").
+1. **Setup**: Run `bash .specify/scripts/bash/setup-plan.sh --json` from repo root and parse JSON for FEATURE_SPEC, IMPL_PLAN, FEATURE_DIR and BRANCH. If FEATURE_DIR is absent, use the parent of FEATURE_SPEC. For single quotes in args like "I'm Groot", use escape syntax: e.g 'I'\''m Groot' (or double-quote if possible: "I'm Groot").
 
-2. **Load context**: Read FEATURE_SPEC and `.specify/memory/constitution.md`. Load IMPL_PLAN template (already copied).
+2. **Load context**: Read FEATURE_SPEC and `.specify/memory/constitution.md`. Read IMPL_PLAN and preserve any existing plan decisions.
 
 3. **Execute plan workflow**: Follow the structure in IMPL_PLAN template to:
    - Fill Technical Context (mark unknowns as "NEEDS CLARIFICATION")
@@ -48,7 +48,9 @@ Consider the user input before proceeding, when it is not empty.
 
 2. **Invoke `context-scout` at `deep` tier, then dispatch agents only for residuals**:
 
-   For broad multi-source synthesis covering all unknowns at once:
+   Use the `context-scout` skill to record the deep context assessment.
+   For its research step, use this command only when Unblocked is enabled and the helper exists.
+   Otherwise record the context gap and research the remaining unknowns locally.
 
    ```bash
    .claude/scripts/unblocked-context.sh research \
@@ -62,7 +64,7 @@ Consider the user input before proceeding, when it is not empty.
    citations you can copy into `research.md`. Cross-reference against existing ADRs,
    prior specs, and rejected alternatives before committing to a Decision.
 
-   If the JSON contains a `_skipped` field (helper missing / unauthed / errored), proceed straight to the agent dispatch path below.
+   If the helper returns `_skipped`, record the reason and continue with local sources.
 
    For unknowns and tech choices NOT resolved by the Unblocked pass:
 
@@ -97,8 +99,9 @@ Consider the user input before proceeding, when it is not empty.
    - Skip if project is purely internal (build scripts, one-off tools, etc.)
 
 3. **Agent context update**:
-   - Run `.specify/scripts/bash/update-agent-context.sh codex`
-   - These scripts detect which AI agent is in use
+   - Use the configured agent-context extension when enabled. Avoid running its hook twice.
+   - For legacy projects with the standalone script, run `bash .specify/scripts/bash/update-agent-context.sh codex`.
+   - Skip this step if neither integration is installed.
    - Update the appropriate agent-specific context file
    - Add only new technology from current plan
    - Preserve manual additions between markers

@@ -54,6 +54,8 @@ Sentences:
 Structure:
 12. One topic per paragraph, max six sentences.
 13. Steps go in numbered lists, imperative form, one action per item.
+14. Begin a handoff with the decision or next action. Then give the evidence,
+    constraints and unresolved risks. Keep the required handoff fields intact.
 
 ## Escape hatch
 

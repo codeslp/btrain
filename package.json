@@ -20,6 +20,6 @@
     "collab:install-handoff-history-agent": "bash scripts/install-handoff-history-launch-agent.sh"
   },
   "devDependencies": {
-    "fast-check": "^4.9.0"
+    "fast-check": "^4.11.0"
   }
 }
