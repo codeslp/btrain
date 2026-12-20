@@ -7217,7 +7217,7 @@ async function patchHandoff(repoRoot, options) {
           ...(roleAdvisory ? { "role-advisory": roleAdvisory } : {}),
           ...(selfRepairAudit ? { "self-repair-audit": true } : {}),
           ...(reassign.reassigning
-            ? { authorHistory: reassign.authorHistory, ownerChanged: reassign.ownerChanged, actingAgent: resolvedActor || "" }
+            ? { ...reassign.gateFacts, authorHistory: reassign.authorHistory, ownerChanged: reassign.ownerChanged, actingAgent: resolvedActor || "" }
             : {}),
           ...(cgraphMetadata ? { cgraph: cgraphMetadata } : {}),
         },
@@ -7480,7 +7480,7 @@ async function patchHandoff(repoRoot, options) {
       ...(singleRoleAdvisory ? { "role-advisory": singleRoleAdvisory } : {}),
       ...(singleSelfRepairAudit ? { "self-repair-audit": true } : {}),
       ...(singleReassign.reassigning
-        ? { authorHistory: singleReassign.authorHistory, ownerChanged: singleReassign.ownerChanged, actingAgent: resolvedActor || "" }
+        ? { ...singleReassign.gateFacts, authorHistory: singleReassign.authorHistory, ownerChanged: singleReassign.ownerChanged, actingAgent: resolvedActor || "" }
         : {}),
       ...(cgraphMetadata ? { cgraph: cgraphMetadata } : {}),
     },

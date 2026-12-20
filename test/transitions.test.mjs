@@ -46,6 +46,43 @@ describe("lane transition contract", () => {
     }
   })
 
+  it("skips proven owner handoffs but counts conflicting or incomplete L3 records", () => {
+    const before = { status: "in-progress", owner: "writer", reviewer: "peer", prNumber: "" }
+    const after = { ...before, status: "needs-review" }
+    const details = { transitionEvent: "handoff update --status", requestedStatus: after.status, "transition-advisory": "L3" }
+    const blocks = change => blocksAuthorityRollout("L3", { type: "update", actor: "writer", before, after, details, ...change })
+    assert.equal(blocks({}), false)
+    for (const change of [
+      { actor: "peer" }, { after: { ...after, owner: "peer" } }, { details: undefined },
+      { details: { ...details, actingAgent: "third" } }, { details: { ...details, ownerChanged: true } },
+    ]) assert.equal(blocks(change), true)
+  })
+
+  it("replays actual reassignment authority before exempting unlinked L10 events", () => {
+    const before = { status: "needs-review", owner: "writer", reviewer: "peer", prNumber: "" }
+    const after = { ...before, reviewer: "next" }
+    const details = { transitionEvent: "handoff update --reassign", "transition-advisory": "L10",
+      actingAgent: "peer", authorHistory: ["writer"], ownerChanged: false, reviewerLabAllowed: true }
+    const blocks = change => blocksAuthorityRollout("L10", { type: "update", actor: "writer", before, after, details, ...change })
+    assert.equal(blocks({}), false)
+    assert.equal(blocks({ details: { ...details, actingAgent: "writer" } }), false)
+    const transfer = { actor: "next", after: { ...before, owner: "next" },
+      details: { ...details, actingAgent: "writer", ownerChanged: true, authorHistory: ["writer", "next"] } }
+    assert.equal(blocks(transfer), false)
+    assert.equal(blocks({ ...transfer, details: { ...transfer.details, actingAgent: "peer" } }), true)
+    for (const change of [
+      { actor: "peer" }, { before: { ...before, prNumber: "19" }, after: { ...after, prNumber: "19" } },
+      { before: { ...before, prNumber: undefined } }, { after: { ...after, prNumber: "19" } },
+      { before: { ...before, status: "repair-needed" }, after: { ...after, status: "repair-needed" } },
+      { after: { ...after, status: "resolved" } }, { after: { ...after, reviewer: "WRITER" } },
+    ]) assert.equal(blocks(change), true)
+    for (const patch of [{ actingAgent: "third" }, { authorHistory: ["writer", "NEXT"] },
+      { authorHistory: [] }, { ownerChanged: true }, { reviewerLabAllowed: false }, { reviewerLabAllowed: undefined },
+      { requestedStatus: "resolved" }, { "transition-advisory": undefined }]) {
+      assert.equal(blocks({ details: { ...details, ...patch } }), true)
+    }
+  })
+
   it("model rejects ambiguous linked role repeats and case variants of prior authors", () => {
     for (const mode of ["contract", "implementation"]) {
       const model = new LaneLockModel({ lanes: ["x"], agents: ["alpha", "Beta"], prFlowEnabled: true, mode })
@@ -58,7 +95,7 @@ describe("lane transition contract", () => {
     }
   })
 
-  it("excludes only proven linked owner re-review repeats from the L10 clock", () => {
+  it("excludes only proven owner re-review repeats from the L10 clock", () => {
     const roles = { owner: "writer", reviewer: "peer", prNumber: "7" }
     const repeat = {
       type: "update", actor: "writer",
@@ -70,6 +107,9 @@ describe("lane transition contract", () => {
       },
     }
     const blocks = change => blocksAuthorityRollout("L10", { ...repeat, ...change })
+    const unlinked = { before: { ...repeat.before, prNumber: "" }, after: { ...repeat.after, prNumber: "" } }
+    assert.equal(blocks(unlinked), false)
+    assert.equal(blocks({ ...unlinked, after: { ...unlinked.after, reviewer: "new" } }), true)
     assert.equal(blocks({}), false)
     assert.equal(blocks({ before: { ...roles, status: "changes-requested" } }), false)
     for (const actor of ["peer", "other", ""]) assert.equal(blocks({ actor }), true)

@@ -481,16 +481,21 @@ JS
 
     | Scope | Count | Latest applicable event (UTC) | Seven-day bound (UTC) |
     | --- | ---: | --- | --- |
-    | L3 enforced sources | 38 | 2026-11-20T03:08:39.035Z | 2026-11-27T03:08:39.035Z |
+    | L3 actor checks | 2 | 2026-11-20T03:08:39.035Z | 2026-11-27T03:08:39.035Z |
     | L4 actor checks | 54 | 2026-12-03T16:44:22.331Z | 2026-12-10T16:44:22.331Z |
-    | L10 excluding proven repeats | 71 | 2026-12-14T04:19:12.239Z | 2026-12-21T04:19:12.239Z |
+    | L10 after authorization checks | 71 | 2026-12-14T04:19:12.239Z | 2026-12-21T04:19:12.239Z |
 
+    Of 38 L3 events in scope, 36 were proven owner requests. The other
+    two still count. Replay standalone L10 against row 20 using the acting
+    agent, not the responsible actor. Require recorded lab eligibility for
+    a replacement reviewer. No standalone L10 met every check in this audit.
     A legitimate owner resume remains in the raw L4 history without
     extending the actor check window. Count uncertain cases, including
     possible feedback returns by non-owners. Of 106 raw L10 events, 35 were owner
     requests for another review with identical roles on the same PR.
     The latest such event moved to a new review head without changing
-    authority. The latest blocking event changed the linked PR reviewer.
+    authority. The latest blocking event changed the linked PR reviewer
+    on zo_cal lane d, PR 19. Spec 005 FR-5 freezes those roles.
     Repeat the audit using the amended classifier on this branch.
 
     Seed `1812621964` exposed an omitted owner check in implementation

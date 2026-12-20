@@ -280,18 +280,34 @@ feedback return). Use the recorded actor and pre-write roles. Count uncertain
 events against the window. Assume linked PR feedback for an ambiguous return.
 Do not infer delegation or an override. Keep reporting the unfiltered totals for every row.
 
-**Linked review identity amendment (2026-12-20 UTC).** Count every L10
-except a proven repetition of existing roles bundled with an owner request
-for review. In both lane modes this is a status update, not a row 20
+**Authorized actions (2026-12-20 UTC, entry 16).** A proven authorized
+action does not start or extend the seven-day window. Keep every raw
+advisory. For L3, exempt a recorded owner request for review with the same
+roles and PR, matching requested target and no contradictory actor or
+ownership evidence. For L4 retain the actor checks above. For a standalone
+L10 replay row 20 against the pre-write state. Require an explicitly
+unlinked lane on both sides, unchanged status, matching ownership-change
+flag, recorded acting agent and correct responsible actor. Require both
+owners in the author history and exclude the resulting reviewer from it.
+A reviewer change also requires recorded reviewer lab eligibility. Never
+infer eligibility from today's roster. A linked reviewer change remains
+forbidden even when the owner requested it (spec 005 FR-5). Keep uncertain
+and unauthorized actions in the window. Require regression tests, independent
+review and a fresh registry audit before merge.
+
+**Review identity amendment (2026-12-20 UTC).** Also exempt a proven
+repetition of existing roles bundled with an owner request for review. In both lane modes this is a status update, not a row 20
 reassignment. The source is `in-progress` or `changes-requested`, the target
 is `needs-review`, and the actor is the recorded owner. Both nonempty role
 names and the positive PR number must match exactly before and after.
+For historical unlinked updates, both PR fields must be explicitly empty.
+Live unlinked updates still go through row 20.
 Author history must include the owner and exclude the reviewer, comparing
 identities without regard to case. All ordinary status, local review,
 publication and author checks remain in force. Explicit role-only commands,
 a new link and actual reassignments retain their existing guards.
 
-For historical events require an update, the L10 role advisory, the status
+For historical role repeats require an update, the L10 role advisory, the status
 transition and its requested target, matching actor and acting agent, and
 `ownerChanged: false`. Missing, contradictory or ambiguous evidence counts
 against the window. Keep the raw record, including every other advisory.

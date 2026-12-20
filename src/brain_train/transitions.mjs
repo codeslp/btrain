@@ -316,19 +316,60 @@ function unauthorizedUpdate(state, input) {
   return (resume || link) && !actorMatches("owner", state, input.actor)
 }
 
+const identity = name => typeof name === "string" && name.length > 0 && name.trim() === name
+
 // A linked owner's review request can restate the current roles. Keep this
 // check identical for live writes and historical evidence. Missing evidence
 // must never convert a reassignment into a status-only update.
 export function repeatsLinkedReviewRoles(before, after, actor, authors) {
-  const identity = name => typeof name === "string" && name.length > 0 && name.trim() === name
+  return before?.prNumber !== "" && repeatsReviewRoles(before, after, actor, authors)
+}
+
+function repeatsReviewRoles(before, after, actor, authors) {
   if (!["in-progress", "changes-requested"].includes(before?.status) || after?.status !== "needs-review") return false
   const { owner, reviewer, prNumber } = before
   if (!identity(owner) || !identity(reviewer) || actor !== owner) return false
-  if (typeof prNumber !== "string" || !/^[1-9][0-9]*$/.test(prNumber)) return false
+  if (typeof prNumber !== "string" || !/^(?:[1-9][0-9]*)?$/.test(prNumber)) return false
   if (owner !== after.owner || reviewer !== after.reviewer || prNumber !== after.prNumber) return false
   if (!Array.isArray(authors) || !authors.length || !authors.every(identity)) return false
   const keys = authors.map(name => name.toLowerCase())
   return keys.includes(owner.toLowerCase()) && !keys.includes(reviewer.toLowerCase())
+}
+
+// Historical records distinguish the person issuing the command from the
+// responsible actor recorded after a transfer or reviewer self-replacement.
+function authorizedReassignment({ before, after, actor, details }) {
+  if (details.transitionEvent !== "handoff update --reassign" || details["transition-advisory"] !== "L10"
+    || details["role-advisory"] !== undefined || details.requestedStatus !== undefined
+    || before?.prNumber !== "" || after?.prNumber !== "" || before.status !== after.status) return false
+  const { actingAgent, authorHistory } = details
+  if (!Array.isArray(authorHistory) || !authorHistory.every(identity)
+    || ![before.owner, before.reviewer, after.owner, after.reviewer, actingAgent, actor].every(identity)) return false
+  const authors = authorHistory.map(name => name.toLowerCase())
+  const ownerChanged = before.owner.toLowerCase() !== after.owner.toLowerCase()
+  const reviewerChanged = before.reviewer.toLowerCase() !== after.reviewer.toLowerCase()
+  if (details.ownerChanged !== ownerChanged || !authors.includes(before.owner.toLowerCase())
+    || !authors.includes(after.owner.toLowerCase()) || (reviewerChanged && details.reviewerLabAllowed !== true)) return false
+  const selfReplacement = reviewerChanged && actingAgent.toLowerCase() === before.reviewer.toLowerCase()
+  if (actor !== (ownerChanged || selfReplacement ? after.owner : actingAgent)) return false
+  return rowMatches(TRANSITION_ROWS.find(row => row.id === "20"), before, details.transitionEvent, {
+    actor: actingAgent, ownerChanged, prLinked: false,
+    distinctReviewer: after.owner.toLowerCase() !== after.reviewer.toLowerCase(),
+    reviewerIsPriorAuthor: authors.includes(after.reviewer.toLowerCase()),
+    reviewerLabAllowed: details.reviewerLabAllowed,
+  })
+}
+
+function authorizedReviewRequest({ before, after, actor, type, details }) {
+  return type === "update" && details?.["transition-advisory"] === "L3"
+    && details.transitionEvent === "handoff update --status" && details.requestedStatus === "needs-review"
+    && (details.actingAgent === undefined || details.actingAgent === actor)
+    && (details.ownerChanged === undefined || details.ownerChanged === false)
+    && identity(actor) && actor === before.owner && before.owner === after.owner
+    && identity(before.reviewer) && before.reviewer === after.reviewer
+    && actor.toLowerCase() !== before.reviewer.toLowerCase()
+    && typeof before.prNumber === "string" && before.prNumber === after.prNumber
+    && /^(?:[1-9][0-9]*)?$/.test(before.prNumber)
 }
 
 // Spec 015 FR-5, ledger entry 16. Classify historical advisories for
@@ -337,10 +378,11 @@ export function repeatsLinkedReviewRoles(before, after, actor, authors) {
 export function blocksAuthorityRollout(id, event) {
   if (id === "L10") {
     const details = event?.details
+    if (event?.type === "update" && details && authorizedReassignment(event)) return false
     return event?.type !== "update" || details?.["role-advisory"] !== "L10"
       || details.transitionEvent !== "handoff update --status" || details.requestedStatus !== "needs-review"
       || details.ownerChanged !== false || details.actingAgent !== event.actor
-      || !repeatsLinkedReviewRoles(event.before, event.after, event.actor, details.authorHistory)
+      || !repeatsReviewRoles(event.before, event.after, event.actor, details.authorHistory)
   }
   if (id !== "L3" && id !== "L4") return true
   const { before, after, actor } = event
@@ -348,7 +390,8 @@ export function blocksAuthorityRollout(id, event) {
   if (![actor, before.owner].every(value => typeof value === "string" && value.trim())) return true
   if (event.details?.requestedStatus && event.details.requestedStatus !== after.status) return true
   if (id === "L3") {
-    return after.status !== "needs-review" || legacyRowEnforced(TRANSITION_ROWS.find(row => row.id === id), before.status)
+    return after.status !== "needs-review" || (legacyRowEnforced(TRANSITION_ROWS.find(row => row.id === id), before.status)
+      && !authorizedReviewRequest(event))
   }
   if (before.status === "repair-needed" && typeof before.repairOwner !== "string") return true
   return unauthorizedUpdate(before, { actor, to: after.status, prLinked: true, prFlowChangesRequested: true })
