@@ -2,7 +2,7 @@
 // constructs read-only peer arguments. This module never launches a process.
 import { randomUUID } from "node:crypto"
 import { basename } from "node:path"
-import { findRejectedRunnerArgs, freshSessionArgs } from "./runner-table.mjs"
+import { findRejectedRunnerArgs, freshSessionArgs, getRunnerEntry } from "./runner-table.mjs"
 
 function safeArgs(executable, args) {
   if (!Array.isArray(args) || Array.from(args).some(arg => typeof arg !== "string" || arg.includes("\0"))) return false
@@ -62,4 +62,31 @@ export function freshReviewParentEnv(parent, { env_allow, env_deny } = {}) {
     return inherited.has(key) || allow.has(key) || /_API_(KEY|TOKEN)$/.test(key) ||
       /^(?:https?|all|no)_proxy$/i.test(key)
   }))
+}
+
+export function prepareSameLabPeerRunner(command, configuredArgs, peerArgs, BtrainError) {
+  const executable = basename(command)
+  if (!getRunnerEntry(executable)) {
+    throw new BtrainError({
+      message: `Cannot dispatch ${executable} as a same-lab reviewer.`,
+      reason: "The runner table has no fresh-session entry for this executable.",
+      fix: "Use a claude, codex, or gemini runner for same-lab review, or configure an other-lab reviewer.",
+    })
+  }
+  if (findRejectedRunnerArgs(executable, configuredArgs).length) {
+    throw new BtrainError({
+      message: "Same-lab review refused the configured runner.",
+      reason: "The runner configuration includes resume or session-continuation flags.",
+      fix: "Remove resume, continue, and session flags from the agent runner before same-lab dispatch.",
+    })
+  }
+  try {
+    return freshReviewArgs(command, configuredArgs, peerArgs)
+  } catch {
+    throw new BtrainError({
+      message: "Same-lab review refused the configured runner.",
+      reason: "Fresh-session arguments could not be applied safely.",
+      fix: "Use a supported claude, codex, or gemini runner without resume flags for same-lab review.",
+    })
+  }
 }

@@ -793,6 +793,7 @@ console.log(fs.readFileSync("review.patch", "utf8"))
 console.log("APPROVED")
 `)
       await setRunnerConfig(tmpDir, [`"owner" = "notify"`, `"floord-app-dev" = "${agentBin} -p --force --plan --approve-mcps --workspace {repo} --model example-model"`])
+      await fs.appendFile(path.join(tmpDir, ".btrain", "project.toml"), `\n[agents.labs]\nfloord-app-dev = "xai"\n`)
 
       const claim = await runBtrain(
         [
@@ -1244,7 +1245,7 @@ describe("lane-scope stripping keeps pace with the runner env", () => {
     ["returns a Cursor review report", "cursor", fakeReportingRunnerSource()],
   ]) {
     it(`retires the active fallback when a dispatched reviewer ${name}`, async () => {
-      const { tmpDir, baseSha, codexBin, cursorBin } = await setupTwoReviewerRepo({ quota: true })
+      const { tmpDir, baseSha, codexBin, cursorBin } = await setupTwoReviewerRepo({ quota: true, cursorLab: "xai" })
       try {
         const handoff = await runBtrain([...needsReviewArgs(tmpDir, { base: baseSha }), "--no-dispatch"], tmpDir)
         assert.equal(handoff.code, 0, `${handoff.stdout}\n${handoff.stderr}`)

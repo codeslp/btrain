@@ -300,8 +300,9 @@ export async function runAssignedReview({
         lab: resolveAgentLab(config, agentName), runner: runner.command, deadline,
       } })
     },
-    runAttempt: ({ attemptId, signal }) => {
-      const report = () => launch({ ...lane, attemptId })
+    runAttempt: ({ attemptId, signal, sameLab }) => {
+      const launchOpts = { abortSignal: signal, sameLabReview: sameLab === true }
+      const report = () => launch({ ...lane, attemptId }, launchOpts)
       if (tier === "other-lab" && runner.reviewReport && process.env.BTRAIN_CURSOR_OBSERVE === "1") {
         return { exit: observeAssigned({ repoRoot, config, laneId, binding, runner, agentName, attemptId,
           readLane, readEvents, underLock, lock, onEvent, signal, report, startedAt: new Date(now()).toISOString() }) }
