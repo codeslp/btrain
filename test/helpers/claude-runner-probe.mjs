@@ -12,6 +12,7 @@ writeFileSync(out, JSON.stringify({
   envKeys: Object.keys(process.env).sort(),
 }), { mode: 0o600 })
 
+if (!process.argv[1].endsWith("/claude")) process.exit(0)
 await new Promise((resolve) => {
   const timer = setTimeout(resolve, 120_000)
   const stop = () => {

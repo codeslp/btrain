@@ -9739,6 +9739,9 @@ function normalizeLoopCliRunner(runnerValue, {
     args.push(prompt)
   }
 
+  // Keep the pre-session vector. A launch must mint its own Gemini ID
+  // without accepting caller-provided session IDs or duplicating a flag.
+  const sessionBaseArgs = sameLabReview ? [...args] : undefined
   if (sameLabReview) {
     if (!peerReview) {
       throw new BtrainError({
@@ -9756,6 +9759,7 @@ function normalizeLoopCliRunner(runnerValue, {
     args,
     displayCommand: formatCommandForDisplay(command, args, repoRoot),
     peerReview,
+    ...(sessionBaseArgs ? { sessionBaseArgs } : {}),
     streamMode:
       isClaudeRunnerCommand(command) && hasClaudeStreamJsonOutput(args)
         ? "claude-stream-json"
@@ -10147,7 +10151,7 @@ async function executeLoopCliRunnerWithStreaming(
     if (verdictArgs) {
       try {
         const { stdout } = await execFileAsync(process.execPath, [path.join(CORE_DIR, "cli.mjs"), ...verdictArgs], {
-          cwd: repoRoot, env: buildLoopRunnerEnv(agentName, laneId, repoRoot, reviewState),
+          cwd: repoRoot, env: buildLoopRunnerEnv(agentName, laneId, repoRoot, reviewState, { parentEnv }),
         })
         onEvent(stdout.trim())
       } catch (error) {
@@ -10212,7 +10216,7 @@ async function executeLoopCliRunner(
     }
     const original = parseShellWords(configured).slice(1).map(token =>
       replaceRunnerPlaceholders(token, { repoRoot, prompt: LOOP_PROMPT, agentName }))
-    const args = prepareSameLabPeerRunner(runner.command, original, runner.args, BtrainError)
+    const args = prepareSameLabPeerRunner(runner.command, original, runner.sessionBaseArgs ?? runner.args, BtrainError)
     runner = { ...runner, args, displayCommand: formatCommandForDisplay(runner.command, args, repoRoot) }
     parentEnv = freshReviewParentEnv(process.env, project.solo || {})
   }
@@ -10298,7 +10302,8 @@ async function executeLoopCliRunner(
     }
   } catch (error) {
     const completedAt = formatIsoTimestamp()
-    const timedOut = error.killed || /timed out/i.test(error.message || "")
+    const aborted = error.code === "ABORT_ERR"
+    const timedOut = !aborted && (error.killed || /timed out/i.test(error.message || ""))
     const exitCode = typeof error.status === "number" ? error.status : 1
     onEvent(
       `[${completedAt}] ${timedOut ? "timeout" : "exit"} ${agentName}: ${timedOut ? "timeout" : exitCode}`,
@@ -10319,6 +10324,7 @@ async function executeLoopCliRunner(
       // it must never reach the quota classifier.
       providerStderr: preparingReview ? "" : (error.stderr || ""),
       providerEvents: "",
+      ...(aborted ? { aborted: true } : {}),
       timedOut,
     }
   } finally {

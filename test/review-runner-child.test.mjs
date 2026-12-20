@@ -1,6 +1,6 @@
 // Spec 023 WS5 T023: real child argv/env, abort, and same-lab refusal (no live models).
 import assert from "node:assert/strict"
-import { mkdtemp, writeFile, access, readFile, rm } from "node:fs/promises"
+import { mkdir, mkdtemp, writeFile, access, readFile, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { setTimeout as delay } from "node:timers/promises"
 import { join, dirname } from "node:path"
@@ -258,4 +258,49 @@ test("AbortSignal SIGKILLs a SIGTERM-proof descendant after the leader exits", {
   }
   assert.equal(pidAlive(survivorPid), false)
   assert.ok(Date.now() - startedAt < 10_000)
+})
+
+for (const [name, flag] of [["codex", "--ephemeral"], ["gemini", "--session-id"], ["ordinary", null]]) {
+  test(`the ${name} child uses the configured session and environment policy`, async t => {
+    const bin = await mkdtemp(join(tmpdir(), "bt-provider-"))
+    t.after(() => rm(bin, { recursive: true, force: true }))
+    const command = join(bin, name)
+    const argv = command + (name === "codex" ? " exec" : " -p")
+    const out = join(bin, "result.json")
+    setEnv(t, "BTRAIN_RUNNER_PROBE_OUT", out)
+    setEnv(t, "WRITER_SESSION", "writer")
+    setEnv(t, "SESSION_API_KEY", "fixture")
+    await writeFile(command, await readFile(probeSource, "utf8"), { mode: 0o755 })
+    await mkdir(join(bin, ".btrain"))
+    await writeFile(join(bin, ".btrain", "project.toml"), `[agents]
+active = ["owner", "peer"]
+[agents.runners]
+peer = ${JSON.stringify(argv)}
+[solo]
+env_allow = ["BTRAIN_RUNNER_PROBE_OUT"]
+env_deny = ["SESSION_API_KEY"]
+`)
+    const sameLabReview = Boolean(flag)
+    const runner = normalizeLoopCliRunner(argv, { agentName: "peer", repoRoot: bin, prompt: "review",
+      peerReview: true, sameLabReview })
+    const result = await executeLoopCliRunner("peer", runner, {
+      repoRoot: bin, timeoutMs: 3000, onEvent: () => {}, reviewState: { attemptId: "probe" }, sameLabReview,
+    })
+    assert.equal(result.status, "completed", result.error || result.stderr)
+    const child = JSON.parse(await readFile(out, "utf8"))
+    assert.equal(child.envKeys.includes("WRITER_SESSION"), !sameLabReview)
+    assert.equal(child.envKeys.includes("SESSION_API_KEY"), !sameLabReview)
+    if (flag) assert.equal(child.argv.filter(arg => arg === flag).length, 1)
+  })
+}
+
+test("non-streaming cancellation is distinct from timeout", async () => {
+  const controller = new AbortController()
+  const exit = executeLoopCliRunner("probe", {
+    command: process.execPath, args: ["-e", "setTimeout(() => {}, 3000)"], streamMode: null,
+  }, { repoRoot, timeoutMs: 5000, onEvent: () => {}, abortSignal: controller.signal })
+  setTimeout(() => controller.abort(), 150)
+  const result = await exit
+  assert.equal(result.aborted, true)
+  assert.notEqual(result.timedOut, true)
 })
