@@ -10,6 +10,7 @@ import {
   recordReviewActivity,
 } from "../src/brain_train/review/activity.mjs"
 import { foldReviewRecord } from "../src/brain_train/review/record.mjs"
+import { manualVerdictId, verifyManualVerdict } from "../src/brain_train/review/continuity.mjs"
 
 const HEAD = "a".repeat(40)
 const FIX_HEAD = "b".repeat(40)
@@ -373,6 +374,184 @@ describe("manual pickup under the handoff lock", () => {
       assert.equal(events.length, 2)
     })
   }
+
+  it("verifyManualVerdict accepts a picked-up manual attempt with fresh binding and policy", async t => {
+    const { run, events, lane, config, repoRoot } = await fixture(t)
+    await run()
+    const now = new Date(T0 + 5000)
+    const out = await verifyManualVerdict({ repoRoot, config, lane, laneId: "e", events, actor: "peer", now })
+    assert.equal(out.attemptId, events[2].details.attemptId)
+    assert.equal(out.tier, "other-lab")
+    assert.equal(out.requestId, "r1")
+    assert.equal(out.deadline, events[2].details.deadline)
+  })
+
+  it("separates manual attempts by round and rejects stale event order", async t => {
+    const { run, events, lane, config, repoRoot } = await fixture(t)
+    await run()
+    const [claim, request, start, pickup] = events
+    const id = start.details.attemptId
+    assert.equal(manualVerdictId(events), id)
+    assert.equal(manualVerdictId([...events, ev("review-attempt-ended", { details: { attemptId: id } })]), id)
+    assert.equal(manualVerdictId([...events, ev("update", { after: { status: "needs-review" } })]), "")
+    assert.equal(manualVerdictId([...events, claim]), "")
+    for (const history of [
+      [claim, request, pickup, start],
+      [...events, request],
+      [...events, start, pickup],
+      [...events.slice(0, -1), { ...pickup, actor: "writer" }],
+    ]) {
+      await assert.rejects(verifyManualVerdict({
+        repoRoot, config, lane, laneId: "e", events: history, actor: "peer", now: new Date(T0 + 5000),
+      }), /Recheck the lane|btrain handoff/)
+    }
+  })
+
+  it("verifyManualVerdict refuses before review-pickup is recorded", async t => {
+    const { run, events, lane, config, repoRoot } = await fixture(t)
+    await assert.rejects(run({ appendEvent(event) {
+      if (event.type === "review-pickup") throw new Error("interrupted")
+      events.push(event)
+    } }), /interrupted/)
+    await assert.rejects(verifyManualVerdict({
+      repoRoot, config, lane, laneId: "e", events, actor: "peer", now: new Date(T0 + 5000),
+    }), /handoff/)
+  })
+
+  it("verifyManualVerdict rejects dispatch round env and nonce dispatch attempts", async t => {
+    const { run, events, lane, config, repoRoot } = await fixture(t)
+    await run()
+    const now = new Date(T0 + 5000)
+    const prevReview = process.env.BTRAIN_PEER_REVIEW
+    const prevRound = process.env.BTRAIN_PEER_REVIEW_ROUND
+    process.env.BTRAIN_PEER_REVIEW = "1"
+    process.env.BTRAIN_PEER_REVIEW_ROUND = JSON.stringify({ id: events[2].details.attemptId, nonce: "n", updated: lane.lastUpdated })
+    try {
+      await assert.rejects(verifyManualVerdict({ repoRoot, config, lane, laneId: "e", events, actor: "peer", now }), /Recheck the lane/)
+    } finally {
+      if (prevReview === undefined) delete process.env.BTRAIN_PEER_REVIEW
+      else process.env.BTRAIN_PEER_REVIEW = prevReview
+      if (prevRound === undefined) delete process.env.BTRAIN_PEER_REVIEW_ROUND
+      else process.env.BTRAIN_PEER_REVIEW_ROUND = prevRound
+    }
+    events[2].details.opened = "dispatch"
+    events[2].details.nonce = "dispatched"
+    await assert.rejects(verifyManualVerdict({
+      repoRoot, config, lane, laneId: "e", events, actor: "peer", now,
+    }), /Recheck the lane/)
+  })
+
+  it("verifyManualVerdict refuses a switched reviewer, stale claim, or policy drift", async t => {
+    const { run, events, lane, config, repoRoot, request } = await fixture(t)
+    await run()
+    const now = new Date(T0 + 5000)
+    const base = { repoRoot, config, lane, laneId: "e", events, actor: "peer", now }
+    lane.reviewer = "local"
+    await assert.rejects(verifyManualVerdict(base), /Recheck the lane/)
+    lane.reviewer = "peer"
+    config.review = { attempt_max: "10m" }
+    await assert.rejects(verifyManualVerdict(base), /Recheck the lane/)
+    delete config.review
+    events.push(ev("claim", { after: { owner: "writer", reviewer: "peer" } }))
+    request()
+    await assert.rejects(verifyManualVerdict(base), /btrain handoff/)
+  })
+
+  it("verifyManualVerdict refuses expired, ended, or head-moved attempts", async t => {
+    const { run, events, lane, config, repoRoot, commit } = await fixture(t)
+    await run()
+    const attempt = events[2].details
+    const deadline = Date.parse(attempt.deadline)
+    await assert.rejects(verifyManualVerdict({
+      repoRoot, config, lane, laneId: "e", events, actor: "peer", now: new Date(deadline),
+    }), /Recheck the lane/)
+    events.push(ev("review-attempt-ended", { details: { attemptId: attempt.attemptId, outcome: "stopped-at-max" } }))
+    await assert.rejects(verifyManualVerdict({
+      repoRoot, config, lane, laneId: "e", events, actor: "peer", now: new Date(deadline - 1),
+    }), /handoff/)
+    events.pop()
+    attempt.deadline = "not-a-deadline"
+    await assert.rejects(verifyManualVerdict({
+      repoRoot, config, lane, laneId: "e", events, actor: "peer", now: new Date(T0 + 5000),
+    }), /Recheck the lane/)
+    attempt.deadline = new Date(deadline).toISOString()
+    commit()
+    await assert.rejects(verifyManualVerdict({
+      repoRoot, config, lane, laneId: "e", events, actor: "peer", now: new Date(T0 + 5000),
+    }), /review head changed/)
+  })
+
+  it("verifyManualVerdict refuses a tier drifted attempt and propagates same-lab refusal", async t => {
+    const { run, events, lane, config, repoRoot, request } = await fixture(t, "unknown")
+    events.unshift(receipt())
+    const claim = events.find(e => e.type === "claim")
+    claim.details = { sameLabReviewOverride: "id" }
+    request()
+    await run()
+    const now = new Date(T0 + 5000)
+    const bound = await verifyManualVerdict({ repoRoot, config, lane, laneId: "e", events, actor: "unknown", now })
+    assert.equal(bound.tier, "same-lab")
+    events.at(-2).details.tier = "other-lab"
+    await assert.rejects(verifyManualVerdict({
+      repoRoot, config, lane, laneId: "e", events, actor: "unknown", now,
+    }), /Recheck the lane/)
+    events.at(-2).details.tier = "same-lab"
+    events.shift()
+    await assert.rejects(verifyManualVerdict({
+      repoRoot, config, lane, laneId: "e", events, actor: "unknown", now,
+    }), /same-lab-review/)
+  })
+
+  it("verifyManualVerdict refuses after dispatch replaces the manual attempt", async t => {
+    const { join } = await import("node:path")
+    const { withReviewDispatch } = await import("../src/brain_train/review/request.mjs")
+    const { runAssignedReview, verifyManualVerdict } = await import("../src/brain_train/review/continuity.mjs")
+    const { run, events, lane, config, repoRoot } = await fixture(t)
+    await run()
+    const manual = events[2].details
+    let time = Date.parse(manual.deadline) - 1
+    const now = () => time
+    const reads = { laneId: "e", readEvents: () => events, readLane: () => lane }
+    await withReviewDispatch({
+      ...reads, now, reviewsDir: join(repoRoot, ".btrain", "reviews"), matches: () => true,
+      observe: () => "watch",
+      dispatch: lock => runAssignedReview({
+        ...reads, repoRoot, config, lane, lock, now, agentName: "peer", runner: { command: "fake" },
+        timeoutMs: 60000, onEvent() {}, underLock: fn => fn(), append: event => events.push(event),
+        launch: async () => "launched",
+      }),
+    })
+    time++
+    await withReviewDispatch({
+      ...reads, now, reviewsDir: join(repoRoot, ".btrain", "reviews"), matches: () => true,
+      observe: () => "watch",
+      dispatch: lock => runAssignedReview({
+        ...reads, repoRoot, config, lane, lock, now, agentName: "peer", runner: { command: "fake" },
+        timeoutMs: 60000, onEvent() {}, underLock: fn => fn(), append: event => events.push(event),
+        launch: async () => "launched",
+      }),
+    })
+    await assert.rejects(verifyManualVerdict({
+      repoRoot, config, lane, laneId: "e", events, actor: "peer", now: new Date(time),
+    }), /btrain handoff/)
+  })
+
+  it("refuses wrong-lane or wrong-owner attempts and deadline extensions", async t => {
+    const { run, events, lane, config, repoRoot } = await fixture(t)
+    await run()
+    for (const edit of [
+      start => { start.laneId = "other" },
+      start => { start.actor = "peer" },
+      start => { start.details.deadline = new Date(Date.parse(start.details.deadline) + 1).toISOString() },
+    ]) {
+      const copy = structuredClone(events)
+      edit(copy[2])
+      await assert.rejects(verifyManualVerdict({
+        repoRoot, config, lane, laneId: "e", events: copy, actor: "peer", now: new Date(T0 + 5000),
+      }), /Recheck the lane/)
+    }
+  })
+
   it("retires an abandoned manual attempt only at its deadline before dispatching once", async t => {
     const { join } = await import("node:path")
     const { withReviewDispatch } = await import("../src/brain_train/review/request.mjs")
