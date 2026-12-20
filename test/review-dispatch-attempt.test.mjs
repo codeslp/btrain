@@ -5,6 +5,8 @@ import { applyTransition } from "../src/brain_train/transitions.mjs"
 import { checkReviewerLab } from "../src/brain_train/review/labs.mjs"
 import {
   REVIEW_SYSTEM_ACTOR,
+  assertReviewerPublication,
+  checkReviewerWrite,
   buildReviewAttemptPrecondition,
   writeReviewDispatchAttempt,
 } from "../src/brain_train/review/dispatch-attempt.mjs"
@@ -54,7 +56,7 @@ function baseLane(overrides = {}) {
 function baseEvents(requestId = "r1") {
   return [
     { type: "claim", actor: OWNER, after: { owner: OWNER, reviewer: A, status: "in-progress" } },
-    { type: "review-request", actor: OWNER, details: { requestId, head: "abc123", branch: "refs/heads/x" } },
+    { laneId: "a", type: "review-request", actor: OWNER, details: { requestId, head: "abc123", branch: "refs/heads/x" } },
   ]
 }
 
@@ -186,7 +188,7 @@ describe("writeReviewDispatchAttempt (T024)", () => {
       preconditionCalls += 1
       await options.precondition({ existingCurrent: lane, updates })
       events.push({
-        type: "review-attempt",
+        type: "review-attempt", laneId: options.laneId,
         actor: lane.owner,
         details: options.eventDetails,
         before: { ...lane },
@@ -228,7 +230,21 @@ describe("writeReviewDispatchAttempt (T024)", () => {
     const record = foldReviewRecord(events)
     assert.equal(record.activeAttemptId, "t1")
     assert.equal(events.at(-1).actor, OWNER)
-    assert.notEqual(writes[0].updates.lastUpdated, lane.lastUpdated)
+    const { parseCurrentSection } = await import("../src/brain_train/core.mjs")
+    const updated = writes[0].updates.lastUpdated
+    assert.match(updated, /^btrain-system review=t1 /)
+    const parsed = parseCurrentSection([
+      "## Current", "Status: needs-review", "Active Agent: " + OWNER, "Peer Reviewer: " + B,
+      "Review Head: abc123", "Last Updated: " + updated, "",
+    ].join("\n"))
+    assert.equal(parsed.lastUpdated, updated)
+    assertReviewerPublication(parsed, JSON.parse(JSON.stringify(events)), "a")
+    const interrupted = () => events.slice(0, -1)
+    for (const updates of [{ nextAction: "changed" }, { status: "resolved" }, { reviewer: A }, {}]) {
+      await assert.rejects(checkReviewerWrite(parsed, updates, "a", interrupted), /publication is incomplete/)
+    }
+    await checkReviewerWrite(parsed, { status: "repair-needed" }, "a", interrupted)
+    await checkReviewerWrite(parsed, { status: "resolved" }, "a", () => events)
   })
 
   it("returns reassignment-refused when precondition rejects", async () => {
@@ -239,8 +255,9 @@ describe("writeReviewDispatchAttempt (T024)", () => {
     const result = await writeReviewDispatchAttempt({
       repoRoot: "/repo",
       config: CONFIG,
-      handoffPath: "/h",
+      handoffPath: "/h", laneId: "a",
       details: {
+        previousReviewer: A,
         attemptId: "t1",
         requestId: "r1",
         reviewer: B,
@@ -286,4 +303,27 @@ it("rejects duplicate starts, stale owners and requests replaced inside the lock
     await assert.rejects(() => runPrecondition({ lane, events, details, updates: { reviewer: B } }),
       { name: "ReviewAttemptRefused" })
   }
+})
+
+describe("interrupted reviewer change publication", () => {
+  it("requires the exact assignment event in this claim, even after its worker ends", () => {
+    const startedAt = "2026-01-01T12:34:56.789Z"
+    const before = baseLane()
+    const after = baseLane({ reviewer: B, lastUpdated: "btrain-system review=t1 " + startedAt })
+    const change = { laneId: "a", type: "review-attempt", actor: OWNER, before, after, details: {
+      changesReviewer: true, by: REVIEW_SYSTEM_ACTOR, requestId: "r1", attemptId: "t1",
+      previousReviewer: A, reviewer: B, opened: "dispatch", startedAt, head: before.reviewHead,
+    } }
+    const log = [...baseEvents(), change]
+    assert.doesNotThrow(() => assertReviewerPublication(before, [], "a"))
+    assert.doesNotThrow(() => assertReviewerPublication(after, log, "a"))
+    assert.doesNotThrow(() => assertReviewerPublication(after, [...log,
+      { type: "review-attempt-ended", details: { attemptId: "t1", outcome: "failed" } }], "a"))
+    for (const events of [
+      baseEvents(), [...log, ...baseEvents()], [...baseEvents(), { ...change, laneId: "b" }],
+      [...baseEvents(), { ...change, actor: B }],
+      [...baseEvents(), { ...change, details: { ...change.details, attemptId: "t2" } }],
+    ]) assert.throws(() => assertReviewerPublication(after, events, "a"), /incomplete/)
+    assert.throws(() => assertReviewerPublication({ ...after, reviewer: A }, log, "a"), /incomplete/)
+  })
 })
