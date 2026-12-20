@@ -13,9 +13,19 @@ Version 2 snapshot IDs bind the comment identity, edit timestamp (or creation ti
 body hash. Repeated observations deduplicate; edits append a new immutable version.
 Legacy snapshots remain readable.
 
-Use `annotationCandidates` from `src/brain_train/jev/manifest.mjs` to export source
-references for independent labeling. Set `requireEventHead: true` for an exact-head PR
-evaluation; current polling snapshots are excluded until a true event-time source exists.
+Use `prAnnotationCandidates` from `experiments/jev-btrain/pr-readiness.mjs` on the
+complete local set of review sources before exporting references for independent
+labeling. This applies the same revision rules as the frozen PR comparison.
+Polling snapshots lack the event-time head and remain excluded. Use the general
+`annotationCandidates` helper separately for stale-head control cases.
+
+Inside the trusted capture boundary, follow the [review submission guide](review-witness.md).
+The [offline reader](review-witness.mjs) verifies the signature and repository identity of
+an original submitted review. It is the only producer of a real `eventHead` for this workflow.
+Pass only results with `status === "candidate"` to labeling. Retain stale submissions for
+audit. Run `node --test experiments/jev-btrain/review-witness.test.mjs` to check the reader
+with local fixtures. This step collects no deliveries and supplies no independent labels.
+
 `freezeLabeledManifest` requires two distinct annotators, adjudication, pinned model and
 policy metadata, and one split per PR and normalized template group. It returns canonical
 source metadata, a source hash, and a dataset hash. Replay checks both hashes, so a changed
@@ -25,6 +35,31 @@ Freezing and replay share corpus grouping validation: duplicate case sources and
 template groups crossing splits are rejected even when a caller recomputes the dataset
 hash. Replay validates every candidate before making calls and copies the frozen manifest
 before awaiting a provider.
+
+### Check PR evidence before a comparison
+
+Run the inventory in each source repository. Keep the frozen manifest local.
+
+```sh
+node experiments/jev-btrain/pr-readiness.mjs --inventory .
+node experiments/jev-btrain/pr-readiness.mjs --manifest "$FROZEN_PR_MANIFEST"
+```
+
+The inventory reports snapshots available for exact-head labeling. It counts
+an identical event once. If multiple verified versions disagree, it sets all
+of them aside as `conflictingVersions`. Investigate the receipts and select
+one verified version before labeling. The inventory does not count labels. The manifest check returns 0 when the sample meets the support minimum,
+1 when more cases are needed and 2 for invalid input. It prints aggregate counts,
+split shortfalls and a dataset hash. Neither command calls a provider.
+
+Use one version per event. Freeze the four `pr-signal` labels with at least
+10 real examples per class in training, 10 in calibration and 30 in the untouched
+test split. The minimum is 200. The total can be higher if PR or template groups
+cannot be split evenly. Synthetic, ineligible, unknown-head and stale cases do
+not count. The check assumes the source repository verified comment bodies,
+eligibility and annotator identities. Check eventual outcomes, privacy approval,
+the replay inputs and the separate performance gates before any live use.
+A passing count grants no authority.
 
 `decideCandidate` from `src/brain_train/jev/decision.mjs` defaults to `off`. In `offline`
 mode an injected local fake provider can replay private fixtures without a hosted call.
@@ -332,3 +367,87 @@ it never searches a repository for secrets. No key value is printed or written t
 This default records the operator's activation instruction. Larger real-data evaluations and
 live hooks for the newer offline families remain separate work; test counts are not model
 accuracy claims. Runtime composition is covered by `test/jev-runtime.test.mjs`.
+
+### Paired handoff and verification measurements (G4 and G5)
+
+Use `compareEvidence({ json, digest, providers })` from `paired-evidence.mjs` in a
+trusted local experiment. Supply an exact JSON string and its separately retained
+SHA-256 digest. Freeze the test split, expected checks and model order before
+running either model. Record any reviewer times independently for that same
+pair and pin the complete experiment artifact before replay. The host must
+verify independent labels, origin, split isolation, model eligibility, access
+and the integrity of the digest. The evaluator cannot authenticate them.
+
+- Set `family` to `G4` or `G5`, `policyHash` to the corresponding family hash,
+  `codeRevision` to the full lower-case commit hash and `models` to two distinct
+  pinned model IDs. Pass two trusted local-only decision adapters in that order.
+  Only the bounded family inputs reach an adapter. Keep the artifact private.
+- Each entry in `cases` carries a `source` with ID, sourceRef and serialized
+  content, its single-source `sourceProof`, `origin` (real or synthetic),
+  `split` (test), and a distinct list of `expected` defects or missing checks.
+  Keep synthetic test rows in a separate experiment. Duplicate IDs, references
+  or identical source bytes fail validation.
+- G4 test cases include a boolean `placeholderFailed` and `minutes` in order
+  of baseline, first model and second model. Packet metrics measure any flag
+  on a defective packet. Defect recall and warning precision require exact
+  check matches. Supply separate negative-path examples with `split` set to
+  `control` and at least one required warning. A control misses if any required
+  warning is absent. Control calls are excluded from all test metrics.
+- G5 records contain `changedPaths` and `contractTags`. Include all missing
+  checks in the labels, including mandatory checks. Recall compares the
+  deterministic catalog against its union with suggestions. Precision counts
+  suggestions alone.
+
+Coverage counts eligible packets or changes with at least one actionable
+decision. Failures and abstentions are separate call counts. Missing costs
+and undefined ratios return null. The report contains aggregate measurements
+and hashes. It always leaves promotion disabled. See `paired-evidence.test.mjs`
+for runnable synthetic examples.
+
+## Inspect promotion evidence offline
+
+Run `node --test experiments/jev-btrain/promotion.test.mjs` from the project root. The fixtures invent every field, including simulated attestations. Never use their hashes as receipts.
+
+For a proposed benchmark-backed promotion, supply `inspectPromotion(record, trusted)` in [promotion.mjs](promotion.mjs) with parsed JSON and separately verified inputs. Version 1 uses the following chain. Keep source materials and approval receipts in the authorized repository.
+
+1. Verify the frozen family's untouched test results, including class support and family-specific quality gates. The evaluation summary references the benchmark, dataset, metrics digest, repository and exact evaluation pins. Counts exclude synthetic controls. The checker validates the common failure ceiling and the non-PR decision coverage floor. It cannot reproduce a family-specific gate from aggregate counts.
+2. Before observing live traffic, record privacy clearance, the evaluation hash and shadow criteria. Save the registration hash independently. All times are epoch milliseconds. Benefit compares higher-is-better scores in [0, 1] on the same cohort and scale. Minimum gain is an absolute difference, failure ceiling is a fraction of attempted calls and harm budget is a count.
+3. Link the completed shadow record to that registration hash. Verify continuous observation, eligibility, adjudication and the operator verdict against the primary records. A shadow requires 30 eligible cases and at least 14 days for PR signals or seven days for other families. In this paired record format the shadow attempts at least one call per eligible case. Verify the pairing and the registered volume minimum against the traces.
+4. Verify the human sign-off covering the exact shadow digest, action, mode, rollback target and trigger. Supply the independently held approval and registration hashes, current repository and evaluation pins, and current time in `trusted`. Hash each record with `evidenceHash` using the original JSON property order. Hashes detect changes. They cannot authenticate signatures or determine whether a claimed run actually occurred.
+
+A mismatch throws. A consistent record returns aggregate metrics and `promotionAllowed: false`. The checker has no live authority and makes no provider calls.
+
+## Knowledge checks (021 FR-11 and 026 FR-13)
+
+From a clean checkout with Node 25 and the optional SDK installed from
+`experiments/sdk-simulation/package-lock.json`, run the rehearsal from the
+repository root. Installation from a populated npm cache works with
+`npm ci --prefix experiments/sdk-simulation --offline --ignore-scripts --no-audit --no-fund`.
+
+```sh
+env -i PATH="$PATH" node --permission --allow-fs-read="$PWD" \
+  experiments/jev-btrain/knowledge-simulation.mjs "$(git rev-parse HEAD)"
+```
+
+The OpenAI Responses client serializes each request. An in-process transport
+answers it with scripted choices. Neither network access nor credentials are
+needed. Eight synthetic cases should produce one known gain and one fresh
+loss, with zero failures, zero spend and no promotion. The two arms each
+score seven correct. These numbers test accounting only.
+
+Use `syntheticCases()` for input examples. Review packets include actual
+output and review asks. Memory comparisons require authorization, the same
+key, an exact passage version and older prior versions. History uses the
+existing access filters, then checks the first four ranked items. Ties among
+minimum complete sets favor earlier ranks. Gaps are zero-based requirement
+indexes or review check names. The inspector defaults to off.
+
+A trusted local host must verify permissions, label cases independently,
+group related variants together and confirm fresh cases were withheld.
+Freeze that plan with `sealKnowledge` and retain its original digest separately.
+Pass the serialized bytes, retained digest and two local adapters to
+`compareKnowledge`. The digest detects changes relative to that pin. It
+does not certify the supplied provenance or unseen status. Match rows by
+SHA-256 of case ID. A confident error is a wrong case where every decision
+had probability at least 0.9. Incomplete observations cannot earn gains.
+Missing cost stays unknown. Nothing here enables live recall or writes lessons.

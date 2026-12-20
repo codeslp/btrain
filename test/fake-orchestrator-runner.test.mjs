@@ -71,6 +71,16 @@ async function setup(control) {
 }
 
 describe("fake orchestrator runner (spec 025 T002)", { skip }, () => {
+  it("reads complete records while an append is in progress and rejects malformed complete lines", async () => {
+    const runner = await installFakeOrchestratorRunner(await tempDir("partial-"))
+    await fs.writeFile(runner.recordPath, '{"id":1}\n{"id":')
+    assert.deepEqual(await readFakeOrchestratorRecords(runner), [{ id: 1 }])
+    await fs.appendFile(runner.recordPath, '2}\n')
+    assert.deepEqual(await readFakeOrchestratorRecords(runner), [{ id: 1 }, { id: 2 }])
+    await fs.appendFile(runner.recordPath, 'broken\n')
+    await assert.rejects(readFakeOrchestratorRecords(runner), SyntaxError)
+  })
+
   it("installs an executable named claude with the control and record files beside it", async () => {
     const { runner } = await setup()
     assert.equal(path.basename(runner.executable), "claude")

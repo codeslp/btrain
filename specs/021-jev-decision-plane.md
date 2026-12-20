@@ -219,6 +219,31 @@ current deterministic behavior.
 Promotion is per family, policy hash, evaluated code revision, pinned model, and repository, never
 inferred from another task or provider.
 
+### FR-11 — Verify knowledge against the decision it supports
+
+Use the offline decision gateway and frozen source proofs. The default is off.
+Keep the four-question handoff lint in FR-7. A separate review preparation pass
+must compare the requested task, claim and actual verification output. Check
+negative paths, disclosed failures and unresolved risks separately. Return
+source-linked review prompts for gaps. A successful positive test alone cannot
+demonstrate that a forbidden operation failed.
+
+Before recommending a proposed memory for human review, check the claim
+against an authorized, versioned passage with the same key. Preserve exceptions
+and scope. Only a supported proposal may be compared with prior authorized
+versions of that key. Distinguish duplicate, complementary, contradictory,
+superseding and unrelated statements. Supersession requires a newer version.
+Keep both references. Never store, overwrite or retire a lesson automatically.
+
+For a multi-part history question, apply FR-9 access filters and ranking first.
+Check up to four results against up to four explicit requirements. Prefer the
+smallest complete set, breaking ties by rank. Expose missing or contradictory
+parts even when another result appears sufficient. Partial coverage, a failed
+call, uncertainty or an incomplete ranking cannot yield a complete selection.
+Keep the original ordering available. No additional material enters a prompt
+outside this offline evaluation. These checks never grant authority, relax a
+mandatory check or change lane state.
+
 ## Success criteria and gates
 
 - **Evidence readiness:** each PR test case has complete provenance or is explicitly excluded;

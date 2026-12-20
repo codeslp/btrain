@@ -98,6 +98,47 @@ An improvement proposal names a single change, expected effect, supporting and c
 
 Use a numbered spec, reviewed plan, task list and testable acceptance criteria for complex changes to behavior, evidence, isolation or authority. A local correction or narrowly scoped regression test can use the normal lane packet and review. A passing experiment creates no automatic release.
 
+### FR-13 — Measure knowledge quality on known and fresh cases
+
+Run Spec 021 FR-11 in a private, offline comparison. Keep known regressions
+and fresh challenge cases in separate cohorts. Pin the ordered inputs,
+source proofs, expected decisions, template groups, baseline and candidate
+models, policies and revision before execution. Reject duplicate cases or a
+group shared across cohorts. Freshness requires independent confirmation that
+the examples were unseen during tuning. Synthetic controls only rehearse the
+protocol and never establish that fact.
+
+Score source support, memory relationships, review gaps and complementary
+evidence selection against external expectations. Never pass labels to either
+provider. Report case-level gains, regressions, persistent misses and incomplete
+runs separately for both cohorts, plus calls, latency, spend and confident
+errors. Missing observations and abstentions stay in the denominator. A net gain
+cannot erase a regression. No result promotes a profile, activates recall,
+waives a verifier or authorizes paid trials. Follow FR-11 and FR-12 for any
+later real trial.
+
+Acceptance requires a known miss paired with a correct near-neighbor, a
+fresh challenge from a different group, a confident incorrect prediction,
+an incomplete call, a changed pin and a blocked unauthorized source. Verify
+that the report distinguishes every case without exposing source prose.
+
+### FR-14 — Track reviewer availability and recover automatically
+
+For Spec 023 FR-15, keep local per-route attempt counts, timing, outcomes
+and retry bounds. Distinguish provider quota, authentication failure, service
+outage, process failure, identity conflict and an actual report. Report
+text, including a quoted quota error, cannot change provider health. A
+failed status probe or absent optional integration grants no authority.
+
+AI Switch may supply a local quota overview for a specifically mapped
+account. Read primary and weekly windows separately. Ignore stale, ambiguous
+or malformed observations, and never let a snapshot shorten a local hold.
+No client configuration edits, proxy takeover, paid fallback, network
+health probes or Slack dependency. Keep operator consent and upstream
+billing controls outside the patch. Test with simulated clocks and local
+runner doubles, including recovery across invocations, missing identity,
+cross-lab eligibility, unexpected model substitution and an exhausted pool.
+
 ## Success and release criteria
 
 1. Both dispatch paths honor the configured limit and explicit override. A review exceeding ten minutes but finishing before its limit can complete in one attempt. Failure never grants approval.

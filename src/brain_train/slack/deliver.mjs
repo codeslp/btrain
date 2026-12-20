@@ -47,6 +47,7 @@ import path from "node:path"
 import { addPin, classifySlackError, DEFAULT_CALL_TIMEOUT_MS, ERROR_CLASSES, postMessage, updateMessage } from "./client.mjs"
 import { boardOwed, boardText, hasActiveLanes, readBoardPending, readPostedNote, repoEntryStale, updateBoardPending, writePostedNote, writeRepoEntry } from "./board.mjs"
 import { tryAcquireLock } from "./lock.mjs"
+import { pilotBatch } from "./pilot.mjs"
 import { listEntries, readDeliveryState, removeEntry, writeDeliveryState } from "./outbox.mjs"
 import { prefixReply, renderCard, renderReply } from "./render.mjs"
 import { btrainHome } from "./credentials.mjs"
@@ -133,6 +134,7 @@ export async function deliver(options = {}) {
   let lock = null
   let state = null
   let initialState = ""
+  let pilot
   try {
     const {
       slackDir,
@@ -170,7 +172,9 @@ export async function deliver(options = {}) {
       // Lines marked stale are reread once lane state can be read again.
       && !(await repoEntryStale(homeDir, channel, String(repo.path || slackDir)))) return summary
 
+    pilot = pilotBatch(slackDir, options.pilotRoot, now)
     const run = {
+      pilot,
       slackDir,
       homeDir,
       channel,
@@ -243,6 +247,7 @@ export async function deliver(options = {}) {
       await writeDeliveryState(options.slackDir, state).catch(() => {})
     }
     await lock?.release()
+    await pilot?.flush()
   }
 }
 
@@ -339,6 +344,7 @@ async function removeItems(run, items, counter) {
   }
   for (const item of items) {
     await removeEntry(run.slackDir, item.name)
+    if (counter !== "sent") run.pilot?.record(counter, item.entry?.laneId, item.entry)
     if (item.entry?.id) delete run.state.entries[item.entry.id]
   }
   run.summary[counter] += items.length
@@ -364,6 +370,7 @@ async function ensureThread(run, laneId, claimKey, laneState, entry) {
   const sent = await send(run, run.channel, (options) => postMessage({ ...options, channel: run.channel, text }))
   if (sent.stop) return { outcome: sent.stop }
   if (!sent.result.ok) return failureOutcome(run, entry, sent.result)
+  run.pilot?.record("card", laneId)
   const thread = { channel: run.channel, cardTs: String(sent.result.body.ts || "") }
   // The lock may have been taken over while the card was being posted. The
   // new holder may already have recorded its own card for this lane task, so
@@ -392,7 +399,7 @@ async function deliverLane(run, laneId, laneState, items) {
 
   // Send one reply in its lane task's thread, posting the card first if the
   // task has none. Returns `{ ok }` or an outcome.
-  const sendReply = async (entry, text) => {
+  const sendReply = async (entry, text, collapsed = false) => {
     const claimKey = entry.claimKey
     if (!thread || thread.claimKey !== claimKey) {
       const ensured = await ensureThread(run, laneId, claimKey, laneState, entry)
@@ -410,6 +417,10 @@ async function deliverLane(run, laneId, laneState, items) {
         if (outcome.drop && !thread.fresh) owe(thread)
         return outcome
       }
+      run.pilot?.record("reply", laneId, entry, {
+        mentions: text.match(/<@[UW][A-Z0-9]{2,20}>/g)?.length || 0,
+        start: !collapsed && typeof entry.queuedAt === "string" ? Date.parse(entry.queuedAt) : undefined,
+      })
     }
     // A card posted in this run was rendered from current state; any other
     // card is owed a refresh until one succeeds (FR-6).
@@ -434,13 +445,16 @@ async function deliverLane(run, laneId, laneState, items) {
       return "next"
     }
     const newest = old[old.length - 1].entry
-    const result = await sendReply(newest, prefixReply(collapsedReplyText(old.length), run.renderContext))
+    const result = await sendReply(newest, prefixReply(collapsedReplyText(old.length), run.renderContext), true)
     if (result.ok || result.drop) {
       if (!(await removeItems(run, old, result.ok ? "collapsed" : "dropped"))) return "lost-lock"
     } else {
       const retry = run.state.entries[String(newest.id || "")]
       if (retry) {
-        for (const item of old) run.state.entries[String(item.entry.id || "")] = { ...retry }
+        for (const item of old) {
+          run.pilot?.record("retry", laneId, item.entry)
+          run.state.entries[String(item.entry.id || "")] = { ...retry }
+        }
       }
       run.summary.deferred += pending.length
       return result.outcome
@@ -462,6 +476,7 @@ async function deliverLane(run, laneId, laneState, items) {
       if (!(await removeItems(run, [item], result.ok ? "sent" : "dropped"))) return "lost-lock"
       continue
     }
+    if (run.state.entries[entry.id]?.attempts) run.pilot?.record("retry", laneId, entry)
     run.summary.deferred += fresh.length - index
     return result.outcome
   }
@@ -485,6 +500,7 @@ async function refreshCards(run, lanes) {
     if (sent.stop) return sent.stop
     const result = sent.result
     if (result.ok) {
+      run.pilot?.record("update", owed.laneId)
       delete run.state.cards[key]
       run.summary.cards += 1
       continue

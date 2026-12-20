@@ -23,6 +23,7 @@ import { promisify } from "node:util"
 import { getSlackOptions, isSlackEnabled } from "./config.mjs"
 import { claimKeyOf, classifyWorkflowEvent } from "./events.mjs"
 import { readDeliveryState, writeEntry } from "./outbox.mjs"
+import { pilotBatch } from "./pilot.mjs"
 import { pullRequestLink, REMOTE_CONFIG_PATTERN } from "./remote.mjs"
 import { deliverToTarget, deliveryTarget, slackDirFor } from "./target.mjs"
 import { prepareAgentText } from "./text.mjs"
@@ -171,15 +172,21 @@ export async function deliverAfterCommand(options = {}) {
   const started = now()
   const warn = options.warn || ((line) => process.stderr.write(`${line}\n`))
   const summaries = []
+  let pilot
   try {
     const repos = new Map(offeredRepos)
     offeredRepos.clear()
     const resolved = await Promise.resolve().then(() => options.resolveRepo?.()).catch(() => null)
     if (resolved) repos.set(slackDirFor(resolved), resolved)
-    for (const repoRoot of repos.values()) {
+    for (const [dir, repoRoot] of repos) {
       const summary = await deliverRepo(repoRoot, options, started, now, warn)
-      if (summary) summaries.push(summary)
+      if (summary) {
+        summaries.push(summary)
+        pilot ||= pilotBatch(dir, (options.env || process.env).BTRAIN_SLACK_PILOT_ROOT, now)
+      }
     }
+    pilot?.record("command", null, null, { start: started })
+    await pilot?.flush()
   } catch {
     // Delivery never reaches the command.
   }

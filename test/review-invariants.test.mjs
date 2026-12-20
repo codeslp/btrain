@@ -352,7 +352,7 @@ describe("spec 023 invariants", () => {
     assert.ok(firstSameLab.at >= 45 * MIN, `no same-lab dispatch while the other-lab reviewer progresses (at ${firstSameLab.at})`)
   })
 
-  it("2. elapsed wall time alone never assigns a same-lab reviewer; with no btrain process running the lane does not change", { skip: "WS5: the request loop (T028)" }, async () => { // btrain-allow: skipped-test
+  it("2. elapsed wall time alone never assigns a same-lab reviewer; with no btrain process running the lane does not change", async () => {
     const repo = await createReviewRepo()
     const update = await repo.btrain(needsReviewArgs({ dispatch: false }))
     assert.equal(update.code, 0, update.stderr)
@@ -577,7 +577,7 @@ describe("spec 023 invariants", () => {
       }
     })
 
-    it("in the PR body", { skip: "WS9: the tier in PR bodies (T043)" }, async () => { // btrain-allow: skipped-test
+    it("in the PR body", async () => {
       const { buildPrBody } = await import(new URL("../src/brain_train/pr-flow.mjs", import.meta.url))
       const body = buildPrBody({
         laneId: "a", owner: AGENTS.owner.name, reviewer: AGENTS.sameLab.name, objective: "Change the feature",
@@ -585,6 +585,91 @@ describe("spec 023 invariants", () => {
       })
       assert.match(body, /review tier: same-lab/i)
       assert.match(body, /other-lab-unavailable/)
+    })
+
+    it("publishes only a current verdict and fixed labels from this claim", async () => {
+      const { buildPrBody } = await import("../src/brain_train/pr-flow.mjs")
+      const head = "b".repeat(40)
+      const reviewer = "second"
+      const lane = { reviewer, owner: "first", reviewHead: head }
+      const events = [
+        { type: "claim" },
+        { type: "review-request", details: { requestId: "old", head: "0".repeat(40) } },
+        { type: "review-attempt", details: { requestId: "old", attemptId: "fix", head: "0".repeat(40),
+          reviewer: "third", tier: "other-lab" } },
+        { type: "fix-applied", actor: "third", details: { attemptId: "fix", fixBase: "0".repeat(40),
+          fixHead: "a".repeat(40), commits: ["a".repeat(40)] } },
+        { type: "fix-confirmed", actor: "first", details: { how: "amend", fixHead: "a".repeat(40),
+          confirmedCommits: ["a".repeat(40)] } },
+        { type: "review-request", details: { requestId: "one", head } },
+        { type: "review-attempt", details: { requestId: "one", attemptId: "two", head, reviewer,
+          tier: "same-lab", reason: "other-lab-unavailable" } },
+        { type: "resolve", actor: reviewer, details: { attemptId: "two" }, after: { status: "ready-for-pr" } },
+      ]
+      const render = rows => buildPrBody(lane, { events: rows, head })
+      assert.match(render(events), /review tier: same-lab/i)
+      assert.match(render(events), /other-lab-unavailable/)
+      assert.match(render(events), /reviewer fix: confirmed by owner at an earlier handoff/i)
+      assert.doesNotMatch(render(events.filter(e => e.type !== "fix-confirmed")), /reviewer fix/i)
+      for (const rows of [events.slice(0, -1), [...events, { type: "claim" }], [...events, events[5]],
+        [...events.slice(0, -1), { ...events.at(-1), actor: "someone-else" }]]) {
+        assert.doesNotMatch(render(rows), /review tier|reviewer fix/i)
+      }
+      assert.doesNotMatch(buildPrBody(lane, { events, head: "c".repeat(40) }), /review tier/i)
+      events[6].details.reason = "@private"
+      assert.doesNotMatch(render(events), /@private/)
+      events[6].details.tier = "other-lab"
+      assert.match(render(events), /review tier: other-lab/i)
+      assert.doesNotMatch(render(events), /fallback/i)
+    })
+
+    it("distinguishes a manual peer resolve with no recorded attempt", async () => {
+      const { buildPrBody } = await import("../src/brain_train/pr-flow.mjs")
+      const repo = await createReviewRepo({ prFlow: true, reviewers: ["otherLabA"] })
+      const head = await repo.head()
+      const update = await repo.btrain([...needsReviewArgs({ dispatch: false }), "--head", head])
+      assert.equal(update.code, 0, update.stderr)
+      const agent = AGENTS.otherLabA.name
+      const result = await repo.btrain(["handoff", "resolve", "--lane", "a", "--actor", agent,
+        "--summary", "Checked the change"], { agent })
+      assert.equal(result.code, 0, result.stderr)
+      const events = await repo.events()
+      const lane = events.findLast(event => event.type === "resolve").after
+      assert.equal(lane.status, "ready-for-pr")
+      const body = buildPrBody(lane, { events, head })
+      assert.match(body, /review tier: unrecorded/i)
+      assert.doesNotMatch(body, /fallback reason|reviewer fix/i)
+    })
+
+    it("renders a synthetic owner confirmation only after the fix head is pinned", async () => {
+      const { buildPrBody } = await import("../src/brain_train/pr-flow.mjs")
+      const head = "a".repeat(40)
+      const fixHead = "b".repeat(40)
+      const lane = { owner: "first", reviewer: "second", reviewHead: fixHead }
+      const events = [
+        { type: "claim" },
+        { type: "review-request", details: { requestId: "r", head } },
+        { type: "review-attempt", details: { requestId: "r", attemptId: "t", head,
+          reviewer: lane.reviewer, tier: "other-lab" } },
+        { type: "fix-applied", actor: lane.reviewer, details: { attemptId: "t", fixBase: head, fixHead, commits: [fixHead] } },
+        { type: "fix-confirmed", actor: lane.owner, after: { status: "ready-for-pr" },
+          details: { how: "confirm-fix", fixHead, confirmedCommits: [fixHead] } },
+      ]
+      const render = rows => buildPrBody(lane, { events: rows, head: fixHead })
+      assert.match(render(events), /review tier: other-lab/i)
+      assert.match(render(events), /reviewer fix: confirmed/i)
+      // Until WS7 repins the approved revision, the original review
+      // cannot authorize a new tip or supply its provenance.
+      const unpinned = buildPrBody({ ...lane, reviewHead: head }, { events, head: fixHead })
+      assert.doesNotMatch(unpinned, /review tier|reviewer fix/i)
+      for (const [index, patch] of [[2, { tier: "same-lab" }], [3, { attemptId: "stale" }],
+        [3, { fixBase: fixHead }], [4, { fixHead: head }], [4, { confirmedCommits: [] }], [4, { how: "amend" }]]) {
+        const invalid = structuredClone(events)
+        Object.assign(invalid[index].details, patch)
+        assert.doesNotMatch(render(invalid), /review tier|reviewer fix/i)
+      }
+      events.at(-1).actor = lane.reviewer
+      assert.doesNotMatch(render(events), /review tier|reviewer fix/i)
     })
   })
 
