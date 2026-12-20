@@ -460,18 +460,18 @@ JS
     now fails without changing events or locks. Re-run the registry audit
     before merge. L3, L4 and L10 remain subject to their own audit.
 
-16. **Draft under FR-5 hold.** The December 14 audit covered all 25
+16. **Draft under FR-5 hold.** The December 20 UTC audit covered all 25
     registrations, 16 event directories and one preserved advisory event.
     The same 11 historical gaps as entry 15 were reported. The 14-day
     minimum has elapsed. The following rows still have recent activity.
 
     | Row | Events | Latest event (UTC) | Seven-day bound (UTC) |
     | --- | ---: | --- | --- |
-    | L3 | 160 | 2026-12-13T04:52:09.879Z | 2026-12-20T04:52:09.879Z |
-    | L4 | 449 | 2026-12-14T17:03:42.100Z | 2026-12-21T17:03:42.100Z |
-    | L10 | 105 | 2026-12-14T04:19:12.239Z | 2026-12-21T04:19:12.239Z |
+    | L3 | 167 | 2026-12-18T06:01:31.705Z | 2026-12-25T06:01:31.705Z |
+    | L4 | 597 | 2026-12-20T05:40:11.925Z | 2026-12-27T05:40:11.925Z |
+    | L10 | 106 | 2026-12-20T04:43:00.504Z | 2026-12-27T04:43:00.504Z |
 
-    **Merge audit under the December 14 FR-5 amendment.** The table
+    **Merge audit under the December 20 UTC FR-5 amendment.** The table
     above preserves the full history. For this draft use the command's
     `authority` bounds below. Recheck all registrations and snapshots
     immediately before merge. A missing or invalid timestamp or any
@@ -483,12 +483,15 @@ JS
     | --- | ---: | --- | --- |
     | L3 enforced sources | 38 | 2026-11-20T03:08:39.035Z | 2026-11-27T03:08:39.035Z |
     | L4 actor checks | 54 | 2026-12-03T16:44:22.331Z | 2026-12-10T16:44:22.331Z |
-    | L10 all | 105 | 2026-12-14T04:19:12.239Z | 2026-12-21T04:19:12.239Z |
+    | L10 excluding proven repeats | 71 | 2026-12-14T04:19:12.239Z | 2026-12-21T04:19:12.239Z |
 
     A legitimate owner resume remains in the raw L4 history without
     extending the actor check window. Count uncertain cases, including
-    possible feedback returns by non-owners. The latest L10 event changed
-    the reviewer of a linked PR. That is a real enforcement conflict.
+    possible feedback returns by non-owners. Of 106 raw L10 events, 35 were owner
+    requests for another review with identical roles on the same PR.
+    The latest such event moved to a new review head without changing
+    authority. The latest blocking event changed the linked PR reviewer.
+    Repeat the audit using the amended classifier on this branch.
 
     Seed `1812621964` exposed an omitted owner check in implementation
     mode. A plain resolve from `ready-to-merge` runs `requirePrOwner`
@@ -520,8 +523,8 @@ JS
     the role warning branches in both paths of `patchHandoff` are dormant.
     Remove them together with the function span update in the separately
     maintained decomposition inventory. Explicit role flags still select
-    reassignment even if their values match. Row 19 covers status identity
-    without role flags.
+    reassignment except for the linked owner review repeat in FR-5.
+    Row 19 covers status identity without role flags.
 
 Mirror maintenance: after PR #33 the implementation mirror still accepted
 terminal PR outcomes from any status, so implementation mode reported a
@@ -605,7 +608,7 @@ that only carry another lane's reviewed work.
   clear by someone other than the responsible actor. Identity updates
   remain row 19. Other L4 advisories retain their separate window.
 - **Merge prerequisite** Re-run the FR-5 audit above and use the
-  `authority` bounds in entry 16. The December 14 audit places the earliest
+  `authority` bounds in entry 16. The December 20 UTC audit places the earliest
   possible merge at 2026-12-21T04:19:12.239Z, subject to later events.
   To check the original failing seed for regressions, expect no candidates from
   `BTRAIN_FORMAL_SEED=1060033892 BTRAIN_FORMAL_RUNS=15 npm run test:formal`.

@@ -85,7 +85,7 @@ import { getReviewPolicy } from "./review/review-config.mjs"
 import { collectReviewDoctorFindings } from "./review/doctor.mjs"
 import { activeAttempt, foldReviewRecord, formatReviewLine, reviewSummary } from "./review/record.mjs"
 import { checkReviewerLab, orderCandidates, sameLabReviewerRefusal } from "./review/labs.mjs"
-import { advisoryRowId, applyTransition, classifyTransitionEvent, formatAdvisoryWarning, getPrimaryTransition, mergeNextAction } from "./transitions.mjs"
+import { advisoryRowId, applyTransition, classifyTransitionEvent, formatAdvisoryWarning, getPrimaryTransition, mergeNextAction, repeatsLinkedReviewRoles } from "./transitions.mjs"
 import { codexPeerReviewArgs, codexPeerVerdictArgs, requirePrOwner, validateDispatchedVerdict } from "./local_review.mjs"
 import { collectRuntimeAgentHints } from "./runtime_agent_hints.mjs"
 import { collectSlackDoctorFindings, offerDispatchFailure, offerWorkflowEvent } from "./slack/index.mjs"
@@ -5858,8 +5858,13 @@ async function resolveReassignInputs(repoRoot, config, { laneId = "", existingCu
       reviewerLabAllowed = true
     }
   }
+  // Preserve history and the publication-time recheck for explicit roles.
+  // Only the extra row 20 gate is redundant on an exact linked re-review.
+  const repeat = reassigning && transitionEvent === "handoff update --status"
+    && repeatsLinkedReviewRoles(existingCurrent, { ...existingCurrent, ...updates }, actor, [...authorHistory])
   return {
     reassigning,
+    checkRoleChange: reassigning && !repeat,
     ownerChanged,
     reviewerIsPriorAuthor,
     // Both identities must exist and differ; an empty identity never counts as distinct.
@@ -6955,7 +6960,7 @@ async function patchHandoff(repoRoot, options) {
         : false
       // A role change bundled with another mutation still meets the row 20
       // guards. A rejected reassignment also stops the primary transition.
-      const roleAdvisory = reassign.reassigning && transitionEvent !== "handoff update --reassign"
+      const roleAdvisory = reassign.checkRoleChange && transitionEvent !== "handoff update --reassign"
         ? advisoryRowId(applyTransition(existingCurrent, "handoff update --reassign", {
             to: existingCurrent.status,
             actor: resolvedActor,
@@ -7301,7 +7306,7 @@ async function patchHandoff(repoRoot, options) {
   const singlePrFlowChangesRequested = existingCurrent.status === "changes-requested"
     ? enteredChangesRequestedViaPrPoll(await readWorkflowEvents(repoRoot, config, ""), existingCurrent)
     : false
-  const singleRoleAdvisory = singleReassign.reassigning && transitionEvent !== "handoff update --reassign"
+  const singleRoleAdvisory = singleReassign.checkRoleChange && transitionEvent !== "handoff update --reassign"
     ? advisoryRowId(applyTransition(existingCurrent, "handoff update --reassign", {
         to: existingCurrent.status,
         actor: resolvedActor,

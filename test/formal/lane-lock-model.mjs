@@ -400,8 +400,14 @@ export class LaneLockModel {
   }
 
   // spec 002 PR-flow states and actors + spec 005 FR-7 / FR-11.
-  update({ lane, actor, status, pr, reason }) {
+  update({ lane, actor, status, pr, reason, repeatRoles }) {
     const s = this.lane(lane)
+    // Linked re-review witness only. A genuine reassignment is forbidden.
+    if (repeatRoles && (!s.prNumber || !["in-progress", "changes-requested"].includes(s.status)
+        || status !== "needs-review" || actor !== s.owner || s.authors.includes(s.reviewer)
+        || (repeatRoles.owner ?? s.owner) !== s.owner || (repeatRoles.reviewer ?? s.reviewer) !== s.reviewer)) {
+      return this.#reject("invalid-linked-review-repeat")
+    }
     if (status === "resolved") return this.#reject("resolved-via-update-forbidden")
     // spec 002 "Local peer review before a PR": a hand-run `--pr` is a PR
     // acquisition, so it needs the lane's own recorded authorization — a peer

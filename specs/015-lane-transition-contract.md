@@ -278,8 +278,23 @@ only, count the L3 sources being enforced (`in-progress`, `changes-requested`)
 and the L4 actor checks being enforced (resume, repair clear, initial link,
 feedback return). Use the recorded actor and pre-write roles. Count uncertain
 events against the window. Assume linked PR feedback for an ambiguous return.
-Do not infer delegation or an override. Count all L10 events, including
-linked-PR reassignments. Keep reporting the unfiltered totals for every row.
+Do not infer delegation or an override. Keep reporting the unfiltered totals for every row.
+
+**Linked review identity amendment (2026-12-20 UTC).** Count every L10
+except a proven repetition of existing roles bundled with an owner request
+for review. In both lane modes this is a status update, not a row 20
+reassignment. The source is `in-progress` or `changes-requested`, the target
+is `needs-review`, and the actor is the recorded owner. Both nonempty role
+names and the positive PR number must match exactly before and after.
+Author history must include the owner and exclude the reviewer, comparing
+identities without regard to case. All ordinary status, local review,
+publication and author checks remain in force. Explicit role-only commands,
+a new link and actual reassignments retain their existing guards.
+
+For historical events require an update, the L10 role advisory, the status
+transition and its requested target, matching actor and acting agent, and
+`ownerChanged: false`. Missing, contradictory or ambiguous evidence counts
+against the window. Keep the raw record, including every other advisory.
 The 14-day minimum, 7-day window, evidence gap handling and pre-merge
 registry audit still apply. No transition changes designation as a result.
 

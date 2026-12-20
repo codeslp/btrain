@@ -280,6 +280,7 @@ async function runReal(repo, cmd, actor) {
           lane: cmd.lane,
           actor,
           status: cmd.status,
+          ...(cmd.repeatRoles || {}),
           "no-dispatch": true,
           ...(cmd.status === "pr-review" ? { pr: PR_NUMBER } : {}),
           ...(cmd.status === "repair-needed" ? { "reason-code": cmd.reason || "invalid-handoff" } : {}),
@@ -375,6 +376,7 @@ function applyModel(model, cmd, actor) {
         lane: cmd.lane,
         actor,
         status: cmd.status,
+        repeatRoles: cmd.repeatRoles,
         pr: cmd.status === "pr-review" ? PR_NUMBER : undefined,
         reason: cmd.status === "repair-needed" ? cmd.reason || "invalid-handoff" : undefined,
       })
@@ -1285,6 +1287,9 @@ for (const mode of ["contract", "implementation"]) {
       [update("pr-review", "owner")],
       [{ t: "prOutcome", lane: "x", actorSel: "owner", outcome: "feedback" }],
       [update("pr-review"), /Local peer review must finish/],
+      [{ ...xInReview, repeatRoles: { reviewer: "gamma" } }, /L10/],
+      [{ ...xInReview, actorSel: "reviewer", repeatRoles: { reviewer: "beta" } }, /L10/],
+      [{ ...xInReview, repeatRoles: { owner: "alpha", reviewer: "beta" } }],
     ]
     const { designatedTally, candidateTally, trace } = await executeSequence(mode, cases.map(([cmd]) => cmd))
     assert.equal(designatedTally.size, 0)

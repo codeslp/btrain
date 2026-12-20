@@ -20,7 +20,7 @@ import {
 const execFileAsync = promisify(execFile)
 
 describe("lane transition contract", () => {
-  it("audits only the L3/L4 actor slices but counts uncertain evidence and every L10", () => {
+  it("audits only the L3/L4 actor slices and counts uncertain evidence", () => {
     const event = (status, to, actor = "writer") => ({
       before: { status, owner: "writer", repairOwner: "peer" }, after: { status: to }, actor,
     })
@@ -44,6 +44,37 @@ describe("lane transition contract", () => {
         assert.equal(blocksAuthorityRollout(id, incomplete), true)
       }
     }
+  })
+
+  it("excludes only proven linked owner re-review repeats from the L10 clock", () => {
+    const roles = { owner: "writer", reviewer: "peer", prNumber: "7" }
+    const repeat = {
+      type: "update", actor: "writer",
+      before: { ...roles, status: "in-progress" },
+      after: { ...roles, status: "needs-review" },
+      details: {
+        transitionEvent: "handoff update --status", requestedStatus: "needs-review",
+        "role-advisory": "L10", actingAgent: "writer", ownerChanged: false, authorHistory: ["writer"],
+      },
+    }
+    const blocks = change => blocksAuthorityRollout("L10", { ...repeat, ...change })
+    assert.equal(blocks({}), false)
+    assert.equal(blocks({ before: { ...roles, status: "changes-requested" } }), false)
+    for (const actor of ["peer", "other", ""]) assert.equal(blocks({ actor }), true)
+    for (const field of ["owner", "reviewer", "prNumber", "status"]) {
+      for (const side of ["before", "after"]) {
+        for (const value of ["changed", "", null, undefined]) {
+          assert.equal(blocks({ [side]: { ...repeat[side], [field]: value } }), true)
+        }
+      }
+    }
+    for (const patch of [
+      { ownerChanged: true }, { ownerChanged: undefined }, { actingAgent: "peer" },
+      { authorHistory: ["writer", "PEER"] }, { authorHistory: [] }, { authorHistory: ["writer", null] },
+      { transitionEvent: "handoff update --reassign" }, { requestedStatus: "" }, { "role-advisory": undefined },
+    ]) assert.equal(blocks({ details: { ...repeat.details, ...patch } }), true)
+    assert.equal(blocks({ type: "claim" }), true)
+    assert.equal(blocks({ details: undefined }), true)
   })
 
   it("contains the 21 contract rows, 15 legacy rows, and one system row", () => {

@@ -383,7 +383,7 @@ describe("local peer-review workflow", () => {
     })
   })
 
-  it("allows single-lane re-review with an inferred peer but refuses explicit roles on a linked PR", async () => {
+  it("allows single-lane re-review with an unchanged peer but refuses linked role changes", async () => {
     await withRepo(async ({ repo, home, headA, baseSha }) => {
       await git(repo, "remote", "add", "upstream", "https://github.com/o/r.git")
       const handoff = (args, agent = "alpha") => btrain(["handoff", ...args], { cwd: repo, home, agent })
@@ -399,10 +399,12 @@ describe("local peer-review workflow", () => {
         await setReview("CHANGES_REQUESTED")
         await runPrPoll(repo, { actor: "alpha", apply: true })
         assert.equal((await laneA(repo)).status, "changes-requested")
-        const explicit = await handoff([...review, "--reviewer", "beta"])
+        const explicit = await handoff([...review, "--reviewer", "gamma"])
         assert.notEqual(explicit.code, 0)
         assert.match(explicit.stderr, /L10/)
         assert.equal((await laneA(repo)).status, "changes-requested")
+        await accept([...review, "--reviewer", "beta"])
+        assert.equal((await laneA(repo)).reviewer, "beta")
         // Preserve the recorded identity across a display-case change.
         const config = path.join(repo, ".btrain", "project.toml")
         await fs.writeFile(config, (await fs.readFile(config, "utf8")).replaceAll('"beta"', '"BETA"'))
@@ -454,6 +456,14 @@ describe("local peer-review workflow", () => {
       await withGitHub(repo, headA, baseSha, async ({ setReview }) => {
         await setReview("CHANGES_REQUESTED")
         await poll(repo, { apply: true })
+        const resume = await btrain(["handoff", "update", "--lane", "a", "--status", "in-progress"], { cwd: repo, home, agent: "alpha" })
+        assert.equal(resume.code, 0, resume.stderr)
+        const repeat = await btrain(["handoff", "update", "--lane", "a", "--status", "needs-review",
+          "--owner", "alpha", "--reviewer", "beta", "--base", "main", "--no-dispatch", ...REVIEW_CONTEXT],
+          { cwd: repo, home, agent: "alpha" })
+        assert.equal(repeat.code, 0, repeat.stderr)
+        assert.equal((await laneA(repo)).reviewer, "beta")
+        assert.equal((await readLaneEvents(repo, "a")).at(-1).details["role-advisory"], undefined)
         const config = path.join(repo, ".btrain", "project.toml")
         const original = await fs.readFile(config, "utf8")
         for (const name of ["BETA", "delta"]) {

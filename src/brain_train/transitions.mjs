@@ -316,10 +316,32 @@ function unauthorizedUpdate(state, input) {
   return (resume || link) && !actorMatches("owner", state, input.actor)
 }
 
+// A linked owner's review request can restate the current roles. Keep this
+// check identical for live writes and historical evidence. Missing evidence
+// must never convert a reassignment into a status-only update.
+export function repeatsLinkedReviewRoles(before, after, actor, authors) {
+  const identity = name => typeof name === "string" && name.length > 0 && name.trim() === name
+  if (!["in-progress", "changes-requested"].includes(before?.status) || after?.status !== "needs-review") return false
+  const { owner, reviewer, prNumber } = before
+  if (!identity(owner) || !identity(reviewer) || actor !== owner) return false
+  if (typeof prNumber !== "string" || !/^[1-9][0-9]*$/.test(prNumber)) return false
+  if (owner !== after.owner || reviewer !== after.reviewer || prNumber !== after.prNumber) return false
+  if (!Array.isArray(authors) || !authors.length || !authors.every(identity)) return false
+  const keys = authors.map(name => name.toLowerCase())
+  return keys.includes(owner.toLowerCase()) && !keys.includes(reviewer.toLowerCase())
+}
+
 // Spec 015 FR-5, ledger entry 16. Classify historical advisories for
 // this rollout only. Never infer delegation, override or the absence of
 // PR feedback from a snapshot that cannot establish those facts.
 export function blocksAuthorityRollout(id, event) {
+  if (id === "L10") {
+    const details = event?.details
+    return event?.type !== "update" || details?.["role-advisory"] !== "L10"
+      || details.transitionEvent !== "handoff update --status" || details.requestedStatus !== "needs-review"
+      || details.ownerChanged !== false || details.actingAgent !== event.actor
+      || !repeatsLinkedReviewRoles(event.before, event.after, event.actor, details.authorHistory)
+  }
   if (id !== "L3" && id !== "L4") return true
   const { before, after, actor } = event
   if (!ALL_STATUSES.includes(before?.status) || !ALL_STATUSES.includes(after?.status)) return true
