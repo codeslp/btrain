@@ -125,8 +125,9 @@ resync by a non-owner (`resync-requires-owner`).
    `pr-review` and `ready-to-merge` writes, and manual `ready-for-pr`
    entry, are rejected from every source. Both modes share the rule, so
    `pr-review-from-invalid-status` and `ready-to-merge-requires-clear-bots`
-   are no longer candidate labels. The `needs-review` half stays advisory
-   under L3.
+   are no longer candidate labels. L3 also refuses `needs-review` from
+   `repair-needed` under FR-29. Clear the repair before requesting review.
+   Other unretired sources remain advisory.
 8. `patchHandoff` crashes with a raw `ENOENT` (not a `BtrainError`) when the
    lane has never been claimed. **Closed (WS2/WS3):** a missing lane handoff
    file is a `BtrainError` naming the restore step in `patchHandoff`,
@@ -518,7 +519,7 @@ JS
     repair owner can still cause the loop to nominate the lane owner, but
     that nomination cannot authorize a repair clear. The L4 repair check
     covers the exit to `in-progress` only. The separate L3 transition from
-    repair to `needs-review` remains advisory.
+    repair to `needs-review` remained advisory until entry 18.
     Neither a manual role flag nor `assignBackupReviewer` may reassign that
     linked lane. Outage evidence and fallback retain their own gates.
     A link update without an explicit PR number can reuse an existing
@@ -576,6 +577,7 @@ JS
 
     | Row | Records | Finding and supported path |
     | --- | ---: | --- |
+    | L4 | 1 | A historical AI Sales lane owner resumed work from repair without being its recorded repair owner. Entry 16 already requires the repair owner, system or authorized override for row 14. |
     | L4 | 1 | Seed 1060033892 exposed a direct repair exit to review. One historical AI Sales owner update used it. L3 now refuses this source for every actor. The repair owner clears to `in-progress` under row 14 before the owner requests review under row 2. Audit these exits under L4, their historical event label. |
     | L4 | 96 | Manual writes into the PR flow, or into an unrecorded target. Reach `ready-for-pr` through the reviewer's `btrain handoff resolve` or the evidenced outage fallback (row 21), link the PR with `btrain pr create` (row 7), return after bot feedback with `handoff update --status pr-review` (row 12), and let `btrain pr poll --apply` record merge readiness. |
     | L4 | 0 | No remaining manual merge readiness from `in-progress` or `needs-review`, the entry 17 slice. |
