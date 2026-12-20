@@ -23,7 +23,8 @@ description: "Use only when the user explicitly asks to stage, commit, push, and
    the verified files. Review their diff and run the project checks. Use
    `git commit --only -m "$MESSAGE" -- <verified-file-paths>` with exact files.
    Leave unrelated staged entries intact.
-3. Check the repo instructions and btrain configuration. In a managed repo,
+3. Check the repo instructions and btrain configuration. In unmanaged repos,
+   continue with steps 4–8. Only in a btrain-managed repo,
    follow local review gates and check `btrain status`. Skip steps 6–8.
    If PR flow is disabled, report lane status and stop. If enabled, prepare
    the body in steps 4–5, then use only authorized btrain PR commands once
@@ -33,7 +34,8 @@ description: "Use only when the user explicitly asks to stage, commit, push, and
    including lowercase names. Follow the repo's selection rule or ask if ambiguous.
 5. Prepare the body in a temporary file with real newlines. Fill the template or
    describe the problem, effect, changes, verification and remaining risks.
-6. For a direct GitHub flow, push the current branch with tracking. Stop and
+6. For a direct GitHub flow, set `BRANCH=$(git branch --show-current)` and stop
+   on error or an empty name. Push the current branch with tracking. Stop and
    report push errors. Run `gh pr list --state open --head "$BRANCH" --json number,headRepositoryOwner,baseRefName,isDraft,url`.
    Verify the source repository and intended base. Stop on lookup failure or
    ambiguity. Only a successful lookup with no matching open PR permits creation.

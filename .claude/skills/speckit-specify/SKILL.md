@@ -42,14 +42,17 @@ Given that feature description, do this:
    a feature is active. Update only when the user targets an existing spec or
    asks to revise a feature. Ask if intent or target is ambiguous.
 
-   For an update, skip both creation paths. Resolve the named target first.
-   Use `feature_directory` from `.specify/feature.json` only for an explicit
-   request to revise the current feature. For a directory, set `FEATURE_DIR`
-   to it and `SPEC_FILE` to `FEATURE_DIR/spec.md`. For a file, set `SPEC_FILE`
-   to it and `FEATURE_DIR` to its parent. Stop if the spec is missing.
-   Read the spec and stay on the current branch. In projects using the feature
-   pointer, after a successful update of a named feature, set `feature_directory`
-   to its directory while preserving unrelated keys.
+   For an update, skip both creation paths. Honor an explicit path.
+   For a feature name, find a unique match under `specs/`. Ask if ambiguous.
+   For a revision request without a target, use `feature_directory` from
+   `.specify/feature.json` or ask which spec to edit if no feature is active.
+   For a directory, set `FEATURE_DIR` to it and `SPEC_FILE` to `FEATURE_DIR/spec.md`.
+   For a file, set `SPEC_FILE` to it and `FEATURE_DIR` to its parent.
+   Stop if the spec is missing. Read it and stay on the current branch.
+   If the user requested a feature switch, update the pointer after the edit
+   and preserve unrelated keys. Otherwise retain the active feature. If it
+   differs from the edited target, report both paths and carry the explicit
+   target into follow-up steps. Stop if a resolver selects a different feature.
 
    For a new spec only, choose one creation path.
 
