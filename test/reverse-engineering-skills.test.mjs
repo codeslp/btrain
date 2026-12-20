@@ -231,7 +231,7 @@ describe("bundled reverse-engineering skills", () => {
       const text = await read("clean-room-rebuild")
       assert.doesNotMatch(text, /list of matching strings from \*our\* code goes back to the build side/)
       assert.match(text, /nothing about it goes to the build side: not the text, not file paths or line numbers, not the patch/)
-      assert.match(text, /After the build lane releases its locks, the firewall reviewer rewrites each match/)
+      assert.match(text, /Inside the build lane's existing locks, the firewall reviewer rewrites each match/)
       assert.match(text, /no build session may read the branch's history or diffs/)
       assert.match(text, /squash-merge the branch after the rewrite/)
       assert.match(text, /From the scan on, no build session may read/)
@@ -240,6 +240,11 @@ describe("bundled reverse-engineering skills", () => {
       assert.match(text, /Never record the pre-squash branch head anywhere/)
       assert.match(text, /update any test or fixture that asserts a rewritten string, then run the full suites on the rewritten tree/)
       assert.match(text, /repeat the scan, the rewrite and the full suites over the whole tree/)
+      assert.match(text, /the rewrite happens in the build lane itself, before that lane goes to review/, "a lane keeps its locks until its PR merges")
+      assert.match(text, /reassign the build lane's owner to the firewall reviewer/)
+      assert.match(text, /a lane claim still needs `--files`, so the study lane locks one reserved repo path/)
+      assert.doesNotMatch(text, /study lane has no repo files to lock/)
+      assert.doesNotMatch(text, /separate rewrite lane/)
     })
 
     it("does not count unknown evidence as a pass", async () => {
