@@ -125,6 +125,16 @@ describe("bundled review skills", () => {
 // Review finding 6 (fowler-culinary-site PR #16): pre-handoff and
 // speckit-formal named different formal-advisory commands. Both must give the
 // same writer sequence and leave the disposition citation to the reviewer.
+describe("pre-handoff checks the lane the way needs-review does", () => {
+  for (const surface of SURFACES) {
+    it(`${surface}/pre-handoff accepts a changes-requested lane and checks the committed diff`, async () => {
+      const text = await fs.readFile(path.resolve(surface, "pre-handoff", "SKILL.md"), "utf8")
+      assert.match(text, /`in-progress` or `changes-requested`/, "the owner hands a changes-requested lane to needs-review")
+      assert.match(text, /git diff <Base>\.\.\.HEAD -- <locked files>/, "a committed lane has a clean tree")
+    })
+  }
+})
+
 describe("pre-handoff and speckit-formal share one formal-advisory sequence", () => {
   const steps = [
     "`btrain formal doctor`",

@@ -13,9 +13,9 @@ Block bad review handoffs before they reach the reviewer.
 
 ## Workflow
 
-1. Run `btrain handoff` and confirm the lane is yours, still `in-progress`, and the locked files match the work you actually did.
+1. Run `btrain handoff` and confirm the lane is yours, `in-progress` or `changes-requested` (the owner hands either one to `needs-review`), and the locked files match the work you actually did.
 2. If needed, run `btrain locks` or `btrain status` to confirm lane and lock state. Do not read `HANDOFF_*.md` directly.
-3. Check the locked-file diff with `git diff -- <locked files>`. If the diff is empty, whitespace-only, or superseded by a priority change, do not hand it off. Mark it stale or keep working.
+3. Check the locked-file diff that `needs-review` reviews, the committed change plus any uncommitted edits: `git diff <Base>...HEAD -- <locked files>` and `git diff -- <locked files>`. If both are empty, whitespace-only, or superseded by a priority change, do not hand it off. Mark it stale or keep working.
 4. **Context receipt gate** — classify the lane with `context-scout`:
    - For `none`, record in `--preflight` why current local evidence fully answers the task.
    - For `targeted` or `deep`, confirm the receipt names questions, cited sources,
