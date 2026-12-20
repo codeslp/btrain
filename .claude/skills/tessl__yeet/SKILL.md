@@ -22,6 +22,8 @@ description: "Use only when the user explicitly asks to stage, commit, push, and
    Review the diff, run the project checks and commit the verified changes.
 3. In a btrain repo, follow the lane's local review and PR gates. Use the authorized
    btrain PR commands when PR flow is enabled. Do not push or open a PR early.
+   In that flow, prepare the body in steps 4–5, then use btrain and return the
+   lane status and PR URL when available. Skip steps 6–8.
 4. From the repository root, look for a GitHub PR template in `.github/`, the
    root or `docs/`. Check both single files and `PULL_REQUEST_TEMPLATE/` directories,
    including lowercase names. Follow the repo's selection rule or ask if ambiguous.

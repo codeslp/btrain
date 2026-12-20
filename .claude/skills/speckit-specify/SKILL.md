@@ -38,8 +38,13 @@ Given that feature description, do this:
      - "Create a dashboard for analytics" → "analytics-dashboard"
      - "Fix payment processing timeout bug" → "fix-payment-timeout"
 
-2. **Resolve the feature once**. For an update, locate the requested existing spec
-   and preserve its content. For a new spec, use the installed project layout.
+2. **Resolve the feature once**. For an update, skip both creation paths.
+   Use the requested spec file or feature directory. Without an explicit target,
+   resolve the requested feature or use `feature_directory` in `.specify/feature.json`.
+   Ask if ambiguous. Stop if the spec is missing. Set `SPEC_FILE` to its path and
+   `FEATURE_DIR` to its parent. Read the spec and leave the branch and feature pointer unchanged.
+
+   For a new spec only, choose one creation path.
 
    - When the resolver is installed, run
      `bash .specify/scripts/bash/resolve-template.sh spec-template --json`.
@@ -56,7 +61,7 @@ Given that feature description, do this:
      `bash .specify/scripts/bash/create-new-feature.sh --json --short-name "<short-name>" "$ARGUMENTS"`
      once for a new feature. Read `BRANCH_NAME` and `SPEC_FILE` from its JSON.
 
-3. Set `SPEC_FILE` to the resolved spec path and `FEATURE_DIR` to its parent. Use the composed template when
+3. For a new spec only, set `SPEC_FILE` to the resolved spec path and `FEATURE_DIR` to its parent. Use the composed template when
    available. For older projects, use `.specify/templates/spec-template.md`.
 
 4. Follow this execution flow:
@@ -85,7 +90,7 @@ Given that feature description, do this:
     7. Identify Key Entities (if data involved)
     8. Return: SUCCESS (spec ready for planning)
 
-5. Write the specification to SPEC_FILE using the template structure, replacing placeholders with concrete details derived from the feature description (arguments) while preserving section order and headings.
+5. For an update, edit the existing spec in place. Preserve everything outside the requested changes. For a new spec, write the specification to SPEC_FILE using the template structure, replacing placeholders with concrete details derived from the feature description (arguments) while preserving section order and headings.
 
 6. **Specification Quality Validation**: After writing the initial spec, validate it against quality criteria:
 
@@ -179,7 +184,7 @@ Given that feature description, do this:
 
    d. **Update Checklist**: After each validation iteration, update the checklist file with current pass/fail status
 
-7. Report completion with branch name, spec file path, checklist results, and readiness for the next phase (`/speckit.clarify` or `/speckit.plan`).
+7. Report the branch only if the legacy script created one. Include the spec file path, checklist results, and readiness for the next phase (`/speckit.clarify` or `/speckit.plan`).
 
 Only the legacy creation script may also create and check out a branch.
 

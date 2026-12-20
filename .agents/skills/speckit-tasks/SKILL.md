@@ -24,6 +24,8 @@ Consider the user input before proceeding, when it is not empty.
 1. **Setup**: Run `bash .specify/scripts/bash/setup-tasks.sh --json` from the repo root.
    If that script is absent, use `bash .specify/scripts/bash/check-prerequisites.sh --json`.
    Parse FEATURE_DIR and AVAILABLE_DOCS. Stop if the installed script fails.
+   Retain `TASKS_TEMPLATE_CONTENT` and `TASKS_TEMPLATE` from the JSON for step 4.
+   Stop if a supplied template field is empty. Use legacy fallback only for older scripts.
 
 2. **Load design documents**: Read from FEATURE_DIR:
    - **Required**: plan.md (tech stack, libraries, structure), spec.md (user stories with priorities)
