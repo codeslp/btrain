@@ -82,11 +82,11 @@ import { needsReviewGateScope } from "./needs_review_gate.mjs"
 import { withReviewDispatch } from "./review/request.mjs"
 import { exited as groupExited } from "./review/request-lock.mjs"
 import { isReviewerChange, writeReviewDispatchAttempt } from "./review/dispatch-attempt.mjs"
-import { manualVerdictId, reviewRound, runAssignedReview, verifyAttempt, verifyManualVerdict } from "./review/continuity.mjs"
+import { runAssignedReview, verdictAttempt, verifyAttempt, verifyManualVerdict } from "./review/continuity.mjs"
 import { getReviewPolicy } from "./review/review-config.mjs"
 import { collectReviewDoctorFindings } from "./review/doctor.mjs"
 import { prepareSameLabPeerRunner, freshReviewParentEnv } from "./review/fresh-session.mjs"
-import { activeAttempt, foldReviewRecord, formatReviewLine, reviewSummary } from "./review/record.mjs"
+import { formatReviewLine, reviewSummary } from "./review/record.mjs"
 import { checkReviewerLab, orderCandidates, sameLabReviewerRefusal } from "./review/labs.mjs"
 import { advisoryRowId, applyTransition, classifyTransitionEvent, formatAdvisoryWarning, getPrimaryTransition, mergeNextAction, repeatsLinkedReviewRoles } from "./transitions.mjs"
 import { codexPeerReviewArgs, codexPeerVerdictArgs, requirePrOwner, validateDispatchedVerdict } from "./local_review.mjs"
@@ -6346,19 +6346,16 @@ async function updateHandoff(repoRoot, updates, options = {}) {
       delegationPacket: parseDelegationPacketSection(existingContent),
     }
     if (["resolve", "request-changes"].includes(options.eventType)
-      && (existingCurrent.status === "needs-review" || options.expectedPickupId || process.env.BTRAIN_PEER_REVIEW === "1")) {
+      && (existingCurrent.status === "needs-review" || options.expectedAttempt || process.env.BTRAIN_PEER_REVIEW === "1")) {
       const laneId = options.laneId || ""
       const events = await readWorkflowEvents(repoRoot, config, laneId)
-      const last = eventsSinceLastClaim(events).findLast(e => e.type === "review-attempt")
-      const dispatched = process.env.BTRAIN_PEER_REVIEW === "1"
-      const pickupId = manualVerdictId(events)
-      if ((pickupId || options.expectedPickupId) && pickupId !== options.expectedPickupId) {
-        throw new Error("Manual review changed while publishing. Recheck the lane before continuing.")
+      const current = verdictAttempt(events, existingCurrent, options.actorLabel)
+      if (current?.id !== options.expectedAttempt?.id || current?.pickup !== options.expectedAttempt?.pickup
+        || current?.matches === false) {
+        throw new Error("Review attempt changed while publishing. Recheck the lane before continuing.")
       }
-      const dispatchedRound = (dispatched && reviewRound().id)
-        || (last?.details?.nonce && (dispatched || activeAttempt(foldReviewRecord(events))))
-      if (pickupId || dispatchedRound) {
-        const verify = pickupId ? verifyManualVerdict : verifyAttempt
+      if (current) {
+        const verify = current.pickup ? verifyManualVerdict : verifyAttempt
         const bound = await verify({
           repoRoot, config: await readProjectConfig(repoRoot), laneId, lane: existingCurrent,
           actor: options.actorLabel, events,
@@ -7549,6 +7546,8 @@ async function requestChangesHandoff(repoRoot, options) {
       ? parseCurrentSection(await readText(overrideHandoffPath))
       : await readCurrentState(repoRoot)
 
+  const expectedAttempt = existingCurrent.status === "needs-review"
+    ? verdictAttempt(await readWorkflowEvents(repoRoot, config, laneId), existingCurrent, resolvedActor) : undefined
   const validateRequestChanges = (source) => {
     validateDispatchedVerdict(source, resolvedActor)
     if (source.status !== "needs-review") {
@@ -7574,6 +7573,7 @@ async function requestChangesHandoff(repoRoot, options) {
     // spec 023 WS3: L15 is retired. A request for changes with no recorded
     // reviewer or no verified actor is refused by the gate (TransitionRejection).
     applyTransition(source, "handoff request-changes", {
+      attemptMatches: expectedAttempt?.matches,
       to: "changes-requested",
       actor: resolvedActor,
       reasonCode: reasonMetadata.reasonCode,
@@ -7581,7 +7581,6 @@ async function requestChangesHandoff(repoRoot, options) {
     return reasonMetadata
   }
   validateRequestChanges(existingCurrent)
-  const expectedPickupId = manualVerdictId(await readWorkflowEvents(repoRoot, config, laneId))
 
   const requestChangesLastUpdated = `${actorLabel} ${formatIsoTimestamp()}`
   let updatedCurrent
@@ -7609,7 +7608,7 @@ async function requestChangesHandoff(repoRoot, options) {
         reviewResponseSummary: options.summary,
         config,
         eventType: "request-changes",
-        expectedPickupId,
+        expectedAttempt,
         laneId,
         eventDetails: {
           summary: options.summary,
@@ -7804,8 +7803,8 @@ async function resolveHandoff(repoRoot, options) {
     existingCurrent = await readCurrentState(repoRoot)
   }
 
-  const expectedPickupId = existingCurrent.status === "needs-review"
-    ? manualVerdictId(await readWorkflowEvents(repoRoot, config, laneId)) : ""
+  const expectedAttempt = existingCurrent.status === "needs-review"
+    ? verdictAttempt(await readWorkflowEvents(repoRoot, config, laneId), existingCurrent, resolvedActor) : undefined
   validateDispatchedVerdict(existingCurrent, resolvedActor)
   if (prFlow.enabled && existingCurrent.status === "ready-to-merge") {
     requirePrOwner(config, existingCurrent, {
@@ -7904,6 +7903,7 @@ async function resolveHandoff(repoRoot, options) {
         })
       }
       applyTransition(latestCurrent, "handoff resolve", {
+        attemptMatches: expectedAttempt?.matches,
         to: "ready-for-pr",
         actor: resolveActor,
         prFlowEnabled: true,
@@ -7927,7 +7927,7 @@ async function resolveHandoff(repoRoot, options) {
           reviewResponseSummary: options.summary,
           config,
           eventType: "resolve",
-          expectedPickupId,
+          expectedAttempt,
           laneId,
           eventDetails: {
             summary: options.summary || "",
@@ -7976,6 +7976,7 @@ async function resolveHandoff(repoRoot, options) {
     }
     const terminalEvent = options.viaPrOutcome === true ? "pr-poll" : "handoff resolve"
     const terminalTransition = applyTransition(latestCurrent, terminalEvent, {
+      attemptMatches: expectedAttempt?.matches,
       to: "resolved",
       actor: resolveActor,
       prFlowEnabled: prFlow.enabled,
@@ -8015,7 +8016,7 @@ async function resolveHandoff(repoRoot, options) {
         reviewResponseSummary: options.summary,
         config,
         eventType: "resolve",
-        expectedPickupId,
+        expectedAttempt,
         laneId,
         eventDetails: {
           summary: options.summary || "",

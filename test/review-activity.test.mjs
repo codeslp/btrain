@@ -10,7 +10,7 @@ import {
   recordReviewActivity,
 } from "../src/brain_train/review/activity.mjs"
 import { foldReviewRecord } from "../src/brain_train/review/record.mjs"
-import { manualVerdictId, verifyManualVerdict } from "../src/brain_train/review/continuity.mjs"
+import { manualVerdictId, verdictAttempt, verifyManualVerdict } from "../src/brain_train/review/continuity.mjs"
 
 const HEAD = "a".repeat(40)
 const FIX_HEAD = "b".repeat(40)
@@ -384,6 +384,27 @@ describe("manual pickup under the handoff lock", () => {
     assert.equal(out.tier, "other-lab")
     assert.equal(out.requestId, "r1")
     assert.equal(out.deadline, events[2].details.deadline)
+  })
+
+  it("tracks the active reviewer, head and request for verdict transitions", async t => {
+    const { lane, events, run } = await fixture(t)
+    assert.equal(verdictAttempt(events, lane, "peer"), undefined)
+    await run()
+    const { attemptId } = events.at(-2).details
+    const check = (history = events, current = lane, actor = "peer") => verdictAttempt(history, current, actor)
+    assert.deepEqual(check(), { id: attemptId, pickup: true, matches: true })
+    assert.equal(check(events, lane, "writer").matches, false)
+    assert.equal(check(events, { ...lane, reviewHead: "b".repeat(40) }).matches, false)
+    assert.equal(check(events, { ...lane, reviewer: "local" }).matches, false)
+    const ended = ev("review-attempt-ended", { details: { attemptId, outcome: "stopped-at-max" } })
+    assert.equal(check([...events, ended]).matches, false)
+    const next = structuredClone(events.at(-2))
+    next.details.attemptId = "next"
+    const replacement = check([...events, next])
+    assert.equal(replacement.id, "next")
+    assert.notEqual(replacement.id, attemptId)
+    next.details.requestId = "old-request"
+    assert.equal(check([...events, next]).matches, false)
   })
 
   it("separates manual attempts by round and rejects stale event order", async t => {

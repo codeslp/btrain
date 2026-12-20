@@ -44,7 +44,7 @@ async function git(cwd, ...args) {
 
 // Lane a claimed by alpha, in needs-review, with an open review attempt for
 // beta, as a dispatch writes it (WS5 writes it for real).
-async function withReviewLane(fn) {
+async function withReviewLane(fn, { openAttempt = true } = {}) {
   const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "btrain-activity-cli-")))
   roots.push(root)
   const home = path.join(root, "home")
@@ -70,7 +70,7 @@ async function withReviewLane(fn) {
     "--verification", "- [X] code-simplifier passed", "--gap", "none", "--why", "exercise activity", "--review-ask", "check it"], { cwd: repo, home, agent: "alpha" })
   assert.equal(handoff.code, 0, `${handoff.stdout}\n${handoff.stderr}`)
   const config = await readProjectConfig(repo)
-  await appendWorkflowEvent(repo, config, {
+  if (openAttempt) await appendWorkflowEvent(repo, config, {
     laneId: "a", type: "review-attempt", actor: "alpha",
     details: { attemptId: "t1", requestId: "r1", reviewer: "beta", previousReviewer: "", reason: "", tier: "other-lab", head: await git(repo, "rev-parse", "HEAD"), opened: "dispatch", by: "btrain-system" },
   })
@@ -203,6 +203,14 @@ describe("review activity from the CLI, guarded paths (codex-reviewer on 3a9f33e
     })
   })
 
+  it("rejects the synthetic attempt without its matching review request", async () => {
+    await withReviewLane(async ({ run }) => {
+      const result = await run(["handoff", "request-changes", "--lane", "a", "--summary", "needs a test", "--reason-code", "missing-verification"], "beta")
+      assert.notEqual(result.code, 0)
+      assert.match(result.stderr, /unmatched review attempt/)
+    })
+  })
+
   it("takes no lock for a lane that is not under review (M9)", async () => {
     await withReviewLane(async ({ repo, home, signals, handoffLock, run }) => {
       // Move the lane out of review: request changes as the reviewer.
@@ -216,6 +224,6 @@ describe("review activity from the CLI, guarded paths (codex-reviewer on 3a9f33e
         assert.ok(Date.now() - started < 4000, `took ${Date.now() - started} ms while the lock was held`)
       })
       assert.equal((await signals()).length, before)
-    })
+    }, { openAttempt: false })
   })
 })

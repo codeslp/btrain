@@ -442,6 +442,12 @@ describe("needs-review reviewer dispatch", () => {
         assert.notEqual(result.code, 0)
         assert.match(result.stderr, /attempt ended or its inputs changed/)
       }
+      const replaced = { ...current, BTRAIN_PEER_REVIEW_ROUND: JSON.stringify({ ...round, id: "previous-round" }) }
+      for (const args of [verdict, ["handoff", "request-changes", "--lane", "a", "--summary", "wrong round", "--reason-code", "spec-mismatch"]]) {
+        const rejected = await runBtrain(args, tmpDir, replaced)
+        assert.notEqual(rejected.code, 0)
+        assert.match(rejected.stderr, /unmatched review attempt/)
+      }
       assert.equal(round.nonce, event.details.nonce)
       assert.notEqual((await runBtrain(verdict, tmpDir, stale)).code, 0)
       assert.notEqual((await runBtrain(verdict, tmpDir, { BTRAIN_AGENT: "claude", BRAIN_TRAIN_AGENT: "claude" })).code, 0)
