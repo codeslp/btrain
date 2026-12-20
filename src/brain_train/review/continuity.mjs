@@ -58,19 +58,31 @@ async function checkHead(repoRoot, binding) {
 export async function verifyAttempt({ repoRoot, config, lane, laneId, events, actor }) {
   assertReviewerPublication(lane, events, laneId)
   const round = reviewRound()
-  const active = activeAttempt(foldReviewRecord(events))
-  const attempts = eventsSinceLastClaim(events)
-  const attempt = attempts.findLast(e => e.type === "review-attempt")?.details
-  const binding = attempts.findLast(e => e.type === "review-request")?.details
+  const record = foldReviewRecord(events)
+  const active = activeAttempt(record)
+  const history = eventsSinceLastClaim(events)
+  const request = history.findLast(e => e.type === "review-request")
+  const start = history.findLast(e => e.type === "review-attempt")
+  const attempt = start?.details
+  const binding = request?.details
+  const expected = bindingFor(repoRoot, config, lane, events, laneId)
+  const context = reviewerContext(lane, events, config, actor)
+  const published = event => event?.actor === lane.owner && event.laneId === laneId &&
+    event.details?.schema === 1 && event.details.by === "btrain-system"
   if (process.env.BTRAIN_PEER_REVIEW !== "1" || !round.id || active?.id !== round.id || attempt?.attemptId !== round.id
     || attempt.opened !== "dispatch" || typeof round.nonce !== "string" || !round.nonce || round.nonce !== attempt.nonce
     || lane.status !== "needs-review" || lane.lastUpdated !== round.updated
     || identity(active.reviewer) !== identity(actor) || identity(lane.reviewer) !== identity(actor)
-    || active.requestId !== binding?.requestId || !(Date.parse(attempt.deadline) > Date.now())
-    || binding.key !== bindingFor(repoRoot, config, lane, events, laneId).key) {
+    || !published(request) || !published(start) || history.indexOf(request) >= history.indexOf(start)
+    || history.filter(e => e.type === "review-attempt" && e.details?.attemptId === round.id).length !== 1
+    || !binding.requestId || binding.requestId !== record.request?.id || binding.requestId !== active.requestId
+    || attempt.requestId !== active.requestId || attempt.head !== expected.head || active.head !== expected.head
+    || !context || context.tier !== active.tier || attempt.tier !== active.tier || attempt.lab !== resolveAgentLab(config, actor)
+    || pendingShutdown(events) || !(Date.parse(attempt.deadline) > Date.now())
+    || Object.entries(expected).some(([key, value]) => binding[key] !== value)) {
     throw new Error("This review attempt ended or its inputs changed. Recheck the lane before continuing.")
   }
-  await checkHead(repoRoot, binding)
+  await checkHead(repoRoot, expected)
   return { attemptId: active.id, tier: active.tier, requestId: active.requestId, deadline: attempt.deadline }
 }
 

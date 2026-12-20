@@ -10,7 +10,7 @@ import {
   recordReviewActivity,
 } from "../src/brain_train/review/activity.mjs"
 import { foldReviewRecord } from "../src/brain_train/review/record.mjs"
-import { manualVerdictId, verdictAttempt, verifyManualVerdict } from "../src/brain_train/review/continuity.mjs"
+import { manualVerdictId, verdictAttempt, verifyAttempt, verifyManualVerdict } from "../src/brain_train/review/continuity.mjs"
 
 const HEAD = "a".repeat(40)
 const FIX_HEAD = "b".repeat(40)
@@ -315,6 +315,48 @@ describe("manual pickup under the handoff lock", () => {
     })
     return { repoRoot, lane, config, events, request, run, git, commit }
   }
+
+  it("checks the dispatched request and attempt against the lane before accepting evidence", async t => {
+    const { repoRoot, lane, config, events, git, commit } = await fixture(t)
+    const by = "btrain-system"
+    events[1].actor = lane.owner
+    events[1].details.by = by
+    events.push(ev("review-attempt", { actor: lane.owner, details: {
+      by, schema: 1, attemptId: "a1", requestId: "r1", reviewer: "peer", nonce: "generation",
+      opened: "dispatch", tier: "other-lab", lab: "anthropic", head: lane.reviewHead,
+      startedAt: new Date().toISOString(), deadline: new Date(Date.now() + 60000).toISOString(),
+    } }))
+    for (const [key, value] of Object.entries({
+      BTRAIN_PEER_REVIEW: "1",
+      BTRAIN_PEER_REVIEW_ROUND: JSON.stringify({ id: "a1", nonce: "generation", updated: lane.lastUpdated }),
+    })) {
+      const old = process.env[key]
+      t.after(() => { if (old === undefined) delete process.env[key]; else process.env[key] = old })
+      process.env[key] = value
+    }
+    const verify = history => verifyAttempt({ repoRoot, lane, laneId: "e", config, events: history, actor: "peer" })
+    git("branch", "alias")
+    git("switch", "-qc", "other")
+    commit()
+    assert.equal((await verify(events)).attemptId, "a1")
+    for (const mutate of [
+      log => { log[1].details.branch = "alias" },
+      log => { log[1].actor = "peer" },
+      log => { log[1].details.head = "" },
+      log => { log[2].details.head = "" },
+      log => { log[2].actor = "peer" },
+      log => { log[2].details.by = "peer" },
+      log => { log[2].details.lab = "openai" },
+      log => { log[2].laneId = "b" },
+      log => { log.push(log[2]) },
+    ]) {
+      const history = structuredClone(events)
+      mutate(history)
+      await assert.rejects(verify(history), /attempt ended or its inputs changed/, String(mutate))
+    }
+    git("update-ref", "refs/heads/review", "HEAD")
+    await assert.rejects(verify(events), /review head changed/)
+  })
 
   it("opens one attempt at the request branch and records pickup after the attempt", async t => {
     const { run, git, commit, events, lane } = await fixture(t)
