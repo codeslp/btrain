@@ -1,6 +1,7 @@
 import { basename, join } from "node:path"
 import { acquireRequestLock, requestLockPath } from "./request-lock.mjs"
-import { readFile } from "node:fs/promises"
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
+import { tmpdir } from "node:os"
 import { realpathSync } from "node:fs"
 import { createHash, randomUUID } from "node:crypto"
 import { execFile } from "node:child_process"
@@ -174,6 +175,25 @@ async function manualAttempt({ repoRoot, config, lane, laneId, events, actor, no
 // The assigned request already owns the lane lock and records its attempt.
 // Observation uses that same lifecycle; only the ordinary verdict path can
 // change a handoff. No approval is derived from a successful process exit.
+// The loop prints progress but drops the dispatch object. Save only the
+// validated observation for pairing, never the runner transcript or patch.
+async function saveObservation(initial, binding, result) {
+  const dir = await mkdtemp(join(tmpdir(), "btrain-observation-"))
+  try {
+    const file = join(dir, "review.json")
+    const { requestId, attemptId, reviewer, key, commandDigest } = initial
+    const { base, head } = binding
+    const { observed, review } = result
+    await writeFile(file, JSON.stringify({
+      version: 1, requestId, attemptId, reviewer, key, commandDigest, base, head, observed, review,
+    }), { mode: 0o600, flag: "wx" })
+    return file
+  } catch (error) {
+    await rm(dir, { recursive: true, force: true })
+    throw error
+  }
+}
+
 async function observeAssigned({ repoRoot, config, laneId, binding, runner, agentName, attemptId,
   readLane, readEvents, underLock, lock, onEvent, signal, startedAt, report }) {
   const { runCursorObservation, supportsCursorObservation } = await import("./cursor-channel.mjs")
@@ -221,13 +241,16 @@ async function observeAssigned({ repoRoot, config, laneId, binding, runner, agen
     },
   })
   if (result.observed === "report-only" && !signal.aborted && Date.now() < initial.deadline) return report()
+  const receiptPath = await saveObservation(initial, binding, result).catch(() => null)
+  onEvent(receiptPath ? "Private Cursor observation: " + receiptPath
+    : "Cursor observation receipt unavailable for " + attemptId)
   onEvent("Cursor observation " + attemptId + ": " + result.observed + " (no lane verdict)")
   return {
     status: result.process?.code === 0 ? "completed" : "failed",
     exitCode: result.process?.code ?? 1, startedAt, completedAt: new Date().toISOString(),
     stdout: result.report || "", stderr: result.process?.stderr || "", providerStderr: result.process?.stderr || "",
     providerEvents: "", streamedStdout: false, streamedStderr: false,
-    observation: { attemptId, observed: result.observed, review: result.review },
+    observation: { attemptId, observed: result.observed, receiptPath },
   }
 }
 

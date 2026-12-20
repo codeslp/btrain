@@ -101,10 +101,25 @@ and [the process tests](../test/cursor-channel.test.mjs).
 
 The coordinator rechecks the attempt and lane under the handoff lock and
 compares the claim, pinned head, scope, command, project configuration and
-deadline. It emits an observation with the attempt ID and returns the
-review details in the dispatch result. The ordinary loop still stops at a
-report. Do not count a report as an approval. An attempt can fail or abstain
-when the local Cursor version lacks the required MCP support.
+deadline. It emits the attempt ID and a private temporary receipt path. The
+receipt binds the decision to the request, command, attempt and revisions.
+Only a validated frame contributes findings. A rejected tool call produces
+a rejection receipt even if the report says approve. A storage failure
+leaves the path null. Exclude missing receipts from paired evidence and
+report the gap. Keep receipts local and remove them after comparison.
+The temporary directory is private and the file uses mode 0600.
+
+The installed Cursor CLI rejected the custom MCP tool in Ask mode during
+live trials. The process fixture proves the transport only. Keep T11 and
+T12 open. The ordinary loop still stops at a report.
+
+For a supervised review, the actual assigned Cursor peer can use a separate
+interactive session. Check the current lane, head and formal evidence
+with btrain. Inspect the committed diff and submit a single ordinary
+`handoff request-changes` or `handoff resolve` as the assigned reviewer.
+Review each proposed command before permitting it. Do not grant broad
+shell access or use a final resolve. A writer must never submit a decision
+on the reviewer's behalf. A manual verdict is separate from the trial.
 
 Before live authority, finish B1 and T10, pair observations with independent
 decisions under T12 and review the locked verdict implementation. Neither an

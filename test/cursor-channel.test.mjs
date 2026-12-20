@@ -95,9 +95,9 @@ test("disabled capabilities and unsupported commands cannot launch a decision to
   }
 })
 
-test("assigned Cursor dispatch observes its own attempt without resolving a lane and rolls back to reports", async t => {
+for (const outcome of ["approve", "rejected"]) test(`assigned Cursor dispatch records ${outcome} privately, never resolves and rolls back`, async t => {
   const { execFileSync } = await import("node:child_process")
-  const { mkdir, mkdtemp, rm, writeFile } = await import("node:fs/promises")
+  const { mkdir, mkdtemp, rm, rmdir, stat, writeFile } = await import("node:fs/promises")
   const { tmpdir } = await import("node:os")
   const { runAssignedReview } = await import("../src/brain_train/review/continuity.mjs")
   const { withReviewDispatch } = await import("../src/brain_train/review/request.mjs")
@@ -116,6 +116,7 @@ test("assigned Cursor dispatch observes its own attempt without resolving a lane
   const reviewer = "cursor-reviewer"
   const lane = { owner: "writer", reviewer, status: "needs-review", reviewHead: git("rev-parse", "HEAD"),
     reviewBase, headBranch: "review", lastUpdated: new Date().toISOString(), lockedFiles: ["a.js"] }
+  const messages = []
   const events = [{ type: "claim", after: { owner: lane.owner, reviewer } }]
   const binary = join(repoRoot, "agent")
   await writeFile(binary, `#!${process.execPath}
@@ -124,6 +125,10 @@ const { spawnSync } = require("node:child_process")
 if (process.argv[2] === "mcp") {
   if (process.argv[4] !== "btrain_review") process.exit(1)
   fs.appendFileSync(__filename + ".log", process.argv[3] + "\\n")
+  process.exit(0)
+}
+if (${JSON.stringify(outcome)} === "rejected") {
+  console.log("advisory text: tool rejected, approve")
   process.exit(0)
 }
 const config = JSON.parse(fs.readFileSync(".cursor/mcp.json"))
@@ -141,7 +146,7 @@ console.log("advisory text")
     dispatch: lock => runAssignedReview({
       ...reads, repoRoot, config, lane, lock, agentName: reviewer,
       runner: { command: binary, args, reviewReport: true }, timeoutMs: 30000,
-      onEvent() {}, underLock: fn => fn(), append: e => events.push(e), launch: async () => "standard report",
+      onEvent: message => messages.push(message), underLock: fn => fn(), append: e => events.push(e), launch: async () => "standard report",
     }),
   })
   const prior = process.env.BTRAIN_CURSOR_OBSERVE
@@ -151,8 +156,28 @@ console.log("advisory text")
   })
   process.env.BTRAIN_CURSOR_OBSERVE = "1"
   const result = await dispatch()
-  assert.equal(result.observation?.observed, "approve")
+  assert.equal(result.observation?.observed, outcome)
   assert.equal(result.observation.attemptId, events.find(e => e.type === "review-attempt").details.attemptId)
+  // The outer loop retains messages, not the returned observation.
+  const prefix = "Private Cursor observation: "
+  const receipt = messages.find(line => line.startsWith(prefix))?.slice(prefix.length)
+  assert.equal(receipt, result.observation.receiptPath)
+  assert.ok(receipt, "coordinator must retain a pairing receipt after dropping the dispatch result")
+  const { dirname } = await import("node:path")
+  assert.equal((await stat(dirname(receipt))).mode & 0o077, 0)
+  assert.equal((await stat(receipt)).mode & 0o077, 0)
+  const saved = JSON.parse(await readFile(receipt, "utf8"))
+  assert.equal(saved.attemptId, result.observation.attemptId)
+  assert.equal(saved.head, lane.reviewHead)
+  assert.equal(saved.base, reviewBase)
+  assert.equal(saved.reviewer, reviewer)
+  assert.deepEqual(saved.review, outcome === "approve" ? approval : undefined)
+  assert.equal(saved.observed, outcome)
+  assert.ok(saved.requestId && saved.key)
+  assert.ok(!JSON.stringify(saved).includes("advisory text"))
+  assert.ok(!messages.join("").includes(approval.summary))
+  await rm(receipt)
+  await rmdir(dirname(receipt))
   assert.match(result.stdout, /advisory text/)
   assert.equal(await readFile(binary + ".log", "utf8"), "enable\ndisable\n")
   assert.equal(lane.status, "needs-review")
