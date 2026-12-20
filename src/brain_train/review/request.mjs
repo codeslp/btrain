@@ -7,6 +7,9 @@
 //   writeEvent(event)     append one review event under the lane's handoff lock
 //   readLane()            { status, owner, reviewer, prNumber, head, branch,
 //                           headMovedByReviewer }
+//   binding               optional request binding for automatic selection. Pass
+//                         the original args object to the locked writer, which
+//                         validates a fresh { policy, binding } before fallback.
 //   startAttempt(args)    one write that sets the lane's reviewer and records
 //                         `review-attempt` (row 20 for a change of reviewer);
 //                         returns { ok: false, reason } when it refuses
@@ -46,6 +49,7 @@
 // a linked PR (the recorded reviewer only, escalate at the window's end), and a
 // notify runner (never a candidate: the caller leaves it out of `candidates`).
 
+import { isDeepStrictEqual } from "node:util"
 import { randomUUID } from "node:crypto"
 import { acquireRequestLock, requestLockPath } from "./request-lock.mjs"
 import { activeAttempt, attemptsForCurrentRequest, eventsSinceLastClaim, foldReviewRecord } from "./record.mjs"
@@ -166,6 +170,16 @@ function timedOut(result) {
   return result?.status === "timed-out" || result?.timedOut === true
 }
 
+// A coordinator selection is usable only by its pending publication. Nothing
+// persisted in a review event (including the reason) grants this permission.
+const fallbackChecks = new WeakMap()
+
+export function checkPendingFallback(details, current) {
+  const check = fallbackChecks.get(details)
+  fallbackChecks.delete(details)
+  return check?.(current) === true
+}
+
 /**
  * Run one review request until a verdict, an escalation, the end of a
  * same-lab attempt, or (with `maxAttempts`) the end of the attempts this call
@@ -179,6 +193,7 @@ function timedOut(result) {
  */
 export async function runReviewRequest({
   assigned,
+  binding,
   candidates = {},
   policy,
   readEvents,
@@ -198,8 +213,9 @@ export async function runReviewRequest({
   pollIntervalMs = DEFAULT_POLL_INTERVAL_MS,
 } = {}) {
   const limits = { ...getReviewPolicy({}), ...(policy || {}) }
-  const otherLab = Array.isArray(candidates.otherLab) ? candidates.otherLab : []
-  const sameLab = Array.isArray(candidates.sameLab) ? candidates.sameLab : []
+  const selectionKey = binding?.key
+  const otherLab = Array.isArray(candidates.otherLab) ? [...candidates.otherLab] : []
+  const sameLab = Array.isArray(candidates.sameLab) ? [...candidates.sameLab] : []
   const running = new Map()
   // The last stream output of each attempt this process ran, kept after the
   // attempt ends: FR-4's fallback needs every other-lab attempt's progress
@@ -296,7 +312,7 @@ export async function runReviewRequest({
   const writeRequest = async (lane) => {
     const requestId = newId()
     await writeEvent(systemEvent(lane, "review-request", {
-      ...assigned?.binding,
+      ...(assigned?.binding ?? binding),
       requestId,
       branch: lane.branch || "",
       head: lane.head || "",
@@ -367,7 +383,7 @@ export async function runReviewRequest({
     }
     const attemptId = newId()
     const changes = keyOf(reviewer) !== keyOf(lane.reviewer)
-    const result = await startAttempt({
+    const details = {
       attemptId,
       requestId: record.request.id,
       reviewer,
@@ -378,7 +394,43 @@ export async function runReviewRequest({
       startedAt: iso(),
       opened: "dispatch",
       changesReviewer: changes,
-    })
+    }
+    if (!assigned && selectionKey && lock?.nonce && reason === FALLBACK_REASONS.OTHER_LAB_UNAVAILABLE) {
+      const expected = { ...details }
+      const nonce = lock.nonce
+      fallbackChecks.set(details, current => {
+        const { request, record: fresh, candidates: live, policy } = current
+        if (current.lock !== lock || lock.nonce !== nonce || current.binding?.key !== selectionKey
+          || Object.entries(current.binding).some(([field, value]) => request[field] !== value)
+          || policy.errors.length || policy.attemptMaxMs !== limits.attemptMaxMs
+          || !isDeepStrictEqual(details, expected) || !isDeepStrictEqual(record, fresh)
+          || !isDeepStrictEqual(request.otherLab, otherLab) || !isDeepStrictEqual(request.sameLab, sameLab)
+          || !isDeepStrictEqual(live.otherLab, otherLab) || !isDeepStrictEqual(live.sameLab, sameLab)
+          || policy.otherLabWindowMs !== limits.otherLabWindowMs || policy.silenceLimitMs !== limits.silenceLimitMs
+          || fresh.sameLabChangeRequests >= SAME_LAB_CHANGE_REQUEST_LIMIT
+          || sameLab.find(name => !probeFailedAt.has(keyOf(name))) !== reviewer) return false
+
+        const t = now()
+        const start = toMs(request.requestedAt)
+        if (start === null || t - start < policy.otherLabWindowMs || !otherLab.length) return false
+        const attempts = attemptsForCurrentRequest(fresh)
+        return otherLab.every(name => {
+          const tried = attempts.filter(attempt => keyOf(attempt.reviewer) === keyOf(name))
+          if (!tried.length) return probeFailedAt.has(keyOf(name))
+          return tried.every(attempt => {
+            const { last } = signals(attempt)
+            return attempt.id && attempt.outcome && attempt.head === details.head && attempt.tier === "other-lab"
+              && (last === null || t - last >= policy.silenceLimitMs)
+          })
+        })
+      })
+    }
+    let result
+    try {
+      result = await startAttempt(details)
+    } finally {
+      fallbackChecks.delete(details)
+    }
     if (result && result.ok === false) {
       return escalate(lane, record, result.reason || ESCALATION_REASONS.REASSIGNMENT_REFUSED)
     }

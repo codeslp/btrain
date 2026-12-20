@@ -10,7 +10,8 @@ import {
   buildReviewAttemptPrecondition,
   writeReviewDispatchAttempt,
 } from "../src/brain_train/review/dispatch-attempt.mjs"
-import { ESCALATION_REASONS } from "../src/brain_train/review/request.mjs"
+import { bindingFor } from "../src/brain_train/review/continuity.mjs"
+import { ESCALATION_REASONS, runReviewRequest } from "../src/brain_train/review/request.mjs"
 import { foldReviewRecord } from "../src/brain_train/review/record.mjs"
 
 const OWNER = "claude"
@@ -325,5 +326,111 @@ describe("interrupted reviewer change publication", () => {
       [...baseEvents(), { ...change, details: { ...change.details, attemptId: "t2" } }],
     ]) assert.throws(() => assertReviewerPublication(after, events, "a"), /incomplete/)
     assert.throws(() => assertReviewerPublication({ ...after, reviewer: A }, log, "a"), /incomplete/)
+  })
+})
+
+describe("coordinator fallback publication", () => {
+  const same = "claude-reviewer"
+  const config = { agents: {
+    active: [OWNER, A, B, same],
+    runners: { ...CONFIG.agents.runners, [same]: "claude -p" },
+    labs: { ...CONFIG.agents.labs, [same]: "anthropic" },
+  } }
+
+  async function select(change = () => {}, prior = []) {
+    const lane = baseLane({ head: "abc123", branch: "refs/heads/x", headBranch: "refs/heads/x" })
+    const events = baseEvents()
+    const lock = { nonce: "dispatch", stillHeld: async () => true }
+    let now = Date.parse("2026-01-01T00:15:00Z")
+    const candidates = { otherLab: [A, B], sameLab: [same] }
+    const binding = bindingFor(process.cwd(), config, lane, events, "a")
+    Object.assign(events[1].details, binding, candidates, { requestedAt: "2026-01-01T00:00:00Z" })
+    events.push(...prior)
+    const probes = []
+    const writes = []
+    const publish = (details, mutate) => {
+      const state = { lane, events, lock, details, policy: structuredClone(config) }
+      mutate(state)
+      return writeReviewDispatchAttempt({
+        repoRoot: process.cwd(), laneId: "a", config, lock: state.lock, details: state.details,
+        expectedLastUpdated: "btrain 2026-01-01",
+      }, {
+        getConfiguredAgentNames: policy => policy.agents.active,
+        authorHistorySinceClaim, normalizeAgentName, readEvents: async () => events,
+        validate: async () => ({ policy: state.policy, binding: bindingFor(process.cwd(), state.policy, lane, events, "a") }),
+        updateHandoff: async (_, updates, opts) => {
+          await opts.precondition({ existingCurrent: lane, updates })
+          // An otherwise identical second write cannot reuse a consumed selection.
+          await assert.rejects(opts.precondition({ existingCurrent: lane, updates }), { name: "ReviewAttemptRefused" })
+          writes.push(opts.eventDetails)
+          events.push({ type: "review-attempt", actor: OWNER, laneId: "a", details: opts.eventDetails,
+            before: { ...lane }, after: { ...lane, ...updates } })
+          Object.assign(lane, updates)
+        },
+      })
+    }
+    const result = await runReviewRequest({
+      candidates, binding, lock, now: () => now, readLane: async () => ({ ...lane }),
+      readEvents: async () => structuredClone(events), writeEvent: async event => events.push(event),
+      probe: async name => { probes.push(name); return name === same },
+      startAttempt: details => publish(details, change),
+      runAttempt: async () => ({ exit: Promise.resolve({ exitCode: 1 }) }),
+      sleep: async ms => { now += ms },
+    })
+    return { result, probes, writes }
+  }
+
+  it("accepts a bound selection only after both independent probes failed", async () => {
+    const { result, probes, writes } = await select()
+    assert.deepEqual(probes, [A, B, same])
+    assert.equal(result.outcome, "same-lab-ended")
+    assert.equal(writes.length, 1)
+    assert.equal(writes[0].reviewer, same)
+    assert.equal(writes[0].reason, "other-lab-unavailable")
+  })
+
+  it("requires a completed independent attempt with the right head and tier in place of a failed probe", async () => {
+    const prior = [
+      { type: "review-attempt", details: { requestId: "r1", attemptId: "past", reviewer: A,
+        startedAt: "2026-01-01T00:01:00Z", tier: "other-lab", head: "abc123" } },
+      { type: "review-attempt-ended", recordedAt: "2026-01-01T00:02:00Z", details: { attemptId: "past", outcome: "failed" } },
+    ]
+    const { result, probes } = await select(undefined, prior)
+    assert.equal(result.outcome, "same-lab-ended")
+    assert.deepEqual(probes, [B, same])
+    prior[0].details.tier = "same-lab"
+    assert.equal((await select(undefined, prior)).writes.length, 0)
+  })
+
+  it("refuses stale or copied fallback evidence during publication", async () => {
+    for (const change of [
+      state => { state.details = { ...state.details } },
+      state => { state.lock = { ...state.lock } },
+      state => { state.lock.nonce = "moved" },
+      state => { state.details.reviewer = B },
+      state => { state.policy.review = { silence_limit: "30m" } },
+      ({ events }) => { events.push({ type: "review-escalation", details: {
+        requestId: "r1", attemptId: "uncertain", reason: ESCALATION_REASONS.STOP_UNCONFIRMED,
+      } }) },
+      state => { state.policy.agents.active.reverse() },
+      ({ lane }) => { lane.prNumber = 10 },
+      ({ events }) => { events[1].details.otherLab.reverse() },
+      ({ events }) => { events[1].details.requestedAt = "2026-01-01T00:14:59Z" },
+      ({ events }) => { events[1].details.key = "changed" },
+      ({ events }) => { events[1].details.policy = "changed" },
+      ({ events }) => { events.push({ type: "update", after: { owner: same } }) },
+      ({ events }) => {
+        const at = "2026-01-01T00:14:59Z"
+        events.push(
+          { type: "review-attempt", details: { requestId: "r1", attemptId: "new", reviewer: A, head: "abc123" } },
+          { type: "review-pickup", details: { attemptId: "new", at } },
+          { type: "review-attempt-ended", recordedAt: at, details: { attemptId: "new", outcome: "failed" } },
+        )
+      },
+    ]) {
+      const { result, writes } = await select(change)
+      assert.equal(result.reason, ESCALATION_REASONS.REASSIGNMENT_REFUSED, String(change))
+      assert.equal(writes.length, 0)
+    }
   })
 })
