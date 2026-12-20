@@ -66,17 +66,17 @@ A reviewer who is neither the study author nor the builder checks `spec.md` for 
 Fix and re-review until clean. Record the approved spec's content hash (`git hash-object spec.md`) in `provenance.md`. Then the firewall reviewer copies `spec.md` into the build folder and writes the same hash to `spec.sha` beside it. Only that version crosses the wall.
 
 - Only the firewall reviewer writes `spec.md` and `spec.sha` in the build folder, and it writes `spec.sha` only after comparing the copy with the hash in `provenance.md`. So `spec.sha` is the firewall reviewer's confirmation. Each issue or re-issue is its own short issue lane: the firewall reviewer claims exactly `<build-folder>/spec.md` and `<build-folder>/spec.sha`, commits both in one issue commit, and takes that lane through review to merge, which releases its locks before the next issue. The build lane then merges the base branch to pick up the issued spec. The build lane does not lock or edit either file, so a re-issued spec never overlaps its locks. A mismatch, or any change to either file, is fixed only by a new firewall issue, never by editing `spec.sha`.
-- Before using the spec, the build side checks its copy against `spec.sha` in its own folder, never against the study folder. A mismatch stops the build side until the firewall reviewer re-issues the spec. Matching files only show that the pair agrees, so the build side also checks that each file's own last commit is the same firewall issue commit, and that the working files, uncommitted bytes included, are exactly that commit's versions. The build lane records both checks in its `Verification run` as its own checks; that record is never the firewall reviewer's confirmation:
+- Before using the spec, the build side checks its copy against `spec.sha` in its own folder, never against the study folder. A mismatch stops the build side until the firewall reviewer re-issues the spec. Matching files only show that the pair agrees. Only issue lanes edit the pair, and their commits reach the base branch only through a reviewed, merged issue PR, so the build side also checks that the last commit to touch the pair is already on the base branch, and that the working files have no uncommitted changes. That holds after a squash or rebase merge too, and needs no Git author, which any session can set. The build lane records both checks in its `Verification run` as its own checks; that record is never the firewall reviewer's confirmation:
 
   ```bash
-  issue=$(git log -1 --format=%H -- <build-folder>/spec.sha)
-  test "$(git log -1 --format=%H -- <build-folder>/spec.md)" = "$issue"
-  git diff --quiet "$issue" -- <build-folder>/spec.md <build-folder>/spec.sha
   test "$(git hash-object <build-folder>/spec.md)" = "$(cat <build-folder>/spec.sha)"
-  git log -1 --format='%an %s' "$issue"   # must be the firewall reviewer's issue commit
+  git diff --quiet HEAD -- <build-folder>/spec.md <build-folder>/spec.sha
+  git fetch origin <base>
+  issue=$(git log -1 --format=%H -- <build-folder>/spec.md <build-folder>/spec.sha)
+  git merge-base --is-ancestor "$issue" "origin/<base>"   # reached the base through a merged issue PR
   ```
 
-- At each issue or re-issue and at close-out, the firewall reviewer compares the build folder's `spec.sha` and `git hash-object` of its `spec.md` with the hash in `provenance.md`, on the study side, and records the result in `provenance.md`. The build side never writes `spec.sha`, so a matching pair whose last commit is the firewall reviewer's issue commit means the firewall reviewer confirmed that version.
+- At each issue or re-issue and at close-out, the firewall reviewer compares the build folder's `spec.sha` and `git hash-object` of its `spec.md` with the hash in `provenance.md`, on the study side, and records the result in `provenance.md`. The build side never writes `spec.sha`, so a matching pair whose last commit reached the base branch through a merged issue PR means the firewall reviewer confirmed that version.
 
 A content hash names the spec without depending on the commit that records it.
 
