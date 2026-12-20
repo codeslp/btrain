@@ -256,7 +256,7 @@ describe("bundled reverse-engineering skills", () => {
     // Grok review of fowler-culinary-site lane f: the skill assumed PR flow.
     it("works with PR flow on and off", async () => {
       const text = await read("clean-room-rebuild")
-      assert.match(text, /`\[pr_flow\]\.enabled`/, "the skill must say how to tell the modes apart")
+      assert.match(text, /`\[pr_flow\]\.enabled = true` and does not set `\[features\]\.pr_flow = false`/, "btrain needs both for PR flow")
       assert.match(text, /With PR flow off, peer `btrain handoff resolve` is final and releases the lane's locks/)
       assert.doesNotMatch(text, /A lane keeps its locks until its PR merges, so the rewrite/, "the in-lane rewrite must not rest on a PR-only rule")
       assert.match(text, /Do not open the next issue lane until the issue commit is on the base branch/)
@@ -269,6 +269,12 @@ describe("bundled reverse-engineering skills", () => {
       assert.match(text, /No lane other than an issue lane ever claims either file/)
       assert.match(text, /btrain lets only the current owner change the owner/, "spec 005 FR-5 reassignment is owner-only")
       assert.match(text, /The firewall reviewer, as the lane's owner, reassigns the build lane to that new builder/)
+      // Grok PR review of codeslp/btrain#245.
+      assert.match(text, /every lane in this skill commits on its own branch, never on the base branch/, "unreviewed or unsquashed commits must not reach the base")
+      assert.match(text, /squash, push and delete the unsquashed branch right away, before any other lane claims those files/)
+      assert.match(text, /before the lane goes to review or to a new builder, update any test or fixture that asserts a rewritten string/)
+      assert.match(text, /That other peer reviews the lane only after a scan with no new matches and a passing suite run/)
+      assert.doesNotMatch(text, /in our own words\. That other peer reviews the lane\./, "review comes after tests are rewritten")
     })
 
     it("does not count unknown evidence as a pass", async () => {
