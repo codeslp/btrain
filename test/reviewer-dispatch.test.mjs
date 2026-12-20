@@ -392,6 +392,20 @@ describe("needs-review reviewer dispatch", () => {
       const stale = JSON.parse(await fs.readFile(saved, "utf8"))
       const current = JSON.parse(await fs.readFile(waiting, "utf8"))
       const verdict = ["handoff", "resolve", "--lane", "a", "--summary", "review"]
+      const round = JSON.parse(current.BTRAIN_PEER_REVIEW_ROUND)
+      const event = (await readLaneEvents(tmpDir, "a")).findLast(e => e.type === "review-attempt")
+      assert.equal(event.details.attemptId, round.id)
+      assert.equal(event.details.opened, "dispatch")
+      assert.equal(event.details.by, "btrain-system")
+      assert.equal(event.actor, event.before.owner)
+      assert.ok(event.details.nonce)
+      for (const nonce of [undefined, "previous-generation"]) {
+        const env = { ...current, BTRAIN_PEER_REVIEW_ROUND: JSON.stringify({ ...round, nonce }) }
+        const result = await runBtrain(verdict, tmpDir, env)
+        assert.notEqual(result.code, 0)
+        assert.match(result.stderr, /attempt ended or its inputs changed/)
+      }
+      assert.equal(round.nonce, event.details.nonce)
       assert.notEqual((await runBtrain(verdict, tmpDir, stale)).code, 0)
       assert.notEqual((await runBtrain(verdict, tmpDir, { BTRAIN_AGENT: "claude", BRAIN_TRAIN_AGENT: "claude" })).code, 0)
       await fs.appendFile(path.join(tmpDir, ".btrain", "project.toml"), '\n[review]\nattempt_max = "30m"\n')

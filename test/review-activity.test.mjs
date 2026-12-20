@@ -331,6 +331,48 @@ describe("manual pickup under the handoff lock", () => {
     assert.equal(attempt.attemptId, events[3].details.attemptId)
   })
 
+  it("checks live policy before writing the first request", async t => {
+    const { runAssignedReview } = await import("../src/brain_train/review/continuity.mjs")
+    const { repoRoot, config, lane, events } = await fixture(t)
+    events.pop()
+    await assert.rejects(runAssignedReview({
+      repoRoot, config, lane, laneId: "e", agentName: "peer", runner: { command: "fake" },
+      timeoutMs: 60000, now: () => T0, lock: { stillHeld: async () => true },
+      readLane: () => lane, readEvents: () => events, underLock: fn => fn(),
+      readPolicy: async () => ({ ...config, review: { attempt_max: "30m" } }),
+      append: event => events.push(event), onEvent() {}, launch: () => assert.fail("launched"),
+    }), /changed before dispatch/)
+    assert.deepEqual(events.map(event => event.type), ["claim"])
+  })
+
+  for (const change of ["policy", "reviewer"]) {
+    it("refuses assigned dispatch after a concurrent " + change + " change", async t => {
+      const { runAssignedReview } = await import("../src/brain_train/review/continuity.mjs")
+      const { repoRoot, config, lane, events } = await fixture(t)
+      const latest = change === "reviewer" ? { ...lane, reviewer: "local" } : lane
+      let publications = 0
+      const launches = []
+      await assert.rejects(runAssignedReview({
+        repoRoot, config, lane, laneId: "e", agentName: "peer", runner: { command: "fake" },
+        timeoutMs: 60000, now: () => T0, lock: { stillHeld: async () => true },
+        readLane: () => latest, readEvents: () => events, underLock: fn => fn(),
+        append: event => events.push(event), onEvent() {},
+        readPolicy: () => change === "policy" ? { ...config, review: { attempt_max: "30m" } } : config,
+        publishAttempt: async (details, validate) => {
+          publications++
+          assert.equal(details.reviewer, "peer")
+          assert.equal(details.requestId, "r1")
+          assert.equal(details.runner, "fake")
+          assert.equal(details.opened, "dispatch")
+          await validate(latest, events)
+        },
+        launch: async state => { launches.push(state.attemptId) },
+      }), change === "policy" ? /changed before dispatch/ : /cannot dispatch a replacement reviewer/)
+      assert.equal(publications, change === "policy" ? 1 : 0)
+      assert.equal(launches.length, 0)
+      assert.equal(events.length, 2)
+    })
+  }
   it("retires an abandoned manual attempt only at its deadline before dispatching once", async t => {
     const { join } = await import("node:path")
     const { withReviewDispatch } = await import("../src/brain_train/review/request.mjs")

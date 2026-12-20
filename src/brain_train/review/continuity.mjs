@@ -61,6 +61,7 @@ export async function verifyAttempt({ repoRoot, config, lane, laneId, events, ac
   const attempt = attempts.findLast(e => e.type === "review-attempt")?.details
   const binding = attempts.findLast(e => e.type === "review-request")?.details
   if (process.env.BTRAIN_PEER_REVIEW !== "1" || !round.id || active?.id !== round.id || attempt?.attemptId !== round.id
+    || attempt.opened !== "dispatch" || typeof round.nonce !== "string" || !round.nonce || round.nonce !== attempt.nonce
     || lane.status !== "needs-review" || lane.lastUpdated !== round.updated
     || identity(active.reviewer) !== identity(actor) || identity(lane.reviewer) !== identity(actor)
     || active.requestId !== binding?.requestId || !(Date.parse(attempt.deadline) > Date.now())
@@ -261,7 +262,7 @@ async function observeAssigned({ repoRoot, config, laneId, binding, runner, agen
 
 export async function runAssignedReview({
   repoRoot, config, laneId, lane, agentName, runner, timeoutMs, lock, readLane, readEvents,
-  underLock, append, publishAttempt, launch, onEvent, now = Date.now,
+  underLock, append, publishAttempt, launch, onEvent, now = Date.now, readPolicy = () => config,
 }) {
   const events = await readEvents()
   const binding = bindingFor(repoRoot, config, lane, events, laneId)
@@ -272,7 +273,8 @@ export async function runAssignedReview({
     const latest = await readLane()
     return { ...latest, head: latest.reviewHead, branch: latest.headBranch }
   }
-  const validate = async (latest, history, policy = config) => {
+  const validate = async (latest, history) => {
+    const policy = await readPolicy()
     if (latest.status !== "needs-review" || latest.lastUpdated !== lane.lastUpdated
       || identity(latest.reviewer) !== identity(agentName) || !await lock.stillHeld()
       || !policy || bindingFor(repoRoot, policy, latest, history, laneId).key !== binding.key) {
@@ -284,6 +286,7 @@ export async function runAssignedReview({
     const latest = await current()
     const history = await readEvents()
     if (event.type === "review-attempt-ended") {
+      // Always retire our own worker after a policy change. No new authority is granted.
       if (activeAttempt(foldReviewRecord(history))?.id !== event.details.attemptId) return
     } else {
       await validate(latest, history)
@@ -309,7 +312,7 @@ export async function runAssignedReview({
     },
     runAttempt: ({ attemptId, signal, sameLab }) => {
       const launchOpts = { abortSignal: signal, sameLabReview: sameLab === true }
-      const report = () => launch({ ...lane, attemptId }, launchOpts)
+      const report = () => launch({ ...lane, attemptId, attemptNonce: lock.nonce }, launchOpts)
       if (tier === "other-lab" && runner.reviewReport && process.env.BTRAIN_CURSOR_OBSERVE === "1") {
         return { exit: observeAssigned({ repoRoot, config, laneId, binding, runner, agentName, attemptId,
           readLane, readEvents, underLock, lock, onEvent, signal, report, startedAt: new Date(now()).toISOString() }) }
