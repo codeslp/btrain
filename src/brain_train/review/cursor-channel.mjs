@@ -26,17 +26,23 @@ async function launchCursor({ command, args, cwd, timeout, signal }) {
     key => process.env[key] ? [[key, process.env[key]]] : []))
   const setup = { cwd, env, timeout: Math.min(timeout, 10000), maxBuffer: 65536 }
   const deadline = Date.now() + timeout
+  let result
   try {
     await exec(command, ["mcp", "enable", "btrain_review"], { ...setup, signal })
     timeout = deadline - Date.now()
     if (timeout <= 0) throw new Error("Review deadline expired")
     const { stdout, stderr } = await exec(command, args, { cwd, env, timeout, signal, maxBuffer: 10 * 1024 * 1024 })
-    return { code: 0, signal: null, cancelled: false, stdout, stderr }
+    result = { code: 0, signal: null, cancelled: false, stdout, stderr }
   } catch (error) {
-    return { code: error.code, signal: error.signal, cancelled: true, stdout: error.stdout, stderr: error.stderr }
-  } finally {
-    await exec(command, ["mcp", "disable", "btrain_review"], setup)
+    result = { code: error.code, signal: error.signal, cancelled: true, stdout: error.stdout, stderr: error.stderr }
   }
+  // Surface cleanup failures without replacing the completed reviewer exit.
+  try {
+    await exec(command, ["mcp", "disable", "btrain_review"], setup)
+  } catch {
+    result.cleanupFailed = true
+  }
+  return result
 }
 
 async function serve(socketPath, channel) {

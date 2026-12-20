@@ -95,7 +95,9 @@ test("disabled capabilities and unsupported commands cannot launch a decision to
   }
 })
 
-for (const outcome of ["approve", "rejected"]) test(`assigned Cursor dispatch records ${outcome} privately, never resolves and rolls back`, async t => {
+for (const scenario of ["approve", "rejected", "disable failure"]) test(`assigned Cursor dispatch records ${scenario} privately, never resolves and rolls back`, async t => {
+  const disableFails = scenario === "disable failure"
+  const outcome = disableFails ? "approve" : scenario
   const { execFileSync } = await import("node:child_process")
   const { mkdir, mkdtemp, rm, rmdir, stat, writeFile } = await import("node:fs/promises")
   const { tmpdir } = await import("node:os")
@@ -125,6 +127,7 @@ const { spawnSync } = require("node:child_process")
 if (process.argv[2] === "mcp") {
   if (process.argv[4] !== "btrain_review") process.exit(1)
   fs.appendFileSync(__filename + ".log", process.argv[3] + "\\n")
+  if (${disableFails} && process.argv[3] === "disable") process.exit(3)
   process.exit(0)
 }
 if (${JSON.stringify(outcome)} === "rejected") {
@@ -179,6 +182,7 @@ console.log("advisory text")
   await rm(receipt)
   await rmdir(dirname(receipt))
   assert.match(result.stdout, /advisory text/)
+  assert.equal(messages.some(msg => msg.includes("MCP cleanup failed")), disableFails)
   assert.equal(await readFile(binary + ".log", "utf8"), "enable\ndisable\n")
   assert.equal(lane.status, "needs-review")
   assert.equal(events.some(e => ["resolve", "request-changes"].includes(e.type)), false)

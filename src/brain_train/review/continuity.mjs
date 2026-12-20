@@ -241,6 +241,7 @@ async function observeAssigned({ repoRoot, config, laneId, binding, runner, agen
     },
   })
   if (result.observed === "report-only" && !signal.aborted && Date.now() < initial.deadline) return report()
+  if (result.process?.cleanupFailed) onEvent("Cursor MCP cleanup failed for " + attemptId)
   const receiptPath = await saveObservation(initial, binding, result).catch(() => null)
   onEvent(receiptPath ? "Private Cursor observation: " + receiptPath
     : "Cursor observation receipt unavailable for " + attemptId)
