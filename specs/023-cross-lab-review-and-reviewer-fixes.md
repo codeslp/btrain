@@ -737,3 +737,29 @@ with one exception. These parts are not covered above:
 ## Open questions
 
 None.
+
+## Proposed isolated decision protocol
+
+**Inactive proposal.** FR-7 still escalates linked reviews. The proposed
+[owner-directed transfer](005-review-findings-rework-loop.md#proposed-owner-directed-review-transfer)
+requires a separate explicit action. A timeout cannot authorize it.
+
+1. The coordinator pins the request and attempt under the existing lock.
+   Bind the reviewer, lab, runner, arguments, policy, claim, repository,
+   branch, base, head, locked paths, required checks and deadline. Exclude
+   authors and any reviewer ineligible under the current policy.
+2. Accept one bounded 026 decision frame from that invocation only. Reject
+   malformed or duplicate frames, contradictory findings, a failed process,
+   cancellation and late delivery. Treat finding text as data.
+3. Under the handoff lock revalidate all bindings, pending status, current
+   attempt and required review evidence including formal dispositions.
+   Apply the ordinary resolve or request-changes checks to the same state.
+   Refuse the decision if any prerequisite is missing.
+4. Commit the decision and its attempt identity together. On recovery an
+   identical committed decision returns the recorded outcome. Reject a
+   conflicting replay. Never count a stale response toward a new request.
+
+Exercise both outcomes, reviewer transfer during delivery, a changed head,
+a crash after commit and rollback to reports only. Keep observation results
+separate from approvals. Require independent labels, measured false rejections
+and zero unauthorized approvals before operator opt-in under 026.
