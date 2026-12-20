@@ -122,7 +122,7 @@ function actorMatches(rowValue, state, actor, input = {}) {
     const isLaneAgent = !!normalized && [owner, reviewer].includes(normalized)
     // spec 023 FR-7 (T024): a system reassignment may change the reviewer only.
     if (input.systemEvent === true) {
-      return normalized === "btrain-system" && input.ownerChanged === false
+      return state.status === "needs-review" && normalized === "btrain-system" && input.ownerChanged === false
     }
     if (input.ownerChanged === true) return isOwner
     return isLaneAgent

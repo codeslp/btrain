@@ -10221,12 +10221,15 @@ async function executeLoopCliRunner(
       readEvents: () => readWorkflowEvents(repoRoot, config, laneId),
       underLock: fn => withFileLock(handoffPath + ".lock", fn),
       append: event => appendWorkflowEvent(repoRoot, config, event),
+      // This adapter launches the already selected runner only. A replacement
+      // must get its own resolved runner and binding in the selection loop.
       publishAttempt: (details, validate) => writeReviewDispatchAttempt({
         repoRoot, config, laneId, handoffPath, details, lock: reviewLock,
         expectedLastUpdated: reviewState.lastUpdated,
       }, {
         updateHandoff, getConfiguredAgentNames, authorHistorySinceClaim, normalizeAgentName,
-        readEvents: () => readWorkflowEvents(repoRoot, config, laneId), validate,
+        readEvents: () => readWorkflowEvents(repoRoot, config, laneId),
+        validate: async (current, events) => validate(current, events, await readProjectConfig(repoRoot)),
       }),
       launch: (state, launchOptions = {}) => executeLoopCliRunner(agentName, runner, {
         repoRoot, laneId, timeoutMs, onEvent, reviewState: state, reviewLock,

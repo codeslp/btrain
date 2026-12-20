@@ -40,3 +40,13 @@ it("counts only a system attempt with an actual reviewer change for repair owner
     { details: { ...event.details, reviewer: "other" } },
   ]) assert.equal(isReviewerChange({ ...event, ...invalid }), false)
 })
+
+it("denies a system reassignment outside a pending review", () => {
+  for (const status of ["in-progress", "changes-requested"]) {
+    assert.throws(() => applyTransition({ status, owner: "alice", reviewer: "bob" },
+      "handoff update --reassign", {
+        to: status, actor: "btrain-system", systemEvent: true, ownerChanged: false,
+        distinctReviewer: true, reviewerLabAllowed: true,
+      }), { rowId: "L10" })
+  }
+})

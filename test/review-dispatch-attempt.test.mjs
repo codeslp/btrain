@@ -226,7 +226,9 @@ describe("writeReviewDispatchAttempt (T024)", () => {
     assert.equal(writes[0].options.eventDetails.by, REVIEW_SYSTEM_ACTOR)
     assert.equal(writes[0].options.eventDetails.changesReviewer, true)
     const record = foldReviewRecord(events)
-    assert.equal(record.activeAttemptId ? events.at(-1).actor : events.at(-1).actor, OWNER)
+    assert.equal(record.activeAttemptId, "t1")
+    assert.equal(events.at(-1).actor, OWNER)
+    assert.notEqual(writes[0].updates.lastUpdated, lane.lastUpdated)
   })
 
   it("returns reassignment-refused when precondition rejects", async () => {

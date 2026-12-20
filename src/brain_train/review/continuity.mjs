@@ -272,10 +272,10 @@ export async function runAssignedReview({
     const latest = await readLane()
     return { ...latest, head: latest.reviewHead, branch: latest.headBranch }
   }
-  const validate = async (latest, history) => {
+  const validate = async (latest, history, policy = config) => {
     if (latest.status !== "needs-review" || latest.lastUpdated !== lane.lastUpdated
       || identity(latest.reviewer) !== identity(agentName) || !await lock.stillHeld()
-      || bindingFor(repoRoot, config, latest, history, laneId).key !== binding.key) {
+      || !policy || bindingFor(repoRoot, policy, latest, history, laneId).key !== binding.key) {
       throw new Error("The assigned peer review changed before dispatch.")
     }
     if (!runner.reviewReport) await checkHead(repoRoot, binding)
@@ -298,6 +298,9 @@ export async function runAssignedReview({
     lock, now, maxAttempts: 1, readLane: current, readEvents, writeEvent: write,
     startAttempt: async details => {
       const deadline = new Date(Date.parse(details.startedAt) + timeoutMs).toISOString()
+      if (details.changesReviewer || identity(details.reviewer) !== identity(agentName)) {
+        throw new Error("An assigned review cannot dispatch a replacement reviewer.")
+      }
       if (publishAttempt) return publishAttempt({ ...details, runner: runner.command, deadline }, validate)
       await write({ type: "review-attempt", actor: lane.owner, details: {
         ...details, schema: 1, by: "btrain-system", nonce: lock.nonce,

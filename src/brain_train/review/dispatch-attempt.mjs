@@ -80,7 +80,9 @@ export async function writeReviewDispatchAttempt({
   const refused = { ok: false, reason: ESCALATION_REASONS.REASSIGNMENT_REFUSED }
   if (lock && !await lock.stillHeld()) return refused
   const changesReviewer = details.changesReviewer === true
-  const updates = changesReviewer ? { reviewer: details.reviewer } : {}
+  const updates = changesReviewer
+    ? { reviewer: details.reviewer, lastUpdated: REVIEW_SYSTEM_ACTOR + " " + details.startedAt }
+    : {}
   const precondition = buildReviewAttemptPrecondition({
     ...checks, details, config, lock, expectedLastUpdated,
   })
