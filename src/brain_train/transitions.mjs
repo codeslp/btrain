@@ -448,6 +448,16 @@ export function applyTransition(state, event, input = {}) {
   if (!candidate) {
     throw new Error(`No transition row matches ${event}: ${current.status || "(unknown)"} -> ${target || "(unknown)"}`)
   }
+  // Check the selected row so a failed attempt never falls through to a
+  // different transition. Formal replay can omit facts it does not model.
+  if (["3", "4", "5"].includes(candidate.id) && !optionalFlag(input, "attemptMatches")) {
+    throw new TransitionRejection({
+      rowId: candidate.id,
+      message: "Cannot publish a verdict for an unmatched review attempt.",
+      reason: "The open attempt must match the reviewer and the lane head.",
+      fix: "Run `btrain handoff --lane <id>` to check the current review.",
+    })
+  }
   if (legacyRowEnforced(candidate, current, input)) {
     throw new TransitionRejection(enforcedRejection(candidate, current, event, input))
   }

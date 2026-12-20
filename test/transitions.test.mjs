@@ -21,6 +21,27 @@ import {
 const execFileAsync = promisify(execFile)
 
 describe("lane transition contract", () => {
+  it("checks optional attemptMatches only on the selected reviewer verdict row", () => {
+    const lane = { status: "needs-review", owner: "codex", reviewer: "claude" }
+    for (const [id, event, facts] of [
+      ["3", "handoff request-changes", { to: "changes-requested", reasonCode: "spec-mismatch" }],
+      ["4", "handoff resolve", { to: "ready-for-pr", prFlowEnabled: true, laneCovered: true }],
+      ["5", "handoff resolve", { to: "resolved", prFlowEnabled: false }],
+    ]) {
+      const verdict = extra => applyTransition(lane, event, { actor: "claude", ...facts, ...extra })
+      assert.equal(verdict({}).row.id, id)
+      assert.equal(verdict({ attemptMatches: true }).row.id, id)
+      for (const attemptMatches of [false, null, "true"]) {
+        assert.throws(() => verdict({ attemptMatches }),
+          error => error instanceof TransitionRejection && error.rowId === id)
+      }
+    }
+    for (const [actor, laneCovered, id] of [["codex", true, "L8"], ["claude", false, "L9"]]) {
+      assert.throws(() => applyTransition(lane, "handoff resolve", {
+        actor, laneCovered, prFlowEnabled: true, to: "ready-for-pr", attemptMatches: false,
+      }), error => error instanceof TransitionRejection && error.rowId === id)
+    }
+  })
   it("binds the FR-5 inventory to the reviewed events and gaps regardless of age", async t => {
     const home = await fs.mkdtemp(path.join(os.tmpdir(), "fr5-audit-"))
     t.after(() => fs.rm(home, { recursive: true, force: true }))

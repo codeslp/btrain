@@ -195,6 +195,26 @@ export function manualVerdictId(events) {
   return latest.details.attemptId
 }
 
+// Capture the attempt before the transition and re-read it under the write
+// lock. No attempt fact is available for legacy, undispatched lane reviews.
+export function verdictAttempt(events, lane, actor) {
+  const record = foldReviewRecord(events)
+  const active = activeAttempt(record)
+  const pickupId = manualVerdictId(events)
+  const dispatched = process.env.BTRAIN_PEER_REVIEW === "1"
+  const roundId = dispatched && reviewRound().id
+  const id = pickupId || roundId || active?.id
+  if (!id) {
+    const last = dispatched && eventsSinceLastClaim(events).findLast(e => e.type === "review-attempt")
+    if (!last?.details?.nonce) return undefined
+  }
+  const matches = Boolean(id && active?.id === id && (!roundId || roundId === id)
+    && lane.status === "needs-review" && identity(actor) && identity(active.reviewer) === identity(actor)
+    && identity(lane.reviewer) === identity(actor) && active.head === (lane.reviewHead || "")
+    && active.requestId && active.requestId === record.request?.id && active.head === record.request.head)
+  return { id, pickup: Boolean(pickupId), matches }
+}
+
 // Called inside the handoff write lock for resolve/request-changes on pickup
 // attempts. Only a non-dispatched reviewer may use this path.
 export async function verifyManualVerdict({ repoRoot, config, lane, laneId, events, actor, now = new Date() }) {
