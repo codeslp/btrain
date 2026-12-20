@@ -11,7 +11,7 @@
 //                         `review-attempt` (row 20 for a change of reviewer);
 //                         returns { ok: false, reason } when it refuses
 //   runAttempt(args)      starts the runner and returns at once with a handle:
-//                         { exit: Promise<{ exitCode, status?, timedOut? }>, tail(), lastOutputAt(),
+//                         { exit: Promise<{ exitCode, status?, timedOut?, lastOutputAt? }>, tail(), lastOutputAt(),
 //                           executable? }
 //   now(), sleep(ms)      time, so a test runs a 15-minute window in milliseconds
 //
@@ -207,6 +207,7 @@ export async function runReviewRequest({
   const lastOutputAt = new Map()
   // When each candidate last failed its presence probe, by lower-case name.
   const probeFailedAt = new Map()
+  let probeRequestId
   // The start of the current pass over the other-lab list. A candidate is
   // untried in this pass when its last attempt or failed probe is older. The
   // first pass covers the whole request; a re-probe starts a new one, so every
@@ -244,6 +245,12 @@ export async function runReviewRequest({
           requestId: entry.requestId, attemptId, reason: stopUnconfirmed.reason,
         }))
         return stopUnconfirmed
+      }
+      // A runner can report its final stream timestamp with the exit result.
+      // Never query the disposed handle after abort.
+      const finalOutput = toMs(entry.exited.lastOutputAt)
+      if (finalOutput !== null && (outputAt === null || finalOutput > outputAt)) {
+        lastOutputAt.set(attemptId, finalOutput)
       }
     }
     return entry
@@ -478,8 +485,6 @@ export async function runReviewRequest({
           if (ended === stopUnconfirmed) return stopUnconfirmed
           continue
         }
-        probeFailedAt.clear()
-        passStart = -Infinity
         await writeRequest(lane)
         continue
       }
@@ -502,6 +507,13 @@ export async function runReviewRequest({
       if (started >= maxAttempts) return { outcome: "attempts-done" }
 
       const t = now()
+      // A new request can also arrive from another writer during a probe.
+      // Never count failures or re-probe passes from the previous request.
+      if (probeRequestId !== record.request.id) {
+        probeRequestId = record.request.id
+        probeFailedAt.clear()
+        passStart = -Infinity
+      }
       const requestedAt = toMs(record.request.requestedAt) ?? t
       const windowPassed = t - requestedAt >= limits.otherLabWindowMs
       const attempts = attemptsForCurrentRequest(record)
@@ -558,18 +570,20 @@ export async function runReviewRequest({
           ? FALLBACK_REASONS.OTHER_LAB_RECOVERED
           : FALLBACK_REASONS.NEXT_OTHER_LAB
       }
-      const tryOtherLab = async (name) => {
-        if (!(await probe(name))) {
-          probeFailedAt.set(keyOf(name), now())
-          return null
-        }
-        const result = await dispatch(lane, record, { reviewer: name, reason: otherLabReason(name), tier: "other-lab" })
-        return result || "dispatched"
+      // Never apply a probe result to a replacement request. The writer
+      // still has to verify the request under the handoff lock.
+      const available = async name => {
+        const present = await probe(name)
+        const latest = foldReviewRecord(await readEvents(), { status: lane.status })
+        if (latest.request?.id !== record.request.id) return false
+        if (!present) probeFailedAt.set(keyOf(name), now())
+        return present
       }
-
       if (untried.length > 0) {
-        const result = await tryOtherLab(untried[0])
-        if (result && result !== "dispatched") return result
+        const name = untried[0]
+        if (!await available(name)) continue
+        const result = await dispatch(lane, record, { reviewer: name, reason: otherLabReason(name), tier: "other-lab" })
+        if (result) return result
         continue
       }
 
@@ -584,16 +598,9 @@ export async function runReviewRequest({
         if (record.sameLabChangeRequests >= SAME_LAB_CHANGE_REQUEST_LIMIT) {
           return escalateSameLab(lane, record, writeEvent)
         }
-        let reviewer = ""
-        for (const name of sameLab) {
-          if (probeFailedAt.has(keyOf(name))) continue
-          if (await probe(name)) {
-            reviewer = name
-            break
-          }
-          probeFailedAt.set(keyOf(name), now())
-        }
+        const reviewer = sameLab.find(name => !probeFailedAt.has(keyOf(name)))
         if (!reviewer) return escalate(lane, record, ESCALATION_REASONS.NO_REVIEWER)
+        if (!await available(reviewer)) continue
         const reason = otherLab.length === 0
           ? FALLBACK_REASONS.NO_OTHER_LAB_CONFIGURED
           : FALLBACK_REASONS.OTHER_LAB_UNAVAILABLE

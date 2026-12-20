@@ -137,6 +137,54 @@ const ended = (world) => world.events.filter((event) => event.type === "review-a
 const TIMEOUT = { timeout: 20_000 }
 
 describe("runReviewRequest", TIMEOUT, () => {
+  for (const success of [false, true]) {
+    it(`retries independent reviewers after the request changes during a ${success ? "successful" : "failed"} probe`, async () => {
+      const clock = createFakeClock()
+      const world = createWorld({ clock })
+      const probes = []
+      const probe = async reviewer => {
+        probes.push(reviewer)
+        if (probes.length > 1) return true
+        const request = world.events.at(-1)
+        world.events.push({ ...request, details: { ...request.details, requestId: "r2" } })
+        return success
+      }
+      await run(world, { probe, maxAttempts: 1 })
+      assert.deepEqual(probes, [A, A])
+      assert.equal(world.starts[0].requestId, "r2")
+    })
+  }
+
+  it("waits a silence limit after output received while stopping a picked-up reviewer", async () => {
+    const clock = createFakeClock()
+    const world = createWorld({ clock, behaviors: { [SAME]: "exit0" } })
+    const launch = world.runAttempt
+    let outputAt
+    world.runAttempt = async args => {
+      if (args.reviewer !== A) return launch(args)
+      world.events.push({ type: "review-pickup", actor: A, recordedAt: clock.iso(), laneId: "a",
+        details: { attemptId: args.attemptId, at: clock.iso() } })
+      const exit = new Promise(resolve => args.signal.addEventListener("abort", () => {
+        clock.at(clock.elapsed() + 200, () => {
+          outputAt = clock.now()
+        })
+        clock.at(clock.elapsed() + 500, () => {
+          resolve({ exitCode: null, lastOutputAt: outputAt })
+        })
+      }))
+      return { exit, lastOutputAt: () => {
+        assert.equal(args.signal.aborted, false)
+        return null
+      } }
+    }
+    await run(world, {
+      candidates: { otherLab: [A], sameLab: [SAME] },
+      policy: { ...POLICY, otherLabWindowMs: POLICY.silenceLimitMs },
+    })
+    const fallback = world.starts.find(start => start.reviewer === SAME)
+    assert.ok(Date.parse(fallback.startedAt) >= outputAt + POLICY.silenceLimitMs)
+  })
+
   it("waits for confirmed exit before replacing a silent reviewer or returning on cancellation", async () => {
     for (const cancel of [false, true]) {
       const clock = createFakeClock()
