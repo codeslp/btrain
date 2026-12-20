@@ -28,10 +28,13 @@ Consider the user input before proceeding, when it is not empty.
 3. Extract the task ID and description from each task line. Strip checkbox,
    parallel and story markers. Match whole IDs with `\bT\d{3,}\b` so that
    `T100` and `T1000` remain distinct. Flag duplicate task IDs before writing.
-4. List open and closed issues in the verified repository. Follow pagination
+4. List open and closed issues in the verified repository with GitHub MCP
+   or `gh api --paginate "repos/$OWNER/$REPO/issues?state=all&per_page=100"`.
+   Exclude pull requests from REST results. Follow pagination
    until each task is accounted for or there are no more pages. Compare IDs
    within the same feature. Check the issue body for the feature path when
    titles alone are ambiguous. Stop on a failed lookup or unresolved match.
-5. Skip existing matches. Create only missing issues in dependency order.
+5. Skip existing matches. Create only authorized missing issues in dependency
+   order with GitHub MCP or `gh issue create --repo "$OWNER/$REPO" --title "$TITLE" --body-file "$BODY_FILE"`.
    Use a title such as `T001: Create project structure` and include the feature
    path and dependencies in the body. Report created and skipped issue URLs.

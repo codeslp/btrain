@@ -38,11 +38,18 @@ Given that feature description, do this:
      - "Create a dashboard for analytics" → "analytics-dashboard"
      - "Fix payment processing timeout bug" → "fix-payment-timeout"
 
-2. **Resolve the feature once**. For an update, skip both creation paths.
-   Use the requested spec file or feature directory. Without an explicit target,
-   resolve the requested feature or use `feature_directory` in `.specify/feature.json`.
-   Ask if ambiguous. Stop if the spec is missing. Set `SPEC_FILE` to its path and
-   `FEATURE_DIR` to its parent. Read the spec and leave the branch and feature pointer unchanged.
+2. **Resolve the feature once**. A bare description starts a new spec even if
+   a feature is active. Update only when the user targets an existing spec or
+   asks to revise a feature. Ask if intent or target is ambiguous.
+
+   For an update, skip both creation paths. Resolve the named target first.
+   Use `feature_directory` from `.specify/feature.json` only for an explicit
+   request to revise the current feature. For a directory, set `FEATURE_DIR`
+   to it and `SPEC_FILE` to `FEATURE_DIR/spec.md`. For a file, set `SPEC_FILE`
+   to it and `FEATURE_DIR` to its parent. Stop if the spec is missing.
+   Read the spec and stay on the current branch. In projects using the feature
+   pointer, after a successful update of a named feature, set `feature_directory`
+   to its directory while preserving unrelated keys.
 
    For a new spec only, choose one creation path.
 
@@ -52,9 +59,11 @@ Given that feature description, do this:
      `SPECIFY_FEATURE_DIRECTORY` if provided. Otherwise read `feature_numbering`
      from `.specify/init-options.json` (legacy key `branch_numbering`). For
      `timestamp`, use `YYYYMMDD-HHMMSS`. Otherwise increment the highest sequential
-     prefix across all feature directories in `specs/` and pad to at least three digits.
+     prefix in `specs/` and pad to at least three digits. Ignore timestamp
+     names (`YYYYMMDD-HHMMSS-...`) and directories without a numeric prefix.
      Create `specs/<prefix>-<short-name>/spec.md` or the explicit directory's
-     `spec.md` from the resolved content. Never overwrite an existing spec.
+     `spec.md` from the resolved content. Stop if that spec existed
+     before this run. Fill the newly created file in step 5.
      Set `feature_directory` in `.specify/feature.json` to the actual feature directory,
      preserving unrelated keys. Leave the current branch unchanged.
    - For older projects without the resolver, run

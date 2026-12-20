@@ -25,7 +25,7 @@ You are updating the project constitution at `.specify/memory/constitution.md`. 
 
 For a missing constitution, run `bash .specify/scripts/bash/resolve-template.sh constitution-template --json`
 when installed. Initialize from the composed `TEMPLATE_CONTENT`. Stop on resolution
-errors. Only older installations without the resolver should copy
+errors or missing or empty content. Only older installations without the resolver should copy
 `.specify/templates/constitution-template.md`. Preserve an existing constitution.
 
 Follow this execution flow:

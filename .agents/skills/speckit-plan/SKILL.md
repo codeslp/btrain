@@ -48,7 +48,8 @@ Consider the user input before proceeding, when it is not empty.
 
 2. **Invoke `context-scout` at `deep` tier, then dispatch agents only for residuals**:
 
-   Use this command only when Unblocked is enabled and the helper exists.
+   Use the `context-scout` skill to record the deep context assessment.
+   For its research step, use this command only when Unblocked is enabled and the helper exists.
    Otherwise record the context gap and research the remaining unknowns locally.
 
    ```bash
