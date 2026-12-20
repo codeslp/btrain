@@ -5,11 +5,11 @@ import { tmpdir } from "node:os"
 import { realpathSync } from "node:fs"
 import { createHash, randomUUID } from "node:crypto"
 import { execFile } from "node:child_process"
-import { promisify } from "node:util"
+import { isDeepStrictEqual, promisify } from "node:util"
 import { resolveStateRoot } from "../worktree.mjs"
 import { activeAttempt, foldReviewRecord, eventsSinceLastClaim } from "./record.mjs"
 import { authorLabs, checkReviewerLab, listConfiguredAgents, orderCandidates, resolveAgentLab, sameLabReviewerRefusal, tierOf } from "./labs.mjs"
-import { assertReviewerPublication } from "./dispatch-attempt.mjs"
+import { assertReviewerPublication, writeReviewDispatchAttempt } from "./dispatch-attempt.mjs"
 import { getReviewPolicy } from "./review-config.mjs"
 import { escalateSameLab, ESCALATION_REASONS, expiredPickup, FALLBACK_REASONS, pendingShutdown, runReviewRequest, SAME_LAB_CHANGE_REQUEST_LIMIT } from "./request.mjs"
 
@@ -74,15 +74,20 @@ export async function verifyAttempt({ repoRoot, config, lane, laneId, events, ac
   return { attemptId: active.id, tier: active.tier, requestId: active.requestId, deadline: attempt.deadline }
 }
 
-function reviewerContext(lane, events, config, agentName) {
+function reviewAuthors(lane, events) {
   const authors = new Set([lane.owner, events.findLast(e => e.type === "claim")?.after?.owner].filter(Boolean))
   for (const event of eventsSinceLastClaim(events)) {
     if (event.before?.owner) authors.add(event.before.owner)
     if (event.after?.owner) authors.add(event.after.owner)
   }
-  if ([...authors].some(name => identity(name) === identity(agentName))) return null
-  const tier = tierOf(agentName, { config, authorLabs: authorLabs([...authors], config) })
-  return { tier, authors: [...authors] }
+  return [...authors]
+}
+
+function reviewerContext(lane, events, config, agentName) {
+  const authors = reviewAuthors(lane, events)
+  if (authors.some(name => identity(name) === identity(agentName))) return null
+  const tier = tierOf(agentName, { config, authorLabs: authorLabs(authors, config) })
+  return { tier, authors }
 }
 
 function authorizedAssignment(assignment, receipt, laneId, actor) {
@@ -369,7 +374,7 @@ function selectedWorker({ policy, binding, lane, history, laneId, attemptId, age
   if (!name || !request[group].some(candidate => identity(candidate) === identity(name))) throw changed
   if (tier === "same-lab") {
     if (record.sameLabChangeRequests >= SAME_LAB_CHANGE_REQUEST_LIMIT) throw changed
-    requirePickupPermission({ config: policy, actor: name, authors: context.authors, laneId, events: history, request })
+    requirePickupPermission({ config: policy, actor: name, authors: context.authors, laneId, events: history, request: source.details })
   }
   const worker = resolveWorker(name, policy)
   if (worker.type !== "cli" || (!worker.peerReview && !worker.reviewReport) || worker.command !== details.runner) throw changed
@@ -449,4 +454,110 @@ export async function runAssignedReview({
   if (outcome.reason === ESCALATION_REASONS.SAME_LAB_LIMIT) throw new Error(sameLabWarning)
   if (!outcome.result) throw new Error("Review dispatch stopped: " + outcome.outcome)
   return outcome.result
+}
+
+// The host owns the dispatch lease. This adapter owns one foreground round,
+// including request publication, but never acquires a second request lock.
+export async function runCoordinatorReviewRound({
+  repoRoot, config, laneId, handoffPath, lock, readLane, readEvents, readPolicy, underLock,
+  append, updateHandoff, getConfiguredAgentNames, authorHistorySinceClaim, normalizeAgentName,
+  probe, resolveWorker, launch, now = Date.now, sleep,
+}) {
+  const changed = new Error("The coordinator review changed before dispatch.")
+  const nonce = lock?.nonce
+  if (!nonce || !probe || !sleep || process.env.BTRAIN_PEER_REVIEW === "1") throw changed
+  const lane = { ...await readLane() }
+  const events = await readEvents()
+  const binding = bindingFor(repoRoot, config, lane, events, laneId)
+  const limits = getReviewPolicy(config)
+  if (!binding.head || limits.errors.length || pendingShutdown(events) || activeAttempt(foldReviewRecord(events))) throw changed
+  const candidatesFor = (policy, latest, history) =>
+    orderCandidates(policy, { owner: latest.owner, authorHistory: reviewAuthors(latest, history) })
+  const candidates = candidatesFor(config, lane, events)
+  const requestOf = history => eventsSinceLastClaim(history).findLast(e => e.type === "review-request")
+  let requestId = requestOf(events)?.details?.requestId
+  let published
+  const validate = async (latest, history) => {
+    assertReviewerPublication(latest, history, laneId)
+    const policy = await readPolicy()
+    const source = requestOf(history)
+    const request = source?.details
+    if (!policy || latest.status !== "needs-review" || latest.prNumber !== lane.prNumber ||
+        (!published && (lane.lastUpdated !== latest.lastUpdated || lane.reviewer !== latest.reviewer)) ||
+        bindingFor(repoRoot, policy, latest, history, laneId).key !== binding.key ||
+        !isDeepStrictEqual(candidatesFor(policy, latest, history), candidates) ||
+        pendingShutdown(history) || request?.requestId !== requestId) throw changed
+    if (source && (!requestId || source.actor !== latest.owner || source.laneId !== laneId ||
+        Object.entries(binding).some(([field, value]) => request[field] !== value) ||
+        !isDeepStrictEqual(request.otherLab, candidates.otherLab) || !isDeepStrictEqual(request.sameLab, candidates.sameLab))) throw changed
+    await checkHead(repoRoot, binding)
+    if (!await lock.stillHeld() || lock.nonce !== nonce) throw changed
+    return { policy, binding }
+  }
+  await validate(lane, events)
+  const current = async () => {
+    const latest = await readLane()
+    return { ...latest, head: latest.reviewHead, branch: latest.headBranch }
+  }
+  const writeEvent = event => underLock(async () => {
+    const latest = await current()
+    const history = await readEvents()
+    const active = activeAttempt(foldReviewRecord(history))
+    if (event.type === "review-attempt-ended" || event.details.reason === ESCALATION_REASONS.STOP_UNCONFIRMED) {
+      // Retire or quarantine only the worker this round published.
+      if (!published || event.details.attemptId !== published.attemptId || active?.id !== published.attemptId ||
+          history.findLast(e => e.type === "review-attempt")?.details?.nonce !== nonce ||
+          !await lock.stillHeld() || lock.nonce !== nonce) throw changed
+    } else {
+      await validate(latest, history)
+      if (active || (event.type === "review-request" ? requestId : event.details.requestId !== requestId)) throw changed
+    }
+    await append({ ...event, laneId })
+    if (event.type === "review-request") requestId = event.details.requestId
+  })
+  return runReviewRequest({
+    binding, candidates, policy: limits, lock, now, sleep, probe, maxAttempts: 1,
+    readLane: current, readEvents, writeEvent,
+    startAttempt: async details => {
+      const worker = resolveWorker(details.reviewer, config)
+      const checkSelection = async (latest, history) => {
+        const checked = await validate(latest, history)
+        const live = resolveWorker(details.reviewer, checked.policy)
+        const group = details.tier === "other-lab" ? candidates.otherLab : candidates.sameLab
+        if (!group.includes(details.reviewer) || !live.command || live.command !== worker.command ||
+            live.type !== "cli" || !live.peerReview || live.reviewReport) throw changed
+        if (details.tier === "same-lab" && details.reason !== FALLBACK_REASONS.OTHER_LAB_UNAVAILABLE) {
+          requirePickupPermission({ config: checked.policy, actor: details.reviewer, authors: reviewAuthors(latest, history),
+            laneId, events: history, request: requestOf(history).details })
+        }
+        return checked
+      }
+      const result = await writeReviewDispatchAttempt({
+        repoRoot, config, laneId, handoffPath, lock, details, runner: worker.command, expectedLastUpdated: lane.lastUpdated,
+      }, { updateHandoff, readEvents, validate: checkSelection, getConfiguredAgentNames, authorHistorySinceClaim, normalizeAgentName })
+      if (result.ok) published = { attemptId: details.attemptId, command: worker.command }
+      return result
+    },
+    runAttempt: async args => {
+      let worker
+      try {
+        worker = await underLock(async () => {
+          const latest = await current()
+          const history = await readEvents()
+          const { policy } = await validate(latest, history)
+          if (latest.reviewer !== args.reviewer || published?.attemptId !== args.attemptId) throw changed
+          const selected = selectedWorker({ policy, binding, lane: latest, history, laneId, attemptId: args.attemptId,
+            agentName: args.reviewer, tier: args.tier, lock, now, resolveWorker })
+          if (selected.command !== published.command || !selected.peerReview || selected.reviewReport) throw changed
+          return selected
+        })
+        args.signal.throwIfAborted()
+      } catch (error) {
+        // No child exists yet. Only a failure after entering launch can
+        // require the coordinator to quarantine an unconfirmed process.
+        return { exit: Promise.resolve({ status: "failed", error }) }
+      }
+      return launch({ ...args, worker, attemptNonce: nonce })
+    },
+  })
 }

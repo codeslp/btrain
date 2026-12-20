@@ -10,7 +10,8 @@ import {
   buildReviewAttemptPrecondition,
   writeReviewDispatchAttempt,
 } from "../src/brain_train/review/dispatch-attempt.mjs"
-import { bindingFor } from "../src/brain_train/review/continuity.mjs"
+import { execFileSync } from "node:child_process"
+import { bindingFor, runCoordinatorReviewRound } from "../src/brain_train/review/continuity.mjs"
 import { ESCALATION_REASONS, runReviewRequest } from "../src/brain_train/review/request.mjs"
 import { foldReviewRecord } from "../src/brain_train/review/record.mjs"
 
@@ -433,4 +434,124 @@ describe("coordinator fallback publication", () => {
       assert.equal(writes.length, 0)
     }
   })
+})
+
+describe("one automatic coordinator round", () => {
+  const same = "claude-reviewer"
+  const head = execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim()
+  function fixture(active = [OWNER, A, B, same]) {
+    const config = { agents: {
+      active, runners: { ...CONFIG.agents.runners, [same]: "claude -p" },
+      labs: { ...CONFIG.agents.labs, [same]: "anthropic" },
+    } }
+    const lane = baseLane({ reviewHead: head, headBranch: "HEAD" })
+    const events = [baseEvents()[0], { type: "update", laneId: "a", actor: OWNER,
+      recordedAt: "2026-01-01T00:00:00Z", before: { status: "in-progress" }, after: { ...lane } }]
+    const launches = []
+    let time = Date.parse(events[1].recordedAt)
+    let locked = false
+    const underLock = async fn => {
+      assert.equal(locked, false)
+      locked = true
+      try { return await fn() } finally { locked = false }
+    }
+    const options = {
+      repoRoot: process.cwd(), config, laneId: "a", lock: { nonce: "n", stillHeld: async () => true },
+      readLane: async () => ({ ...lane }), readEvents: async () => structuredClone(events), readPolicy: async () => config,
+      now: () => time, sleep: async ms => { time += ms }, underLock,
+      append: async event => { assert.ok(locked); events.push({ ...event, recordedAt: new Date(time).toISOString() }) },
+      probe: async name => name !== A,
+      resolveWorker: name => ({ type: "cli", peerReview: true, command: config.agents.runners[name] }),
+      launch: async args => {
+        assert.equal(locked, false)
+        launches.push(args)
+        return { exit: Promise.resolve({ exitCode: 1, lastOutputAt: time }) }
+      },
+      getConfiguredAgentNames: policy => policy.agents.active, normalizeAgentName, authorHistorySinceClaim,
+      updateHandoff: async (_, updates, opts) => underLock(async () => {
+        await opts.precondition({ existingCurrent: lane, updates })
+        await options.append({ type: "review-attempt", actor: OWNER, laneId: "a", details: opts.eventDetails,
+          before: { ...lane }, after: { ...lane, ...updates } })
+        Object.assign(lane, updates)
+      }),
+    }
+    return { lane, events, launches, options, run: () => runCoordinatorReviewRound(options) }
+  }
+
+  it("publishes and launches exactly one replacement using the selected runner", async () => {
+    const { run, launches, lane, events } = fixture()
+    assert.equal((await run()).outcome, "attempts-done")
+    assert.equal(lane.reviewer, B)
+    assert.equal(launches.length, 1)
+    assert.equal(launches[0].worker.command, "gemini")
+    assert.equal(launches[0].reviewer, B)
+    assert.equal(launches[0].attemptId, events.at(-2).details.attemptId)
+    assert.equal(events.at(-1).type, "review-attempt-ended")
+  })
+
+  it("retains fallback proof across publication and selects the fresh same-lab worker", async () => {
+    const { run, launches, events } = fixture([OWNER, A, same])
+    assert.equal((await run()).outcome, "same-lab-ended")
+    assert.equal(launches.length, 1)
+    assert.equal(launches[0].sameLab, true)
+    assert.equal(launches[0].reviewer, same)
+    assert.equal(events.at(-2).details.reason, "other-lab-unavailable")
+  })
+
+  it("records no-candidate and linked PR escalation without a worker", async () => {
+    for (const linked of [true, false]) {
+      const { run, lane, events, launches } = fixture([OWNER])
+      if (linked) lane.prNumber = 40
+      const reason = linked ? "pr-linked" : "no-reviewer"
+      assert.deepEqual(await run(), { outcome: "escalation", reason })
+      assert.equal(events.at(-1).type, "review-escalation")
+      assert.equal(events.at(-1).details.reason, reason)
+      assert.equal(launches.length, 0)
+    }
+  })
+
+  it("does not publish after branch, policy, nonce or author drift during a probe", async () => {
+    for (const drift of ["head", "policy", "nonce", "author"]) {
+      const { run, options, lane, events, launches } = fixture()
+      options.probe = async () => {
+        if (drift === "head") lane.reviewHead = "deadbeef"
+        if (drift === "nonce") options.lock.nonce = "replaced"
+        if (drift === "policy") options.config.review = { other_lab_window: "1m" }
+        if (drift === "author") events.push({ type: "update", before: { owner: A }, after: { owner: OWNER } })
+        return true
+      }
+      await assert.rejects(run(), /changed/, drift)
+      assert.equal(events.some(e => e.type === "review-attempt"), false)
+      assert.equal(launches.length, 0)
+    }
+  })
+  it("escalates once at the two-round same-lab limit", async () => {
+    const { run, events, launches } = fixture([OWNER, same])
+    for (let round = 1; round <= 2; round++) {
+      events.splice(1, 0, { type: "request-changes", actor: same, details: { tier: "same-lab" } })
+    }
+    for (let call = 0; call < 2; call++) assert.equal((await run()).reason, "same-lab-limit")
+    assert.equal(events.filter(event => event.type === "review-escalation").length, 1)
+    assert.equal(launches.length, 0)
+  })
+
+  it("retires an unlaunched attempt when the selected command changes after publication", async () => {
+    const { run, options, launches, events } = fixture()
+    const resolve = options.resolveWorker
+    options.resolveWorker = name => events.some(event => event.type === "review-attempt")
+      ? { ...resolve(name), command: "different" } : resolve(name)
+    await run()
+    assert.equal(launches.length, 0)
+    assert.equal(events.at(-1).type, "review-attempt-ended")
+    assert.equal(events.at(-1).details.detail, "launch-failed")
+  })
+
+  it("keeps a missing exit confirmation quarantined", async () => {
+    const { run, options, events } = fixture()
+    options.launch = async () => ({ exit: Promise.reject(new Error("unknown exit")) })
+    assert.equal((await run()).reason, "stop-unconfirmed")
+    assert.equal(events.at(-1).type, "review-escalation")
+    await assert.rejects(run(), /changed/)
+  })
+
 })
