@@ -10,6 +10,12 @@ import {
   buildReviewAttemptPrecondition,
   writeReviewDispatchAttempt,
 } from "../src/brain_train/review/dispatch-attempt.mjs"
+import { mkdtemp, readFile, rm } from "node:fs/promises"
+import { basename, join } from "node:path"
+import { tmpdir } from "node:os"
+import { setTimeout as delay } from "node:timers/promises"
+import { acquireRequestLock, exited } from "../src/brain_train/review/request-lock.mjs"
+import { loadRunner } from "./helpers/review-core.mjs"
 import { execFileSync } from "node:child_process"
 import { bindingFor, runCoordinatorReviewRound } from "../src/brain_train/review/continuity.mjs"
 import { ESCALATION_REASONS, runReviewRequest } from "../src/brain_train/review/request.mjs"
@@ -621,6 +627,108 @@ describe("one automatic coordinator round", () => {
     assert.equal((await run()).reason, "stop-unconfirmed")
     assert.equal(events.at(-1).type, "review-escalation")
     await assert.rejects(run(), /changed/)
+  })
+
+  async function processFixture(t, source) {
+    const { launchCoordinatorWorker } = await loadRunner(t)
+    const dir = await mkdtemp(join(tmpdir(), "review-round-"))
+    const file = join(dir, "lease")
+    const lock = await acquireRequestLock(file, { guardReviewGroup: true })
+    t.after(async () => {
+      await lock.release()
+      await rm(dir, { recursive: true, force: true })
+    })
+    const world = fixture()
+    const { options } = world
+    options.lock = lock
+    options.config.agents.runners[B] = process.execPath
+    options.config.review = { signals: { [basename(process.execPath)]: { unavailable: ["quota-fixture"] } } }
+    options.resolveWorker = name => ({ type: "cli", command: options.config.agents.runners[name],
+      args: ["-e", source], peerReview: true })
+    options.sleep = () => delay(25)
+    options.now = Date.now
+    options.launch = args => {
+      const handle = launchCoordinatorWorker(args)
+      world.handle = handle
+      return handle
+    }
+    world.worker = async () => JSON.parse(await readFile(file, "utf8")).worker
+    return world
+  }
+
+  it("tracks an actual CLI worker, binds its peer environment and classifies only standard error", { skip: process.platform === "win32" }, async t => {
+    for (const stream of ["stdout", "stderr"]) {
+      const world = await processFixture(t, `
+        const env = process.env
+        const round = JSON.parse(env.BTRAIN_PEER_REVIEW_ROUND)
+        if (env.BTRAIN_AGENT !== "gem" || env.BTRAIN_LANE !== "a" || env.BTRAIN_LANE_LOCKED !== "1" ||
+            env.BTRAIN_PEER_REVIEW !== "1" || !round.id || !round.nonce || !round.updated) process.exit(7)
+        process.${stream}.write("quota-fixture")
+        process.exitCode = 2
+      `)
+      assert.equal((await world.run()).outcome, "attempts-done")
+      const result = await world.handle.exit
+      assert.equal(result.exitCode, 2)
+      assert.ok(Number.isFinite(result.lastOutputAt))
+      assert.equal(world.handle.lastOutputAt(), result.lastOutputAt)
+      assert.equal(world.events.at(-1).details.outcome, stream === "stderr" ? "tool_unavailable" : "failed")
+      assert.equal(await world.worker(), "idle")
+    }
+  })
+
+  it("quarantines the attempt when the process reservation cannot be cleared", { skip: process.platform === "win32" }, async t => {
+    const world = await processFixture(t, "process.exitCode = 0")
+    const lock = world.options.lock
+    const setWorker = lock.setWorker.bind(lock)
+    lock.setWorker = worker => {
+      if (worker === "idle") throw new Error("Cannot confirm group exit")
+      return setWorker(worker)
+    }
+    assert.equal((await world.run()).reason, "stop-unconfirmed")
+    assert.equal(world.events.at(-1).type, "review-escalation")
+    assert.ok(Number.isInteger(await world.worker()))
+    await assert.rejects(world.run(), /changed/)
+  })
+
+  it("aborts and reaps the CLI group on reviewer supersession", { timeout: 15_000, skip: process.platform === "win32" }, async t => {
+    const world = await processFixture(t, 'process.stdout.write("ready"); setTimeout(() => {}, 8000)')
+    const { options, events, lane } = world
+    let pid
+    options.sleep = async () => {
+      await delay(30)
+      if (pid || !world.handle?.lastOutputAt()) return
+      pid = await world.worker()
+      events.push({ type: "update", before: { ...lane }, after: { ...lane, reviewer: A } })
+      lane.reviewer = A
+      lane.lastUpdated = "reassigned by owner"
+    }
+    await world.run()
+    assert.ok(Number.isInteger(pid) && pid > 1)
+    assert.equal((await world.handle.exit).aborted, true)
+    assert.equal(exited(-pid), true)
+    assert.equal(await world.worker(), "idle")
+  })
+
+  it("records pre-spawn refusal as a failed launch without a worker to quarantine", async t => {
+    const world = await processFixture(t, "")
+    world.options.config.agents.runners[B] = join(tmpdir(), "no-review-executable-" + process.pid)
+    await world.run()
+    assert.equal(world.events.at(-1).type, "review-attempt-ended")
+    assert.equal(world.events.at(-1).details.detail, "launch-failed")
+    assert.equal(await world.worker(), "idle")
+  })
+
+  it("drains a worker after its own verdict before returning the lease", { timeout: 15_000, skip: process.platform === "win32" }, async t => {
+    const world = await processFixture(t, 'process.stdout.write("ready"); setTimeout(() => {}, 3000)')
+    const { options, events, lane } = world
+    options.sleep = async () => {
+      await delay(30)
+      if (!world.handle?.lastOutputAt() || lane.status !== "needs-review") return
+      events.push({ type: "resolve", actor: B, before: { ...lane }, after: { ...lane, status: "resolved" } })
+      lane.status = "resolved"
+    }
+    assert.equal((await world.run()).outcome, "verdict")
+    assert.equal(await world.worker(), "idle")
   })
 
 })

@@ -466,7 +466,7 @@ export async function runAssignedReview({
 export async function runCoordinatorReviewRound({
   repoRoot, config, laneId, handoffPath, lock, readLane, readEvents, readPolicy, underLock,
   append, updateHandoff, getConfiguredAgentNames, authorHistorySinceClaim, normalizeAgentName,
-  probe, resolveWorker, launch, now = Date.now, sleep,
+  probe, resolveWorker, launch, now = Date.now, sleep, onEvent,
 }) {
   const changed = new Error("The coordinator review changed before dispatch.")
   const nonce = lock?.nonce
@@ -555,9 +555,10 @@ export async function runCoordinatorReviewRound({
     }
     await append({ ...event, laneId })
   })
+  let handle
   let launchError
   const outcome = await runReviewRequest({
-    binding, candidates, policy: limits, lock, now, sleep, probe, maxAttempts: 1,
+    binding, candidates, policy: limits, extraSignals: limits.signals, lock, now, sleep, probe, maxAttempts: 1,
     readLane: current, readEvents, writeEvent,
     startAttempt: async details => {
       const worker = resolveWorker(details.reviewer, config)
@@ -580,9 +581,9 @@ export async function runCoordinatorReviewRound({
       return result
     },
     runAttempt: async args => {
-      let worker
+      let context
       try {
-        worker = await underLock(async () => {
+        context = await underLock(async () => {
           const latest = await current()
           const history = await readEvents()
           const { policy } = await validate(latest, history)
@@ -590,7 +591,13 @@ export async function runCoordinatorReviewRound({
           const selected = selectedWorker({ policy, binding, lane: latest, history, laneId, attemptId: args.attemptId,
             agentName: args.reviewer, tier: args.tier, lock, now, resolveWorker, selection: published })
           if (selected.command !== published.runner || !selected.peerReview || selected.reviewReport) throw changed
-          return selected
+          const start = history.findLast(e => e.type === "review-attempt").details
+          const timeoutMs = Date.parse(start.deadline) - now()
+          if (!(timeoutMs > 0)) throw changed
+          return {
+            worker: selected, config: policy, timeoutMs,
+            reviewState: { ...latest, attemptId: args.attemptId, attemptNonce: nonce },
+          }
         })
         args.signal.throwIfAborted()
       } catch (error) {
@@ -599,9 +606,11 @@ export async function runCoordinatorReviewRound({
         launchError = error
         return { exit: Promise.resolve({ status: "failed", error }) }
       }
-      return launch({ ...args, worker, attemptNonce: nonce })
+      handle = await launch({ ...args, ...context, repoRoot, laneId, lock, now, onEvent, attemptNonce: nonce })
+      return handle
     },
   })
+  if (outcome.outcome === "verdict") await handle?.finishVerdict?.()
   if (launchError) throw launchError
   return outcome
 }

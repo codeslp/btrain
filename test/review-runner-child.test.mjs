@@ -6,24 +6,13 @@ import { setTimeout as delay } from "node:timers/promises"
 import { join, dirname } from "node:path"
 import { fileURLToPath } from "node:url"
 import test from "node:test"
-import { appendFile, cp, symlink } from "node:fs/promises"
-import { pathToFileURL } from "node:url"
+import { loadRunner } from "./helpers/review-core.mjs"
 
 import { exited } from "../src/brain_train/review/request-lock.mjs"
 import { findRejectedRunnerArgs } from "../src/brain_train/review/runner-table.mjs"
 
 const here = dirname(fileURLToPath(import.meta.url))
 const repoRoot = join(here, "..")
-// Expose the internal runner on a throwaway copy only, keeping the core API fixed.
-async function loadRunner() {
-  const root = await mkdtemp(join(tmpdir(), "bt-review-core-"))
-  test.after(() => rm(root, { recursive: true, force: true }))
-  await cp(join(repoRoot, "src"), join(root, "src"), { recursive: true })
-  await symlink(join(repoRoot, "node_modules"), join(root, "node_modules"), "junction")
-  const file = join(root, "src", "brain_train", "core.mjs")
-  await appendFile(file, "\nexport { buildLoopRunnerEnv, executeLoopCliRunner, normalizeLoopCliRunner }\n")
-  return import(pathToFileURL(file).href)
-}
 const { buildLoopRunnerEnv, executeLoopCliRunner, normalizeLoopCliRunner } = await loadRunner()
 
 const probeSource = join(here, "helpers", "claude-runner-probe.mjs")

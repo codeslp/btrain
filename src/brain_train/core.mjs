@@ -9978,7 +9978,7 @@ function destroyLoopRunnerStdio(child) {
 async function executeLoopCliRunnerWithStreaming(
   agentName,
   runner,
-  { repoRoot, laneId = "", timeoutMs, onEvent, reviewState, reviewLock, abortSignal, parentEnv, buffered },
+  { repoRoot, laneId = "", timeoutMs, onEvent, reviewState, reviewLock, abortSignal, parentEnv, buffered, coordinator },
 ) {
   const reviewConfig = !buffered && runner.peerReview ? await readProjectConfig(repoRoot) : null
   const reviewHandoffPath = reviewConfig && (laneId
@@ -10005,6 +10005,7 @@ async function executeLoopCliRunnerWithStreaming(
     detached: process.platform !== "win32",
   })
 
+  if (coordinator) coordinator.spawned = Boolean(child.pid)
   let timedOut = false
   let aborted = false
   let spawnError = null
@@ -10027,12 +10028,14 @@ async function executeLoopCliRunnerWithStreaming(
     return true
   }
   child.stdout.on("data", (chunk) => {
+    if (coordinator) coordinator.lastOutputAt = coordinator.now()
     if (overflow("stdout", chunk)) return
     stdout += chunk
     observer.consumeStdoutChunk(chunk)
   })
 
   child.stderr.on("data", (chunk) => {
+    if (coordinator) coordinator.lastOutputAt = coordinator.now()
     if (overflow("stderr", chunk)) return
     stderr += chunk
     observer.consumeStderrChunk(chunk)
@@ -10133,7 +10136,7 @@ async function executeLoopCliRunnerWithStreaming(
   // A closed leader does not prove its detached group is empty. A child
   // may have closed its pipes and ignored SIGTERM. Never confirm exit to
   // the coordinator while that child could still publish a verdict.
-  if (forceKillHandle && child.pid > 1 && process.platform !== "win32") {
+  if ((forceKillHandle || coordinator) && child.pid > 1 && process.platform !== "win32") {
     const deadline = Date.now() + 1500
     if (!groupExited(-child.pid)) signalProcessTree(child, "SIGKILL")
     while (!groupExited(-child.pid)) {
@@ -10230,10 +10233,56 @@ async function executeLoopCliRunnerWithStreaming(
   }
 }
 
+// Spec 023 T027. A coordinator needs the handle immediately so it can
+// supervise pickup and silence while the existing CLI runner owns the child.
+function launchCoordinatorWorker({
+  repoRoot, laneId, config, lock, reviewer, worker, reviewState, signal, sameLab,
+  timeoutMs, onEvent = () => {}, now = Date.now,
+}) {
+  const controller = new AbortController()
+  const abort = () => controller.abort()
+  if (signal.aborted) abort()
+  else signal.addEventListener("abort", abort, { once: true })
+  const coordinator = { spawned: false, lastOutputAt: null, now }
+  let stderr = ""
+  const exit = (async () => {
+    let result
+    try {
+      if (!reviewState?.attemptId || !lock?.nonce || reviewState.attemptNonce !== lock.nonce ||
+          !worker.peerReview || worker.reviewReport || process.platform === "win32") {
+        throw new Error("A tracked CLI review requires a bound peer worker and process group.")
+      }
+      result = await executeLoopCliRunner(reviewer, worker, {
+        repoRoot, laneId, config, timeoutMs, onEvent, reviewState, reviewLock: lock,
+        abortSignal: controller.signal, sameLabReview: sameLab, coordinator,
+      })
+    } catch (error) {
+      if (coordinator.spawned) throw error
+      return { status: "failed", error }
+    } finally {
+      signal.removeEventListener("abort", abort)
+    }
+    // A rejected exit keeps ownership uncertain. Do not clear a live group.
+    await lock.setWorker("idle")
+    stderr = result.providerStderr || ""
+    return { ...result, lastOutputAt: coordinator.lastOutputAt }
+  })()
+  return {
+    executable: path.basename(worker.command),
+    exit,
+    lastOutputAt: () => coordinator.lastOutputAt,
+    tail: () => stderr,
+    async finishVerdict() {
+      // Let the verdict command return, then stop any lingering provider.
+      const timer = setTimeout(abort, 1000)
+      try { await exit } finally { clearTimeout(timer) }
+    },
+  }
+}
 async function executeLoopCliRunner(
   agentName,
   runner,
-  { repoRoot, laneId = "", timeoutMs, onEvent, reviewState, reviewLock, abortSignal, sameLabReview = false, config },
+  { repoRoot, laneId = "", timeoutMs, onEvent, reviewState, reviewLock, abortSignal, sameLabReview = false, config, coordinator },
 ) {
   if (reviewLock && !reviewState.attemptId && agentName.toLowerCase() === reviewState.reviewer.toLowerCase()) {
     config ??= await readProjectConfig(repoRoot)
@@ -10300,6 +10349,7 @@ async function executeLoopCliRunner(
       reviewState,
       reviewLock,
       abortSignal,
+      coordinator,
       parentEnv,
     })
   }
@@ -10351,7 +10401,7 @@ async function executeLoopCliRunner(
     if (abortSignal) {
       preparingReview = false
       return await executeLoopCliRunnerWithStreaming(agentName, { ...runner, args }, {
-        repoRoot, laneId, timeoutMs, onEvent, reviewState, reviewLock, abortSignal,
+        repoRoot, laneId, timeoutMs, onEvent, reviewState, reviewLock, abortSignal, coordinator,
         buffered: { cwd, env, startedAt },
       })
     }
