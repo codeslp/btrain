@@ -317,6 +317,16 @@ and L15 are retired, the invariant in the Decision does not hold.
 
 #### FR-6: Late verdicts
 
+**Proposed exception, inactive until owner-directed transfer ships.**
+Before either recovery branch below, check whether a committed transfer
+superseded the verdict's request or attempt. Under the same handoff lock,
+record a superseded verdict once as a warning-only `late-review`, even if
+the lane still needs review at the same head. Neither approval nor a change
+request may restore a reviewer, stop the replacement, trigger a transition,
+block publication or satisfy an approval gate. Retain the supersession
+record through subsequent transfers. If the valid verdict committed first,
+the transfer must fail its pending-state check instead.
+
 A verdict from an other-lab attempt that was marked `unresponsive`:
 
 - **Lane still `needs-review` at the same head.** The other-lab verdict
