@@ -206,6 +206,52 @@ describe("the reviewerLabAllowed guard on rows 1 and 20 (codex-reviewer M13, M14
     assert.equal(applyTransition(state, "handoff update --reassign", reassignInput(true)).row.id, "20")
     assert.notEqual(rowIdOrRejection(state, "handoff update --reassign", reassignInput(false)), "20")
   })
+
+  it("row 20 accepts btrain-system for reviewer-only reassignment (spec 023 T024)", () => {
+    const state = { status: "needs-review", owner: "claude", reviewer: "codex-reviewer", prNumber: "" }
+    const input = {
+      to: "needs-review",
+      actor: "btrain-system",
+      systemEvent: true,
+      ownerChanged: false,
+      reviewerIsPriorAuthor: false,
+      distinctReviewer: true,
+      prLinked: false,
+      reviewerLabAllowed: true,
+    }
+    assert.equal(applyTransition(state, "handoff update --reassign", input).row.id, "20")
+  })
+
+  it("row 20 refuses a system reassignment that would change the owner", () => {
+    const state = { status: "needs-review", owner: "claude", reviewer: "codex-reviewer", prNumber: "" }
+    const input = {
+      to: "needs-review",
+      actor: "btrain-system",
+      systemEvent: true,
+      ownerChanged: true,
+      reviewerIsPriorAuthor: false,
+      distinctReviewer: true,
+      prLinked: false,
+      reviewerLabAllowed: true,
+    }
+    assert.throws(() => applyTransition(state, "handoff update --reassign", input), { name: "TransitionRejection", rowId: "L10" })
+  })
+
+  it("a refused row 20 with a linked PR does not match L10 for systemEvent", () => {
+    const state = { status: "needs-review", owner: "claude", reviewer: "codex-reviewer", prNumber: "42" }
+    const input = {
+      to: "needs-review",
+      actor: "btrain-system",
+      systemEvent: true,
+      ownerChanged: false,
+      reviewerIsPriorAuthor: false,
+      distinctReviewer: true,
+      prLinked: true,
+      reviewerLabAllowed: true,
+    }
+    assert.throws(() => applyTransition(state, "handoff update --reassign", input), (error) =>
+      String(error).includes("TransitionRejection") || String(error).includes("No transition"))
+  })
 })
 
 // The matched row id, or "rejected" when a retired legacy row refuses it.

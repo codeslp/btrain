@@ -81,6 +81,7 @@ import {
 import { needsReviewGateScope } from "./needs_review_gate.mjs"
 import { withReviewDispatch } from "./review/request.mjs"
 import { exited as groupExited } from "./review/request-lock.mjs"
+import { isReviewerChange, writeReviewDispatchAttempt } from "./review/dispatch-attempt.mjs"
 import { reviewRound, runAssignedReview, verifyAttempt } from "./review/continuity.mjs"
 import { getReviewPolicy } from "./review/review-config.mjs"
 import { collectReviewDoctorFindings } from "./review/doctor.mjs"
@@ -5714,10 +5715,9 @@ async function getStartupCgraphSummary(repoRoot, config) {
 }
 
 function getCanonicalWorkflowActor(events) {
-  const workflowEvents = (events || []).filter((event) =>
-    ["claim", "update", "request-changes", "resolve"].includes(event.type),
+  const lastEvent = (events || []).findLast(event =>
+    ["claim", "update", "request-changes", "resolve"].includes(event.type) || isReviewerChange(event),
   )
-  const lastEvent = workflowEvents.at(-1)
   return normalizeAgentName(lastEvent?.actor)
 }
 
@@ -6363,6 +6363,9 @@ async function updateHandoff(repoRoot, updates, options = {}) {
     if (overflow && options.expectedUpdate !== undefined && existingCurrent.lastUpdated !== options.expectedUpdate) {
       throw staleOverflow()
     }
+    if (typeof options.precondition === "function") {
+      await options.precondition({ existingCurrent, updates })
+    }
     const nextCurrent = {
       ...existingCurrent,
       ...updates,
@@ -6445,9 +6448,12 @@ async function updateHandoff(repoRoot, updates, options = {}) {
     }
 
     if (options.eventType) {
+      const workflowActor = options.actorLabel
+        || (options.eventType === "review-attempt" ? existingCurrent.owner : "")
+        || "btrain"
       await appendWorkflowEvent(repoRoot, config, {
         type: options.eventType,
-        actor: options.actorLabel || "btrain",
+        actor: workflowActor,
         laneId: options.laneId || nextCurrent._laneId || "",
         handoffPath,
         before: existingCurrent,
@@ -10215,6 +10221,16 @@ async function executeLoopCliRunner(
       readEvents: () => readWorkflowEvents(repoRoot, config, laneId),
       underLock: fn => withFileLock(handoffPath + ".lock", fn),
       append: event => appendWorkflowEvent(repoRoot, config, event),
+      // This adapter launches the already selected runner only. A replacement
+      // must get its own resolved runner and binding in the selection loop.
+      publishAttempt: (details, validate) => writeReviewDispatchAttempt({
+        repoRoot, config, laneId, handoffPath, details, lock: reviewLock,
+        expectedLastUpdated: reviewState.lastUpdated,
+      }, {
+        updateHandoff, getConfiguredAgentNames, authorHistorySinceClaim, normalizeAgentName,
+        readEvents: () => readWorkflowEvents(repoRoot, config, laneId),
+        validate: async (current, events) => validate(current, events, await readProjectConfig(repoRoot)),
+      }),
       launch: (state, launchOptions = {}) => executeLoopCliRunner(agentName, runner, {
         repoRoot, laneId, timeoutMs, onEvent, reviewState: state, reviewLock,
         abortSignal: launchOptions.abortSignal,
