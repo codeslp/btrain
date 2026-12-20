@@ -1641,12 +1641,12 @@ for (const { name, modes, disposes, steps } of [
     disposes: false,
     steps: [fr18Repair("invalid-handoff"), fr18Repair("invalid-handoff")],
   },
-  // Contract mode has no update from repair-needed to needs-review (L3).
+  // Clear the escalated repair before requesting review (FR-29).
   {
     name: "a doctor entry recomputes the escalation",
-    modes: ["implementation"],
+    modes: ["contract", "implementation"],
     disposes: false,
-    steps: [fr18Repair("invalid-handoff"), fr18Clear, fr18Repair("invalid-handoff"), ...fr18DoctorEntry],
+    steps: [fr18Repair("invalid-handoff"), fr18Clear, fr18Repair("invalid-handoff"), fr18Clear, ...fr18DoctorEntry],
   },
   // Contract mode has no PR outcome from repair-needed (L5). The new entry
   // voids the first repair's disposition (hasRepairDisposition).
@@ -1673,6 +1673,9 @@ for (const { name, modes, disposes, steps } of [
       ])
       assert.equal(designatedTally.size, 0, "no designated drift on the FR-18 chain")
       assert.equal(candidateTally.size, 0, `no candidate finding on the FR-18 chain: ${[...candidateTally.keys()].join(", ")}`)
+      for (const step of trace.slice(0, -1)) {
+        if (step.cmd.t === "update") assert.equal(step.realOk, true, step.realError)
+      }
       const dispose = trace.at(-1)
       assert.equal(dispose.realState.x.status, "repair-needed", "the chain ends in repair-needed")
       assert.equal(dispose.realRepair.x.escalation, disposes ? "human" : "", "runtime FR-18 escalation")
