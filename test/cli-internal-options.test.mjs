@@ -188,11 +188,9 @@ describe("btrain CLI rejects internal-only transition gate inputs", () => {
 
         await assertRejected(repo, btrain(agent, "handoff", "update", "--lane", "x", "--files", "src/b/", "--transitionEvent", label), "--transitionEvent")
 
-        await ok(btrain(agent, "handoff", "update", "--lane", "x", "--files", "src/b/"))
-        const event = await lastUpdate(repo)
-        assert.deepEqual(event.after.lockedFiles, ["src/b/"])
-        assert.equal(event.details.transitionEvent, "handoff update --files")
-        assert.equal(event.details["transition-advisory"], "L6")
+        const denied = await btrain(agent, "handoff", "update", "--lane", "x", "--files", "src/b/")
+        assert.notEqual(denied.code, 0)
+        assert.match(denied.stderr, /L6, enforced/)
       })
     })
   }
@@ -206,6 +204,7 @@ describe("btrain CLI rejects internal-only transition gate inputs", () => {
       const denied = await btrain("beta", "handoff", "update", "--lane", "x", "--status", "pr-review", "--pr", "12")
       assert.notEqual(denied.code, 0)
       assert.match(denied.stderr, /lane owner \(alpha\)/)
+      // Only the explicit delegate path may link the reviewed PR for its owner.
       await ok(btrain("beta", "handoff", "update", "--lane", "x", "--status", "pr-review", "--pr", "12", "--allow-pr"))
       const event = await lastUpdate(repo)
       assert.equal(event.after.status, "pr-review")

@@ -4,12 +4,14 @@ import { execFile } from "node:child_process"
 import { promisify } from "node:util"
 import fs from "node:fs/promises"
 import path from "node:path"
+import os from "node:os"
 
 import { LaneLockModel } from "./formal/lane-lock-model.mjs"
 import {
   TRANSITION_ROWS,
   TransitionRejection,
   advisoryRowId,
+  blocksAuthorityRollout,
   applyTransition,
   classifyTransitionEvent,
   formatTransitionsMermaid,
@@ -19,6 +21,197 @@ import {
 const execFileAsync = promisify(execFile)
 
 describe("lane transition contract", () => {
+  it("binds the FR-5 inventory to the reviewed events and gaps regardless of age", async t => {
+    const home = await fs.mkdtemp(path.join(os.tmpdir(), "fr5-audit-"))
+    t.after(() => fs.rm(home, { recursive: true, force: true }))
+    const dir = path.join(home, ".btrain", "events")
+    await fs.mkdir(dir, { recursive: true })
+    await fs.writeFile(path.join(home, "repos.json"), JSON.stringify({ repos: [{ path: home }] }))
+    const readme = await fs.readFile(new URL("./formal/README.md", import.meta.url), "utf8")
+    const script = readme.split("node --input-type=module <<'JS'\n").find(part => part.startsWith("import { blocksAuthorityRollout }")).split("\nJS\n")[0]
+    const run = async expected => {
+      const code = expected ? script.replace(/const reviewed = "[a-f0-9]{64}"/, 'const reviewed = "' + expected + '"') : script
+      const result = await execFileAsync(process.execPath, ["--input-type=module", "-e", code], {
+        cwd: new URL("../", import.meta.url), env: { ...process.env, BRAIN_TRAIN_HOME: home },
+      }).catch(error => error)
+      return { exit: result.code ?? 0, ...JSON.parse(result.stdout) }
+    }
+    const file = path.join(dir, "lane.jsonl")
+    const old = { recordedAt: "2001-01-01T00:00:00Z", details: { "role-advisory": "L10" } }
+    await fs.writeFile(file, JSON.stringify(old))
+    const inventory = await run()
+    assert.equal(inventory.exit, 1)
+    assert.match(inventory.digest, /^[a-f0-9]{64}$/)
+    assert.equal((await run(inventory.digest)).exit, 0)
+    await fs.writeFile(file, JSON.stringify({ ...old, actor: "different" }))
+    assert.equal((await run(inventory.digest)).exit, 1)
+    for (const id of ["L4", "L5", "L6", "L7", "L8", "L11", "L12"]) {
+      const event = { ...old, before: { status: "needs-review", owner: "writer" }, actor: "writer",
+        after: { status: "ready-to-merge" }, details: { "transition-advisory": id } }
+      await fs.writeFile(file, JSON.stringify(old) + "\n" + JSON.stringify(event))
+      const added = await run(inventory.digest)
+      assert.equal(added.exit, 1)
+      assert.equal(added.authority[id].count, 1)
+    }
+    const recent = { ...old, recordedAt: new Date().toISOString() }
+    await fs.writeFile(file, JSON.stringify(recent))
+    const changed = await run(inventory.digest)
+    assert.equal(changed.exit, 1)
+    const verified = await run(changed.digest)
+    assert.equal(verified.exit, 0)
+    assert.deepEqual(verified.authority.L10, { count: 1, latest: recent.recordedAt })
+    await fs.writeFile(file, JSON.stringify(old) + "\n{bad")
+    assert.equal((await run(inventory.digest)).exit, 1)
+    await fs.writeFile(file, "")
+    assert.equal((await run(inventory.digest)).exit, 1)
+    await fs.mkdir(path.join(home, "audit"))
+    const snapshot = { entries: [{ entry: { path: home }, advisoryEvents: [{ event: old }] }] }
+    await fs.writeFile(path.join(home, "audit", "pruned.json"), JSON.stringify(snapshot))
+    const pruned = await run(inventory.digest)
+    assert.equal(pruned.exit, 1)
+    assert.equal(pruned.authority.L10.count, 1)
+    assert.equal((await run(pruned.digest)).exit, 0)
+    snapshot.entries[0].advisoryEvents[0].event = recent
+    await fs.writeFile(path.join(home, "audit", "pruned.json"), JSON.stringify(snapshot))
+    const updated = await run(pruned.digest)
+    assert.equal(updated.exit, 1)
+    const archived = await run(updated.digest)
+    assert.equal(archived.exit, 0)
+    assert.equal(archived.snapshotEvents, 1)
+    assert.deepEqual(archived.authority.L10, verified.authority.L10)
+  })
+
+  for (const [id, status, event, input] of [
+    ["L6", "in-progress", "handoff update --files", { filesChanged: true }],
+    ["L6", "needs-review", "handoff update --files", { filesChanged: false }],
+    ["L8", "needs-review", "handoff resolve", { to: "ready-for-pr", prFlowEnabled: true }],
+    ["L11", "in-progress", "handoff resolve", { to: "resolved" }],
+    ["L12", "in-progress", "handoff update --metadata", {}],
+  ]) {
+    it(`rejects unauthorized ${event} from ${status} (${id})`, () => {
+      const lane = { status, owner: "writer", reviewer: "peer" }
+      assert.throws(() => applyTransition(lane, event, { actor: "third", ...input }), { rowId: id })
+    })
+  }
+
+  it("does not let a status update carry an unauthorized scope change", () => {
+    const lane = { status: "needs-review", owner: "writer", reviewer: "peer" }
+    const update = filesChanged => applyTransition(lane, "handoff update --status", {
+      to: "repair-needed", actor: "peer", filesChanged, reasonCode: "invalid-handoff",
+    })
+    assert.throws(() => update(true), { rowId: "L6" })
+    assert.doesNotThrow(() => update(false))
+  })
+
+  it("audits only the L3/L4 actor slices and counts uncertain evidence", () => {
+    const event = (status, to, actor = "writer") => ({
+      before: { status, owner: "writer", repairOwner: "peer" }, after: { status: to }, actor,
+    })
+    const resume = event("changes-requested", "in-progress")
+    assert.equal(blocksAuthorityRollout("L4", resume), false)
+    assert.equal(blocksAuthorityRollout("L10", resume), true)
+    assert.equal(blocksAuthorityRollout("L4", { ...resume, actor: "other" }), true)
+    assert.equal(blocksAuthorityRollout("L4", event("ready-for-pr", "in-progress")), false)
+    assert.equal(blocksAuthorityRollout("L4", event("repair-needed", "in-progress")), true)
+    assert.equal(blocksAuthorityRollout("L4", event("repair-needed", "in-progress", "peer")), false)
+    for (const status of ["ready-for-pr", "changes-requested"]) {
+      assert.equal(blocksAuthorityRollout("L4", event(status, "pr-review", "other")), true)
+      assert.equal(blocksAuthorityRollout("L4", event(status, "pr-review")), false)
+    }
+    assert.equal(blocksAuthorityRollout("L3", event("pr-review", "needs-review")), false)
+    for (const status of ["in-progress", "changes-requested"]) {
+      assert.equal(blocksAuthorityRollout("L3", event(status, "needs-review", "peer")), true)
+    }
+    for (const id of ["L3", "L4"]) {
+      for (const incomplete of [{}, { ...resume, actor: "" }, event("unknown", "in-progress"), event("changes-requested", "")]) {
+        assert.equal(blocksAuthorityRollout(id, incomplete), true)
+      }
+    }
+  })
+
+  it("skips proven owner handoffs but counts conflicting or incomplete L3 records", () => {
+    const before = { status: "in-progress", owner: "writer", reviewer: "peer", prNumber: "" }
+    const after = { ...before, status: "needs-review" }
+    const details = { transitionEvent: "handoff update --status", requestedStatus: after.status, "transition-advisory": "L3" }
+    const blocks = change => blocksAuthorityRollout("L3", { type: "update", actor: "writer", before, after, details, ...change })
+    assert.equal(blocks({}), false)
+    for (const change of [
+      { actor: "peer" }, { after: { ...after, owner: "peer" } }, { details: undefined },
+      { details: { ...details, actingAgent: "third" } }, { details: { ...details, ownerChanged: true } },
+    ]) assert.equal(blocks(change), true)
+  })
+
+  it("replays actual reassignment authority before exempting unlinked L10 events", () => {
+    const before = { status: "needs-review", owner: "writer", reviewer: "peer", prNumber: "" }
+    const after = { ...before, reviewer: "next" }
+    const details = { transitionEvent: "handoff update --reassign", "transition-advisory": "L10",
+      actingAgent: "peer", authorHistory: ["writer"], ownerChanged: false, reviewerLabAllowed: true }
+    const blocks = change => blocksAuthorityRollout("L10", { type: "update", actor: "writer", before, after, details, ...change })
+    assert.equal(blocks({}), false)
+    assert.equal(blocks({ details: { ...details, actingAgent: "writer" } }), false)
+    const transfer = { actor: "next", after: { ...before, owner: "next" },
+      details: { ...details, actingAgent: "writer", ownerChanged: true, authorHistory: ["writer", "next"] } }
+    assert.equal(blocks(transfer), false)
+    assert.equal(blocks({ ...transfer, details: { ...transfer.details, actingAgent: "peer" } }), true)
+    for (const change of [
+      { actor: "peer" }, { before: { ...before, prNumber: "19" }, after: { ...after, prNumber: "19" } },
+      { before: { ...before, prNumber: undefined } }, { after: { ...after, prNumber: "19" } },
+      { before: { ...before, status: "repair-needed" }, after: { ...after, status: "repair-needed" } },
+      { after: { ...after, status: "resolved" } }, { after: { ...after, reviewer: "WRITER" } },
+    ]) assert.equal(blocks(change), true)
+    for (const patch of [{ actingAgent: "third" }, { authorHistory: ["writer", "NEXT"] },
+      { authorHistory: [] }, { ownerChanged: true }, { reviewerLabAllowed: false }, { reviewerLabAllowed: undefined },
+      { requestedStatus: "resolved" }, { "transition-advisory": undefined }]) {
+      assert.equal(blocks({ details: { ...details, ...patch } }), true)
+    }
+  })
+
+  it("model rejects ambiguous linked role repeats and case variants of prior authors", () => {
+    for (const mode of ["contract", "implementation"]) {
+      const model = new LaneLockModel({ lanes: ["x"], agents: ["alpha", "Beta"], prFlowEnabled: true, mode })
+      for (const invalid of [{ authors: ["alpha", "beta"] }, { authors: [] }, { prNumber: "0" }, { reviewer: " Beta" }]) {
+        const lane = model.lane("x")
+        Object.assign(lane, { status: "in-progress", owner: "alpha", reviewer: "Beta", authors: ["alpha"], prNumber: "7" }, invalid)
+        assert.deepEqual(model.update({ lane: "x", actor: "alpha", status: "needs-review", repeatRoles: { reviewer: lane.reviewer } }),
+          { ok: false, reason: "invalid-linked-review-repeat" })
+      }
+    }
+  })
+
+  it("excludes only proven owner re-review repeats from the L10 clock", () => {
+    const roles = { owner: "writer", reviewer: "peer", prNumber: "7" }
+    const repeat = {
+      type: "update", actor: "writer",
+      before: { ...roles, status: "in-progress" },
+      after: { ...roles, status: "needs-review" },
+      details: {
+        transitionEvent: "handoff update --status", requestedStatus: "needs-review",
+        "role-advisory": "L10", actingAgent: "writer", ownerChanged: false, authorHistory: ["writer"],
+      },
+    }
+    const blocks = change => blocksAuthorityRollout("L10", { ...repeat, ...change })
+    const unlinked = { before: { ...repeat.before, prNumber: "" }, after: { ...repeat.after, prNumber: "" } }
+    assert.equal(blocks(unlinked), true)
+    assert.equal(blocks({ ...unlinked, after: { ...unlinked.after, reviewer: "new" } }), true)
+    assert.equal(blocks({}), false)
+    assert.equal(blocks({ before: { ...roles, status: "changes-requested" } }), false)
+    for (const actor of ["peer", "other", ""]) assert.equal(blocks({ actor }), true)
+    for (const field of ["owner", "reviewer", "prNumber", "status"]) {
+      for (const side of ["before", "after"]) {
+        for (const value of ["changed", "", null, undefined]) {
+          assert.equal(blocks({ [side]: { ...repeat[side], [field]: value } }), true)
+        }
+      }
+    }
+    for (const patch of [
+      { ownerChanged: true }, { ownerChanged: undefined }, { actingAgent: "peer" },
+      { authorHistory: ["writer", "PEER"] }, { authorHistory: [] }, { authorHistory: ["writer", null] },
+      { transitionEvent: "handoff update --reassign" }, { requestedStatus: "" }, { "role-advisory": undefined },
+    ]) assert.equal(blocks({ details: { ...repeat.details, ...patch } }), true)
+    assert.equal(blocks({ type: "claim" }), true)
+    assert.equal(blocks({ details: undefined }), true)
+  })
+
   it("contains the 21 contract rows, 15 legacy rows, and one system row", () => {
     assert.equal(TRANSITION_ROWS.length, 37)
     assert.deepEqual(
@@ -84,15 +277,12 @@ describe("lane transition contract", () => {
     assert.equal(result.next.status, "ready-for-pr")
   })
 
-  it("keeps owner approval on legacy row L8 during its advisory window", () => {
-    const result = applyTransition(
+  it("refuses owner approval under L8", () => {
+    assert.throws(() => applyTransition(
       { status: "needs-review", owner: "codex", reviewer: "claude" },
       "handoff resolve",
       { to: "ready-for-pr", actor: "codex", prFlowEnabled: true },
-    )
-
-    assert.equal(result.row.id, "L8")
-    assert.equal(result.next.status, "ready-for-pr")
+    ), { rowId: "L8" })
   })
 
   it("cross-checks every modeled action against the hand-authored table", async () => {
@@ -331,16 +521,17 @@ describe("lane transition contract", () => {
     )
   })
 
-  it("keeps currently accepted undesignated status updates on a legacy row", () => {
-    const result = applyTransition(
-      { status: "in-progress", owner: "codex", reviewer: "claude" },
-      "handoff update --status",
-      { to: "ready-to-merge", actor: "codex" },
-    )
-
-    assert.equal(result.row.id, "L4")
-    assert.equal(result.next.status, "ready-to-merge")
-  })
+  for (const status of ["in-progress", "needs-review"]) {
+    it(`blocks premature PR outcomes and merge readiness from ${status}`, () => {
+      const lane = { status, owner: "codex", reviewer: "claude" }
+      for (const actor of ["codex", "claude", "cursor"]) {
+        assert.throws(() => applyTransition(lane, "handoff update --status",
+          { to: "ready-to-merge", actor }), { rowId: "L4" })
+      }
+      assert.throws(() => applyTransition(lane, "pr-poll",
+        { to: "pr-review", actor: "system", prLinked: true }), { rowId: "L5" })
+    })
+  }
 
   it("marks every contract row designated and every legacy row advisory or enforced after spec 016 WS3 and WS4", () => {
     const byId = new Map(TRANSITION_ROWS.map((row) => [row.id, row]))
@@ -354,19 +545,20 @@ describe("lane transition contract", () => {
     // FR-5 retirement covers the complete L2 row and selected source states.
     assert.equal(byId.get("L2").state, "enforced")
     assert.equal(byId.get("L2").enforced, "$all")
-    assert.deepEqual(byId.get("L3").enforced, ["in-progress"])
-    assert.deepEqual(byId.get("L5").enforced, ["in-progress"])
-    assert.deepEqual(byId.get("L6").enforced, ["idle"])
-    assert.deepEqual(byId.get("L10").enforced, ["idle"])
-    assert.equal(byId.get("L6").state, "advisory")
-    assert.equal(byId.get("L10").state, "advisory")
+    assert.deepEqual(byId.get("L3").enforced, ["in-progress", "changes-requested"])
+    assert.equal(byId.get("L4").enforced, "$update-actor")
+    assert.deepEqual(byId.get("L5").enforced, ["in-progress", "needs-review"])
+    assert.ok(byId.get("L6").enforced.includes("needs-review"))
+    assert.equal(byId.get("L10").enforced, "$all")
+    assert.equal(byId.get("L6").state, "enforced")
+    assert.equal(byId.get("L10").state, "enforced")
     // spec 023 WS3 (ledger entry 14): L9 and L15 retired as whole rows.
     for (const id of ["L9", "L14", "L15"]) {
       assert.equal(byId.get(id).state, "enforced", id)
       assert.equal(byId.get(id).enforced, "$all", id)
     }
     for (const row of TRANSITION_ROWS) {
-      if (!["L2", "L3", "L5", "L6", "L9", "L10", "L14", "L15"].includes(row.id)) assert.equal(row.enforced, null, `row ${row.id} is not enforced`)
+      if (!["L2", "L3", "L4", "L5", "L6", "L7", "L8", "L9", "L10", "L11", "L12", "L14", "L15"].includes(row.id)) assert.equal(row.enforced, null, `row ${row.id} is not enforced`)
     }
     assert.equal(byId.get("20").actor, "reassign authority")
     assert.deepEqual(byId.get("8").from, ["pr-review", "ready-to-merge", "changes-requested"])
@@ -379,8 +571,7 @@ describe("lane transition contract", () => {
       { rowId: "L3" },
     )
     const changesRequested = { ...lane, status: "changes-requested" }
-    const reviewerHandoff = applyTransition(changesRequested, "handoff update --status", { to: "needs-review", actor: "claude" })
-    assert.equal(advisoryRowId(reviewerHandoff.row, changesRequested, { to: "needs-review" }), "L3")
+    assert.throws(() => applyTransition(changesRequested, "handoff update --status", { to: "needs-review", actor: "claude" }), { rowId: "L3" })
 
     const repairExit = applyTransition(
       { status: "repair-needed", owner: "codex", reviewer: "claude" },
@@ -398,17 +589,11 @@ describe("lane transition contract", () => {
     assert.equal(repairEntryFromResolved.row.id, "L4")
     assert.equal(advisoryRowId(repairEntryFromResolved.row, { status: "resolved" }, { to: "repair-needed" }), "L4")
 
-    const manualReadyToMerge = applyTransition(lane, "handoff update --status", { to: "ready-to-merge", actor: "codex" })
-    assert.equal(manualReadyToMerge.row.id, "L4")
-    assert.equal(advisoryRowId(manualReadyToMerge.row, lane, { to: "ready-to-merge" }), "L4")
-
-    const plainRepairResolve = applyTransition(
+    assert.throws(() => applyTransition(
       { status: "repair-needed", owner: "codex", reviewer: "claude" },
       "handoff resolve",
       { to: "resolved", actor: "codex", prFlowEnabled: true },
-    )
-    assert.equal(plainRepairResolve.row.id, "L7")
-    assert.equal(advisoryRowId(plainRepairResolve.row, { status: "repair-needed" }, { to: "resolved" }), "L7")
+    ), { rowId: "L7" })
   })
 
   it("accepts the FR-29 exits on row 15 with a disposition or an override", () => {
@@ -417,15 +602,47 @@ describe("lane transition contract", () => {
     assert.equal(disposed.row.id, "15")
     const overridden = applyTransition(repair, "handoff resolve", { to: "resolved", actor: "gemini", override: true })
     assert.equal(overridden.row.id, "15")
-    const thirdPartyWithoutOverride = applyTransition(repair, "handoff resolve", { to: "resolved", actor: "gemini", humanDisposition: true })
-    assert.equal(thirdPartyWithoutOverride.row.id, "L7")
+    assert.throws(() => applyTransition(repair, "handoff resolve", { to: "resolved", actor: "gemini", humanDisposition: true }), { rowId: "L7" })
+  })
+
+  it("requires the responsible actor on every guarded update path", () => {
+    for (const [from, to, rowId] of [
+      ["changes-requested", "needs-review", "L3"],
+      ["changes-requested", "in-progress", "L4"],
+      ["changes-requested", "pr-review", "L4"],
+      ["ready-for-pr", "pr-review", "L4"],
+      ["repair-needed", "in-progress", "L4"],
+    ]) {
+      const lane = { status: from, owner: "writer", reviewer: "reviewer", repairOwner: "repairer" }
+      const update = (actor) => applyTransition(lane, "handoff update --status", {
+        actor, to, prLinked: to === "pr-review", prFlowChangesRequested: true,
+      })
+      for (const actor of ["", "reviewer", "outside"]) assert.throws(() => update(actor), { rowId })
+      if (from === "repair-needed") assert.throws(() => update("writer"), { rowId })
+      assert.doesNotThrow(() => update(from === "repair-needed" ? "repairer" : "writer"))
+    }
+  })
+
+  it("distinguishes repair closure from resuming without a recorded repair owner", () => {
+    assert.throws(() => applyTransition({ status: "repair-needed", owner: "writer" },
+      "handoff update --status", { actor: "writer", to: "in-progress" }), /No repair owner is recorded.*repair-resolve.*handoff resolve.*cannot resume/)
+  })
+
+  it("keeps explicit PR delegation limited to a reviewed initial link", () => {
+    const input = { actor: "delegate", prDelegate: true, prFlowEnabled: true, prLinked: true, to: "pr-review" }
+    const update = (status, extra) => applyTransition(
+      { status, owner: "writer", reviewer: "reviewer" }, "handoff update --status", { ...input, ...extra })
+    assert.equal(update("ready-for-pr").row.id, "L4")
+    assert.throws(() => update("ready-for-pr", { prFlowEnabled: false }), { rowId: "L4" })
+    assert.throws(() => update("changes-requested", { prFlowChangesRequested: true }), { rowId: "L4" })
+    assert.throws(() => update("repair-needed", { to: "in-progress" }), { rowId: "L4" })
   })
 
   it("designates the WS4 rows: PR-flow shortcut, non-terminal poll sources, reassignment, resync", () => {
     const linked = { status: "changes-requested", owner: "codex", reviewer: "claude", prNumber: "42" }
     const prFlow = { prLinked: true, prFlowChangesRequested: true }
     assert.equal(applyTransition(linked, "handoff update --status", { to: "pr-review", actor: "codex", ...prFlow }).row.id, "12")
-    assert.equal(applyTransition(linked, "handoff update --status", { to: "pr-review", actor: "claude", ...prFlow }).row.id, "L4")
+    assert.throws(() => applyTransition(linked, "handoff update --status", { to: "pr-review", actor: "claude", ...prFlow }), { rowId: "L4" })
     // A local request-changes withdraws approval: the shortcut falls back to L4.
     assert.equal(applyTransition(linked, "handoff update --status", { to: "pr-review", actor: "codex", prLinked: true, prFlowChangesRequested: false }).row.id, "L4")
     assert.equal(applyTransition(linked, "pr-poll", { to: "pr-review", actor: "system", ...prFlow }).row.id, "8")
@@ -439,29 +656,29 @@ describe("lane transition contract", () => {
 
     const lane = { status: "in-progress", owner: "codex", reviewer: "claude" }
     assert.equal(applyTransition(lane, "handoff update --reassign", { actor: "codex", ownerChanged: true, distinctReviewer: true }).row.id, "20")
-    assert.equal(applyTransition(lane, "handoff update --reassign", { actor: "claude", ownerChanged: true, distinctReviewer: true }).row.id, "L10")
+    assert.throws(() => applyTransition(lane, "handoff update --reassign", { actor: "claude", ownerChanged: true, distinctReviewer: true }), { rowId: "L10" })
     assert.equal(applyTransition(lane, "handoff update --reassign", { actor: "claude", ownerChanged: false, distinctReviewer: true }).row.id, "20")
-    assert.equal(applyTransition(lane, "handoff update --reassign", { actor: "codex", ownerChanged: false, reviewerIsPriorAuthor: true }).row.id, "L10")
-    assert.equal(applyTransition({ ...lane, status: "pr-review" }, "handoff update --reassign", { actor: "codex", ownerChanged: false, prLinked: true }).row.id, "L10")
+    assert.throws(() => applyTransition(lane, "handoff update --reassign", { actor: "codex", ownerChanged: false, reviewerIsPriorAuthor: true }), { rowId: "L10" })
+    assert.throws(() => applyTransition({ ...lane, status: "pr-review" }, "handoff update --reassign", { actor: "codex", ownerChanged: false, prLinked: true }), { rowId: "L10" })
 
     const review = { status: "needs-review", owner: "codex", reviewer: "claude" }
     assert.equal(applyTransition(review, "handoff update --files", { actor: "codex", filesChanged: false }).row.id, "17")
     // A different set in review is a rescope, which spec 014 forbids there: L6, not row 17.
-    assert.equal(applyTransition(review, "handoff update --files", { actor: "codex", filesChanged: true }).row.id, "L6")
+    assert.throws(() => applyTransition(review, "handoff update --files", { actor: "codex", filesChanged: true }), { rowId: "L6" })
     // Rows 14 and 16 check their actors: a third party rescoping in-progress work or clearing
     // a repair it does not own falls to the advisory rows.
-    assert.equal(applyTransition(lane, "handoff update --files", { actor: "gemini", filesChanged: true }).row.id, "L6")
+    assert.throws(() => applyTransition(lane, "handoff update --files", { actor: "gemini", filesChanged: true }), { rowId: "L6" })
     assert.equal(applyTransition(lane, "handoff update --files", { actor: "codex", filesChanged: true }).row.id, "16")
     const repair = { status: "repair-needed", owner: "codex", reviewer: "claude", repairOwner: "codex" }
     assert.equal(applyTransition(repair, "handoff update --status", { to: "in-progress", actor: "codex" }).row.id, "14")
-    assert.equal(applyTransition(repair, "handoff update --status", { to: "in-progress", actor: "claude" }).row.id, "L4")
+    assert.throws(() => applyTransition(repair, "handoff update --status", { to: "in-progress", actor: "claude" }), { rowId: "L4" })
     // Idempotent poll outcomes stay on their contract rows; ready-for-pr takes no poll outcome.
     const rtm = { status: "ready-to-merge", owner: "codex", reviewer: "claude", prNumber: "42" }
     assert.equal(applyTransition(rtm, "pr-poll", { to: "ready-to-merge", actor: "system", prLinked: true }).row.id, "10")
     assert.equal(applyTransition(linked, "pr-poll", { to: "changes-requested", actor: "system", ...prFlow, feedbackReason: "pr-review-feedback" }).row.id, "9")
     assert.equal(applyTransition({ status: "ready-for-pr", owner: "codex", reviewer: "claude" }, "pr-poll", { to: "pr-review", actor: "system", prLinked: true }).row.id, "L5")
     // An unlinked changes-requested abandon by a third party is L11, not L1.
-    assert.equal(applyTransition({ status: "changes-requested", owner: "codex", reviewer: "claude" }, "handoff resolve", { to: "resolved", actor: "gemini", prFlowEnabled: true }).row.id, "L11")
+    assert.throws(() => applyTransition({ status: "changes-requested", owner: "codex", reviewer: "claude" }, "handoff resolve", { to: "resolved", actor: "gemini", prFlowEnabled: true }), { rowId: "L11" })
     // L9 is retired (spec 023 WS3): peer approval on a lane whose coverage
     // was force-released is refused until the owner's resync.
     assert.throws(
@@ -469,11 +686,11 @@ describe("lane transition contract", () => {
       (error) => error instanceof TransitionRejection && error.rowId === "L9" && /resync/.test(error.message),
     )
     assert.equal(applyTransition({ status: "needs-review", owner: "codex", reviewer: "claude" }, "handoff resolve", { to: "ready-for-pr", actor: "claude", prFlowEnabled: true, laneCovered: true }).row.id, "4")
-    assert.equal(applyTransition(review, "doctor repair", { actor: "btrain doctor", systemEvent: true, filesChanged: false }).row.id, "L6")
+    assert.throws(() => applyTransition(review, "doctor repair", { actor: "btrain doctor", systemEvent: true, filesChanged: false }), { rowId: "L6" })
     assert.equal(applyTransition(lane, "doctor repair", { actor: "btrain doctor", systemEvent: true, filesChanged: false }).row.id, "17")
-    assert.equal(applyTransition(review, "handoff update --files", { actor: "claude", filesChanged: false }).row.id, "L6")
+    assert.throws(() => applyTransition(review, "handoff update --files", { actor: "claude", filesChanged: false }), { rowId: "L6" })
     assert.equal(applyTransition(lane, "handoff resolve", { to: "resolved", actor: "claude", prFlowEnabled: true }).row.id, "6")
-    assert.equal(applyTransition(lane, "handoff resolve", { to: "resolved", actor: "gemini", prFlowEnabled: true }).row.id, "L11")
+    assert.throws(() => applyTransition(lane, "handoff resolve", { to: "resolved", actor: "gemini", prFlowEnabled: true }), { rowId: "L11" })
     // L2 is enforced since 2026-10-13: the gate rejects instead of matching.
     assert.throws(
       () => applyTransition({ status: "idle" }, "handoff resolve", { to: "resolved", actor: "codex", prFlowEnabled: true }),
@@ -485,7 +702,7 @@ describe("lane transition contract", () => {
   // spec 015 FR-5 enforcement (2026-10-13): L2 (resolve from idle) and the
   // idle source of L6 (--files) and L10 (--owner/--reviewer) are rejected by
   // the gate itself, so every caller in core.mjs refuses them before any
-  // write. The active-status slices of L6 and L10 stay advisory.
+  // write. Active L6 is also enforced.
   it("rejects the retired idle-lane legacy paths with a TransitionRejection", () => {
     const idle = { status: "idle", owner: "", reviewer: "" }
     const rejects = (fn, rowId) =>
@@ -509,17 +726,12 @@ describe("lane transition contract", () => {
     assert.equal(advisoryRowId(TRANSITION_ROWS.find((row) => row.id === "L6"), idle, { to: "idle" }), "")
     assert.equal(advisoryRowId(TRANSITION_ROWS.find((row) => row.id === "L10"), idle, { to: "idle" }), "")
 
-    // The rest of L6 and L10 is untouched: an active-status miss still matches
-    // the advisory row and records it.
     const review = { status: "needs-review", owner: "codex", reviewer: "claude" }
-    const l6 = applyTransition(review, "handoff update --files", { actor: "codex", filesChanged: true })
-    assert.equal(l6.row.id, "L6")
-    assert.equal(advisoryRowId(l6.row, review, { to: "needs-review" }), "L6")
-    const l10 = applyTransition({ ...review, status: "pr-review" }, "handoff update --reassign", { actor: "codex", ownerChanged: false, prLinked: true })
-    assert.equal(l10.row.id, "L10")
-    assert.equal(advisoryRowId(l10.row, { ...review, status: "pr-review" }, { to: "pr-review" }), "L10")
+    assert.throws(() => applyTransition(review, "handoff update --files", { actor: "codex", filesChanged: true }), { rowId: "L6" })
+    assert.throws(() => applyTransition({ ...review, status: "pr-review" }, "handoff update --reassign", { actor: "codex", ownerChanged: false, prLinked: true }), { rowId: "L10" })
+    assert.equal(advisoryRowId(TRANSITION_ROWS.find((row) => row.id === "L10"), review, { to: "needs-review" }), "")
     // Metadata-only updates on an idle lane are row 19 / L12 territory, not L6 or L10.
-    assert.equal(applyTransition(idle, "handoff update --metadata", { actor: "codex" }).row.id, "L12")
+    assert.throws(() => applyTransition(idle, "handoff update --metadata", { actor: "codex" }), /L12/)
   })
 
   it("classifies combined updates by the mutation that changes workflow state", () => {

@@ -52,7 +52,7 @@ agent or provider credentials.
 | Test | Meaning | Expected today |
 | --- | --- | --- |
 | contract mode (ledger gated) | Real behavior vs the designated contract; candidate findings are tallied, each divergent lane is adopted so the rest of the sequence stays checked | Must pass; a divergence outside the candidate ledger fails as `validation_mismatch`. No designated drift remains — a reappearance fails |
-| candidate findings absent | Asserts the candidate tally is empty | FAILS while ledger candidates 4, 6, 7, 9, 10 (active-status slice), and 11 sit in their spec 015 FR-5 advisory windows (6 and 11 since spec 016 WS3 on 2026-09-08; 4, 7, 9, 10 since WS4 on 2026-09-09): the implementation still accepts those legacy paths with a `transition-advisory` record, contract mode still rejects them, so the tally persists by design until the enforcement lanes land. The formal verdict is `validation_mismatch` and the suite exits non-zero (spec 014 blocks on it). Since 2026-10-13 (entry 13) the idle-lane paths (finding 5, and the idle source of 10 and of reassignment) are enforced and no longer tally; FR-5 quiescence (no advisory event in 7 days across the registered repositories) blocks the next retirements until the dates listed in entry 13 |
+| candidate findings absent | Asserts the candidate tally is empty | FAILS while ledger candidates 4, 6, 7, 9, 10 (active-status slice), and 11 sit in their spec 015 FR-5 advisory stages (6 and 11 since spec 016 WS3 on 2026-09-08; 4, 7, 9, 10 since WS4 on 2026-09-09): the implementation still accepts those legacy paths with a `transition-advisory` record, contract mode still rejects them, so the tally persists by design until the enforcement lanes land. The formal verdict is `validation_mismatch` and the suite exits non-zero (spec 014 blocks on it). Since 2026-10-13 (entry 13) the idle-lane paths (finding 5, and the idle source of 10 and of reassignment) are enforced and no longer tally. Further retirements require the evidence checks in spec 015 FR-5 |
 | implementation mode | Real behavior vs the implementation mirror | Must pass; a failure means a new, unknown divergence |
 | closed-chain check | Deterministic close-without-merge chain | Must pass with zero tallies: the chain conforms end to end |
 | FR-18 witness | Same-reason repair re-entry | Must pass: the implementation escalates to a human (verified working) |
@@ -85,7 +85,7 @@ and 11 by spec 016 WS3 (2026-09-08), and 4, 5, 7, 9, 10 by WS4 (2026-09-09,
 spec 002 resolve/update/claim authority and PR-flow non-terminal outcomes,
 spec 005 FR-5 reassignment, spec 006 FR-18 and FR-2, spec 014 rescope/resync
 split). The implementation accepts each legacy path with a `transition-advisory`
-record during the spec 015 FR-5 window; contract mode rejects it, so every
+record during the spec 015 FR-5 advisory stage; contract mode rejects it, so every
 label below keeps tallying until the enforcement lanes retire the rows, when
 the labels become regressions. The first retirement is entry 13 (2026-10-13):
 `resolve-from-idle` is no longer a candidate label, and an idle source no
@@ -96,8 +96,8 @@ non-terminal outcome on a `changes-requested` reached by a local
 `request-changes` (not PR-flow feedback); `rescope-authorization` also covers a
 resync by a non-owner (`resync-requires-owner`).
 
-4. `resolveHandoff` still permits non-reviewer approval from `needs-review`
-   while legacy row L8 is in its required advisory window. It also permits a
+4. Entry 17 rejects non-reviewer approval from `needs-review` (L8).
+   The separate L1 advisory still permits a
    lane agent to resolve from PR-flow statuses and terminally release retained
    locks. The designated contract assigns `ready-for-pr` entry to the reviewer
    and terminates PR-flow lanes through merge or closure.
@@ -140,26 +140,18 @@ resync by a non-owner (`resync-requires-owner`).
    removes the shortcut from the workflow (the designated route is
    `needs-review`, peer resolve, `pr create`). The
    `pr-outcome-source-status` tally persists until that decision.
-10. `patchHandoff --files` (the designated rescope path) enforces no actor
-    or source-status restrictions: any agent can rescope any active lane,
-    including during `needs-review` and PR-flow retention, against the
-    spec 014 rescope designation. **Idle source enforced 2026-10-13 (entry
-    13):** `--files` on an idle lane is rejected by the gate. The
-    active-status slice (rescope in review or the PR flow, by any agent) is
-    still advisory and still tallies `rescope-authorization`; both
-    registered repositories used it in the last 7 days (ai_sales lanes b, c,
-    d on 2026-10-07 and 2026-10-10).
-11. `resolveHandoff` resolves a `repair-needed` lane before the FR-18
-    escalation, releasing contained locks early. Spec 014 designates repair
+10. Entry 13 enforced the idle source of L6. Entry 17 rejects a scope
+    change while in review or PR flow, a non-owner resync and an
+    unauthorized scope change bundled with a status update.
+11. Before entry 17, `resolveHandoff` could release repair locks before
+    a human decision. Spec 014 designates repair
     exit-to-resolved only as a terminal disposition after escalation.
     **WS3 (2026-09-08):** spec 006 FR-29 now owns the rule and both exits
     exist in code: `btrain repair dispose --lane <id> --confirmed-by <human>
     --reason "..."` writes the `repair-disposition` event (only after the
     escalation), and `btrain override grant --action repair-resolve` is
     consumed by the resolve. A plain resolve that meets neither condition is
-    accepted with `transition-advisory: L7` until enforcement; contract mode
-    rejects it (`repair-resolve-before-escalation`, now meaning "before a
-    recorded human decision"), so the tally persists by design. The model's
+    rejected by L7 in both modes. The model's
     `dispose` op and the harness's `dispose` command exercise the legal path.
 
 Harness-found implementation defect, repaired 2026-09-30:
@@ -215,8 +207,7 @@ enforcement):
     checkouts, 13 with event directories; the other 32 are temporary test
     registrations. No idle-source L6 or L10 event exists. One L2 event was
     emitted by a registered test fixture at 2026-10-13T19:15:31.714Z. The
-    literal FR-5 rule therefore holds this enforcement PR until at least
-    2026-10-20T19:15:31.714Z, followed by a fresh audit. Do not omit that event
+    former FR-5 rule held this PR for a fresh audit on October 20. Do not omit that event
     merely because it came from a test. No L2 event appears in the project
     checkouts. L5 last appeared in kitchen_vision on 2026-10-08 and stays
     advisory. The original two-repository audit and its dates were
@@ -235,14 +226,11 @@ enforcement):
     points and the CLI), `test/formal/lane-lock-model-idle.test.mjs`, the
     idle-lane witnesses here, and `test/transitions.test.mjs` guard it;
     `test/core.test.mjs`'s L2 witness now asserts the rejection. The
-    candidate gate still fails: with the idle paths gone the remaining
-    tallies are the rows still in their windows. The table below gives
-    each row's latest event and the exact UTC timestamp seven days later.
-    A new event resets that bound. The advisory minimum of 14 days also
-    applies. L7, L9, L13, and L15 have no recorded events. Each remaining
-    row has a separate retirement decision; L4 and L8 were used twenty-plus
-    times
-    in October), so each retirement is a workflow decision, not only a
+    candidate gate still failed at the time of this audit. The table below
+    preserves the historical event dates and former bounds. Use entry 16
+    and spec 015 FR-5 for current merge requirements. L7, L9, L13 and L15
+    had no recorded events. L4 and L8 saw over twenty uses each in October,
+    so retirement required a workflow decision as well as a
     harness fix. Follow-up: `TransitionRejection` is a separate class
     because `transitions.mjs` is a leaf module and `BtrainError` lives in
     `core.mjs`; once `core.mjs` is free, move `BtrainError` to a leaf module
@@ -318,9 +306,9 @@ twelfth gap is the lane g reviewer fixture. Its preserved snapshot and the
 | L6 | 2026-11-24 16:18:38 | 2026-12-01 16:18:38 |
 | L10 | 2026-11-24 16:50:33 | 2026-12-01 16:50:33 |
 
-FR-5 measures advisory events for the entire row. The latest idle L6 event
+Under the former policy, FR-5 measured advisory events for the entire row. The latest idle L6 event
 was 2026-10-16 at 02:32:27Z. No idle L10 advisory was found. The recent
-active L6 and L10 events still block enforcement of their idle slices.
+active L6 and L10 events blocked enforcement of their idle slices at that time.
 Run a fresh audit before requesting merge review.
 
 With seed `1167269621` and 15 runs, the contract harness reported two L3
@@ -331,30 +319,61 @@ direct PR-link shortcut. After enforcement of these two in-progress paths, the s
 98 tests with no candidate findings. Other L3 and L5 source states stay in
 advisory mode. Other seeds can still surface those or other legacy paths.
 
-Run from any checkout. This command reads the registry, the pruned-evidence
+Run from the root of the candidate checkout. This command reads the registry, the pruned-evidence
 snapshots, and event logs only. It includes disabled repositories and test
 registrations. Missing event directories have no events to inspect; missing
 checkouts or malformed logs are explicit gaps and cannot establish
-quiescence unless the ledger explains them.
+coverage unless the ledger explains them. This local inventory check compares
+the multiset of applicable events (including their source) and the exact gaps
+with the evidence investigated in entries 16 and 17. A mismatch exits 1. Examine
+changed records, update the dispositions and tests, and submit a new digest
+for review. Never copy a digest simply to clear a mismatch. A match alone
+does not authorize a merge. See spec 015 FR-5 for the independent checks.
+Earlier ledger dates and waiting periods are historical only.
 
 ```sh
 node --input-type=module <<'JS'
+import { blocksAuthorityRollout } from "./src/brain_train/transitions.mjs"
+import { createHash } from "node:crypto"
+const reviewed = "15f8dfe8e2b2eb47d2f49cb857c66d5d5e2ed73a67eae8206aae7cc28824dd56"
+const evidence = []
+const hash = value => createHash("sha256").update(JSON.stringify(value)).digest("hex")
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
+const known = new Set(["idle", "in-progress", "needs-review", "changes-requested", "repair-needed", "ready-for-pr", "pr-review", "ready-to-merge", "resolved"])
 const home = process.env.BRAIN_TRAIN_HOME || path.join(os.homedir(), ".btrain")
 const { repos } = JSON.parse(fs.readFileSync(path.join(home, "repos.json"), "utf8"))
-const rows = {}, gaps = []
+const rows = {}, gaps = [], authority = {}
 let withEvents = 0, snapshotEvents = 0
 const tally = (event, repository) => {
+  if (!event || typeof event !== "object" || Array.isArray(event)) {
+    gaps.push(`Malformed event: ${repository}`)
+    return
+  }
   const ids = new Set([event.details?.["transition-advisory"], event.details?.["role-advisory"]].filter(Boolean))
   for (const id of ids) {
-    if (!Number.isFinite(Date.parse(event.recordedAt))) {
+    if (typeof event.recordedAt !== "string" || !Number.isFinite(Date.parse(event.recordedAt))) {
       gaps.push(`Advisory ${id} has no valid timestamp: ${repository}`)
       continue
     }
     const row = rows[id] ??= { count: 0, idle: 0, last: "", lastIdle: "", repository: "" }
     row.count += 1
+    const extra = ["L6", "L7", "L8", "L11", "L12"].includes(id)
+      || (["in-progress", "needs-review"].includes(event.before?.status)
+        && (id === "L5" || (id === "L4" && event.after?.status === "ready-to-merge")))
+      || (id === "L5" && !known.has(event.before?.status))
+    if (extra || ["L3", "L4", "L10"].includes(id)) {
+      const gate = authority[id] ??= { count: 0, latest: null }
+      if (extra || blocksAuthorityRollout(id, event)) {
+        evidence.push(hash([repository, id, event]))
+        gate.count++
+        const time = Date.parse(event.recordedAt)
+        if (!gate.latest || time > Date.parse(gate.latest)) {
+          gate.latest = new Date(time).toISOString()
+        }
+      }
+    }
     if (String(event.before?.status ?? "").trim().toLowerCase() === "idle") {
       row.idle += 1
       if (event.recordedAt > row.lastIdle) row.lastIdle = event.recordedAt
@@ -362,7 +381,6 @@ const tally = (event, repository) => {
     if (event.recordedAt > row.last) {
       row.last = event.recordedAt
       row.repository = repository
-      row.bound = new Date(Date.parse(row.last) + 7 * 86400000).toISOString()
     }
   }
 }
@@ -388,7 +406,9 @@ for (const file of fs.existsSync(auditDir) ? fs.readdirSync(auditDir).filter(fil
     for (const gap of entryGaps) gaps.push(`Pruned ${entry.path}: ${gap}`)
   }
 }
-console.log(JSON.stringify({ registered: repos.length, withEvents, snapshotEvents, rows, gaps }, null, 2))
+const digest = hash([evidence.sort(), gaps.slice().sort()])
+console.log(JSON.stringify({ registered: repos.length, withEvents, snapshotEvents, rows, authority, gaps, digest }, null, 2))
+if (digest !== reviewed) process.exitCode = 1
 JS
 ```
 
@@ -414,11 +434,10 @@ JS
     actor. The mirror rejects the first as `approve-uncovered-lane` in both
     modes; its request-changes already required the recorded reviewer.
 
-    L8 waits for its bound. L4 is retired in slices (spec 023 T013 and T015),
-    and FR-5 measures the whole row. Its latest events are owners moving
+    Under the former rule, L8 awaited its bound and L4 was measured as a
+    whole row. The latest events then were owners moving
     `pr-review` or `ready-to-merge` lanes to `changes-requested` with
-    `handoff update --status` to address bot feedback. Every such move
-    restarts L4's seven days. `btrain pr poll --apply` records bot feedback
+    `handoff update --status` to address bot feedback. Each move reset the former clock. `btrain pr poll --apply` records bot feedback
     through row 9 and writes no L4 event. Run a fresh audit before merging
     either retirement.
 
@@ -429,8 +448,7 @@ JS
     squash-merged, so the branch was rebuilt on main, and the merge rule
     needs a new approval at the new head. No designated row leads from
     `ready-for-pr` back to review, so the re-review was recorded as L4 by
-    decision. It is not routed around. L4's earliest bound is now
-    2026-12-02T15:26:03Z, or later if more L4 events occur.
+    decision. It is not routed around. The old rule moved the bound to December 2.
 
 15. Repeat resolve, 2026-12-14. The 17:04 UTC FR-5 audit covered all 25
     registrations, 16 event directories and one preserved advisory event.
@@ -447,6 +465,109 @@ JS
     Use `handoff update` for a note on a resolved lane. A second resolve
     now fails without changing events or locks. Re-run the registry audit
     before merge. L3, L4 and L10 remain subject to their own audit.
+
+16. **Authority rollout under FR-5, 2026-12-20.** The local inventory
+    covered 25 registrations, 16 event directories and one preserved advisory.
+    It includes the 11 documented gaps from entry 15 (ten deleted Cursor
+    fixtures and one missing reviewer fixture). These cannot prove an
+    absence of violations. The expanded entry 17 digest binds those exact gap reports
+    and all 127 applicable records to the following dispositions. Review the
+    raw totals separately. Ordinary authorized work does not reset the audit.
+
+    | Row | Records | Finding and supported path |
+    | --- | ---: | --- |
+    | L3 | 2 | Reviewers sent the owner's work to review. Require the owner to submit it. The other 36 in-scope requests were verified owner actions. |
+    | L4 | 53 | 29 reviewers and 24 other actors linked or reused a PR without proof of delegation. Require the owner or an explicit permitted delegate and the existing local-review checks. |
+    | L4 | 1 | The owner resumed a repair without proof of repair authority. Require the recorded repair owner to clear it. |
+    | L10 | 50 | On linked PRs, 16 owner changes, 31 reviewer changes (including zo_cal PR 19) and 3 other role writes lacked a valid exception. Freeze roles and use ordinary re-review with the assigned peer. |
+    | L10 | 5 | A new PR link accompanied role flags. Complete role changes before linking through the PR flow. |
+    | L10 | 4 | Unlinked changes from ready-for-pr fall outside row 20. Return to an eligible work state before changing roles. |
+    | L10 | 1 | An unlinked role repeat included a prior author as reviewer. Select an independent reviewer. |
+    | L10 | 11 | Unlinked writes lacked proof of authority or reviewer eligibility. Reissue through row 20 with a verified actor and eligible reviewer. |
+
+    The remaining 35 of 106 L10 records were proven linked repeats.
+    `test/transitions.test.mjs` covers historical evidence, actor checks and
+    inventory changes. `test/core.test.mjs` checks row 20 publication and
+    author history. `test/local-review-gate.test.mjs` covers linked re-review,
+    delegated linkage and stale writes. Run the regression suite, verify
+    rollback and obtain independent review before merging. Preserve any
+    formal advisory differences for reviewer disposition.
+
+    Seed `1812621964` exposed an omitted owner check in implementation
+    mode. A plain resolve from `ready-to-merge` runs `requirePrOwner`
+    even without a linked PR. The harness checks both paths for the
+    reviewer and a third agent. It never supplies `--allow-merge`.
+    Contract mode retains its stricter PR termination rule.
+
+    The generated commands model ordinary PR links only. They never
+    request `--allow-pr`. The delegate exception for initial linkage is
+    exercised separately by `test/cli-internal-options.test.mjs` and
+    `test/transitions.test.mjs`. Extend the mirror before generating that
+    flag or the owner-only predicate will report a false divergence.
+
+    Both modes preserve the recorded reviewer on an implicit re-review,
+    including after a roster case change or removal. A missing or invalid
+    reviewer that requires replacement must pass the role gate. An absent
+    repair owner can still cause the loop to nominate the lane owner, but
+    that nomination cannot authorize a repair clear. The L4 repair check
+    covers the exit to `in-progress` only. The separate L3 transition from
+    repair to `needs-review` remains advisory.
+    Neither a manual role flag nor `assignBackupReviewer` may reassign that
+    linked lane. Outage evidence and fallback retain their own gates.
+    A link update without an explicit PR number can reuse an existing
+    number without rechecking the local approval fold in that write.
+    The later request and clearance checks still require current approval.
+
+    Keep counting historical `role-advisory` records from earlier builds.
+    The draft rejects all L10 violations before publishing an event, so
+    the role warning branches in both paths of `patchHandoff` are dormant.
+    Remove them together with the function span update in the separately
+    maintained decomposition inventory. Explicit role flags still select
+    reassignment except for the linked owner review repeat in FR-5.
+    Row 19 covers status identity without role flags.
+
+17. **Follow-up draft, subject to FR-5.** Reject manual merge readiness
+    (L4) and nonterminal PR poll outcomes (L5) from `in-progress` and
+    `needs-review`. Enforce file scope and owner
+    resync authority on active lanes (L6), configured reviewer approval
+    (L8), human-authorized repair closure (L7), lane-agent abandonment of unlinked work (L11) and metadata by
+    recorded lane agents only (L12). Claim an idle lane before editing it. An explicit status
+    change cannot carry a file scope change past row 16. A CLI name does
+    not authorize a system repair. The earlier L6 and L8 advisory entries
+    describe historical behavior.
+
+    Repeat the inventory above. The entry 17 digest includes the entry 16
+    records plus these additional dispositions, with the same 11 known gaps.
+    Require fresh independent review of this scope, tests and rollback.
+
+    | Row | Count | Disposition |
+    | --- | ---: | --- |
+    | L4 | 0 | No manual transition to merge readiness from either targeted source. Require clear bot results. |
+    | L5 | 2 | Both early polls need local approval and PR linkage before polling. |
+    | L6 | 60 | 23 owner updates in work states can rescope. For the other 37 require an owner resync of recorded paths or return to a work state for a scope change. Verify repair authority separately. |
+    | L7 | 0 | Keep the repair decision or audited override requirement. |
+    | L8 | 258 | 191 recorded reviewers require configuration checks. Reject 39 owner and 28 other actor approvals. Route to the assigned configured reviewer. |
+    | L11 | 13 | 12 lane actors can close unlinked work. Reject the outside actor and require a lane agent. |
+    | L12 | 40 | 29 owner updates retain metadata access. Reject the 11 other writes and require a lane agent. Claim an idle lane first. |
+
+Recovery checks for entries 16 and 17
+
+- For a legacy repair with a recorded lane owner and no repair owner, a
+  direct resume fails. A lane agent may repeat the repair status with
+  `btrain handoff update --lane <id> --status repair-needed`. Check the
+  recorded repair owner using `btrain handoff --lane <id>`. That actor
+  can resume work after repair. The CLI regression in the repair routing
+  suite checks outsider refusal, state retention and the two-step recovery.
+- A linked PR keeps its reviewer. For an unavailable runner the same
+  assigned reviewer can use another supported client with the correct
+  model and lab. Restore the original collaborator if removed. When
+  no assigned reviewer can act, escalate to the operator under 023 FR-7.
+  A transfer to a different identity remains inactive until the separate
+  005 proposal is implemented. An outage grant requires its own evidence.
+  Never repurpose a reviewer identity to clear this check.
+- The L10 audit accepts only a linked, unchanged role repeat in the
+  re-review exception. Unlinked role changes must independently satisfy
+  the ordinary reassignment checks.
 
 Mirror maintenance: after PR #33 the implementation mirror still accepted
 terminal PR outcomes from any status, so implementation mode reported a
@@ -522,16 +643,21 @@ that only carry another lane's reviewed work.
   FR-5 audit found the last L14 event on November 19 at 03:50 UTC across
   25 registrations and the preserved snapshots. The seven-day bound expired
   November 26. The historical checkout gaps are described above.
-- Reassignment (spec 015 row 20, Q8) is generated (`reassign` command; mirror
-  `reassign` with the author history); every contract rejection on an active
-  lane maps to the candidate label `reassign-authorization`, which persists
-  during the spec 015 FR-5 advisory window like the other legacy labels. An
-  idle source is `reassign-from-idle`, enforced since 2026-10-13 (entry 13)
-  and not a candidate: both sides reject it.
+- Reassignment (spec 015 row 20, Q8) now requires the same role, source,
+  linkage, distinctness and author-history checks in both modes. See
+  `test/core.test.mjs` for status updates bundled with role changes.
+- The status-update checks reject non-owner handoff and re-handoff, a
+  non-owner resuming work after changes or linking a PR, and a repair
+  clear by someone other than the responsible actor. Identity updates
+  remain row 19. Other L4 advisories retain their own evidence checks.
+- **Merge prerequisite** Repeat the entry 16 inventory check and verify all
+  spec 015 FR-5 evidence on the proposed head before merging.
+  To check the original failing seed for regressions, expect no candidates from
+  `BTRAIN_FORMAL_SEED=1060033892 BTRAIN_FORMAL_RUNS=15 npm run test:formal`.
 - Metadata-only updates (spec 015 row 19) are generated as `metadata` (a
-  reassign draw with neither role). A non-lane agent's update maps to the
-  candidate label `metadata-actor-unchecked` (L12), which persists during the
-  spec 015 FR-5 advisory window like the other legacy labels. On a
+  reassign draw with neither role). L12 (entry 17) rejects metadata edits by a
+  non-lane agent. An idle lane has no lane agent, so claim it before
+  editing a note or repeating its status. On a
   `needs-review` lane the implementation reruns the needs-review gate
   (reviewer context and reviewable diff), which row 19 does not name; the
   throwaway repos have no git history, so the diff half always passes and

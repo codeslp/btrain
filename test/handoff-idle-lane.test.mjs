@@ -204,12 +204,17 @@ describe("idle lanes refuse resolve, rescope, and reassign (spec 015 L2, L6 idle
     })
   })
 
-  it("leaves a metadata-only update on an idle lane alone (spec 015 row 19 / L12) and keeps the lane claimable", async () => {
+  it("rejects metadata-only updates on unclaimed lanes (spec 015 row 19 / L12) and keeps the lane claimable", async () => {
     await withIdleLanes(async (repo) => {
-      await asAgent("alpha", () => patchHandoff(repo, { lane: "x", actor: "alpha", next: "parked note", "no-dispatch": true }))
+      const before = await lane(repo, "x")
+      for (const options of [{}, { status: "idle" }]) {
+        await assert.rejects(asAgent("alpha", () => patchHandoff(repo, {
+          lane: "x", actor: "alpha", next: "parked note", "no-dispatch": true, ...options,
+        })), /L12/)
+      }
       let state = await lane(repo, "x")
       assert.equal(state.status, "idle")
-      assert.equal(state.nextAction, "parked note")
+      assert.equal(state.nextAction, before.nextAction)
       assert.deepEqual(state.registry, [])
 
       await asAgent("alpha", () =>

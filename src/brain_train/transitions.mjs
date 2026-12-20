@@ -23,8 +23,10 @@ const PRIMARY_STATUSES_BY_ACTION = Object.freeze({
 // `enforced` is the spec 015 FR-5 retirement record of a legacy row: null
 // while the whole row is in its advisory window, "$all" once the row is
 // retired, or the list of source statuses whose slice is retired while the
-// rest of the row stays advisory. A retired match is rejected by
-// applyTransition instead of being accepted with a record.
+// rest of the row stays advisory. The fourth form, "$update-actor", retires
+// only the L4 slices matched by unauthorizedUpdate. legacyRowEnforced leaves
+// it unmatched so advisoryRowId still records other L4 writes.
+// applyTransition rejects retired matches.
 function row(id, action, event, from, to, actor, guard, locks, owner, state, kind = "contract", enforced = null) {
   const primary = Object.freeze([...(PRIMARY_STATUSES_BY_ACTION[action] || [])])
   return Object.freeze({ id, action, event, from, to, actor, guard, locks, owner, state, kind, primary, enforced })
@@ -55,27 +57,28 @@ export const TRANSITION_ROWS = Object.freeze([
 
   row("L1", "legacy", "handoff resolve", [...PR_FLOW_STATUSES, "changes-requested"], "resolved", "any", "PR flow or linked changes-requested", "release", "forbidden by 002 Lock Enforcement", "advisory", "legacy"),
   // spec 015 FR-5 retirements (2026-10-13; test/formal/README.md ledger entry
-  // 13): L2 as a whole, and the idle source of L6 and L10. A lane nobody has
+  // 13) originally covered L2 and idle L6/L10. Entry 16 extends L10 to all
+  // sources and enforces the L3/L4 actor slices. A lane nobody has
   // claimed has no owner, reviewer, or locks, so spec 002 (resolve authority),
   // spec 014 (rescope on an active lane), and spec 005 FR-5 (reassign in
   // in-progress, needs-review, or changes-requested) leave it nothing to act
   // on. The complete registry audit and FR-5 merge bounds are recorded in
   // ledger entry 13. Recheck them before merging this enforcement change.
-  // The active-status slices of L6 and L10 stay advisory.
+  // L6 also rejects unauthorized file updates on active lanes.
   row("L2", "legacy", "handoff resolve", ["idle"], "resolved", "any", "none", "none", "forbidden by 002 CLI Commands", "enforced", "legacy", "$all"),
-  row("L3", "legacy", "handoff update --status", ACTIVE_STATUSES, "needs-review", "any", "actor unchecked", "retain", "forbidden by 005 FR-5 and FR-7", "advisory", "legacy", ["in-progress"]),
-  row("L4", "legacy", "handoff update --status", "$any", "$any", "any", "valid status", "per target", "forbidden by 002 and 014", "advisory", "legacy"),
-  row("L5", "legacy", "pr-poll", "$any", "$any", "system", "linked PR or stale locks", "retain", "forbidden by 002 PR-flow states", "advisory", "legacy", ["in-progress"]),
-  row("L6", "legacy", ["handoff update --files", "doctor repair"], "$any", "$same", "any", "current behavior", "replace or release", "forbidden by 014 rescope and resync designations (Q2)", "advisory", "legacy", ["idle"]),
-  row("L7", "legacy", "handoff resolve", ["repair-needed"], "resolved", "any", "row 15 guard unmet", "release", "forbidden by 006 FR-29", "advisory", "legacy"),
-  row("L8", "legacy", "handoff resolve", ["needs-review"], ["ready-for-pr", "resolved"], "any", "actor is not the recorded reviewer", "retain or release", "forbidden by 002 PR-flow row 1", "advisory", "legacy"),
+  row("L3", "legacy", "handoff update --status", ACTIVE_STATUSES, "needs-review", "any", "actor unchecked", "retain", "forbidden by 005 FR-5 and FR-7", "advisory", "legacy", ["in-progress", "changes-requested"]),
+  row("L4", "legacy", "handoff update --status", "$any", "$any", "any", "valid status", "per target", "forbidden by 002 and 014", "advisory", "legacy", "$update-actor"),
+  row("L5", "legacy", "pr-poll", "$any", "$any", "system", "linked PR or stale locks", "retain", "forbidden by 002 PR-flow states", "advisory", "legacy", ["in-progress", "needs-review"]),
+  row("L6", "legacy", ["handoff update --files", "doctor repair"], "$any", "$same", "any", "current behavior", "replace or release", "forbidden by 014 rescope and resync designations (Q2)", "enforced", "legacy", ["idle", ...ACTIVE_STATUSES]),
+  row("L7", "legacy", "handoff resolve", ["repair-needed"], "resolved", "any", "row 15 guard unmet", "release", "forbidden by 006 FR-29", "enforced", "legacy", "$all"),
+  row("L8", "legacy", "handoff resolve", ["needs-review"], ["ready-for-pr", "resolved"], "any", "actor is not the recorded reviewer", "retain or release", "forbidden by 002 PR-flow row 1", "enforced", "legacy", "$all"),
   // spec 023 WS3 (T014): L9 and L15 are retired. The FR-5 registry audit of
   // 2026-11-25 found no advisory event for either row in any registered
   // repository (test/formal/README.md, ledger entry 14).
   row("L9", "legacy", "handoff resolve", ["needs-review"], "ready-for-pr", "reviewer", "lane uncovered", "reacquire", "forbidden by 002 Force-release override", "enforced", "legacy", "$all"),
-  row("L10", "legacy", "handoff update --reassign", "$any", "$same", "any", "actor unchecked", "unchanged", "forbidden by 005 FR-5 reassignment (Q8)", "advisory", "legacy", ["idle"]),
-  row("L11", "legacy", "handoff resolve", ["in-progress", "changes-requested"], "resolved", "any", "actor unchecked", "release", "forbidden by 002 CLI Commands resolve authority (Q5)", "advisory", "legacy"),
-  row("L12", "legacy", "handoff update --metadata", "$any", "$same", "any", "actor unchecked", "unchanged", "forbidden by 002 CLI Commands update authority", "advisory", "legacy"),
+  row("L10", "legacy", "handoff update --reassign", "$any", "$same", "any", "row 20 guard unmet", "unchanged", "forbidden by 005 FR-5 reassignment (Q8)", "enforced", "legacy", "$all"),
+  row("L11", "legacy", "handoff resolve", ["in-progress", "changes-requested"], "resolved", "any", "actor unchecked", "release", "forbidden by 002 CLI Commands resolve authority (Q5)", "enforced", "legacy", "$all"),
+  row("L12", "legacy", "handoff update --metadata", "$any", "$same", "any", "actor unchecked", "unchanged", "forbidden by 002 CLI Commands update authority", "enforced", "legacy", "$all"),
   row("L13", "legacy", "handoff claim", "$any", "in-progress", "any-agent", "single-handoff overwrite", "none", "forbidden by 002 CLI Commands claim authority", "advisory", "legacy"),
   row("L14", "legacy", "handoff resolve", ["resolved"], "resolved", "any", "repeat resolve", "none", "forbidden by 002 CLI Commands resolve authority", "enforced", "legacy", "$all"),
   row("L15", "legacy", "handoff request-changes", ["needs-review"], "changes-requested", "any", "reviewer absent or unverified", "retain", "forbidden by 002 CLI Commands and 005 FR-8", "enforced", "legacy", "$all"),
@@ -207,6 +210,8 @@ function guardMatches(rowValue, state, input) {
       && !input.prLinked
       && optionalFlag(input, "reviewerLabAllowed"),
     "actor unchecked": () => true,
+    // Ordered fallback: row 20 already had first refusal on this event.
+    "row 20 guard unmet": () => true,
     // L8 covers approval by anyone other than the recorded reviewer. When the
     // reviewer acts and row 4 still rejected, the cause is suspended coverage,
     // which is L9's case.
@@ -272,8 +277,22 @@ function enforcedRejection(row, state, event, input) {
   const move = target !== from ? `\`${from} -> ${target}\`` : `\`${from}\``
   const actor = input.actor || "unknown"
   const idle = from === "idle"
+  const repairFix = state.repairOwner
+    ? `Ask the recorded repair owner (${state.repairOwner}) to run btrain handoff update --status in-progress on this lane.`
+    : "No repair owner is recorded. A lane agent can repeat handoff update --status repair-needed to record the existing owner, then check btrain handoff before resuming. For closure only, seek human approval for btrain override grant --action repair-resolve followed by btrain handoff resolve. This cannot resume work."
   const fixes = {
+    L6: "Have the owner resync the recorded paths. Change scope only in progress or after changes are requested.",
+    L7: "Ask the responsible actor to resume work. For closure, a lane agent needs a recorded human disposition or an audited repair-resolve override.",
+    L8: "Ask the configured, recorded reviewer to resolve this review.",
+    L11: "Have the owner or reviewer close the unlinked lane.",
+    L12: state.status === "idle" ? "Claim the lane before updating its metadata." : "Ask the owner or reviewer to update the lane metadata.",
     L3: "Have the lane owner request peer review.",
+    L4: target === "ready-to-merge"
+      ? "Complete peer review, link the PR and use btrain pr poll --apply."
+      : from === "repair-needed" ? repairFix : "Ask the owner to update the lane.",
+    L10: from === "resolved"
+      ? "A resolved lane cannot be reassigned. Start a new claim with btrain handoff claim."
+      : "Reassign only before PR linkage. Only the owner may transfer ownership. Choose a distinct reviewer who has not authored this claim. Clear any repair first through the repair owner, system or audited override.",
     L5: "Complete peer review and link the PR from ready-for-pr before polling.",
     L9: "A force-release suspended this lane's coverage. Have the owner resync it first (`btrain handoff update --lane <id> --files \"<the lane's locked files>\"`), then approve again.",
     L14: "This lane is already resolved. Use btrain handoff update for notes or btrain handoff claim for new work.",
@@ -289,14 +308,117 @@ function enforcedRejection(row, state, event, input) {
   }
 }
 
+// Retire only actor violations. Other L4 legacy transitions keep their
+// independent advisory window. An identity update still belongs to row 19.
+function unauthorizedUpdate(state, input) {
+  if (input.to === "in-progress" && state.status === "repair-needed") {
+    return !actorMatches("repair-owner, system, or override", state, input.actor, input)
+  }
+  // checkLocalReview passes the explicit --allow-pr decision for an initial link.
+  if (state.status === "ready-for-pr" && input.to === "pr-review"
+    && input.prFlowEnabled && input.prLinked && input.prDelegate === true) return false
+  const resume = state.status === "changes-requested" && input.to === "in-progress"
+  const link = input.to === "pr-review" && (state.status === "ready-for-pr"
+    || (state.status === "changes-requested" && input.prLinked && input.prFlowChangesRequested))
+  return (resume || link) && !actorMatches("owner", state, input.actor)
+}
+
+const identity = name => typeof name === "string" && name.length > 0 && name.trim() === name
+
+// A linked owner's review request can restate the current roles. Keep this
+// check identical for live writes and historical evidence. Missing evidence
+// must never convert a reassignment into a status-only update.
+export function repeatsLinkedReviewRoles(before, after, actor, authors) {
+  return before?.prNumber !== "" && repeatsReviewRoles(before, after, actor, authors)
+}
+
+function repeatsReviewRoles(before, after, actor, authors) {
+  if (!["in-progress", "changes-requested"].includes(before?.status) || after?.status !== "needs-review") return false
+  const { owner, reviewer, prNumber } = before
+  if (!identity(owner) || !identity(reviewer) || actor !== owner) return false
+  if (typeof prNumber !== "string" || !/^(?:[1-9][0-9]*)?$/.test(prNumber)) return false
+  if (owner !== after.owner || reviewer !== after.reviewer || prNumber !== after.prNumber) return false
+  if (!Array.isArray(authors) || !authors.length || !authors.every(identity)) return false
+  const keys = authors.map(name => name.toLowerCase())
+  return keys.includes(owner.toLowerCase()) && !keys.includes(reviewer.toLowerCase())
+}
+
+// Historical records distinguish the person issuing the command from the
+// responsible actor recorded after a transfer or reviewer self-replacement.
+function authorizedReassignment({ before, after, actor, details }) {
+  if (details.transitionEvent !== "handoff update --reassign" || details["transition-advisory"] !== "L10"
+    || details["role-advisory"] !== undefined || details.requestedStatus !== undefined
+    || before?.prNumber !== "" || after?.prNumber !== "" || before.status !== after.status) return false
+  const { actingAgent, authorHistory } = details
+  if (!Array.isArray(authorHistory) || !authorHistory.every(identity)
+    || ![before.owner, before.reviewer, after.owner, after.reviewer, actingAgent, actor].every(identity)) return false
+  const authors = authorHistory.map(name => name.toLowerCase())
+  const ownerChanged = before.owner.toLowerCase() !== after.owner.toLowerCase()
+  const reviewerChanged = before.reviewer.toLowerCase() !== after.reviewer.toLowerCase()
+  if (details.ownerChanged !== ownerChanged || !authors.includes(before.owner.toLowerCase())
+    || !authors.includes(after.owner.toLowerCase()) || (reviewerChanged && details.reviewerLabAllowed !== true)) return false
+  const selfReplacement = reviewerChanged && actingAgent.toLowerCase() === before.reviewer.toLowerCase()
+  if (actor !== (ownerChanged || selfReplacement ? after.owner : actingAgent)) return false
+  return rowMatches(TRANSITION_ROWS.find(row => row.id === "20"), before, details.transitionEvent, {
+    actor: actingAgent, ownerChanged, prLinked: false,
+    distinctReviewer: after.owner.toLowerCase() !== after.reviewer.toLowerCase(),
+    reviewerIsPriorAuthor: authors.includes(after.reviewer.toLowerCase()),
+    reviewerLabAllowed: details.reviewerLabAllowed,
+  })
+}
+
+function authorizedReviewRequest({ before, after, actor, type, details }) {
+  return type === "update" && details?.["transition-advisory"] === "L3"
+    && details.transitionEvent === "handoff update --status" && details.requestedStatus === "needs-review"
+    && (details.actingAgent === undefined || details.actingAgent === actor)
+    && (details.ownerChanged === undefined || details.ownerChanged === false)
+    && identity(actor) && actor === before.owner && before.owner === after.owner
+    && identity(before.reviewer) && before.reviewer === after.reviewer
+    && actor.toLowerCase() !== before.reviewer.toLowerCase()
+    && typeof before.prNumber === "string" && before.prNumber === after.prNumber
+    && /^(?:[1-9][0-9]*)?$/.test(before.prNumber)
+}
+
+// Spec 015 FR-5, ledger entry 16. Classify historical advisories for
+// this rollout only. Never infer delegation, override or the absence of
+// PR feedback from a snapshot that cannot establish those facts.
+export function blocksAuthorityRollout(id, event) {
+  if (id === "L10") {
+    const details = event?.details
+    if (event?.type === "update" && details && authorizedReassignment(event)) return false
+    return event?.type !== "update" || details?.["role-advisory"] !== "L10"
+      || details.transitionEvent !== "handoff update --status" || details.requestedStatus !== "needs-review"
+      || details.ownerChanged !== false || details.actingAgent !== event.actor
+      || !repeatsLinkedReviewRoles(event.before, event.after, event.actor, details.authorHistory)
+  }
+  if (id !== "L3" && id !== "L4") return true
+  const { before, after, actor } = event
+  if (!ALL_STATUSES.includes(before?.status) || !ALL_STATUSES.includes(after?.status)) return true
+  if (![actor, before.owner].every(value => typeof value === "string" && value.trim())) return true
+  if (event.details?.requestedStatus && event.details.requestedStatus !== after.status) return true
+  if (id === "L3") {
+    return after.status !== "needs-review" || (legacyRowEnforced(TRANSITION_ROWS.find(row => row.id === id), before.status)
+      && !authorizedReviewRequest(event))
+  }
+  if (before.status === "repair-needed" && typeof before.repairOwner !== "string") return true
+  return unauthorizedUpdate(before, { actor, to: after.status, prLinked: true, prFlowChangesRequested: true })
+}
+
 export function applyTransition(state, event, input = {}) {
   const current = state && typeof state === "object" ? state : {}
   const target = input.to ?? current.status
+  // Status has priority in classifyTransitionEvent. A simultaneous change
+  // to the file set still needs authority in the source state (row 16).
+  if (event === "handoff update --status" && input.filesChanged === true) {
+    applyTransition(current, "handoff update --files", { ...input, to: current.status })
+  }
   const candidate = TRANSITION_ROWS.find((entry) => rowMatches(entry, current, event, input))
   if (!candidate) {
     throw new Error(`No transition row matches ${event}: ${current.status || "(unknown)"} -> ${target || "(unknown)"}`)
   }
-  if (legacyRowEnforced(candidate, current.status)) {
+  const prematureMerge = candidate.id === "L4" && target === "ready-to-merge"
+    && ["in-progress", "needs-review"].includes(current.status)
+  if (prematureMerge || legacyRowEnforced(candidate, current.status) || (candidate.enforced === "$update-actor" && unauthorizedUpdate(current, input))) {
     throw new TransitionRejection(enforcedRejection(candidate, current, event, input))
   }
   return {

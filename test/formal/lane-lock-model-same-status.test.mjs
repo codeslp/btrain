@@ -83,12 +83,11 @@ for (const [status, steps] of Object.entries(PATHS)) {
     assert.deepEqual(model.lane("x"), before)
   })
 
-  // The implementation mirror checks no actor: L12 is accepted with a record
-  // during the spec 015 FR-5 window.
-  test(`row 19 actor: the mirror accepts a third agent's --status ${status} on a lane already in ${status} (implementation mode)`, () => {
+  // Implementation and contract now enforce row 19 on claimed lanes.
+  test(`row 19 actor: the mirror rejects a third agent's --status ${status} on a lane already in ${status} (implementation mode)`, () => {
     const model = claimedModel("implementation")
     for (const step of steps) accepted(step(model))
-    accepted(model.update(sameStatusWrite(status, "gamma")))
+    assert.equal(model.update(sameStatusWrite(status, "gamma")).ok, false)
     assert.equal(model.lane("x").status, status)
   })
 }

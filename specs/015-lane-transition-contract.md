@@ -175,21 +175,21 @@ uses `explicitPr || linkedPr`, `pr-flow.mjs:394-420`).
 | 17 | Resync | `handoff update --files` (set equals handoff record); `btrain doctor --repair` | Active | same | owner in any active status; system (doctor) only in `in-progress`, `changes-requested`, `repair-needed` | set equals the handoff record after `normalizePathList` (a different set is a rescope); no cross-lane conflict | restore coverage | 006 FR-2 resync authority; 014 rescope/resync split (Q2 Option B) | designated (2026-09-09; L6 in advisory) |
 | 18 | ForceRelease | `locks release`, `locks release-lane` | Active | same | override | none beyond the override | suspend | 002 Force-release override | designated |
 | 19 | MetadataUpdate | `handoff update` without `--status`, `--files`, `--owner`, or `--reviewer`; a `--status` equal to the current status is the same update (2026-10-06), except `--status resolved`, which stays rejected on every lane | any | same | lane-agent | none; on a `needs-review` lane, an edit to the reviewer context or `--base` must leave the context complete (the needs-review gate's reviewable-diff, code-simplifier, and cgraph audit checks stay with the transition, 2026-09-30), but an explicit `--status needs-review`, a row 19 update there since 2026-10-06, still meets row 2's whole gate | unchanged | 002 CLI Commands, update authority | designated (2026-09-09; L12 in advisory) |
-| 20 | Reassign | `handoff update --owner` or `--reviewer` | `in-progress`, `needs-review`, `changes-requested` without a linked PR | same | `--owner`: owner only; `--reviewer`: lane-agent (Q8 Option C) | new owner and reviewer distinct; the new reviewer is not in the task's author history (swap policy A-i); no linked PR | unchanged (registry owner label follows the new owner; the new owner becomes the responsible actor) | 005 FR-5 reassignment | designated (2026-09-09; L10 in advisory) |
+| 20 | Reassign | `handoff update --owner` or `--reviewer` | `in-progress`, `needs-review`, `changes-requested` without a linked PR | same | `--owner`: owner only; `--reviewer`: lane-agent (Q8 Option C) | new owner and reviewer distinct; the new reviewer is not in the task's author history (swap policy A-i); no linked PR | unchanged (registry owner label follows the new owner; the new owner becomes the responsible actor) | 005 FR-5 reassignment | designated (2026-09-09; L10 enforced on the draft subject to FR-5) |
 | 21 | FallbackResolve | `handoff update --status ready-for-pr` | `needs-review` | `ready-for-pr` | owner | PR flow enabled; the lane's coverage must not be suspended by a force-release; a current evidenced reviewer outage (spec 002 "The evidenced reviewer-outage fallback"): btrain observed a terminal provider quota error of its own, on that provider's own channel, from every configured reviewer, inside `[review].local_review_fallback_window`. An agent's report is never evidence, and the flag is absent by default, so the row fails closed | retain | 002 The evidenced reviewer-outage fallback; `LaneLock.tla` `FallbackResolve` | designated (2026-12-02) |
-| L1 | legacy | `handoff resolve` | PrFlow, and `changes-requested` with a linked PR | `resolved` | any | PR-flow status, or `changes-requested` with a linked PR (an unlinked `changes-requested` abandon by a non-lane-agent is L11) | release | forbidden by 002 Lock Enforcement (locks held until merge or close) | advisory (#4; 14-day minimum begins when spec 016 WS4 merges to `main`) |
-| L2 | legacy | `handoff resolve` | `idle` | `resolved` | any | none | none | forbidden by 002 CLI Commands (Resolve, update, and claim authority: "Resolving an `idle` lane ... is rejected") | enforced (2026-10-13; #5. The advisory minimum began when spec 016 WS4 merged on 2026-09-09. Enforcement is implemented on this branch but cannot merge before a fresh registry audit satisfies FR-5. The complete 2026-10-13 audit found a registered test-fixture L2 event at 19:15:31.714Z; its seven-day bound expires 2026-10-20T19:15:31.714Z (ledger entry 13). `applyTransition` rejects the match; `transitions.mjs` carries `enforced: "$all"`) |
-| L3 | legacy | `handoff update --status needs-review` | any Active | `needs-review` | any | none (FR-9 fix: the reviewer is no longer reassigned) | retain | forbidden by 005 FR-5, FR-7 | advisory (#6; 14-day minimum begins when spec 016 WS3 merges to `main`) This draft enforces the `in-progress` source. Merge requires a fresh FR-5 audit. |
-| L4 | legacy | `handoff update --status <X>` | any | `<X>` | any | target name valid | per target | forbidden by 002 PR-flow states, 006 FR-29 repair entry and exits | advisory (#7; every case since spec 016 WS4, the repair cases since WS3; 14-day minimum begins when WS4 merges to `main`) |
-| L5 | legacy | `pr-poll` waiting, feedback, clear | any Active with a linked PR (recorded or `--pr`), or an inactive lane whose registry still holds stale locks (`patchHandoff` falls back to `currentLane.lockPaths`) | per outcome | system | none | retain | forbidden by 002 PR-flow states | advisory (#9 residual; 14-day minimum begins when spec 016 WS4 merges to `main`) This draft enforces the `in-progress` source. Merge requires a fresh FR-5 audit. |
-| L6 | legacy | `handoff update --files` | any status | same | any | non-empty when Active | replace when Active; release both records when `idle` (`core.mjs:5292-5295`); in single-handoff mode set `lockedFiles` only | forbidden by 014 rescope designation | advisory (#10; 14-day minimum begins when spec 016 WS4 merges to `main`). Idle source enforced 2026-10-13: a rescope is an update on an active lane (spec 014), the complete 2026-10-13 registry audit found no idle `--files` event (ledger entry 13; recheck before merge), and `applyTransition` rejects it (`enforced: ["idle"]`); the active-status slice (rescope in review or the PR flow, non-owner rescope) stays advisory, last recorded 2026-10-10 |
-| L7 | legacy | `handoff resolve` | `repair-needed` | `resolved` | any | row 15 not satisfied: no recorded human disposition and no consumed override (the escalation flag alone does not satisfy row 15), or a disposition presented by an actor row 15 does not authorize | release | forbidden by 006 FR-29 | advisory (#11; 14-day minimum begins when spec 016 WS3 merges to `main`) |
-| L8 | legacy | `handoff resolve` | `needs-review` | `ready-for-pr` (PR flow on) or `resolved` (off) | any, actor unchecked | actor is not the recorded reviewer (the reviewer's approval on an uncovered lane is L9) | as rows 4 and 5 | forbidden by 002 PR-flow states row 1 (reviewer enters ready-for-pr) | advisory (14-day minimum begins when this change merges to `main`) |
+| L1 | legacy | `handoff resolve` | PrFlow, and `changes-requested` with a linked PR | `resolved` | any | PR-flow status, or `changes-requested` with a linked PR (an unlinked `changes-requested` abandon by a non-lane-agent is L11) | release | forbidden by 002 Lock Enforcement (locks held until merge or close) | advisory (#4; FR-5 evidence required) |
+| L2 | legacy | `handoff resolve` | `idle` | `resolved` | any | none | none | forbidden by 002 CLI Commands (Resolve, update, and claim authority: "Resolving an `idle` lane ... is rejected") | enforced (2026-10-13; #5. Apply the FR-5 evidence checks. The complete 2026-10-13 audit found a registered test-fixture L2 event at 19:15:31.714Z (ledger entry 13). `applyTransition` rejects the match; `transitions.mjs` carries `enforced: "$all"`) |
+| L3 | legacy | `handoff update --status needs-review` | any Active | `needs-review` | any | none (FR-9 fix: the reviewer is no longer reassigned) | retain | forbidden by 005 FR-5, FR-7 | advisory (#6; FR-5 evidence required) This draft enforces the `in-progress` and `changes-requested` sources. Merge requires a fresh FR-5 audit (ledger entry 16). |
+| L4 | legacy | `handoff update --status <X>` | any | `<X>` | any | target name valid | per target | forbidden by 002 PR-flow states, 006 FR-29 repair entry and exits | advisory (#7; every case since spec 016 WS4, the repair cases since WS3). This draft rejects wrong-actor resumptions from changes-requested, repair clears and PR links or returns. Entry 17 also rejects manual merge readiness from `in-progress` and `needs-review`. Other L4 paths stay advisory. |
+| L5 | legacy | `pr-poll` waiting, feedback, clear | any Active with a linked PR (recorded or `--pr`), or an inactive lane whose registry still holds stale locks (`patchHandoff` falls back to `currentLane.lockPaths`) | per outcome | system | none | retain | forbidden by 002 PR-flow states | advisory (#9 residual; FR-5 evidence required) Entry 17 extends enforcement from `in-progress` to `needs-review`. Merge requires a fresh FR-5 audit. |
+| L6 | legacy | `handoff update --files` | any status | same | any | non-empty when Active | replace when Active; release both records when `idle` (`core.mjs:5292-5295`); in single-handoff mode set `lockedFiles` only | forbidden by 014 rescope designation | advisory (#10; FR-5 evidence required). Idle source enforced 2026-10-13: a rescope is an update on an active lane (spec 014), the complete 2026-10-13 registry audit found no idle `--files` event (ledger entry 13; recheck before merge), and `applyTransition` rejects it (`enforced: ["idle"]`); the active-status slice (rescope in review or the PR flow, non-owner rescope) stays advisory, last recorded 2026-10-10. Follow-up draft enforces idle and active file updates subject to a fresh whole-row FR-5 audit (ledger entry 17). |
+| L7 | legacy | `handoff resolve` | `repair-needed` | `resolved` | any | row 15 not satisfied: no recorded human disposition and no consumed override (the escalation flag alone does not satisfy row 15), or a disposition presented by an actor row 15 does not authorize | release | forbidden by 006 FR-29 | advisory (#11; FR-5 evidence required). Follow-up draft enforces row 15 subject to the FR-5 audit (ledger entry 17). |
+| L8 | legacy | `handoff resolve` | `needs-review` | `ready-for-pr` (PR flow on) or `resolved` (off) | any, actor unchecked | actor is not the recorded reviewer (the reviewer's approval on an uncovered lane is L9) | as rows 4 and 5 | forbidden by 002 PR-flow states row 1 (reviewer enters ready-for-pr) | advisory (FR-5 evidence required). Follow-up draft enforces all non-reviewer approvals subject to a fresh whole-row FR-5 audit (ledger entry 17). |
 | L9 | legacy | `handoff resolve` (PR flow on) | `needs-review`, lane uncovered by force-release | `ready-for-pr` | reviewer | none | re-acquires the handoff paths (`core.mjs:5711`), which can fail if another lane took them | forbidden by 002 Force-release override (coverage stays suspended until claim or rescope) | enforced (2026-11-25, spec 023 WS3; the advisory minimum began when spec 016 WS4 merged on 2026-09-09, and the FR-5 registry audit of 2026-11-25 found no L9 event in any registered repository, ledger entry 14. `applyTransition` rejects the reviewer's approval of an uncovered lane, `enforced: "$all"`, and names the owner's resync; `acquireLocks` rolls the re-acquire back) |
-| L10 | legacy | `handoff update --owner` or `--reviewer` | any status, including `resolved` and `idle` | same | any, actor unchecked | none | registry owner label follows the new owner | undesignated (open question 8) | advisory (Q8 decided; 14-day minimum begins when spec 016 WS4 merges to `main`). Idle source enforced 2026-10-13: spec 005 FR-5 reassigns only `in-progress`, `needs-review`, or `changes-requested` lanes, the complete 2026-10-13 registry audit found no idle reassign event (ledger entry 13; recheck before merge), and `applyTransition` rejects it (`enforced: ["idle"]`); the active-status slice (non-owner `--owner`, PR-flow reassignment, author-history misses) stays advisory, last recorded 2026-10-13T20:19:54.268Z during the Codex takeover |
-| L11 | legacy | `handoff resolve` | `in-progress`, `changes-requested` | `resolved` | any, actor unchecked (`resolveHandoff` compares no actor) | none | release | row 6 actor undesignated (open question 5) | advisory (Q5 decided; 14-day minimum begins when spec 016 WS4 merges to `main`) |
-| L12 | legacy | `handoff update` with only `--task`, `--next`, `--base`, `--pr`, `--mode`, packet or reviewer-context fields | any | same | any, actor unchecked | none | unchanged | row 19 actor undesignated | advisory (row 19 designated in 002 CLI Commands; 14-day minimum begins when spec 016 WS4 merges to `main`) |
-| L13 | legacy | `handoff claim` in single-handoff mode (no `[lanes]`) | any, including `in-progress` and `needs-review` | `in-progress` | any-agent | none; the source guard exists only in the lane branch (`core.mjs:4996`) | none (no registry) | undesignated | advisory (claim authority designated in 002 CLI Commands; 14-day minimum begins when spec 016 WS4 merges to `main`) |
+| L10 | legacy | `handoff update --owner` or `--reviewer` | any | same | any | row 20 guard unmet | unchanged | forbidden by 005 FR-5 | idle enforced since 2026-10-13. This draft rejects the remaining sources subject to the FR-5 merge audit (ledger entries 13 and 16). |
+| L11 | legacy | `handoff resolve` | `in-progress`, `changes-requested` | `resolved` | any, actor unchecked (`resolveHandoff` compares no actor) | none | release | row 6 actor undesignated (open question 5) | advisory (Q5 decided; FR-5 evidence required). Follow-up draft enforces all non-lane-agent abandonments subject to a fresh whole-row FR-5 audit (ledger entry 17). |
+| L12 | legacy | `handoff update` with only `--task`, `--next`, `--base`, `--pr`, `--mode`, packet or reviewer-context fields | any | same | any, actor unchecked | none | unchanged | row 19 actor undesignated | advisory (row 19 designated in 002 CLI Commands; FR-5 evidence required). Entry 17 rejects metadata updates by anyone other than a recorded lane agent. Claim an idle lane first. |
+| L13 | legacy | `handoff claim` in single-handoff mode (no `[lanes]`) | any, including `in-progress` and `needs-review` | `in-progress` | any-agent | none; the source guard exists only in the lane branch (`core.mjs:4996`) | none (no registry) | undesignated | advisory (claim authority designated in 002 CLI Commands; FR-5 evidence required) |
 | L14 | legacy | `handoff resolve` | `resolved` | `resolved` | any | repeat resolve | none | forbidden by 002 CLI Commands | enforced (2026-12-14, ledger entry 15) |
 | L15 | legacy | `handoff request-changes` | `needs-review` | `changes-requested` | any when the lane records no reviewer or the actor is unverified (`core.mjs:5602` checks only when both are set) | reason code present | retain | 005 FR-8 designates the reviewer; the empty-actor case is undesignated | enforced (2026-11-25, spec 023 WS3; recorded-reviewer rule designated in 002 CLI Commands; the advisory minimum began when spec 016 WS4 merged on 2026-09-09, and the FR-5 registry audit of 2026-11-25 found no L15 event in any registered repository, ledger entry 14. `applyTransition` rejects a request for changes with no recorded reviewer or no verified actor, `enforced: "$all"`) |
 | L16 | system | `watchdog-repair` stale or TTL-expired lock release | any | same | system | lock is stale (lane not active) or past `lockTtlMs` | release registry entries (`core.mjs:8641-8690`) | 006 FR-2 safe auto-repair catalog ("stale lock cleanup") | designated |
@@ -203,16 +203,23 @@ with the legacy rows only because it was found in the same audit. Each legacy ro
 semantic half once its owning prose lands, in two FR-5 steps: advisory, then
 enforced. `transitions.mjs` records the second step per row as `enforced`
 (`"$all"` for a whole row, or the retired source statuses while the rest of
-the row stays advisory), and `applyTransition` rejects a retired match
+the row stays advisory, or `"$update-actor"` for L4 actor checks), and
+`applyTransition` rejects a retired match
 instead of accepting it with a record. The first retirements are implemented on this branch on
 2026-10-13, subject to the FR-5 merge audit: L2 as a whole, and the idle source of L6 and L10
 (`test/formal/README.md` ledger entry 13). Spec 023 WS3 retired L9 and L15
 as whole rows on 2026-11-25 (ledger entry 14). L14 retired as a whole row on
 2026-12-14 (ledger entry 15). Spec 019 Workstream 0 has
-started L8's required advisory period. L8 can be retired only after the FR-5
-minimum and quiescence checks pass: the 2026-11-25 audit found its latest
-event at 2026-11-22T03:47:36Z, so its seven-day bound is
-2026-11-29T03:47:36Z.
+started L8's advisory stage. Retire L8 after the FR-5 evidence checks.
+
+In the draft, `$update-actor` marks partial L4 enforcement. An explicitly
+authorized `--allow-pr` delegate may link from `ready-for-pr` after
+the identity check. Supplying `--pr` invokes the local review check.
+Reusing a recorded number without that flag does not repeat it here. This remains an
+L4 advisory. The internal `pr create` path validates PR authority before
+using row 7 compatibility. Neither path delegates resumption, repair or
+return from PR feedback. L10 previously recorded an active reassignment
+at 2026-10-13T20:19:54.268Z. Ledger entry 16 supersedes that bound.
 
 ## Functional Requirements
 
@@ -254,14 +261,81 @@ handoff file is a `BtrainError` naming `btrain init` or `btrain agents set`.
 
 ### FR-5: Advisory mode precedes enforcement
 
-Retiring a legacy row happens in two steps. First the gate accepts the
-transition but records a `transition-advisory` field on the workflow event and
-prints a warning. Then it rejects. The advisory step lasts at least 14
-calendar days after its merge to `main`, and enforcement may not merge while
-any `transition-advisory` event for that row was recorded in the last 7 days
-across the registered repositories. This matches spec 014 Phase 2 (advisory)
-and Phase 3 (gate). btrain has no release cadence, so the bound is stated in
-days and observed events rather than releases.
+First accept a legacy transition with an advisory record and warning.
+Then enforce the designated rule after the following checks. As of
+2026-12-20 there is no minimum advisory duration or quiet period. Elapsed
+time never clears a finding. This replaces the calendar rules in earlier
+ledger entries and rollout plans.
+
+1. Audit all registrations and preserved snapshots before merge. Report
+   both `transition-advisory` and `role-advisory`. Cover the whole row
+   unless the spec defines a narrower enforcement scope. Preserve raw totals.
+2. Investigate each applicable record. Group identical failure modes only
+   when the disposition accounts for every member. Record what the candidate
+   will reject, the supported replacement and regression coverage. Include
+   uncertain records. Block on unexplained gaps, missing evidence or any
+   unaddressed violation. Repeat the investigation for changed evidence.
+3. Pass regression tests for the change. Preserve formal findings and apply
+   the existing formal and CI gates. Verify rollback to the last working
+   release against representative lane state without losing records.
+4. Require independent review of the current head, dispositions, test results
+   and rollback evidence. Follow normal PR approval and merge checks. A
+   matching inventory alone cannot authorize enforcement.
+
+**Partial enforcement for ledger entry 16 (2026-12-14).** For this rollout
+only, count the L3 sources being enforced (`in-progress`, `changes-requested`)
+and the L4 actor checks being enforced (resume, repair clear, initial link,
+feedback return). Use the recorded actor and pre-write roles. Investigate uncertain
+events. Assume linked PR feedback for an ambiguous return.
+Do not infer delegation or an override. Keep reporting the unfiltered totals for every row.
+
+**Entry 17 scope.** Keep the entry 16 checks. Additionally investigate
+manual L4 merge readiness from in-progress or needs-review and nonterminal
+L5 poll results from those sources. Include every L6, L7, L8, L11 and L12
+advisory for the file, repair, approval, closure and metadata rules. Keep
+unknown statuses in scope. Report the remaining advisory rows separately.
+
+**Authorized actions (2026-12-20 UTC, entry 16).** A proven authorized
+action needs no remediation. Keep every raw
+advisory. For L3, exempt a recorded owner request for review with the same
+roles and PR, matching requested target and no contradictory actor or
+ownership evidence. For L4 retain the actor checks above. For a standalone
+L10 replay row 20 against the pre-write state. Require an explicitly
+unlinked lane on both sides, unchanged status, matching ownership-change
+flag, recorded acting agent and correct responsible actor. Require both
+owners in the author history and exclude the resulting reviewer from it.
+A reviewer change also requires recorded reviewer lab eligibility. Never
+infer eligibility from today's roster. A linked reviewer change remains
+forbidden even when the owner requested it (spec 005 FR-5). Keep uncertain
+and unauthorized actions in the investigation. Require regression tests, independent
+review and a fresh registry audit before merge.
+
+**Review identity amendment (2026-12-20 UTC).** Also exempt a proven
+repetition of existing roles bundled with an owner request for review. In both lane modes this is a status update, not a row 20
+reassignment. The source is `in-progress` or `changes-requested`, the target
+is `needs-review`, and the actor is the recorded owner. Both nonempty role
+names and the positive PR number must match exactly before and after.
+For historical unlinked updates, both PR fields must be explicitly empty.
+Live unlinked updates still go through row 20.
+Author history must include the owner and exclude the reviewer, comparing
+identities without regard to case. All ordinary status, local review,
+publication and author checks remain in force. Explicit role-only commands,
+a new link and actual reassignments retain their existing guards.
+
+For historical role repeats require an update, the L10 role advisory, the status
+transition and its requested target, matching actor and acting agent, and
+`ownerChanged: false`. Missing, contradictory or ambiguous evidence requires
+investigation. Keep the raw record, including every other advisory.
+The evidence checks above still apply. No transition changes designation as a result.
+
+**RepairClear (row 14).** Spec 006 FR-7 assigns responsibility to the last
+canonical actor before the repair declaration. If the reviewer requests
+changes and the owner declares repair, the reviewer clears it under FR-15.
+Declaring the repair does not transfer that responsibility. The CLI only accepts the recorded repair owner for this update. The
+system and override predicates require trusted inputs that the CLI update
+does not supply. If the actor is missing, the CLI cannot resume this lane.
+A human-authorized `repair-resolve` override permits closure under row 15
+and does not authorize row 14.
 
 ### FR-6: Unknown actors
 
@@ -744,7 +818,7 @@ stays as-is.
   `ReturnToPr` case (Phase B step 3, alongside the spec 002 designation that
   replaces L4's blanket acceptance). Put the narrowed L4 path into advisory
   mode in the same commit that records the row-12 removal decision. Enforce
-  rejection only after the L4 advisory minimum and quiescence checks pass;
+  rejection only after the L4 evidence checks in FR-5 pass;
   until then, keep accepting and recording the legacy shortcut.
 
 **Affected rows:** 12, L4, L5.

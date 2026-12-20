@@ -1155,7 +1155,7 @@ describe("btrain handoff lifecycle", () => {
     const { promisify } = await import("node:util")
     const exec = promisify(execFile)
     await exec("git", ["init", tmpDir])
-    await runBtrain(["init", tmpDir], tmpDir)
+    await runBtrain(["init", tmpDir, "--agent", "TestBot", "--agent", "ReviewBot"], tmpDir)
     await disableLanes(tmpDir)
   })
 
@@ -1477,14 +1477,14 @@ describe("btrain handoff lifecycle", () => {
   })
 })
 
-describe("reviewer authority advisory diagnostics", () => {
+describe("reviewer authority enforcement", () => {
   for (const { prFlowEnabled, target, actor, clearReviewer } of [
     { prFlowEnabled: false, target: "resolved", actor: "TestBot", clearReviewer: false },
     { prFlowEnabled: true, target: "ready-for-pr", actor: "TestBot", clearReviewer: false },
     { prFlowEnabled: true, target: "ready-for-pr", actor: "", clearReviewer: true },
   ]) {
     const attemptedBy = clearReviewer ? "an unassigned reviewer" : "the owner"
-    it(`warns and records L8 when ${attemptedBy} approves needs-review -> ${target}`, async () => {
+    it(`rejects under L8 when ${attemptedBy} approves needs-review -> ${target}`, async () => {
       const repoDir = await makeTmpDir()
       try {
         const { execFile } = await import("node:child_process")
@@ -1525,18 +1525,17 @@ describe("reviewer authority advisory diagnostics", () => {
           ],
           repoDir,
         )
-        assert.equal(ownerApproval.code, 0, ownerApproval.stderr)
-        assert.match(ownerApproval.stdout, /warning.*L8.*recorded reviewer/i)
+        assert.notEqual(ownerApproval.code, 0)
+        assert.match(ownerApproval.stderr, /L8, enforced/)
         const events = await readJsonLines(path.join(repoDir, ".btrain", "events", "lane-a.jsonl"))
-        assert.equal(events.at(-1)?.details?.["transition-advisory"], "L8")
-        assert.equal(events.at(-1)?.after?.status, target)
+        assert.equal(events.at(-1)?.after?.status, "needs-review")
       } finally {
         await rmDir(repoDir)
       }
     })
   }
 
-  it("warns and records L8 when an unconfigured actor matches the recorded reviewer", async () => {
+  it("rejects under L8 when an unconfigured actor matches the recorded reviewer", async () => {
     const repoDir = await makeTmpDir()
     try {
       await runGit(["init"], repoDir)
@@ -1570,10 +1569,10 @@ describe("reviewer authority advisory diagnostics", () => {
         repoDir,
       )
 
-      assert.equal(approval.code, 0, approval.stderr)
-      assert.match(approval.stdout, /warning.*L8.*recorded reviewer/i)
+      assert.notEqual(approval.code, 0)
+      assert.match(approval.stderr, /L8, enforced/)
       const events = await readJsonLines(path.join(repoDir, ".btrain", "events", "lane-a.jsonl"))
-      assert.equal(events.at(-1)?.details?.["transition-advisory"], "L8")
+      assert.equal(events.at(-1)?.after?.status, "needs-review")
     } finally {
       await rmDir(repoDir)
     }
@@ -1590,7 +1589,7 @@ describe("btrain PR flow handoff lifecycle", () => {
     const exec = promisify(execFile)
     await exec("git", ["init", tmpDir])
     await configureGitIdentity(tmpDir)
-    await runBtrain(["init", tmpDir], tmpDir)
+    await runBtrain(["init", tmpDir, "--agent", "TestBot", "--agent", "ReviewBot"], tmpDir)
     await enablePrFlow(tmpDir)
     await fs.writeFile(path.join(tmpDir, "README.md"), "# test\n", "utf8")
     await runGit(["add", "."], tmpDir)
@@ -1781,7 +1780,7 @@ describe("btrain workflow history", () => {
 
     try {
       await exec("git", ["init", tmpDir])
-      await runBtrain(["init", tmpDir], tmpDir)
+      await runBtrain(["init", tmpDir, "--agent", "WriterBot", "--agent", "ReviewerBot"], tmpDir)
       await fs.mkdir(path.join(tmpDir, "src"), { recursive: true })
 
       let result = await runBtrain(
@@ -2527,6 +2526,20 @@ describe("repair-needed routing", () => {
     assert.ok(handoffContent.includes("Repair Attempts: 1"), handoffContent)
     assert.ok(!handoffContent.includes("Repair Escalation:"), handoffContent)
 
+    // Legacy fixture with the original owner but no recorded repair owner.
+    await fs.writeFile(handoffPath, handoffContent.replace(/^Repair Owner: WriterBot\n/m, ""))
+    const update = (actor, status) => runBtrain(
+      ["handoff", "update", "--repo", tmpDir, "--status", status, "--actor", actor], tmpDir)
+    const premature = await update("WriterBot", "in-progress")
+    assert.notEqual(premature.code, 0)
+    assert.match(premature.stderr, /No repair owner is recorded/)
+    assert.notEqual((await update("Outsider", "repair-needed")).code, 0)
+    const restored = await update("WriterBot", "repair-needed")
+    assert.equal(restored.code, 0, restored.stderr)
+    assert.match(restored.stdout, /status: repair-needed/)
+    assert.match(restored.stdout, /repair owner: WriterBot/)
+    assert.match(restored.stdout, /repair attempts: 1/)
+
     result = await runBtrain(
       ["handoff", "update", "--repo", tmpDir, "--status", "in-progress", "--actor", "WriterBot"],
       tmpDir,
@@ -2646,8 +2659,19 @@ describe("spec 016 WS3: repair decisions and the FR-5 advisory stage", () => {
     assert.equal(update.details["self-repair-audit"], true)
     assert.equal(update.details["transition-advisory"], undefined)
 
-    const cleared = await runBtrain(
+    // The reviewer requested changes immediately before repair (FR-7).
+    assert.match(ownerDeclares.stdout, /repair owner: reviewer/)
+    const refused = await runBtrain(
       ["handoff", "update", "--repo", tmpDir, "--lane", "a", "--status", "in-progress", "--actor", "writer"],
+      tmpDir,
+    )
+    assert.notEqual(refused.code, 0)
+    assert.match(refused.stderr, /Ask the recorded repair owner \(reviewer\)/)
+    assert.match(refused.stderr, /handoff update.*--status in-progress/)
+    assert.doesNotMatch(refused.stderr, /Ask the owner to update|guardian|override/i)
+    assert.deepEqual(await readLaneEvents(tmpDir, "a"), events)
+    const cleared = await runBtrain(
+      ["handoff", "update", "--repo", tmpDir, "--lane", "a", "--status", "in-progress", "--actor", "reviewer"],
       tmpDir,
     )
     assert.equal(cleared.code, 0, cleared.stderr)
@@ -2692,7 +2716,7 @@ describe("spec 016 WS3: repair decisions and the FR-5 advisory stage", () => {
     assert.match(missingHuman.stderr, /requires --confirmed-by/)
   })
 
-  it("accepts a plain resolve of an escalated repair with the L7 advisory during the FR-5 window", async () => {
+  it("rejects an escalated repair closure until a human disposition is recorded", async () => {
     const cleared = await runBtrain(
       ["handoff", "update", "--repo", tmpDir, "--lane", "b", "--status", "in-progress", "--actor", "writer"],
       tmpDir,
@@ -2702,17 +2726,22 @@ describe("spec 016 WS3: repair decisions and the FR-5 advisory stage", () => {
     assert.equal(secondRepair.code, 0, secondRepair.stderr)
     assert.match(secondRepair.stdout, /repair escalation: human/)
 
-    const resolve = await runBtrain(
+    const before = await readLaneEvents(tmpDir, "b")
+    const close = () => runBtrain(
       ["handoff", "resolve", "--repo", tmpDir, "--lane", "b", "--summary", "abandoned", "--actor", "writer"],
       tmpDir,
     )
-    assert.equal(resolve.code, 0, resolve.stderr)
-    assert.match(resolve.stdout, /warning: transition-advisory L7: resolving `repair-needed` without a recorded human decision/)
-    assert.match(resolve.stdout, /status: resolved/)
-    const events = await readLaneEvents(tmpDir, "b")
-    const resolved = lastEventOfType(events, "resolve")
-    assert.equal(resolved.details["transition-advisory"], "L7")
-    assert.equal(resolved.details.repairDisposition, undefined)
+    const denied = await close()
+    assert.notEqual(denied.code, 0)
+    assert.match(denied.stderr, /L7, enforced/)
+    assert.deepEqual(await readLaneEvents(tmpDir, "b"), before)
+    const dispose = await runBtrain(
+      ["repair", "dispose", "--repo", tmpDir, "--lane", "b", "--confirmed-by", "fixture-human", "--reason", "end fixture", "--actor", "writer"],
+      tmpDir,
+    )
+    assert.equal(dispose.code, 0, dispose.stderr)
+    const resolved = await close()
+    assert.equal(resolved.code, 0, resolved.stderr)
   })
 
   it("records the human disposition once and lets a lane agent resolve on row 15 without an advisory", async () => {
@@ -2924,20 +2953,14 @@ describe("spec 016 WS4: designated rows and the remaining advisory legacy rows",
     assert.equal(repairEntries.length, 3, "earlier repair events stay in the log for audit")
   })
 
-  it("accepts a non-lane-agent abandon with the L11 advisory and designates the lane-agent abandon (row 6)", async () => {
+  it("refuses a non-lane-agent abandon under L11 and designates the lane-agent abandon (row 6)", async () => {
     const cleared = await runBtrain(["handoff", "update", "--repo", tmpDir, "--lane", "a", "--status", "in-progress", "--actor", "writer"], tmpDir)
     assert.equal(cleared.code, 0, cleared.stderr)
-    const byThird = await runBtrain(["handoff", "resolve", "--repo", tmpDir, "--lane", "a", "--summary", "not mine", "--actor", "third"], tmpDir)
-    assert.equal(byThird.code, 0, byThird.stderr)
-    assert.match(byThird.stdout, /warning: transition-advisory L11/)
     let events = await readLaneEvents(tmpDir, "a")
-    assert.equal(lastEventOfType(events, "resolve").details["transition-advisory"], "L11")
-
-    const claim = await runBtrain(
-      ["handoff", "claim", "--repo", tmpDir, "--lane", "a", "--task", "WS4 abandon", "--owner", "writer", "--reviewer", "reviewer", "--files", "src/"],
-      tmpDir,
-    )
-    assert.equal(claim.code, 0, claim.stderr)
+    const byThird = await runBtrain(["handoff", "resolve", "--repo", tmpDir, "--lane", "a", "--summary", "not mine", "--actor", "third"], tmpDir)
+    assert.notEqual(byThird.code, 0)
+    assert.match(byThird.stderr, /L11, enforced/)
+    assert.deepEqual(await readLaneEvents(tmpDir, "a"), events)
     const byReviewer = await runBtrain(["handoff", "resolve", "--repo", tmpDir, "--lane", "a", "--summary", "superseded", "--actor", "reviewer"], tmpDir)
     assert.equal(byReviewer.code, 0, byReviewer.stderr)
     assert.doesNotMatch(byReviewer.stdout, /transition-advisory/)
@@ -3028,22 +3051,20 @@ describe("spec 016 WS4: designated rows and the remaining advisory legacy rows",
 
     // Roles bundled with a status change still meet the row 20 guards: the owner hands
     // off to needs-review while making a prior author (writer) the reviewer.
+    const beforeBundled = await readLaneEvents(tmpDir, "a")
     const bundled = await runBtrain([...laneNeedsReviewArgs(tmpDir, "a", "third"), "--reviewer", "writer"], tmpDir)
-    assert.equal(bundled.code, 0, bundled.stderr)
-    assert.match(bundled.stdout, /transition-advisory L10: handoff update --reassign \(with --status\)/)
+    assert.equal(bundled.code, 1, bundled.stderr)
+    assert.match(bundled.stderr, /spec 015 L10, enforced/)
     const bundledEvents = await readLaneEvents(tmpDir, "a")
-    const bundledUpdate = lastEventOfType(bundledEvents, "update")
-    assert.equal(bundledUpdate.details["role-advisory"], "L10")
-    assert.equal(bundledUpdate.details["transition-advisory"], "L10")
-    assert.equal(bundledUpdate.after.status, "needs-review")
+    assert.deepEqual(bundledEvents, beforeBundled)
+    assert.equal(lastEventOfType(bundledEvents, "update").after.owner, "third")
+    assert.equal(lastEventOfType(bundledEvents, "update").after.reviewer, "reviewer")
+    assert.equal(lastEventOfType(bundledEvents, "update").after.status, "in-progress")
 
     const priorAuthorAsReviewer = await runBtrain(["handoff", "update", "--repo", tmpDir, "--lane", "a", "--reviewer", "writer", "--actor", "third"], tmpDir)
-    assert.equal(priorAuthorAsReviewer.code, 0, priorAuthorAsReviewer.stderr)
-    assert.match(priorAuthorAsReviewer.stdout, /warning: transition-advisory L10/)
-    events = await readLaneEvents(tmpDir, "a")
-    update = lastEventOfType(events, "update")
-    assert.equal(update.details["transition-advisory"], "L10")
-    assert.ok(update.details.authorHistory.includes("writer"), "the author history persists across the sequence")
+    assert.equal(priorAuthorAsReviewer.code, 1)
+    assert.match(priorAuthorAsReviewer.stderr, /spec 015 L10, enforced/)
+    assert.deepEqual(await readLaneEvents(tmpDir, "a"), bundledEvents)
 
     // Authority alone, on a fresh lane so the author-history guard cannot also fire: the
     // reviewer (a lane agent, not the owner, never an author) hands ownership to a third agent
@@ -3053,15 +3074,16 @@ describe("spec 016 WS4: designated rows and the remaining advisory legacy rows",
       tmpDir,
     )
     assert.equal(freshClaim.code, 0, freshClaim.stderr)
+    const beforeTransfer = await readLaneEvents(tmpDir, "b")
     const ownerChangeByReviewer = await runBtrain(["handoff", "update", "--repo", tmpDir, "--lane", "b", "--owner", "third", "--actor", "reviewer"], tmpDir)
-    assert.equal(ownerChangeByReviewer.code, 0, ownerChangeByReviewer.stderr)
-    assert.match(ownerChangeByReviewer.stdout, /warning: transition-advisory L10/)
-    const freshEvents = await readLaneEvents(tmpDir, "b")
-    const freshUpdate = lastEventOfType(freshEvents, "update")
-    assert.equal(freshUpdate.details["transition-advisory"], "L10")
-    assert.deepEqual(freshUpdate.details.authorHistory, ["third", "writer"])
-    // Leave lane b free for the next test (the accepted advisory update made third the owner).
-    const release = await runBtrain(["handoff", "resolve", "--repo", tmpDir, "--lane", "b", "--summary", "authority probe done", "--actor", "third"], tmpDir)
+    assert.equal(ownerChangeByReviewer.code, 1)
+    assert.match(ownerChangeByReviewer.stderr, /spec 015 L10, enforced/)
+    assert.match(ownerChangeByReviewer.stderr, /Only the owner/)
+    assert.deepEqual(await readLaneEvents(tmpDir, "b"), beforeTransfer)
+    const replace = await runBtrain(["handoff", "update", "--repo", tmpDir, "--lane", "b", "--reviewer", "third", "--actor", "writer"], tmpDir)
+    assert.equal(replace.code, 0, replace.stderr)
+    assert.equal(lastEventOfType(await readLaneEvents(tmpDir, "b"), "update").details.reviewerLabAllowed, true)
+    const release = await runBtrain(["handoff", "resolve", "--repo", tmpDir, "--lane", "b", "--summary", "authority probe done", "--actor", "writer"], tmpDir)
     assert.equal(release.code, 0, release.stderr)
   })
 
@@ -3151,17 +3173,17 @@ describe("spec 016 WS4: single-handoff claim over active work (L13)", () => {
     await setActiveAgents(tmpDir, ["WriterBot", "ReviewerBot", "ThirdBot"])
     const claim = await runBtrain(["handoff", "claim", "--repo", tmpDir, "--task", "single reassign", "--owner", "WriterBot", "--reviewer", "ReviewerBot"], tmpDir)
     assert.equal(claim.code, 0, claim.stderr)
+    const eventsFile = path.join(tmpDir, ".btrain", "events", "repo.jsonl")
+    const beforeTransfer = await fs.readFile(eventsFile, "utf8")
     const byReviewer = await runBtrain(["handoff", "update", "--repo", tmpDir, "--owner", "ThirdBot", "--actor", "ReviewerBot"], tmpDir, { BTRAIN_AGENT: "ReviewerBot" })
-    assert.equal(byReviewer.code, 0, byReviewer.stderr)
-    assert.match(byReviewer.stdout, /warning: transition-advisory L10/)
-    const eventsPath = path.join(tmpDir, ".btrain", "events", "repo.jsonl")
-    const events = (await fs.readFile(eventsPath, "utf8")).split("\n").filter(Boolean).map((line) => JSON.parse(line))
-    const update = [...events].reverse().find((event) => event.type === "update")
-    assert.equal(update.details["transition-advisory"], "L10")
-    assert.deepEqual(update.details.authorHistory, ["thirdbot", "writerbot"])
+    assert.equal(byReviewer.code, 1)
+    assert.match(byReviewer.stderr, /spec 015 L10, enforced/)
+    assert.equal(await fs.readFile(eventsFile, "utf8"), beforeTransfer)
+    const transferred = await runBtrain(["handoff", "update", "--repo", tmpDir, "--owner", "ThirdBot", "--actor", "WriterBot"], tmpDir, { BTRAIN_AGENT: "WriterBot" })
+    assert.equal(transferred.code, 0, transferred.stderr)
     const byOwner = await runBtrain(["handoff", "update", "--repo", tmpDir, "--reviewer", "WriterBot", "--actor", "ThirdBot"], tmpDir, { BTRAIN_AGENT: "ThirdBot" })
-    assert.equal(byOwner.code, 0, byOwner.stderr)
-    assert.match(byOwner.stdout, /warning: transition-advisory L10/, "a prior author cannot become the reviewer")
+    assert.equal(byOwner.code, 1)
+    assert.match(byOwner.stderr, /spec 015 L10, enforced/)
     // Leave the handoff resolved for the L13 test that follows (ThirdBot owns it now).
     const release = await runBtrain(["handoff", "resolve", "--repo", tmpDir, "--summary", "single reassign done", "--actor", "ThirdBot"], tmpDir, { BTRAIN_AGENT: "ThirdBot" })
     assert.equal(release.code, 0, release.stderr)
@@ -6242,10 +6264,10 @@ describe("multi-lane handoff lifecycle", () => {
     await exec("git", ["init", tmpDir])
     await configureGitIdentity(tmpDir)
     await exec("git", ["-C", tmpDir, "commit", "--allow-empty", "-m", "initial"])
-    await runBtrain(["init", tmpDir], tmpDir)
+    await runBtrain(["init", tmpDir, "--agent", "Claude", "--agent", "Gemini"], tmpDir)
     await enableLanes(tmpDir)
     // Re-run init to create lane handoff files
-    await runBtrain(["init", tmpDir], tmpDir)
+    await runBtrain(["init", tmpDir, "--agent", "Claude", "--agent", "Gemini"], tmpDir)
   })
 
   after(async () => {
