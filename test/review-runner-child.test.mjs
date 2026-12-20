@@ -9,6 +9,7 @@ import test from "node:test"
 import { appendFile, cp, symlink } from "node:fs/promises"
 import { pathToFileURL } from "node:url"
 
+import { exited } from "../src/brain_train/review/request-lock.mjs"
 import { findRejectedRunnerArgs } from "../src/brain_train/review/runner-table.mjs"
 
 const here = dirname(fileURLToPath(import.meta.url))
@@ -27,10 +28,17 @@ const { buildLoopRunnerEnv, executeLoopCliRunner, normalizeLoopCliRunner } = awa
 
 const probeSource = join(here, "helpers", "claude-runner-probe.mjs")
 
+async function installProbe(bin, name) {
+  // Node 18 treats an extensionless executable as CommonJS by default.
+  await writeFile(join(bin, "package.json"), JSON.stringify({ type: "module" }))
+  const executable = join(bin, name)
+  await writeFile(executable, await readFile(probeSource, "utf8"), { mode: 0o755 })
+  return executable
+}
+
 async function installProbeClaude() {
   const bin = await mkdtemp(join(tmpdir(), "bt-claude-bin-"))
-  const claude = join(bin, "claude")
-  await writeFile(claude, await import("node:fs/promises").then(m => m.readFile(probeSource, "utf8")), { mode: 0o755 })
+  const claude = await installProbe(bin, "claude")
   return { bin, claude }
 }
 
@@ -54,13 +62,10 @@ function setEnv(t, name, value) {
   process.env[name] = value
 }
 
+// Orphans may remain as zombies on Linux without a reaping init.
 function pidAlive(pid) {
-  try {
-    process.kill(pid, 0)
-    return true
-  } catch (error) {
-    return error.code === "EPERM"
-  }
+  assert.ok(Number.isSafeInteger(pid) && pid > 1)
+  return !exited(pid)
 }
 
 async function waitForPath(path, timeoutMs = 5_000) {
@@ -264,13 +269,12 @@ for (const [name, flag] of [["codex", "--ephemeral"], ["gemini", "--session-id"]
   test(`the ${name} child uses the configured session and environment policy`, async t => {
     const bin = await mkdtemp(join(tmpdir(), "bt-provider-"))
     t.after(() => rm(bin, { recursive: true, force: true }))
-    const command = join(bin, name)
+    const command = await installProbe(bin, name)
     const argv = command + (name === "codex" ? " exec" : " -p")
     const out = join(bin, "result.json")
     setEnv(t, "BTRAIN_RUNNER_PROBE_OUT", out)
     setEnv(t, "WRITER_SESSION", "writer")
     setEnv(t, "SESSION_API_KEY", "fixture")
-    await writeFile(command, await readFile(probeSource, "utf8"), { mode: 0o755 })
     await mkdir(join(bin, ".btrain"))
     await writeFile(join(bin, ".btrain", "project.toml"), `[agents]
 active = ["owner", "peer"]
