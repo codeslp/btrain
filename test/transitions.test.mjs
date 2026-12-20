@@ -45,6 +45,11 @@ describe("lane transition contract", () => {
     assert.equal((await run(inventory.digest)).exit, 0)
     await fs.writeFile(file, JSON.stringify({ ...old, actor: "different" }))
     assert.equal((await run(inventory.digest)).exit, 1)
+    const recent = { ...old, recordedAt: new Date().toISOString() }
+    await fs.writeFile(file, JSON.stringify(recent))
+    const changed = await run(inventory.digest)
+    assert.equal(changed.exit, 1)
+    assert.equal((await run(changed.digest)).exit, 0)
     await fs.writeFile(file, JSON.stringify(old) + "\n{bad")
     assert.equal((await run(inventory.digest)).exit, 1)
     await fs.writeFile(file, "")
@@ -55,6 +60,10 @@ describe("lane transition contract", () => {
     const pruned = await run(inventory.digest)
     assert.equal(pruned.exit, 1)
     assert.equal(pruned.authority.L10.count, 1)
+    assert.equal((await run(pruned.digest)).exit, 0)
+    snapshot.entries[0].advisoryEvents[0].event = recent
+    await fs.writeFile(path.join(home, "audit", "pruned.json"), JSON.stringify(snapshot))
+    assert.equal((await run(pruned.digest)).exit, 1)
   })
 
   it("audits only the L3/L4 actor slices and counts uncertain evidence", () => {

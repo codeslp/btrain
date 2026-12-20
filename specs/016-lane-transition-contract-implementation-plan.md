@@ -389,8 +389,7 @@ became symmetric constants; repinned. Code: rows 6, 8, 10, 12, 14, 16, 17,
 L10-L15) records `transition-advisory` with a warning; the FR-18 count is
 scoped to the current task; `--owner`/`--reviewer` carry the author history
 and Q8 guards; `btrain doctor --repair` resyncs coverage in the three
-permitted statuses. Remaining for the enforcement step (no earlier than 14
-days after this merge, 7 quiet days): reject on every advisory row, remove
+permitted statuses. After the FR-5 evidence checks, reject on every advisory row, remove
 L1-L15, retire the harness candidate labels to regressions (WS5 precondition),
 and rewrite the advisory-stage tests to rejections. The Q4 reclaim regression
 and the Q8 provenance tests are production-level CLI tests in
@@ -423,15 +422,14 @@ pilot model in CI.
 | 3 | PR #34 feedback and merge | claude, lane `b` | none | merged 2026-09-01 |
 | 4 | PR #35 feedback, line 77 reconciliation, merge | codex, lane `j` | codex bot feedback | merged 2026-09-01 (#35) |
 | 5 | WS2 structural gate | any agent | none | merged 2026-09-02 (#42) |
-| 6 | WS3 unpinned designations | any agent | steps 2, 4, 5 | advisory stage merged 2026-09-09 (#58); enforcement step no earlier than 2026-09-23 |
+| 6 | WS3 unpinned designations | any agent | steps 2, 4, 5 | advisory stage merged 2026-09-09 (#58); enforcement step after the FR-5 evidence checks |
 | 7 | WS4 pinned designations | any agent | steps 1, 4, 5, 6 | advisory stage in review 2026-09-09 (lane c); enforcement step after the FR-5 evidence checks |
 | 8 | WS5 014 Phase 3 | any agent | steps 6, 7 | blocked |
 
 As of 2026-09-09 steps 1 through 6 are complete (step 6 as its advisory
 stage) and step 7's advisory stage is in review. Step 7 followed step 6
 because both workstreams lock the same runtime, model, and test files. Step 8
-waits on the enforcement lanes for both, which may start no earlier than 14
-days after each advisory merge.
+depends on both enforcement lanes satisfying spec 015 FR-5.
 
 ## Rollback Points
 

@@ -52,7 +52,7 @@ agent or provider credentials.
 | Test | Meaning | Expected today |
 | --- | --- | --- |
 | contract mode (ledger gated) | Real behavior vs the designated contract; candidate findings are tallied, each divergent lane is adopted so the rest of the sequence stays checked | Must pass; a divergence outside the candidate ledger fails as `validation_mismatch`. No designated drift remains — a reappearance fails |
-| candidate findings absent | Asserts the candidate tally is empty | FAILS while ledger candidates 4, 6, 7, 9, 10 (active-status slice), and 11 sit in their spec 015 FR-5 advisory stages (6 and 11 since spec 016 WS3 on 2026-09-08; 4, 7, 9, 10 since WS4 on 2026-09-09): the implementation still accepts those legacy paths with a `transition-advisory` record, contract mode still rejects them, so the tally persists by design until the enforcement lanes land. The formal verdict is `validation_mismatch` and the suite exits non-zero (spec 014 blocks on it). Since 2026-10-13 (entry 13) the idle-lane paths (finding 5, and the idle source of 10 and of reassignment) are enforced and no longer tally; FR-5 quiescence (no advisory event in 7 days across the registered repositories) blocks the next retirements until the dates listed in entry 13 |
+| candidate findings absent | Asserts the candidate tally is empty | FAILS while ledger candidates 4, 6, 7, 9, 10 (active-status slice), and 11 sit in their spec 015 FR-5 advisory stages (6 and 11 since spec 016 WS3 on 2026-09-08; 4, 7, 9, 10 since WS4 on 2026-09-09): the implementation still accepts those legacy paths with a `transition-advisory` record, contract mode still rejects them, so the tally persists by design until the enforcement lanes land. The formal verdict is `validation_mismatch` and the suite exits non-zero (spec 014 blocks on it). Since 2026-10-13 (entry 13) the idle-lane paths (finding 5, and the idle source of 10 and of reassignment) are enforced and no longer tally. Further retirements require the evidence checks in spec 015 FR-5 |
 | implementation mode | Real behavior vs the implementation mirror | Must pass; a failure means a new, unknown divergence |
 | closed-chain check | Deterministic close-without-merge chain | Must pass with zero tallies: the chain conforms end to end |
 | FR-18 witness | Same-reason repair re-entry | Must pass: the implementation escalates to a human (verified working) |
@@ -85,7 +85,7 @@ and 11 by spec 016 WS3 (2026-09-08), and 4, 5, 7, 9, 10 by WS4 (2026-09-09,
 spec 002 resolve/update/claim authority and PR-flow non-terminal outcomes,
 spec 005 FR-5 reassignment, spec 006 FR-18 and FR-2, spec 014 rescope/resync
 split). The implementation accepts each legacy path with a `transition-advisory`
-record during the spec 015 FR-5 window; contract mode rejects it, so every
+record during the spec 015 FR-5 advisory stage; contract mode rejects it, so every
 label below keeps tallying until the enforcement lanes retire the rows, when
 the labels become regressions. The first retirement is entry 13 (2026-10-13):
 `resolve-from-idle` is no longer a candidate label, and an idle source no
@@ -97,7 +97,7 @@ non-terminal outcome on a `changes-requested` reached by a local
 resync by a non-owner (`resync-requires-owner`).
 
 4. `resolveHandoff` still permits non-reviewer approval from `needs-review`
-   while legacy row L8 is in its required advisory window. It also permits a
+   while legacy row L8 is in its advisory stage. It also permits a
    lane agent to resolve from PR-flow statuses and terminally release retained
    locks. The designated contract assigns `ready-for-pr` entry to the reviewer
    and terminates PR-flow lanes through merge or closure.
@@ -238,7 +238,7 @@ enforcement):
     candidate gate still fails: with the idle paths gone the remaining
     tallies are the rows still in their windows. The table below gives
     each row's latest event and the exact UTC timestamp seven days later.
-    A new event resets that bound. The advisory minimum of 14 days also
+    These dates are historical. At the time a new event reset that bound. The advisory minimum of 14 days also
     applies. L7, L9, L13, and L15 have no recorded events. Each remaining
     row has a separate retirement decision; L4 and L8 were used twenty-plus
     times
@@ -318,9 +318,9 @@ twelfth gap is the lane g reviewer fixture. Its preserved snapshot and the
 | L6 | 2026-11-24 16:18:38 | 2026-12-01 16:18:38 |
 | L10 | 2026-11-24 16:50:33 | 2026-12-01 16:50:33 |
 
-FR-5 measures advisory events for the entire row. The latest idle L6 event
+Under the former policy, FR-5 measured advisory events for the entire row. The latest idle L6 event
 was 2026-10-16 at 02:32:27Z. No idle L10 advisory was found. The recent
-active L6 and L10 events still block enforcement of their idle slices.
+active L6 and L10 events blocked enforcement of their idle slices at that time.
 Run a fresh audit before requesting merge review.
 
 With seed `1167269621` and 15 runs, the contract harness reported two L3
