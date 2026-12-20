@@ -348,6 +348,39 @@ async function readLane(tmpDir) {
 
 describe("needs-review reviewer dispatch", () => {
   for (const command of ["resolve", "request-changes"]) {
+    it("rejects dispatched " + command + " after a commit in the lane worktree", async () => {
+      const { tmpDir } = await setupRepo()
+      const waiting = path.join(tmpDir, "worker.json")
+      const release = path.join(tmpDir, "release")
+      const git = (...args) => exec("git", ["-C", tmpDir, ...args])
+      let dispatch
+      try {
+        await git("add", "src")
+        await git("commit", "-qm", "base")
+        const branch = (await git("branch", "--show-current")).stdout.trim()
+        dispatch = runBtrain(needsReviewArgs(tmpDir, { base: "HEAD" }), tmpDir, {
+          REVIEWER_ACTION: "fail", REVIEWER_ENV_PATH: waiting, REVIEWER_WAIT_FOR: release,
+        })
+        const deadline = Date.now() + 12000
+        while (Date.now() < deadline && !(await fs.stat(waiting).catch(() => null))) {
+          await new Promise(resolve => setTimeout(resolve, 30))
+        }
+        const env = JSON.parse(await fs.readFile(waiting, "utf8"))
+        await git("switch", "-qc", "peer-checkout")
+        await git("worktree", "add", "-q", "lane-tree", branch)
+        await git("-C", "lane-tree", "commit", "--allow-empty", "-qm", "new revision")
+        const verdict = ["handoff", command, "--lane", "a", "--summary", "review"]
+        if (command === "request-changes") verdict.push("--reason-code", "spec-mismatch")
+        const result = await runBtrain(verdict, tmpDir, env)
+        assert.notEqual(result.code, 0)
+        assert.match(result.stderr, /review head changed/)
+      } finally {
+        await fs.writeFile(release, "release")
+        await dispatch
+        await fs.rm(tmpDir, { recursive: true, force: true })
+      }
+    })
+
     it("binds " + command + " to the current manual pickup", async () => {
       const { tmpDir } = await setupRepo()
       try {
