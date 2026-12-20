@@ -230,7 +230,7 @@ function commandArb() {
   const actorSel = fc.constantFrom("owner", "owner", "reviewer", "reviewer", "third")
   return fc.oneof(
     { arbitrary: fc.record({ t: fc.constant("claim"), lane, owner: fc.constantFrom(...AGENTS), reviewer: fc.constantFrom(...AGENTS), files: fc.uniqueArray(fc.constantFrom(...FILE_POOL), { minLength: 1, maxLength: 2 }) }), weight: 3 },
-    { arbitrary: fc.record({ t: fc.constant("update"), lane, actorSel, status: fc.constantFrom("needs-review", "needs-review", "pr-review", "in-progress", "repair-needed", "ready-to-merge"), reason: fc.constantFrom("invalid-handoff", "lock-mismatch") }), weight: 4 },
+    { arbitrary: fc.record({ t: fc.constant("update"), lane, actorSel, status: fc.constantFrom("needs-review", "needs-review", "ready-for-pr", "pr-review", "in-progress", "repair-needed", "ready-to-merge"), reason: fc.constantFrom("invalid-handoff", "lock-mismatch") }), weight: 4 },
     { arbitrary: fc.record({ t: fc.constant("requestChanges"), lane, actorSel }), weight: 2 },
     { arbitrary: fc.record({ t: fc.constant("resolve"), lane, actorSel, final: fc.boolean() }), weight: 3 },
     { arbitrary: fc.record({ t: fc.constant("prOutcome"), lane, outcome: fc.constantFrom("merged", "closed", "feedback", "clear", "waiting") }), weight: 3 },

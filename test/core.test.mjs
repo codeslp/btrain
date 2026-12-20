@@ -1640,6 +1640,23 @@ describe("btrain PR flow handoff lifecycle", () => {
     const needsReview = await runBtrain(buildNeedsReviewArgs(tmpDir, { actor: "TestBot", lane: "a" }), tmpDir)
     assert.equal(needsReview.code, 0, needsReview.stderr)
 
+    // Only a verdict can advance this request. A direct status write must
+    // leave the original review and its locks intact for the real reviewer.
+    const before = await readLaneEvents(tmpDir, "a")
+    const locksPath = path.join(tmpDir, ".btrain", "locks.json")
+    const held = await fs.readFile(locksPath, "utf8")
+    for (const actor of ["TestBot", "ReviewBot", "UnconfiguredBot"]) {
+      const denied = await runBtrain(
+        ["handoff", "update", "--repo", tmpDir, "--lane", "a", "--status", "ready-for-pr", "--actor", actor],
+        tmpDir,
+        { BTRAIN_AGENT: actor },
+      )
+      assert.notEqual(denied.code, 0, actor)
+      assert.match(denied.stderr, /L4, enforced/, actor)
+      assert.deepEqual(await readLaneEvents(tmpDir, "a"), before, actor)
+      assert.equal(await fs.readFile(locksPath, "utf8"), held, actor)
+    }
+
     const resolved = await runBtrain(
       [
         "handoff",
