@@ -221,6 +221,8 @@ describe("bundled reverse-engineering skills", () => {
       assert.match(text, /fixed only by a new firewall issue, never by editing `spec\.sha`/)
       assert.match(text, /git merge-base --is-ancestor "\$issue" "origin\/<base>"/, "the pair's last commit must have reached the base through a merged issue PR")
       assert.match(text, /git diff --quiet HEAD -- <build-folder>\/spec\.md <build-folder>\/spec\.sha/, "no uncommitted spec edits")
+      assert.match(text, /git diff --quiet "origin\/<base>" -- <build-folder>\/spec\.md <build-folder>\/spec\.sha/, "a superseded issue is still an ancestor of the base, so compare with the base's current pair")
+      assert.match(text, /match the base branch's current pair, so a superseded issue fails/)
       assert.doesNotMatch(text, /%an/, "a Git author is not an identity check")
       assert.match(text, /it writes `spec\.sha` only after comparing the copy with the hash in `provenance\.md`/)
       assert.match(text, /firewall reviewer compares the build folder's `spec\.sha`/)
