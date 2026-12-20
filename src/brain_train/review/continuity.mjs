@@ -350,7 +350,7 @@ async function observeAssigned({ repoRoot, config, laneId, binding, runner, agen
 
 // A recorded assignment (including an authorized backup) is the only
 // launchable selection here. Probing an outage does not assign a reviewer.
-function selectedWorker({ policy, binding, lane, history, laneId, attemptId, agentName, tier, lock, now, resolveWorker }) {
+function selectedWorker({ policy, binding, lane, history, laneId, attemptId, agentName, tier, lock, now, resolveWorker, selection }) {
   const changed = new Error("The selected review worker changed before launch.")
   const record = foldReviewRecord(history)
   const active = activeAttempt(record)
@@ -366,6 +366,7 @@ function selectedWorker({ policy, binding, lane, history, laneId, attemptId, age
       !request?.id || request.id !== active.requestId || request.head !== active.head ||
       active.head !== (lane.reviewHead || "") || !(Date.parse(details.deadline) > now())) throw changed
 
+  if (selection && Object.entries(selection).some(([key, value]) => details[key] !== value)) throw changed
   const context = reviewerContext(lane, history, policy, agentName)
   if (!context || context.tier !== tier || details.lab !== resolveAgentLab(policy, agentName)) throw changed
   const live = orderCandidates(policy, { owner: lane.owner, authorHistory: context.authors })
@@ -374,7 +375,11 @@ function selectedWorker({ policy, binding, lane, history, laneId, attemptId, age
   if (!name || !request[group].some(candidate => identity(candidate) === identity(name))) throw changed
   if (tier === "same-lab") {
     if (record.sameLabChangeRequests >= SAME_LAB_CHANGE_REQUEST_LIMIT) throw changed
-    requirePickupPermission({ config: policy, actor: name, authors: context.authors, laneId, events: history, request: source.details })
+    // Only this coordinator's successful locked publication supplies selection.
+    // A retained reviewer may have no reviewer-changing event in this round.
+    if (selection?.reason !== FALLBACK_REASONS.OTHER_LAB_UNAVAILABLE) {
+      requirePickupPermission({ config: policy, actor: name, authors: context.authors, laneId, events: history, request })
+    }
   }
   const worker = resolveWorker(name, policy)
   if (worker.type !== "cli" || (!worker.peerReview && !worker.reviewReport) || worker.command !== details.runner) throw changed
@@ -534,10 +539,15 @@ export async function runCoordinatorReviewRound({
     const latest = await current()
     const history = await readEvents()
     const active = activeAttempt(foldReviewRecord(history))
-    if (event.type === "review-attempt-ended" || event.details.reason === ESCALATION_REASONS.STOP_UNCONFIRMED) {
-      // Retire or quarantine only the worker this round published.
-      if (!published || event.details.attemptId !== published.attemptId || active?.id !== published.attemptId ||
-          history.findLast(e => e.type === "review-attempt")?.details?.nonce !== nonce ||
+    const quarantine = event.type === "review-escalation" && event.details.reason === ESCALATION_REASONS.STOP_UNCONFIRMED
+    if (event.type === "review-attempt-ended" || quarantine) {
+      // Supersession ends an attempt but does not prove its process stopped.
+      const start = eventsSinceLastClaim(history).findLast(e =>
+        e.type === "review-attempt" && e.details?.attemptId === event.details.attemptId)
+      if (!published || event.details.attemptId !== published.attemptId || start?.laneId !== laneId ||
+          start.details.nonce !== nonce || start.details.requestId !== requestId ||
+          start.details.reviewer !== published.reviewer || start.details.by !== "btrain-system" ||
+          (quarantine ? event.details.requestId !== requestId : active?.id !== published.attemptId) ||
           !await lock.stillHeld() || lock.nonce !== nonce) throw changed
     } else {
       await validate(latest, history)
@@ -566,7 +576,7 @@ export async function runCoordinatorReviewRound({
       const result = await writeReviewDispatchAttempt({
         repoRoot, config, laneId, handoffPath, lock, details, runner: worker.command, expectedLastUpdated: lane.lastUpdated,
       }, { updateHandoff, readEvents, validate: checkSelection, getConfiguredAgentNames, authorHistorySinceClaim: authors, normalizeAgentName })
-      if (result.ok) published = { attemptId: details.attemptId, command: worker.command }
+      if (result.ok) published = { ...details, runner: worker.command }
       return result
     },
     runAttempt: async args => {
@@ -578,8 +588,8 @@ export async function runCoordinatorReviewRound({
           const { policy } = await validate(latest, history)
           if (latest.reviewer !== args.reviewer || published?.attemptId !== args.attemptId) throw changed
           const selected = selectedWorker({ policy, binding, lane: latest, history, laneId, attemptId: args.attemptId,
-            agentName: args.reviewer, tier: args.tier, lock, now, resolveWorker })
-          if (selected.command !== published.command || !selected.peerReview || selected.reviewReport) throw changed
+            agentName: args.reviewer, tier: args.tier, lock, now, resolveWorker, selection: published })
+          if (selected.command !== published.runner || !selected.peerReview || selected.reviewReport) throw changed
           return selected
         })
         args.signal.throwIfAborted()

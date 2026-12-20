@@ -536,6 +536,37 @@ describe("one automatic coordinator round", () => {
     assert.equal(launches.length, 0)
     assert.equal(events.filter(event => event.type === "review-request").length, 1)
   })
+
+  it("launches a retained fallback reviewer on fresh proof after a changes request", async () => {
+    const { run, events, lane, launches, options } = fixture([OWNER, A, same])
+    await run()
+    events.push({ type: "request-changes", actor: same, details: { tier: "same-lab" },
+      before: { ...lane }, after: { status: "in-progress" } })
+    await options.sleep(60_000)
+    const recordedAt = new Date(options.now()).toISOString()
+    lane.lastUpdated = "owner " + recordedAt
+    events.push({ type: "update", laneId: "a", actor: OWNER, recordedAt,
+      before: { status: "in-progress" }, after: { ...lane } })
+    assert.equal((await run()).outcome, "same-lab-ended")
+    assert.deepEqual(launches.map(item => item.reviewer), [same, same])
+    assert.equal(events.at(-2).details.changesReviewer, false)
+  })
+
+  it("quarantines a superseded worker whose exit cannot be confirmed", async () => {
+    const { run, options, lane, events, launches } = fixture()
+    options.launch = async args => {
+      launches.push(args)
+      events.push({ type: "update", before: { ...lane }, after: { ...lane, reviewer: A } })
+      lane.reviewer = A
+      lane.lastUpdated = "reassigned by owner"
+      return { exit: new Promise(() => {}) }
+    }
+    assert.equal((await run()).reason, "stop-unconfirmed")
+    assert.equal(events.at(-1).type, "review-escalation")
+    assert.equal(events.at(-1).details.attemptId, launches[0].attemptId)
+    await assert.rejects(run(), /changed/)
+    assert.equal(launches.length, 1)
+  })
   it("records no-candidate and linked PR escalation without a worker", async () => {
     for (const linked of [true, false]) {
       const { run, lane, events, launches } = fixture([OWNER])
