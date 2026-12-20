@@ -1,8 +1,9 @@
 // Spec 023 T024. Only updateHandoff acquires the packet lock.
+import { isDeepStrictEqual } from "node:util"
 import { applyTransition, TransitionRejection } from "../transitions.mjs"
-import { checkReviewerLab, resolveAgentLab } from "./labs.mjs"
+import { checkReviewerLab, orderCandidates, resolveAgentLab } from "./labs.mjs"
 import { getReviewPolicy } from "./review-config.mjs"
-import { ESCALATION_REASONS } from "./request.mjs"
+import { checkPendingFallback, ESCALATION_REASONS, FALLBACK_REASONS, pendingShutdown } from "./request.mjs"
 import { activeAttempt, eventsSinceLastClaim, foldReviewRecord } from "./record.mjs"
 
 export const REVIEW_SYSTEM_ACTOR = "btrain-system"
@@ -77,7 +78,7 @@ export function buildReviewAttemptPrecondition({
     const events = await readEvents()
     assertReviewerPublication(lane, events, laneId)
     // The coordinator also verifies the claim, policy, branch tip and scope.
-    if (validate) await validate(lane, events)
+    const validated = await validate?.(lane, events)
     const record = foldReviewRecord(events, { status: lane.status })
     const request = events.findLast(event => event.type === "review-request")
     const head = lane.reviewHead || ""
@@ -96,11 +97,25 @@ export function buildReviewAttemptPrecondition({
       || (changes ? key(updates.reviewer) !== next : updates.reviewer !== undefined)) {
       throw new ReviewAttemptRefused()
     }
-    if (!changes) return
+    const fallback = details.reason === FALLBACK_REASONS.OTHER_LAB_UNAVAILABLE
+    if (!changes && !fallback) return
     // Legacy headless requests can retain the recorded reviewer only.
     if (!head || (details.previousReviewer !== undefined && details.previousReviewer !== lane.reviewer)
       || (laneId !== undefined && request.laneId !== laneId)) throw new ReviewAttemptRefused()
     const authors = authorHistorySinceClaim(events, lane)
+    if (fallback) {
+      const policy = validated?.policy
+      if (!policy || !isDeepStrictEqual(policy.agents, config.agents) || !isDeepStrictEqual(policy.review, config.review)
+        || validated.binding?.laneId !== laneId || validated.binding?.owner !== lane.owner
+        || validated.binding?.head !== head || validated.binding?.branch !== request.details.branch
+        || lane.prNumber || pendingShutdown(events) || details.tier !== "same-lab"
+        || !checkPendingFallback(details, {
+          lock, record, request: request.details, binding: validated.binding,
+          policy: getReviewPolicy(policy),
+          candidates: orderCandidates(policy, { owner: lane.owner, authorHistory: [...authors] }),
+        })) throw new ReviewAttemptRefused()
+      if (!changes) return
+    }
     const lab = checkReviewerLab(config, {
       owner: lane.owner, authorHistory: [...authors], reviewer: details.reviewer, configuredAgents,
     })
@@ -108,7 +123,7 @@ export function buildReviewAttemptPrecondition({
       const { row } = applyTransition(lane, "handoff update --reassign", {
         to: lane.status, actor: REVIEW_SYSTEM_ACTOR, systemEvent: true, ownerChanged: false,
         reviewerIsPriorAuthor: authors.has(next), distinctReviewer: key(lane.owner) !== next,
-        prLinked: Boolean(lane.prNumber), reviewerLabAllowed: lab.allowed,
+        prLinked: Boolean(lane.prNumber), reviewerLabAllowed: lab.allowed || fallback,
       })
       if (row.id !== "20") throw new ReviewAttemptRefused()
     } catch (error) {
