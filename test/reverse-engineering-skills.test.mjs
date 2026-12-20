@@ -242,6 +242,8 @@ describe("bundled reverse-engineering skills", () => {
       assert.match(text, /repeat the scan, the rewrite and the full suites over the whole tree/)
       assert.match(text, /the rewrite happens in the build lane itself, before that lane goes to review/, "a lane keeps its locks until its PR merges")
       assert.match(text, /reassign the build lane's owner to the firewall reviewer/)
+      assert.match(text, /--owner <firewall reviewer> --reviewer <other peer>/, "owner and reviewer must stay distinct")
+      assert.match(text, /hand the study lane to review with `--no-diff`/, "the study lane has no repo diff")
       assert.match(text, /a lane claim still needs `--files`, so the study lane locks one reserved repo path/)
       assert.doesNotMatch(text, /study lane has no repo files to lock/)
       assert.doesNotMatch(text, /separate rewrite lane/)
