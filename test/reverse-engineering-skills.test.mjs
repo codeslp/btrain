@@ -242,7 +242,7 @@ describe("bundled reverse-engineering skills", () => {
       assert.match(text, /update any test or fixture that asserts a rewritten string, then run the full suites on the rewritten tree/)
       assert.match(text, /repeat the scan, the rewrite and the full suites over the whole tree/)
       assert.match(text, /the rewrite happens in the build lane itself, before that lane goes to review/, "a lane keeps its locks until its PR merges")
-      assert.match(text, /reassign the build lane's owner to the firewall reviewer/)
+      assert.match(text, /reassigns the build lane's owner to the firewall reviewer/)
       assert.match(text, /--owner <firewall reviewer> --reviewer <other peer>/, "owner and reviewer must stay distinct")
       assert.match(text, /Each issue or re-issue is its own short issue lane/, "a PR-flow lane keeps its locks until merge")
       assert.match(text, /takes that lane through review until its locks are released/)
@@ -263,6 +263,12 @@ describe("bundled reverse-engineering skills", () => {
       assert.match(text, /`git merge --squash`/, "a repo without PRs still squashes the rewritten branch")
       assert.match(text, /With PR flow off, it holds them until its peer resolves it/)
       assert.doesNotMatch(text, /reached the base through a merged issue PR/, "the check comment must fit both modes")
+      // Grok lane c round 1.
+      assert.match(text, /`git merge --squash` into the base branch, then one commit and a push of the base branch/, "a squash leaves nothing until it is committed")
+      assert.match(text, /merges the issue commit into the base branch and pushes it right away/, "the build check reads origin/<base>")
+      assert.match(text, /No lane other than an issue lane ever claims either file/)
+      assert.match(text, /btrain lets only the current owner change the owner/, "spec 005 FR-5 reassignment is owner-only")
+      assert.match(text, /The firewall reviewer, as the lane's owner, reassigns the build lane to that new builder/)
     })
 
     it("does not count unknown evidence as a pass", async () => {
