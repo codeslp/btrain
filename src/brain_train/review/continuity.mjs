@@ -461,12 +461,58 @@ export async function runAssignedReview({
   return outcome.result
 }
 
+// Spec 023 T027. A coordinator needs the handle immediately so it can
+// supervise pickup and silence while the existing CLI runner owns the child.
+export function launchCoordinatorWorker(executeLoopCliRunner, {
+  repoRoot, laneId, config, lock, reviewer, worker, reviewState, signal, sameLab,
+  timeoutMs, onEvent = () => {}, now = Date.now,
+}) {
+  const controller = new AbortController()
+  const abort = () => controller.abort()
+  if (signal.aborted) abort()
+  else signal.addEventListener("abort", abort, { once: true })
+  const coordinator = { spawned: false, lastOutputAt: null, now }
+  let stderr = ""
+  const exit = (async () => {
+    let result
+    try {
+      if (!reviewState?.attemptId || !lock?.nonce || reviewState.attemptNonce !== lock.nonce ||
+          !worker.peerReview || worker.reviewReport || process.platform === "win32") {
+        throw new Error("A tracked CLI review requires a bound peer worker and process group.")
+      }
+      result = await executeLoopCliRunner(reviewer, worker, {
+        repoRoot, laneId, config, timeoutMs, onEvent, reviewState, reviewLock: lock,
+        abortSignal: controller.signal, sameLabReview: sameLab, coordinator,
+      })
+    } catch (error) {
+      if (coordinator.spawned) throw error
+      return { status: "failed", error }
+    } finally {
+      signal.removeEventListener("abort", abort)
+    }
+    // A rejected exit keeps ownership uncertain. Do not clear a live group.
+    await lock.setWorker("idle")
+    stderr = result.providerStderr || ""
+    return { ...result, lastOutputAt: coordinator.lastOutputAt }
+  })()
+  return {
+    executable: basename(worker.command),
+    exit,
+    lastOutputAt: () => coordinator.lastOutputAt,
+    tail: () => stderr,
+    async finishVerdict() {
+      // Let the verdict command return, then stop any lingering provider.
+      const timer = setTimeout(abort, 1000)
+      try { await exit } finally { clearTimeout(timer) }
+    },
+  }
+}
 // The host owns the dispatch lease. This adapter owns one foreground round,
 // including request publication, but never acquires a second request lock.
 export async function runCoordinatorReviewRound({
   repoRoot, config, laneId, handoffPath, lock, readLane, readEvents, readPolicy, underLock,
   append, updateHandoff, getConfiguredAgentNames, authorHistorySinceClaim, normalizeAgentName,
-  probe, resolveWorker, launch, now = Date.now, sleep,
+  probe, resolveWorker, launch, now = Date.now, sleep, onEvent,
 }) {
   const changed = new Error("The coordinator review changed before dispatch.")
   const nonce = lock?.nonce
@@ -555,9 +601,10 @@ export async function runCoordinatorReviewRound({
     }
     await append({ ...event, laneId })
   })
+  let handle
   let launchError
   const outcome = await runReviewRequest({
-    binding, candidates, policy: limits, lock, now, sleep, probe, maxAttempts: 1,
+    binding, candidates, policy: limits, extraSignals: limits.signals, lock, now, sleep, probe, maxAttempts: 1,
     readLane: current, readEvents, writeEvent,
     startAttempt: async details => {
       const worker = resolveWorker(details.reviewer, config)
@@ -580,9 +627,9 @@ export async function runCoordinatorReviewRound({
       return result
     },
     runAttempt: async args => {
-      let worker
+      let context
       try {
-        worker = await underLock(async () => {
+        context = await underLock(async () => {
           const latest = await current()
           const history = await readEvents()
           const { policy } = await validate(latest, history)
@@ -590,7 +637,13 @@ export async function runCoordinatorReviewRound({
           const selected = selectedWorker({ policy, binding, lane: latest, history, laneId, attemptId: args.attemptId,
             agentName: args.reviewer, tier: args.tier, lock, now, resolveWorker, selection: published })
           if (selected.command !== published.runner || !selected.peerReview || selected.reviewReport) throw changed
-          return selected
+          const start = history.findLast(e => e.type === "review-attempt").details
+          const timeoutMs = Date.parse(start.deadline) - now()
+          if (!(timeoutMs > 0)) throw changed
+          return {
+            worker: selected, config: policy, timeoutMs,
+            reviewState: { ...latest, attemptId: args.attemptId, attemptNonce: nonce },
+          }
         })
         args.signal.throwIfAborted()
       } catch (error) {
@@ -599,9 +652,11 @@ export async function runCoordinatorReviewRound({
         launchError = error
         return { exit: Promise.resolve({ status: "failed", error }) }
       }
-      return launch({ ...args, worker, attemptNonce: nonce })
+      handle = await launch({ ...args, ...context, repoRoot, laneId, lock, now, onEvent, attemptNonce: nonce })
+      return handle
     },
   })
+  if (outcome.outcome === "verdict") await handle?.finishVerdict?.()
   if (launchError) throw launchError
   return outcome
 }
