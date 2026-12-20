@@ -1,5 +1,5 @@
 import { basename, join } from "node:path"
-import { acquireRequestLock, requestLockPath } from "./request-lock.mjs"
+import { acquireRequestLock, holdsDispatchLease, recoveredDispatch, requestLockPath } from "./request-lock.mjs"
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { realpathSync } from "node:fs"
@@ -521,7 +521,8 @@ export async function runCoordinatorReviewRound({
   const events = await readEvents()
   const binding = bindingFor(repoRoot, config, lane, events, laneId)
   const limits = getReviewPolicy(config)
-  if (!binding.head || limits.errors.length || pendingShutdown(events) || activeAttempt(foldReviewRecord(events))) throw changed
+  if (!binding.head || limits.errors.length || pendingShutdown(events)) throw changed
+  const prior = activeAttempt(foldReviewRecord(events))
   // Use the same history at selection and row 20. Include the outgoing
   // owner even when the host only records the incoming owner of an update.
   const authors = (history, latest) => new Set([
@@ -560,7 +561,43 @@ export async function runCoordinatorReviewRound({
     if (!await lock.stillHeld() || lock.nonce !== nonce) throw changed
     return { policy, binding }
   }
-  if (requestId) {
+  if (prior) {
+    // Never let the generic request loop time out a worker it did not start.
+    // Only a bound current request can retire its previous generation.
+    if (!requestId) throw changed
+    const expected = eventsSinceLastClaim(events).findLast(e => e.type === "review-attempt")
+    await underLock(async () => {
+      const latest = await readLane()
+      const history = await readEvents()
+      const { policy } = await validate(latest, history)
+      const active = activeAttempt(foldReviewRecord(history))
+      const claim = eventsSinceLastClaim(history)
+      const start = claim.findLast(e => e.type === "review-attempt")
+      const raw = start?.details
+      const context = reviewerContext(latest, history, policy, latest.reviewer)
+      const file = requestLockPath(join(resolveStateRoot(repoRoot), ".btrain", "reviews"), laneId)
+      if (!holdsDispatchLease(lock, file) || !isDeepStrictEqual(requestOf(history), previous) ||
+          !active || !context || !isDeepStrictEqual(active, prior) || !isDeepStrictEqual(start, expected) ||
+          start?.laneId !== laneId || start.actor !== latest.owner || raw?.schema !== 1 ||
+          raw.by !== "btrain-system" || raw.attemptId !== active.id || raw.requestId !== requestId ||
+          raw.head !== binding.head || raw.reviewer !== latest.reviewer || raw.tier !== context.tier ||
+          raw.lab !== resolveAgentLab(policy, latest.reviewer) ||
+          claim.filter(e => e.type === "review-attempt" && e.details?.attemptId === active.id).length !== 1) throw changed
+
+      const manual = raw.opened === "pickup"
+      if (manual) {
+        if (raw.changesReviewer !== false || !expiredPickup(history, active, now()) ||
+            Date.parse(raw.deadline) !== Date.parse(raw.startedAt) + limits.attemptMaxMs) throw changed
+      } else if (raw.opened !== "dispatch" || !recoveredDispatch(lock, raw.nonce)) {
+        throw changed
+      }
+      await append({ type: "review-attempt-ended", laneId, actor: latest.owner, details: {
+        by: "btrain-system", requestId, attemptId: active.id,
+        outcome: manual ? "stopped-at-max" : "unresponsive",
+        detail: manual ? "attempt_max" : "dispatcher-lost",
+      } })
+    })
+  } else if (requestId) {
     await validate(lane, events)
   } else {
     await underLock(async () => {

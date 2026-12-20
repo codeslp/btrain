@@ -94,6 +94,21 @@ function recoveryState(owner) {
   return "observe"
 }
 
+// The live serializer verifies process exit before replacing a generation.
+// A nonce copied onto a different holder is not evidence. Manual pickups
+// have no process, but retirement still needs the correct lane's lease.
+const dispatchLeases = new WeakMap()
+
+export function holdsDispatchLease(lock, lockPath) {
+  const lease = dispatchLeases.get(lock)
+  return !!lease && lease.path === path.resolve(lockPath) && lease.nonce === lock.nonce
+}
+
+export function recoveredDispatch(lock, previousNonce) {
+  return !!previousNonce && dispatchLeases.get(lock)?.previous === previousNonce &&
+    lock.recoveredNonce === previousNonce
+}
+
 export function requestLockPath(reviewsDir, laneId) {
   return path.join(reviewsDir, laneId ? "lane-" + encodeURIComponent(laneId) + ".lock" : "repo.lock")
 }
@@ -163,6 +178,9 @@ export async function acquireRequestLock(lockPath, {
       else if (state !== "observe") return { acquired: false, reason: state }
       const result = await acquireRequestLock(lockPath, { staleMs, heartbeatMs, now, guardReviewGroup, recoverStale: false })
       if (state === "stopped" && result.acquired) result.recoveredNonce = previous.nonce
+      if (guardReviewGroup && result.acquired) dispatchLeases.set(result, {
+        path: path.resolve(lockPath), nonce: result.nonce, previous: result.recoveredNonce,
+      })
       return result
     })
   }
