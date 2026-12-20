@@ -6583,6 +6583,11 @@ describe("multi-lane handoff lifecycle", () => {
     const doctorResult = await runBtrain(["doctor", "--repo", tmpDir], tmpDir)
     assert.ok(doctorResult.stdout.includes("Lane a is `repair-needed` and assigned to Claude."), doctorResult.stdout)
 
+    const clearResult = await runBtrain(
+      ["handoff", "update", "--repo", tmpDir, "--lane", "a", "--status", "in-progress", "--actor", "Claude"],
+      tmpDir,
+    )
+    assert.equal(clearResult.code, 0, clearResult.stderr)
     const resetResult = await runBtrain(
       ["handoff", "update", "--repo", tmpDir, "--lane", "a", "--status", "needs-review", "--actor", "Claude"],
       tmpDir,
