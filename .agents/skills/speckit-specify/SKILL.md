@@ -43,16 +43,19 @@ Given that feature description, do this:
    asks to revise a feature. Ask if intent or target is ambiguous.
 
    For an update, skip both creation paths. Honor an explicit path.
-   For a feature name, find a unique match under `specs/`. Ask if ambiguous.
+   For a feature name, find a unique match under `specs/`.
+   With no match, stop without creating anything. Ask if ambiguous.
    For a revision request without a target, use `feature_directory` from
    `.specify/feature.json` or ask which spec to edit if no feature is active.
    For a directory, set `FEATURE_DIR` to it and `SPEC_FILE` to `FEATURE_DIR/spec.md`.
    For a file, set `SPEC_FILE` to it and `FEATURE_DIR` to its parent.
    Stop if the spec is missing. Read it and stay on the current branch.
-   If the user requested a feature switch, update the pointer after the edit
-   and preserve unrelated keys. Otherwise retain the active feature. If it
-   differs from the edited target, report both paths and carry the explicit
-   target into follow-up steps. Stop if a resolver selects a different feature.
+   Update `feature_directory` after the edit only if the project supports the feature pointer
+   and the user requested a switch. Preserve unrelated keys. Otherwise keep the
+   active feature and report any difference from the edited target.
+   For follow-up work on the edited spec, pass its path directly or use a supported
+   non-persisting directory override. Check the resolved path before writing.
+   If only a persistent switch can select the target, ask before switching.
 
    For a new spec only, choose one creation path.
 

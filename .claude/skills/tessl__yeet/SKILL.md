@@ -23,12 +23,15 @@ description: "Use only when the user explicitly asks to stage, commit, push, and
    the verified files. Review their diff and run the project checks. Use
    `git commit --only -m "$MESSAGE" -- <verified-file-paths>` with exact files.
    Leave unrelated staged entries intact.
-3. Check the repo instructions and btrain configuration. In unmanaged repos,
-   continue with steps 4–8. Only in a btrain-managed repo,
-   follow local review gates and check `btrain status`. Skip steps 6–8.
-   If PR flow is disabled, report lane status and stop. If enabled, prepare
-   the body in steps 4–5, then use only authorized btrain PR commands once
-   review clears. Return lane status and the PR URL when available.
+3. Check the repo instructions and configuration. Choose one workflow.
+
+   - In unmanaged repos, run steps 4–8 directly. Ignore btrain settings.
+   - In a btrain-managed repo, follow local review gates and check `btrain status`.
+     Skip steps 6–8.
+     - If PR flow is disabled, report lane status and stop.
+     - If enabled, prepare the body in steps 4–5. Once review clears, use only
+       authorized btrain PR commands. Return lane status and the PR URL when available.
+
 4. From the repository root, look for a GitHub PR template in `.github/`, the
    root or `docs/`. Check both single files and `PULL_REQUEST_TEMPLATE/` directories,
    including lowercase names. Follow the repo's selection rule or ask if ambiguous.

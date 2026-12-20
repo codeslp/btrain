@@ -28,9 +28,9 @@ Consider the user input before proceeding, when it is not empty.
 3. Extract the task ID and description from each task line. Strip checkbox,
    parallel and story markers. Match whole IDs with `\bT\d{3,}\b` so that
    `T100` and `T1000` remain distinct. Flag duplicate task IDs before writing.
-4. List open and closed issues in the verified repository with GitHub MCP
+4. Set `OWNER` and `REPO` from the verified remote before using the CLI.
+   List open and closed issues in the verified repository with GitHub MCP
    or `gh api --paginate "repos/$OWNER/$REPO/issues?state=all&per_page=100"`.
-   Set `OWNER` and `REPO` from the verified remote before using the CLI.
    Exclude pull requests from REST results. Follow pagination
    until each task is accounted for or there are no more pages. Compare IDs
    within the same feature. Check the issue body for the feature path when
