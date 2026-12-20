@@ -129,7 +129,7 @@ For each module in build order:
 
 ## btrain handoff
 
-- The study folder is outside the repo, but a lane claim still needs `--files`, so the study lane locks one reserved repo path that no other lane uses and nothing writes, such as `clean-room/<study-id>.lock`. It never creates that file, so its work has no repo diff: hand the study lane to review with `--no-diff`. Build lane locks `ledger.md` in the build folder `<build-folder>` plus the product code and tests, but not `spec.md` or `spec.sha`. The firewall reviewer's issue lane locks only `spec.md` and `spec.sha`, while it issues or re-issues them. Phase 5 adds no lane: the firewall reviewer takes over the build lane and its locks, so no two lock sets overlap.
+- The study folder is outside the repo, but a lane claim needs `--files` and a handoff needs a repo diff. So the study lane locks and commits one status file that no other lane uses, `clean-room/<study-id>.md`. It holds only dated status lines and the spec content hash, never anything about the target, the study folder's path, or the captures. Build lane locks `ledger.md` in the build folder `<build-folder>` plus the product code and tests, but not `spec.md` or `spec.sha`. The firewall reviewer's issue lane locks only `spec.md` and `spec.sha`, while it issues or re-issues them. Phase 5 adds no lane: the firewall reviewer takes over the build lane and its locks, so no two lock sets overlap.
 - Study lane hands the firewall review to a reviewer who is not the builder. The build lane's `Verification run` field records the `spec.sha` check it ran.
 - Put open spec questions in the build lane's `Remaining gaps`, not in a side channel.
 
