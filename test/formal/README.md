@@ -215,8 +215,7 @@ enforcement):
     checkouts, 13 with event directories; the other 32 are temporary test
     registrations. No idle-source L6 or L10 event exists. One L2 event was
     emitted by a registered test fixture at 2026-10-13T19:15:31.714Z. The
-    literal FR-5 rule therefore holds this enforcement PR until at least
-    2026-10-20T19:15:31.714Z, followed by a fresh audit. Do not omit that event
+    former FR-5 rule held this PR for a fresh audit on October 20. Do not omit that event
     merely because it came from a test. No L2 event appears in the project
     checkouts. L5 last appeared in kitchen_vision on 2026-10-08 and stays
     advisory. The original two-repository audit and its dates were
@@ -235,14 +234,11 @@ enforcement):
     points and the CLI), `test/formal/lane-lock-model-idle.test.mjs`, the
     idle-lane witnesses here, and `test/transitions.test.mjs` guard it;
     `test/core.test.mjs`'s L2 witness now asserts the rejection. The
-    candidate gate still fails: with the idle paths gone the remaining
-    tallies are the rows still in their windows. The table below gives
-    each row's latest event and the exact UTC timestamp seven days later.
-    These dates are historical. At the time a new event reset that bound. The advisory minimum of 14 days also
-    applies. L7, L9, L13, and L15 have no recorded events. Each remaining
-    row has a separate retirement decision; L4 and L8 were used twenty-plus
-    times
-    in October), so each retirement is a workflow decision, not only a
+    candidate gate still failed at the time of this audit. The table below
+    preserves the historical event dates and former bounds. Use entry 16
+    and spec 015 FR-5 for current merge requirements. L7, L9, L13 and L15
+    had no recorded events. L4 and L8 saw over twenty uses each in October,
+    so retirement required a workflow decision as well as a
     harness fix. Follow-up: `TransitionRejection` is a separate class
     because `transitions.mjs` is a leaf module and `BtrainError` lives in
     `core.mjs`; once `core.mjs` is free, move `BtrainError` to a leaf module
@@ -441,11 +437,10 @@ JS
     actor. The mirror rejects the first as `approve-uncovered-lane` in both
     modes; its request-changes already required the recorded reviewer.
 
-    L8 waits for its bound. L4 is retired in slices (spec 023 T013 and T015),
-    and FR-5 measures the whole row. Its latest events are owners moving
+    Under the former rule, L8 awaited its bound and L4 was measured as a
+    whole row. The latest events then were owners moving
     `pr-review` or `ready-to-merge` lanes to `changes-requested` with
-    `handoff update --status` to address bot feedback. Every such move
-    restarts L4's seven days. `btrain pr poll --apply` records bot feedback
+    `handoff update --status` to address bot feedback. Each move reset the former clock. `btrain pr poll --apply` records bot feedback
     through row 9 and writes no L4 event. Run a fresh audit before merging
     either retirement.
 
@@ -456,8 +451,7 @@ JS
     squash-merged, so the branch was rebuilt on main, and the merge rule
     needs a new approval at the new head. No designated row leads from
     `ready-for-pr` back to review, so the re-review was recorded as L4 by
-    decision. It is not routed around. L4's earliest bound is now
-    2026-12-02T15:26:03Z, or later if more L4 events occur.
+    decision. It is not routed around. The old rule moved the bound to December 2.
 
 15. Repeat resolve, 2026-12-14. The 17:04 UTC FR-5 audit covered all 25
     registrations, 16 event directories and one preserved advisory event.
