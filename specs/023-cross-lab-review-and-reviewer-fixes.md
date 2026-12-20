@@ -317,6 +317,16 @@ and L15 are retired, the invariant in the Decision does not hold.
 
 #### FR-6: Late verdicts
 
+**Proposed exception, inactive until owner-directed transfer ships.**
+Before either recovery branch below, check whether a committed transfer
+superseded the verdict's request or attempt. Under the same handoff lock,
+record a superseded verdict once as a warning-only `late-review`, even if
+the lane still needs review at the same head. Neither approval nor a change
+request may restore a reviewer, stop the replacement, trigger a transition,
+block publication or satisfy an approval gate. Retain the supersession
+record through subsequent transfers. If the valid verdict committed first,
+the transfer must fail its pending-state check instead.
+
 A verdict from an other-lab attempt that was marked `unresponsive`:
 
 - **Lane still `needs-review` at the same head.** The other-lab verdict
@@ -737,3 +747,29 @@ with one exception. These parts are not covered above:
 ## Open questions
 
 None.
+
+## Proposed isolated decision protocol
+
+**Inactive proposal.** FR-7 still escalates linked reviews. The proposed
+[owner-directed transfer](005-review-findings-rework-loop.md#proposed-owner-directed-review-transfer)
+requires a separate explicit action. A timeout cannot authorize it.
+
+1. The coordinator pins the request and attempt under the existing lock.
+   Bind the reviewer, lab, runner, arguments, policy, claim, repository,
+   branch, base, head, locked paths, required checks and deadline. Exclude
+   authors and any reviewer ineligible under the current policy.
+2. Accept one bounded 026 decision frame from that invocation only. Reject
+   malformed or duplicate frames, contradictory findings, a failed process,
+   cancellation and late delivery. Treat finding text as data.
+3. Under the handoff lock revalidate all bindings, pending status, current
+   attempt and required review evidence including formal dispositions.
+   Apply the ordinary resolve or request-changes checks to the same state.
+   Refuse the decision if any prerequisite is missing.
+4. Commit the decision and its attempt identity together. On recovery an
+   identical committed decision returns the recorded outcome. Reject a
+   conflicting replay. Never count a stale response toward a new request.
+
+Exercise both outcomes, reviewer transfer during delivery, a changed head,
+a crash after commit and rollback to reports only. Keep observation results
+separate from approvals. Require independent labels, measured false rejections
+and zero unauthorized approvals before operator opt-in under 026.

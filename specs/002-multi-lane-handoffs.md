@@ -309,3 +309,22 @@ When lanes are enabled, doctor validates:
 - Repos without `[lanes]` in `project.toml` work identically to before
 - The original `HANDOFF.md` is preserved and still used for single-lane mode
 - All existing tests (29) pass unchanged
+
+## Proposed isolated peer decisions (026 FR-5)
+
+**Inactive proposal.** Existing review commands and report-only runners retain
+their behavior. Activation requires the matching 015 contract, executable
+guards, formal checks and independently adjudicated observation trial in 026.
+
+A configured read-only reviewer such as Cursor may return one explicit
+decision over a dedicated channel for its assigned attempt. The host supplies
+the reviewer identity and scope. The reviewer has no checkout, handoff or
+GitHub write access. A report on stdout, a successful exit or a missing
+decision leaves the lane pending. The [decision protocol](023-cross-lab-review-and-reviewer-fixes.md#proposed-isolated-decision-protocol)
+defines the checks before recording a verdict.
+
+Only an accepted approval through the ordinary peer command advances a PR
+lane to `ready-for-pr`. The owner must still publish the reviewed head,
+relink an existing PR when applicable and obtain the required bot reviews.
+The recorded approver is the reviewer who actually decided that revision.
+A transfer alone provides no approval, outage exception or merge authority.

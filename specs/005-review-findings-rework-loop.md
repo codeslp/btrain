@@ -253,3 +253,32 @@ Rejected because it makes the lane look complete even though additional work is 
 - A reviewer with blocking findings never has to misuse `resolve` to communicate that the lane is not done.
 - Writer/reviewer ownership remains unambiguous through repeated review-rework cycles.
 - Multi-agent orchestration becomes more trustworthy because handoff state matches reality at every step.
+
+## Proposed owner-directed review transfer
+
+**Inactive proposal.** FR-5 still fixes roles on linked PRs. This proposed
+operation is separate from ordinary reassignment and automatic fallback.
+It requires the matching 015 transition, model, runtime and audit tests.
+
+Only the current owner may request transfer of a linked lane in
+`needs-review` after the operator explicitly authorizes the replacement.
+Bind authorization to the repository, lane, claim, PR, old and new reviewer,
+request, review base and head, scope, policy and reason. Verify the PR still
+belongs to the recorded repository and branch and is open at its recorded
+remote head. A local review head ahead of that remote head remains local.
+Refuse an unexplained divergence, an unresolved fix, an existing current
+approval or uncertain worker ownership.
+
+Stop the previous attempt and confirm its exit. Under the handoff lock
+recheck every binding, author history and cross-lab eligibility. If the old
+verdict won the race, stop. Otherwise consume the authorization once and
+record the transfer with both reviewers and the reason. Invalidate the old
+request and fallback grants. Preserve the owner, author history, locks,
+review scope, revisions, PR link and historical evidence. Keep the status
+at `needs-review` and start a fresh request with the replacement reviewer.
+A crash must leave one recoverable request and no duplicate dispatch.
+
+A late approval from the old reviewer cannot restore that reviewer or
+satisfy a gate. Retain late findings under the linked-PR rules in 023.
+Test both race orders, interrupted transfer, stale authorization, changed
+remote and local heads, a former author, and replay after a new claim.
