@@ -4,6 +4,7 @@ import { execFile } from "node:child_process"
 import { promisify } from "node:util"
 import fs from "node:fs/promises"
 import path from "node:path"
+import os from "node:os"
 
 import { LaneLockModel } from "./formal/lane-lock-model.mjs"
 import {
@@ -20,6 +21,42 @@ import {
 const execFileAsync = promisify(execFile)
 
 describe("lane transition contract", () => {
+  it("binds the FR-5 inventory to the reviewed events and gaps regardless of age", async t => {
+    const home = await fs.mkdtemp(path.join(os.tmpdir(), "fr5-audit-"))
+    t.after(() => fs.rm(home, { recursive: true, force: true }))
+    const dir = path.join(home, ".btrain", "events")
+    await fs.mkdir(dir, { recursive: true })
+    await fs.writeFile(path.join(home, "repos.json"), JSON.stringify({ repos: [{ path: home }] }))
+    const readme = await fs.readFile(new URL("./formal/README.md", import.meta.url), "utf8")
+    const script = readme.split("node --input-type=module <<'JS'\n").find(part => part.startsWith("import { blocksAuthorityRollout }")).split("\nJS\n")[0]
+    const run = async expected => {
+      const code = expected ? script.replace(/const reviewed = "[a-f0-9]{64}"/, 'const reviewed = "' + expected + '"') : script
+      const result = await execFileAsync(process.execPath, ["--input-type=module", "-e", code], {
+        cwd: new URL("../", import.meta.url), env: { ...process.env, BRAIN_TRAIN_HOME: home },
+      }).catch(error => error)
+      return { exit: result.code ?? 0, ...JSON.parse(result.stdout) }
+    }
+    const file = path.join(dir, "lane.jsonl")
+    const old = { recordedAt: "2001-01-01T00:00:00Z", details: { "role-advisory": "L10" } }
+    await fs.writeFile(file, JSON.stringify(old))
+    const inventory = await run()
+    assert.equal(inventory.exit, 1)
+    assert.match(inventory.digest, /^[a-f0-9]{64}$/)
+    assert.equal((await run(inventory.digest)).exit, 0)
+    await fs.writeFile(file, JSON.stringify({ ...old, actor: "different" }))
+    assert.equal((await run(inventory.digest)).exit, 1)
+    await fs.writeFile(file, JSON.stringify(old) + "\n{bad")
+    assert.equal((await run(inventory.digest)).exit, 1)
+    await fs.writeFile(file, "")
+    assert.equal((await run(inventory.digest)).exit, 1)
+    await fs.mkdir(path.join(home, "audit"))
+    const snapshot = { entries: [{ entry: { path: home }, advisoryEvents: [{ event: old }] }] }
+    await fs.writeFile(path.join(home, "audit", "pruned.json"), JSON.stringify(snapshot))
+    const pruned = await run(inventory.digest)
+    assert.equal(pruned.exit, 1)
+    assert.equal(pruned.authority.L10.count, 1)
+  })
+
   it("audits only the L3/L4 actor slices and counts uncertain evidence", () => {
     const event = (status, to, actor = "writer") => ({
       before: { status, owner: "writer", repairOwner: "peer" }, after: { status: to }, actor,

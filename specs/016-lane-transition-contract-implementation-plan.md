@@ -246,7 +246,7 @@ files or `locks.json` in this phase.
   `LaneLock.tla` and `lane-lock-model.mjs` (spec 006 FR-29); repin
 - advisory: row 2 actor guard and row 15 recorded-human-disposition-or-override guard (spec 006 FR-29) record
   `transition-advisory` and warn
-- after the advisory window (spec 015 FR-5): enforce, remove L3 and L7
+- after the evidence checks (spec 015 FR-5): enforce, remove L3 and L7
 - ledger: mark 6, 8, 11 closed; harness candidate labels
   `update-actor-unchecked` (needs-review case) and
   `repair-resolve-before-escalation` become regressions
@@ -262,9 +262,8 @@ files or `locks.json` in this phase.
   `designated`. Before L4 retires for repair entry, stage a
   `transition-advisory` for every repair-entry declaration L4 accepts today
   that row 13 will reject (unconfigured or unverified actor, invalid source
-  status), and enforce only after the spec 015 FR-5 advisory minimum and
-  quiescence windows pass. `self-repair-audit` is not that advisory and does
-  not shorten the window
+  status), and enforce only after the spec 015 FR-5 evidence checks
+  pass. Exclude `self-repair-audit` from the advisory inventory
 
 **Likely files**
 
@@ -303,9 +302,8 @@ invariants, FR-29 pinned) and in the harness mirror (`dispose` op); rows 2,
 and warnings; the L4 repair-entry and repair-exit cases in advisory;
 `self-repair-audit` on owner self-declarations (Q7); the Q6 fix text; the
 spec 015 FR-9 `inferPeerReviewer` fix (finding 6); finding 8 closed with a
-regression test. Remaining for the enforcement step, no earlier than 14 days
-after this merge and with no L3/L7/L4-repair advisory event in the last 7
-days: reject on L3, L7, and the L4 repair cases; remove L3 and L7; flip the
+regression test. After the FR-5 evidence checks for L3, L7 and L4 repair
+events, the enforcement step remains to reject on L3, L7, and the L4 repair cases; remove L3 and L7; flip the
 harness labels `update-actor-unchecked` (needs-review case) and
 `repair-resolve-before-escalation` to regressions; rewrite the
 `repair-needed -> needs-review` test from advisory to rejection.
@@ -426,7 +424,7 @@ pilot model in CI.
 | 4 | PR #35 feedback, line 77 reconciliation, merge | codex, lane `j` | codex bot feedback | merged 2026-09-01 (#35) |
 | 5 | WS2 structural gate | any agent | none | merged 2026-09-02 (#42) |
 | 6 | WS3 unpinned designations | any agent | steps 2, 4, 5 | advisory stage merged 2026-09-09 (#58); enforcement step no earlier than 2026-09-23 |
-| 7 | WS4 pinned designations | any agent | steps 1, 4, 5, 6 | advisory stage in review 2026-09-09 (lane c); enforcement step after the FR-5 window |
+| 7 | WS4 pinned designations | any agent | steps 1, 4, 5, 6 | advisory stage in review 2026-09-09 (lane c); enforcement step after the FR-5 evidence checks |
 | 8 | WS5 014 Phase 3 | any agent | steps 6, 7 | blocked |
 
 As of 2026-09-09 steps 1 through 6 are complete (step 6 as its advisory
