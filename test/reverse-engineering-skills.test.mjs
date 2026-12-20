@@ -242,15 +242,42 @@ describe("bundled reverse-engineering skills", () => {
       assert.match(text, /update any test or fixture that asserts a rewritten string, then run the full suites on the rewritten tree/)
       assert.match(text, /repeat the scan, the rewrite and the full suites over the whole tree/)
       assert.match(text, /the rewrite happens in the build lane itself, before that lane goes to review/, "a lane keeps its locks until its PR merges")
-      assert.match(text, /reassign the build lane's owner to the firewall reviewer/)
+      assert.match(text, /reassigns the build lane's owner to the firewall reviewer/)
       assert.match(text, /--owner <firewall reviewer> --reviewer <other peer>/, "owner and reviewer must stay distinct")
       assert.match(text, /Each issue or re-issue is its own short issue lane/, "a PR-flow lane keeps its locks until merge")
-      assert.match(text, /takes that lane through review to merge, which releases its locks before the next issue/)
+      assert.match(text, /takes that lane through review until its locks are released/)
       assert.match(text, /--owner <new builder> --reviewer <other peer>/, "a new build session must own the lane to edit it")
       assert.match(text, /never anything about the target, the study folder's path, or the captures/)
       assert.match(text, /the study lane locks and commits one status file that no other lane uses, `clean-room\/<study-id>\.md`/, "claims need --files and handoffs need a diff")
       assert.doesNotMatch(text, /study lane has no repo files to lock/)
       assert.doesNotMatch(text, /separate rewrite lane/)
+    })
+
+    // Grok review of fowler-culinary-site lane f: the skill assumed PR flow.
+    it("works with PR flow on and off", async () => {
+      const text = await read("clean-room-rebuild")
+      assert.match(text, /`\[pr_flow\]\.enabled = true` and does not set `\[features\]\.pr_flow = false`/, "btrain needs both for PR flow")
+      assert.match(text, /With PR flow off, peer `btrain handoff resolve` is final and releases the lane's locks/)
+      assert.doesNotMatch(text, /A lane keeps its locks until its PR merges, so the rewrite/, "the in-lane rewrite must not rest on a PR-only rule")
+      assert.match(text, /Do not open the next issue lane until the issue commit is on the base branch/)
+      assert.match(text, /`git merge --squash`/, "a repo without PRs still squashes the rewritten branch")
+      assert.match(text, /With PR flow off, it holds them until its peer resolves it/)
+      assert.doesNotMatch(text, /reached the base through a merged issue PR/, "the check comment must fit both modes")
+      // Grok lane c round 1.
+      assert.match(text, /`git merge --squash` into the base branch, then one commit and a push of the base branch/, "a squash leaves nothing until it is committed")
+      assert.match(text, /merges the issue commit into the base branch and pushes it right away/, "the build check reads origin/<base>")
+      assert.match(text, /No lane other than an issue lane ever claims either file/)
+      assert.match(text, /btrain lets only the current owner change the owner/, "spec 005 FR-5 reassignment is owner-only")
+      assert.match(text, /The firewall reviewer, as the lane's owner, reassigns the build lane to that new builder/)
+      // Grok PR review of codeslp/btrain#245.
+      assert.match(text, /every lane in this skill commits on its own branch, never on the base branch/, "unreviewed or unsquashed commits must not reach the base")
+      assert.match(text, /squash, push and delete the unsquashed branch right away, before any other lane claims those files/)
+      assert.match(text, /before the lane goes to review or to a new builder, update any test or fixture that asserts a rewritten string/)
+      assert.match(text, /That other peer reviews the lane only after a scan with no new matches and a passing suite run/)
+      assert.doesNotMatch(text, /in our own words\. That other peer reviews the lane\./, "review comes after tests are rewritten")
+      // Grok lane c round 3: a merge commit or rebase merge publishes the matched lines.
+      assert.match(text, /The build lane is the exception in both modes: it is published only by squash/)
+      assert.match(text, /squash-merge the branch after the rewrite, never with a merge commit or a rebase merge/)
     })
 
     it("does not count unknown evidence as a pass", async () => {
