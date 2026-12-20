@@ -1,5 +1,7 @@
-import { join } from "node:path"
+import { basename, join } from "node:path"
 import { acquireRequestLock, requestLockPath } from "./request-lock.mjs"
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
+import { tmpdir } from "node:os"
 import { realpathSync } from "node:fs"
 import { createHash, randomUUID } from "node:crypto"
 import { execFile } from "node:child_process"
@@ -33,8 +35,8 @@ export function bindingFor(repoRoot, config, lane, events, laneId) {
   return { ...fields, key: digest(fields) }
 }
 
-async function checkHead(repoRoot, binding) {
-  if (!binding.head) return
+async function matchesHead(repoRoot, binding) {
+  if (!binding.head) return true
   const branch = binding.branch
   const args = !branch || branch === "HEAD"
     ? ["rev-parse", "--verify", "HEAD"]
@@ -43,7 +45,11 @@ async function checkHead(repoRoot, binding) {
     if (typeof error.code !== "number") throw error
     return { stdout: "" }
   })
-  if (stdout.trim() !== binding.head) throw new Error("The review head changed. Request review of the current revision.")
+  return stdout.trim() === binding.head
+}
+
+async function checkHead(repoRoot, binding) {
+  if (!await matchesHead(repoRoot, binding)) throw new Error("The review head changed. Request review of the current revision.")
 }
 
 // Called inside the handoff write lock by both verdict paths, and before
@@ -170,6 +176,89 @@ async function manualAttempt({ repoRoot, config, lane, laneId, events, actor, no
   }
 }
 
+// The assigned request already owns the lane lock and records its attempt.
+// Observation uses that same lifecycle; only the ordinary verdict path can
+// change a handoff. No approval is derived from a successful process exit.
+// The loop prints progress but drops the dispatch object. Save only the
+// validated observation for pairing, never the runner transcript or patch.
+async function saveObservation(initial, binding, result) {
+  const dir = await mkdtemp(join(tmpdir(), "btrain-observation-"))
+  try {
+    const file = join(dir, "review.json")
+    const { requestId, attemptId, reviewer, key, commandDigest } = initial
+    const { base, head } = binding
+    const { observed, review } = result
+    await writeFile(file, JSON.stringify({
+      version: 1, requestId, attemptId, reviewer, key, commandDigest, base, head, observed, review,
+    }), { mode: 0o600, flag: "wx" })
+    return file
+  } catch (error) {
+    await rm(dir, { recursive: true, force: true })
+    throw error
+  }
+}
+
+async function observeAssigned({ repoRoot, config, laneId, binding, runner, agentName, attemptId,
+  readLane, readEvents, underLock, lock, onEvent, signal, startedAt, report }) {
+  const { runCursorObservation, supportsCursorObservation } = await import("./cursor-channel.mjs")
+  if (!supportsCursorObservation(runner.command, runner.args)) return report()
+  const project = join(resolveStateRoot(repoRoot), ".btrain", "project.toml")
+  const snapshot = () => underLock(async () => {
+    const lane = await readLane()
+    const events = await readEvents()
+    const active = activeAttempt(foldReviewRecord(events))
+    const attempt = events.findLast(e => e.type === "review-attempt")?.details
+    if (process.env.BTRAIN_CURSOR_OBSERVE !== "1" || !await lock.stillHeld() ||
+      lane.status !== "needs-review" || identity(lane.reviewer) !== identity(agentName) ||
+      reviewerContext(lane, events, config, agentName)?.tier !== "other-lab" ||
+      !listConfiguredAgents(config).some(name => identity(name) === identity(agentName)) ||
+      active?.id !== attemptId || attempt?.attemptId !== attemptId || attempt.nonce !== lock.nonce ||
+      identity(active.reviewer) !== identity(agentName) ||
+      bindingFor(repoRoot, config, lane, events, laneId).key !== binding.key) return null
+    if (!await matchesHead(repoRoot, binding)) return null
+    return {
+      capability: "cursor-result-v1", key: binding.key, reviewer: agentName,
+      requestId: active.requestId, attemptId, active: true, eligible: true, status: lane.status,
+      runner: basename(runner.command), deadline: Date.parse(attempt.deadline),
+      project: digest(await readFile(project, "utf8")),
+      updated: lane.lastUpdated, commandDigest: digest([runner.command, runner.args]),
+      scope: [...lane.lockedFiles],
+    }
+  })
+  const initial = await snapshot()
+  if (!initial || !initial.scope.length || ![binding.base, binding.head].every(
+    ref => typeof ref === "string" && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i.test(ref))) {
+    throw new Error("Cursor observation requires an active attempt with pinned commits and file scope.")
+  }
+  // Match the merge-base range used by the ordinary isolated Cursor reviewer.
+  const diff = async flags => (await exec("git", ["--literal-pathspecs", "diff", "--no-ext-diff",
+    "--no-textconv", "--no-color", "--no-renames", ...flags, binding.base + "..." + binding.head,
+    "--", ...initial.scope], { cwd: repoRoot, maxBuffer: 10 * 1024 * 1024, signal })).stdout
+  const paths = (await diff(["--name-only", "-z"])).split("\0").filter(Boolean)
+  const patch = await diff([])
+  await lock.setWorker("untracked")
+  const result = await runCursorObservation({
+    state: { ...initial, paths }, patch, command: runner.command, args: runner.args, signal,
+    current: async () => {
+      const latest = await snapshot()
+      return latest && { ...latest, paths }
+    },
+  })
+  if (result.observed === "report-only" && !signal.aborted && Date.now() < initial.deadline) return report()
+  if (result.process?.cleanupFailed) onEvent("Cursor MCP cleanup failed for " + attemptId)
+  const receiptPath = await saveObservation(initial, binding, result).catch(() => null)
+  onEvent(receiptPath ? "Private Cursor observation: " + receiptPath
+    : "Cursor observation receipt unavailable for " + attemptId)
+  onEvent("Cursor observation " + attemptId + ": " + result.observed + " (no lane verdict)")
+  return {
+    status: result.process?.code === 0 ? "completed" : "failed",
+    exitCode: result.process?.code ?? 1, startedAt, completedAt: new Date().toISOString(),
+    stdout: result.report || "", stderr: result.process?.stderr || "", providerStderr: result.process?.stderr || "",
+    providerEvents: "", streamedStdout: false, streamedStderr: false,
+    observation: { attemptId, observed: result.observed, receiptPath },
+  }
+}
+
 export async function runAssignedReview({
   repoRoot, config, laneId, lane, agentName, runner, timeoutMs, lock, readLane, readEvents,
   underLock, append, launch, onEvent, now = Date.now,
@@ -211,7 +300,14 @@ export async function runAssignedReview({
         lab: resolveAgentLab(config, agentName), runner: runner.command, deadline,
       } })
     },
-    runAttempt: ({ attemptId }) => ({ exit: launch({ ...lane, attemptId }) }),
+    runAttempt: ({ attemptId, signal }) => {
+      const report = () => launch({ ...lane, attemptId })
+      if (tier === "other-lab" && runner.reviewReport && process.env.BTRAIN_CURSOR_OBSERVE === "1") {
+        return { exit: observeAssigned({ repoRoot, config, laneId, binding, runner, agentName, attemptId,
+          readLane, readEvents, underLock, lock, onEvent, signal, report, startedAt: new Date(now()).toISOString() }) }
+      }
+      return { exit: report() }
+    },
   })
   if (outcome.reason === ESCALATION_REASONS.SAME_LAB_LIMIT) throw new Error(sameLabWarning)
   if (!outcome.result) throw new Error("Review dispatch stopped: " + outcome.outcome)

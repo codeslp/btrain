@@ -33,6 +33,8 @@ Checked items have implementation and targeted tests. Release requires independe
 
 - [ ] T10 · FR-5–6 · Review and amend 002, 015 and 023 before changing verdict authority. Update executable contracts, formal model and pins where behavior changes. Verify the current approval and PR invariants.
 - [ ] T11 · FR-5 · Add a capability-gated result channel in the isolated Cursor runner. Validate a bound approval and a change request. Test a clean prose report, injected patch text, inconsistent findings, duplicate result, wrong reviewer, new revision, cancellation, a reused lane and a failed process. None may grant an unintended transition.
+  - [x] T11 observation path · Isolate the per-attempt tool, validate the terminal frame and recheck the assigned attempt under lock. Exercise a separate process and report-only rollback in `test/cursor-channel.test.mjs`.
+  - [ ] After B1 and T10, join the validated result to the ordinary locked peer command with idempotent delivery and independent review. No automatic approval is enabled.
 - [ ] T12 · FR-5 · Roll out in observation mode against independently adjudicated decisions. Require zero unauthorized approvals, report false rejections and demonstrate report-only rollback before allowing explicit opt-in.
 
 - [x] Offline T11–T12 preparation · [Replay](026-harness-evolution-implementation-plan.md#offline-decision-replay) one host-bound frame, exercise report-only rollback and score synthetic decisions against separate labels. No live authority, channel integration or independent field sample is claimed.
