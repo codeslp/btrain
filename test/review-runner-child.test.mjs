@@ -1,0 +1,261 @@
+// Spec 023 WS5 T023: real child argv/env, abort, and same-lab refusal (no live models).
+import assert from "node:assert/strict"
+import { mkdtemp, writeFile, access, readFile, rm } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import { setTimeout as delay } from "node:timers/promises"
+import { join, dirname } from "node:path"
+import { fileURLToPath } from "node:url"
+import test from "node:test"
+import { appendFile, cp, symlink } from "node:fs/promises"
+import { pathToFileURL } from "node:url"
+
+import { findRejectedRunnerArgs } from "../src/brain_train/review/runner-table.mjs"
+
+const here = dirname(fileURLToPath(import.meta.url))
+const repoRoot = join(here, "..")
+// Expose the internal runner on a throwaway copy only, keeping the core API fixed.
+async function loadRunner() {
+  const root = await mkdtemp(join(tmpdir(), "bt-review-core-"))
+  test.after(() => rm(root, { recursive: true, force: true }))
+  await cp(join(repoRoot, "src"), join(root, "src"), { recursive: true })
+  await symlink(join(repoRoot, "node_modules"), join(root, "node_modules"), "junction")
+  const file = join(root, "src", "brain_train", "core.mjs")
+  await appendFile(file, "\nexport { buildLoopRunnerEnv, executeLoopCliRunner, normalizeLoopCliRunner }\n")
+  return import(pathToFileURL(file).href)
+}
+const { buildLoopRunnerEnv, executeLoopCliRunner, normalizeLoopCliRunner } = await loadRunner()
+
+const probeSource = join(here, "helpers", "claude-runner-probe.mjs")
+
+async function installProbeClaude() {
+  const bin = await mkdtemp(join(tmpdir(), "bt-claude-bin-"))
+  const claude = join(bin, "claude")
+  await writeFile(claude, await import("node:fs/promises").then(m => m.readFile(probeSource, "utf8")), { mode: 0o755 })
+  return { bin, claude }
+}
+
+async function installLeaderExitProbe() {
+  const fs = await import("node:fs/promises")
+  const bin = await mkdtemp(join(tmpdir(), "bt-leader-probe-"))
+  const leader = join(bin, "streaming-runner-leader-exit-probe.mjs")
+  const survivor = join(bin, "streaming-runner-survivor-probe.mjs")
+  const helpers = join(here, "helpers")
+  await writeFile(leader, await fs.readFile(join(helpers, "streaming-runner-leader-exit-probe.mjs"), "utf8"), { mode: 0o755 })
+  await writeFile(survivor, await fs.readFile(join(helpers, "streaming-runner-survivor-probe.mjs"), "utf8"), { mode: 0o755 })
+  return { leader }
+}
+
+function setEnv(t, name, value) {
+  const before = process.env[name]
+  t.after(() => {
+    if (before === undefined) delete process.env[name]
+    else process.env[name] = before
+  })
+  process.env[name] = value
+}
+
+function pidAlive(pid) {
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch (error) {
+    return error.code === "EPERM"
+  }
+}
+
+async function waitForPath(path, timeoutMs = 5_000) {
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    try {
+      await access(path)
+      return
+    } catch {
+      await delay(20)
+    }
+  }
+  throw new Error(`timed out waiting for ${path}`)
+}
+
+test("normalizeLoopCliRunner adds fresh-session flags for same-lab peer review", () => {
+  const runner = normalizeLoopCliRunner("claude -p", {
+    repoRoot: "/repo",
+    prompt: "review",
+    agentName: "claude-reviewer",
+    peerReview: true,
+    sameLabReview: true,
+  })
+  assert.ok(runner.args.includes("--no-session-persistence"))
+  assert.ok(runner.args.includes("-p"))
+})
+
+test("same-lab resume configuration is refused before spawn", () => {
+  assert.throws(
+    () => normalizeLoopCliRunner("claude --resume -p", {
+      repoRoot: "/repo",
+      prompt: "review",
+      agentName: "claude-reviewer",
+      peerReview: true,
+      sameLabReview: true,
+    }),
+    (error) => error?.name === "BtrainError" && !String(error.message).includes("PRIVATE"),
+  )
+  assert.deepEqual(findRejectedRunnerArgs("claude", ["--resume"]), ["--resume"])
+})
+
+test("unsupported executables are refused for same-lab before spawn", () => {
+  assert.throws(
+    () => normalizeLoopCliRunner("agent -p", {
+      repoRoot: "/repo",
+      prompt: "review",
+      agentName: "cursor-reviewer",
+      peerReview: true,
+      sameLabReview: true,
+    }),
+    /fresh-session entry/,
+  )
+})
+
+test("buildLoopRunnerEnv honors a filtered parent allowlist", () => {
+  const parent = Object.freeze({
+    PATH: "/bin",
+    HOME: "/home/tester",
+    WRITER_SESSION: "must-not-leak",
+    OPENAI_API_KEY: "must-not-leak",
+  })
+  const env = buildLoopRunnerEnv("reviewer", "lane-1", repoRoot, { attemptId: "a1", lastUpdated: "t" }, {
+    parentEnv: { PATH: parent.PATH, HOME: parent.HOME, OPENAI_API_KEY: parent.OPENAI_API_KEY },
+  })
+  assert.equal(env.BTRAIN_AGENT, "reviewer")
+  assert.equal(env.BTRAIN_LANE, "lane-1")
+  assert.equal(env.WRITER_SESSION, undefined)
+})
+
+test("executeLoopCliRunner passes fresh-session argv and filtered env to a real child", async t => {
+  const { bin, claude } = await installProbeClaude()
+  t.after(() => rm(bin, { recursive: true, force: true }))
+  const out = join(bin, "probe.json")
+  setEnv(t, "BTRAIN_RUNNER_PROBE_OUT", out)
+  setEnv(t, "WRITER_SESSION", "secret-session-value")
+  const runner = normalizeLoopCliRunner(claude + " -p", {
+    repoRoot: bin,
+    prompt: "review",
+    agentName: "claude-reviewer",
+    peerReview: true,
+    sameLabReview: true,
+  })
+  const result = await executeLoopCliRunner("claude-reviewer", runner, {
+    repoRoot: bin,
+    laneId: "",
+    timeoutMs: 2_000,
+    onEvent: () => {},
+    reviewState: { reviewer: "claude-reviewer", status: "needs-review", attemptId: "probe-1", lastUpdated: "t", reviewHead: "" },
+    sameLabReview: true,
+    config: { solo: { env_allow: ["BTRAIN_RUNNER_PROBE_OUT"] }, agents: { runners: { "claude-reviewer": claude + " -p" } } },
+  })
+  const payload = JSON.parse(await import("node:fs/promises").then(m => m.readFile(out, "utf8")))
+  assert.ok(payload.argv.includes("--no-session-persistence"))
+  assert.ok(payload.envKeys.includes("BTRAIN_AGENT"))
+  assert.ok(!payload.envKeys.includes("WRITER_SESSION"))
+  assert.equal(result.status, "timed-out")
+  assert.equal(result.timedOut, true)
+  assert.doesNotMatch(JSON.stringify(result), /secret-session-value/)
+  await import("node:fs/promises").then(m => m.rm(out, { force: true }))
+})
+
+test("AbortSignal stops the streaming runner process group without marking a timeout", async () => {
+  const startedAt = Date.now()
+  const controller = new AbortController()
+  const runner = {
+    type: "cli",
+    command: process.execPath,
+    args: ["-e", "setInterval(() => {}, 1000)"],
+    displayCommand: "sleeping node",
+    peerReview: false,
+    streamMode: "claude-stream-json",
+  }
+  const exit = executeLoopCliRunner("probe", runner, {
+    repoRoot,
+    laneId: "",
+    timeoutMs: 60_000,
+    onEvent: () => {},
+    reviewState: undefined,
+    abortSignal: controller.signal,
+  })
+  setTimeout(() => controller.abort(), 200)
+  const result = await exit
+  assert.equal(result.aborted, true)
+  assert.notEqual(result.timedOut, true)
+  assert.ok(Date.now() - startedAt < 10_000)
+})
+
+test("pre-aborted streaming runner never spawns a child", async t => {
+  const { bin, claude } = await installProbeClaude()
+  t.after(() => rm(bin, { recursive: true, force: true }))
+  const out = join(bin, "pre-abort.json")
+  const controller = new AbortController()
+  controller.abort()
+  setEnv(t, "BTRAIN_RUNNER_PROBE_OUT", out)
+  const runner = {
+    type: "cli",
+    command: claude,
+    args: ["-p"],
+    displayCommand: "claude -p",
+    peerReview: false,
+    streamMode: "claude-stream-json",
+  }
+  const result = await executeLoopCliRunner("probe", runner, {
+    repoRoot,
+    laneId: "",
+    timeoutMs: 5_000,
+    onEvent: () => {},
+    reviewLock: { setWorker: () => assert.fail("pre-aborted runner started") },
+    reviewState: { attemptId: "cancelled" },
+    abortSignal: controller.signal,
+  })
+  assert.equal(result.aborted, true)
+  assert.notEqual(result.timedOut, true)
+  await assert.rejects(access(out), (error) => error?.code === "ENOENT")
+})
+
+test("AbortSignal SIGKILLs a SIGTERM-proof descendant after the leader exits", { skip: process.platform === "win32" }, async t => {
+  const startedAt = Date.now()
+  const { leader } = await installLeaderExitProbe()
+  t.after(() => rm(dirname(leader), { recursive: true, force: true }))
+  const dir = await mkdtemp(join(tmpdir(), "bt-leader-probe-run-"))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const readyFile = join(dir, "ready")
+  const pidFile = join(dir, "survivor.pid")
+  setEnv(t, "BTRAIN_RUNNER_PROBE_READY_FILE", readyFile)
+  setEnv(t, "BTRAIN_RUNNER_PROBE_PID_FILE", pidFile)
+  const controller = new AbortController()
+  const runner = {
+    type: "cli",
+    command: process.execPath,
+    args: [leader],
+    displayCommand: "leader-exit probe",
+    peerReview: false,
+    streamMode: "claude-stream-json",
+  }
+  const exit = executeLoopCliRunner("probe", runner, {
+    repoRoot,
+    laneId: "",
+    timeoutMs: 60_000,
+    onEvent: () => {},
+    reviewState: undefined,
+    abortSignal: controller.signal,
+  })
+  await waitForPath(readyFile)
+  await waitForPath(pidFile)
+  const survivorPid = Number.parseInt(await readFile(pidFile, "utf8"), 10)
+  assert.ok(pidAlive(survivorPid))
+  controller.abort()
+  const result = await exit
+  assert.equal(result.aborted, true)
+  assert.notEqual(result.timedOut, true)
+  const survivorDeadline = Date.now() + 5_000
+  while (Date.now() < survivorDeadline && pidAlive(survivorPid)) {
+    await delay(20)
+  }
+  assert.equal(pidAlive(survivorPid), false)
+  assert.ok(Date.now() - startedAt < 10_000)
+})

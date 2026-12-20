@@ -4012,7 +4012,7 @@ console.log("reviewer runner resolved the handoff")
 `,
     )
 
-    await setRunnerConfig(tmpDir, [`"OwnerBot" = "${ownerRunner}"`, `"ReviewBot" = "${reviewerRunner}"`])
+    await setRunnerConfig(tmpDir, [`"OwnerBot" = "${ownerRunner}"`, `"ReviewBot" = "${reviewerRunner}"`, "[agents.labs]", 'OwnerBot = "openai"', 'ReviewBot = "anthropic"'])
     await runBtrain(
       ["handoff", "claim", "--repo", tmpDir, "--task", "Loop relay", "--owner", "OwnerBot", "--reviewer", "ReviewBot"],
       tmpDir,
@@ -4322,7 +4322,7 @@ fs.writeFileSync(handoffPath, updated)
 `,
     )
 
-    await setRunnerConfig(tmpDir, [`"OwnerBot" = "${ownerRunner}"`, `"ReviewBot" = "${reviewerRunner}"`])
+    await setRunnerConfig(tmpDir, [`"OwnerBot" = "${ownerRunner}"`, `"ReviewBot" = "${reviewerRunner}"`, "[agents.labs]", 'OwnerBot = "openai"', 'ReviewBot = "anthropic"'])
     await runBtrain(
       ["handoff", "claim", "--repo", tmpDir, "--task", "Loop guardrail", "--owner", "OwnerBot", "--reviewer", "ReviewBot"],
       tmpDir,

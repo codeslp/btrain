@@ -83,6 +83,7 @@ import { withReviewDispatch } from "./review/request.mjs"
 import { reviewRound, runAssignedReview, verifyAttempt } from "./review/continuity.mjs"
 import { getReviewPolicy } from "./review/review-config.mjs"
 import { collectReviewDoctorFindings } from "./review/doctor.mjs"
+import { prepareSameLabPeerRunner, freshReviewParentEnv } from "./review/fresh-session.mjs"
 import { activeAttempt, foldReviewRecord, formatReviewLine, reviewSummary } from "./review/record.mjs"
 import { checkReviewerLab, orderCandidates, sameLabReviewerRefusal } from "./review/labs.mjs"
 import { advisoryRowId, applyTransition, classifyTransitionEvent, formatAdvisoryWarning, getPrimaryTransition, mergeNextAction, repeatsLinkedReviewRoles } from "./transitions.mjs"
@@ -9596,6 +9597,7 @@ function normalizeLoopCliRunner(runnerValue, {
   agentName,
   permissionPhase = "read",
   peerReview = false,
+  sameLabReview = false,
 }) {
   const tokens = parseShellWords(runnerValue)
   if (tokens.length === 0) {
@@ -9606,6 +9608,7 @@ function normalizeLoopCliRunner(runnerValue, {
   const placeholderRepo = hasRepoPlaceholder(tokens)
   const command = replaceRunnerPlaceholders(tokens[0], { repoRoot, prompt, agentName })
   let args = tokens.slice(1).map((token) => replaceRunnerPlaceholders(token, { repoRoot, prompt, agentName }))
+  const configuredRunnerArgs = [...args]
 
   if (isCodexRunnerCommand(command, args)) {
     if (peerReview) {
@@ -9705,6 +9708,7 @@ function normalizeLoopCliRunner(runnerValue, {
   } else if (path.basename(command) === "cursor-agent"
     || (path.basename(command) === "agent" && inferDefaultAgentRunner(agentName) === "agent -p")) {
     if (peerReview) {
+      if (sameLabReview) prepareSameLabPeerRunner(command, configuredRunnerArgs, args, BtrainError)
       const model = getRunnerOptionValue(args, "--model")
       return {
         type: "cli",
@@ -9735,6 +9739,17 @@ function normalizeLoopCliRunner(runnerValue, {
     args.push(prompt)
   }
 
+  if (sameLabReview) {
+    if (!peerReview) {
+      throw new BtrainError({
+        message: "Same-lab review requires a peer-review runner.",
+        reason: "Fresh-session flags apply only to dispatched reviewers.",
+        fix: "Dispatch same-lab review only through the review request loop.",
+      })
+    }
+    args = prepareSameLabPeerRunner(command, configuredRunnerArgs, args, BtrainError)
+  }
+
   return {
     type: "cli",
     command,
@@ -9754,6 +9769,7 @@ function resolveLoopRunner(agentName, config, repoRoot, {
   prompt = LOOP_PROMPT,
   permissionPhase = "read",
   peerReview = false,
+  sameLabReview = false,
 } = {}) {
   const runnerMap = getAgentRunnerMap(config)
   const configuredValue = getAgentRunnerValue(runnerMap, agentName)
@@ -9782,6 +9798,7 @@ function resolveLoopRunner(agentName, config, repoRoot, {
     agentName,
     permissionPhase,
     peerReview,
+    sameLabReview,
   })
 
   if (!cliRunner) {
@@ -9855,9 +9872,10 @@ async function waitForHandoffChange(readState, previousFingerprint, { timeoutMs,
   }
 }
 
-function buildLoopRunnerEnv(agentName, laneId = "", repoRoot = "", reviewState) {
+function buildLoopRunnerEnv(agentName, laneId = "", repoRoot = "", reviewState, { parentEnv } = {}) {
+  const source = parentEnv && typeof parentEnv === "object" ? parentEnv : process.env
   const env = {
-    ...process.env,
+    ...source,
     BTRAIN_AGENT: agentName,
     BRAIN_TRAIN_AGENT: agentName,
     [BTRAIN_LOOP_ACTIVE_ENV]: "1",
@@ -9926,27 +9944,35 @@ function destroyLoopRunnerStdio(child) {
 async function executeLoopCliRunnerWithStreaming(
   agentName,
   runner,
-  { repoRoot, laneId = "", timeoutMs, onEvent, reviewState, reviewLock },
+  { repoRoot, laneId = "", timeoutMs, onEvent, reviewState, reviewLock, abortSignal, parentEnv },
 ) {
   const reviewConfig = runner.peerReview ? await readProjectConfig(repoRoot) : null
   const reviewHandoffPath = reviewConfig && (laneId
     ? getLaneHandoffPath(repoRoot, reviewConfig, laneId)
     : getConfiguredRepoPaths(repoRoot, reviewConfig).handoffPath)
   const startedAt = formatIsoTimestamp()
-  onEvent(`[${startedAt}] dispatch ${agentName}: ${runner.displayCommand}`)
+  const cancelled = () => ({
+    status: "failed", exitCode: 1, startedAt, completedAt: formatIsoTimestamp(),
+    aborted: true, stdout: "", stderr: "", streamedStdout: false, streamedStderr: false,
+    providerStderr: "", providerEvents: "",
+  })
+  if (abortSignal?.aborted) return cancelled()
 
   const observer =
     runner.streamMode === "codex-json" ? createCodexStreamObserver(onEvent) : createClaudeStreamObserver(onEvent)
   await reviewLock?.setWorker("starting")
+  if (abortSignal?.aborted) return cancelled()
+  onEvent(`[${startedAt}] dispatch ${agentName}: ${runner.displayCommand}`)
   const child = spawn(runner.command, runner.args, {
     cwd: repoRoot,
-    env: buildLoopRunnerEnv(agentName, laneId, repoRoot, runner.peerReview ? reviewState : undefined),
+    env: buildLoopRunnerEnv(agentName, laneId, repoRoot, runner.peerReview ? reviewState : undefined, { parentEnv }),
     stdio: ["ignore", "pipe", "pipe"],
     // New process group so timeout can signal descendants, not just this child.
     detached: process.platform !== "win32",
   })
 
   let timedOut = false
+  let aborted = false
   let spawnError = null
   let stdout = ""
   let stderr = ""
@@ -9969,22 +9995,41 @@ async function executeLoopCliRunnerWithStreaming(
     spawnError = error
   })
 
+  const stopRunnerProcess = () => {
+    signalProcessTree(child, "SIGTERM")
+    forceKillHandle = setTimeout(() => {
+      // The group can still own the pipes after its leader exits.
+      if (process.platform !== "win32" || (child.exitCode === null && child.signalCode === null)) {
+        signalProcessTree(child, "SIGKILL")
+        destroyLoopRunnerStdio(child)
+      }
+    }, 1000)
+  }
+
+  const onAbort = () => {
+    if (aborted || timedOut || spawnError) {
+      return
+    }
+    aborted = true
+    clearTimeout(timeoutHandle)
+    onEvent(`[${formatIsoTimestamp()}] abort ${agentName}: signal`)
+    stopRunnerProcess()
+  }
+
   let forceKillHandle = null
   if (timeoutMs > 0) {
     timeoutHandle = setTimeout(() => {
       timedOut = true
-      signalProcessTree(child, "SIGTERM")
-      // child.killed is true as soon as SIGTERM is *sent*, not when the
-      // process exits. Check whether it is still running before SIGKILL.
-      forceKillHandle = setTimeout(() => {
-        if (child.exitCode === null && child.signalCode === null) {
-          signalProcessTree(child, "SIGKILL")
-          // Descendants outside our group can keep inherited pipes open,
-          // which blocks Node's close event. Drop our ends so await returns.
-          destroyLoopRunnerStdio(child)
-        }
-      }, 1000)
+      stopRunnerProcess()
     }, timeoutMs)
+  }
+
+  if (abortSignal) {
+    if (abortSignal.aborted) {
+      onAbort()
+    } else {
+      abortSignal.addEventListener("abort", onAbort, { once: true })
+    }
   }
 
   const childClosed = new Promise((resolve) => {
@@ -9996,6 +10041,8 @@ async function executeLoopCliRunnerWithStreaming(
     } catch (error) {
       signalProcessTree(child, "SIGKILL")
       await childClosed
+      abortSignal?.removeEventListener("abort", onAbort)
+      clearTimeout(forceKillHandle)
       clearTimeout(timeoutHandle)
       throw error
     }
@@ -10007,11 +10054,11 @@ async function executeLoopCliRunnerWithStreaming(
   if (reviewHandoffPath) {
     reviewPollHandle = setInterval(async () => {
       const current = await readText(reviewHandoffPath).then(parseCurrentSection, () => null)
-      if (exited || timedOut || reviewStopHandle || !current || current.status === "needs-review") return
+      if (exited || timedOut || aborted || reviewStopHandle || !current || current.status === "needs-review") return
       clearInterval(reviewPollHandle)
       // Give the verdict command time to return its confirmation.
       reviewStopHandle = setTimeout(() => {
-        if (timedOut) return
+        if (timedOut || aborted) return
         stoppedAtVerdict = true
         clearTimeout(timeoutHandle)
         onEvent("Stopped the reviewer after its verdict.")
@@ -10026,6 +10073,9 @@ async function executeLoopCliRunnerWithStreaming(
 
   const exitCode = await childClosed
 
+  if (abortSignal) {
+    abortSignal.removeEventListener("abort", onAbort)
+  }
   exited = true
   clearTimeout(timeoutHandle)
   clearTimeout(forceKillHandle)
@@ -10052,6 +10102,22 @@ async function executeLoopCliRunnerWithStreaming(
       startedAt,
       completedAt,
       error: spawnError.message || "",
+      stdout: observer.bufferedStdout || (observer.streamedStdout ? "" : stdout.trim()),
+      stderr: observer.bufferedStderr || stderr.trim(),
+      streamedStdout: observer.streamedStdout,
+      streamedStderr: false,
+      ...providerChannels,
+    }
+  }
+
+  if (aborted) {
+    onEvent(`[${completedAt}] exit ${agentName}: ${exitCode}`)
+    return {
+      status: "failed",
+      exitCode,
+      startedAt,
+      completedAt,
+      aborted: true,
       stdout: observer.bufferedStdout || (observer.streamedStdout ? "" : stdout.trim()),
       stderr: observer.bufferedStderr || stderr.trim(),
       streamedStdout: observer.streamedStdout,
@@ -10107,7 +10173,7 @@ async function executeLoopCliRunnerWithStreaming(
 async function executeLoopCliRunner(
   agentName,
   runner,
-  { repoRoot, laneId = "", timeoutMs, onEvent, reviewState, reviewLock },
+  { repoRoot, laneId = "", timeoutMs, onEvent, reviewState, reviewLock, abortSignal, sameLabReview = false, config },
 ) {
   if (reviewLock && !reviewState.attemptId && agentName.toLowerCase() === reviewState.reviewer.toLowerCase()) {
     const config = await readProjectConfig(repoRoot)
@@ -10118,8 +10184,10 @@ async function executeLoopCliRunner(
       readEvents: () => readWorkflowEvents(repoRoot, config, laneId),
       underLock: fn => withFileLock(handoffPath + ".lock", fn),
       append: event => appendWorkflowEvent(repoRoot, config, event),
-      launch: state => executeLoopCliRunner(agentName, runner, {
+      launch: (state, launchOptions = {}) => executeLoopCliRunner(agentName, runner, {
         repoRoot, laneId, timeoutMs, onEvent, reviewState: state, reviewLock,
+        abortSignal: launchOptions.abortSignal,
+        sameLabReview: launchOptions.sameLabReview, config,
       }),
     })
   }
@@ -10131,6 +10199,24 @@ async function executeLoopCliRunner(
     })
   }
 
+  let parentEnv
+  if (sameLabReview) {
+    const project = config || await readProjectConfig(repoRoot)
+    const configured = getAgentRunnerValue(getAgentRunnerMap(project), agentName)
+    if (!configured) {
+      throw new BtrainError({
+        message: `No runner configured for ${agentName}.`,
+        reason: "Same-lab review requires a configured runner.",
+        fix: `Set [agents.runners.${agentName}] to a supported CLI runner.`,
+      })
+    }
+    const original = parseShellWords(configured).slice(1).map(token =>
+      replaceRunnerPlaceholders(token, { repoRoot, prompt: LOOP_PROMPT, agentName }))
+    const args = prepareSameLabPeerRunner(runner.command, original, runner.args, BtrainError)
+    runner = { ...runner, args, displayCommand: formatCommandForDisplay(runner.command, args, repoRoot) }
+    parentEnv = freshReviewParentEnv(process.env, project.solo || {})
+  }
+
   if (runner.streamMode === "claude-stream-json" || runner.streamMode === "codex-json") {
     return executeLoopCliRunnerWithStreaming(agentName, runner, {
       repoRoot,
@@ -10139,6 +10225,8 @@ async function executeLoopCliRunner(
       onEvent,
       reviewState,
       reviewLock,
+      abortSignal,
+      parentEnv,
     })
   }
 
@@ -10150,7 +10238,9 @@ async function executeLoopCliRunner(
   try {
     let args = runner.args
     let cwd = repoRoot
-    let env = buildLoopRunnerEnv(agentName, laneId, repoRoot, runner.peerReview ? reviewState : undefined)
+    let env = buildLoopRunnerEnv(agentName, laneId, repoRoot, runner.peerReview ? reviewState : undefined, {
+      parentEnv,
+    })
     if (runner.reviewReport) {
       preparingReview = true
       const head = reviewState.reviewHead
@@ -10187,6 +10277,7 @@ async function executeLoopCliRunner(
     const result = await execFileAsync(runner.command, args, {
       cwd,
       env,
+      signal: abortSignal,
       timeout: timeoutMs,
       maxBuffer: 10 * 1024 * 1024,
     })
