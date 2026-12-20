@@ -347,6 +347,79 @@ async function readLane(tmpDir) {
 }
 
 describe("needs-review reviewer dispatch", () => {
+  async function manualPickup(tmpDir, config) {
+    const { appendWorkflowEvent, checkHandoff } = await import("../src/brain_train/core.mjs")
+    const { recordReviewActivity } = await import("../src/brain_train/review/activity.mjs")
+    const pickup = await recordReviewActivity({
+      laneId: "a", kind: "pickup", identity: { status: "verified", agentName: "claude" },
+      manualPickup: { repoRoot: tmpDir, config }, withLaneLock: fn => fn(),
+      readLane: async () => (await checkHandoff(tmpDir, { laneId: "a" })).current,
+      readEvents: () => readLaneEvents(tmpDir, "a"), appendEvent: event => appendWorkflowEvent(tmpDir, config, event),
+    })
+    assert.equal(pickup.written, "review-pickup")
+  }
+
+  it("does not publish a manual request for a detached revision away from the checkout", async () => {
+    const { tmpDir } = await setupRepo()
+    try {
+      await exec("git", ["-C", tmpDir, "add", "src"])
+      await exec("git", ["-C", tmpDir, "commit", "-qm", "base"])
+      await exec("git", ["-C", tmpDir, "commit", "--allow-empty", "-qm", "tip"])
+      const result = await runBtrain([...needsReviewArgs(tmpDir, { base: "HEAD~1" }), "--no-dispatch", "--head", "HEAD~1"], tmpDir)
+      assert.equal(result.code, 0, result.stderr)
+      assert.equal((await readLaneEvents(tmpDir, "a")).some(e => e.type === "review-request"), false)
+    } finally {
+      await rmDir(tmpDir)
+    }
+  })
+
+  for (const mode of ["no-dispatch", "notify"]) {
+    it("publishes one bound request per committed review round with " + mode, async () => {
+      const { tmpDir } = await setupRepo()
+      try {
+        const { checkHandoff, readProjectConfig } = await import("../src/brain_train/core.mjs")
+        const { bindingFor } = await import("../src/brain_train/review/continuity.mjs")
+        const git = async (...args) => (await exec("git", ["-C", tmpDir, ...args])).stdout.trim()
+        await git("add", "src")
+        await git("commit", "-qm", "base")
+        const args = needsReviewArgs(tmpDir, { base: "HEAD" })
+        if (mode === "notify") await setRunnerConfig(tmpDir, ['"owner" = "notify"', '"claude" = "notify"'])
+        else args.push("--no-dispatch")
+        const ready = await runBtrain(args, tmpDir)
+        assert.equal(ready.code, 0, ready.stderr)
+        const events = await readLaneEvents(tmpDir, "a")
+        const requests = events.filter(e => e.type === "review-request")
+        assert.equal(requests.length, 1)
+        const [request] = requests
+        const config = await readProjectConfig(tmpDir)
+        const { current } = await checkHandoff(tmpDir, { laneId: "a" })
+        const binding = bindingFor(tmpDir, config, current, events, "a")
+        assert.equal(request.actor, "owner")
+        assert.equal(request.details.by, "btrain-system")
+        assert.equal(request.details.key, binding.key)
+        assert.equal(request.details.branch, await git("branch", "--show-current"))
+        assert.equal(request.details.head, await git("rev-parse", "HEAD"))
+        assert.equal(request.details.requestedAt, binding.round)
+        assert.deepEqual([...request.details.otherLab, ...request.details.sameLab], mode === "notify" ? [] : ["claude"])
+        assert.ok(request.details.requestId)
+        assert.equal(events.some(e => e.type === "review-attempt"), false)
+        const repeat = await runBtrain(args, tmpDir)
+        assert.equal(repeat.code, 0, repeat.stderr)
+        await manualPickup(tmpDir, config)
+        const changes = await runBtrain(["handoff", "request-changes", "--lane", "a", "--summary", "Needs tests",
+          "--reason-code", "spec-mismatch", "--actor", "claude"], tmpDir, { BTRAIN_AGENT: "claude" })
+        assert.equal(changes.code, 0, changes.stderr)
+        const again = await runBtrain(args, tmpDir)
+        assert.equal(again.code, 0, again.stderr)
+        const rounds = (await readLaneEvents(tmpDir, "a")).filter(e => e.type === "review-request")
+        assert.equal(rounds.length, 2)
+        assert.notEqual(rounds[1].details.requestId, request.details.requestId)
+      } finally {
+        await rmDir(tmpDir)
+      }
+    })
+  }
+
   for (const command of ["resolve", "request-changes"]) {
     it("rejects dispatched " + command + " after a commit in the lane worktree", async () => {
       const { tmpDir } = await setupRepo()
@@ -384,21 +457,15 @@ describe("needs-review reviewer dispatch", () => {
     it("binds " + command + " to the current manual pickup", async () => {
       const { tmpDir } = await setupRepo()
       try {
-        const { appendWorkflowEvent, checkHandoff, readProjectConfig } = await import("../src/brain_train/core.mjs")
-        const { recordReviewActivity } = await import("../src/brain_train/review/activity.mjs")
+        const { readProjectConfig } = await import("../src/brain_train/core.mjs")
         await exec("git", ["-C", tmpDir, "add", "src"])
         await exec("git", ["-C", tmpDir, "commit", "-qm", "base"])
         const first = await runBtrain(needsReviewArgs(tmpDir, { base: "HEAD" }), tmpDir, { REVIEWER_ACTION: "fail" })
         assert.notEqual(first.code, 0)
         const config = await readProjectConfig(tmpDir)
         const readEvents = () => readLaneEvents(tmpDir, "a")
-        const pickup = await recordReviewActivity({
-          laneId: "a", kind: "pickup", identity: { status: "verified", agentName: "claude" },
-          manualPickup: { repoRoot: tmpDir, config }, withLaneLock: fn => fn(),
-          readLane: async () => (await checkHandoff(tmpDir, { laneId: "a" })).current,
-          readEvents, appendEvent: event => appendWorkflowEvent(tmpDir, config, event),
-        })
-        assert.equal(pickup.written, "review-pickup")
+        assert.equal((await readEvents()).filter(e => e.type === "review-request").length, 1)
+        await manualPickup(tmpDir, config)
         const attempt = (await readEvents()).findLast(e => e.type === "review-attempt").details
         assert.equal(attempt.opened, "pickup")
         const args = ["handoff", command, "--lane", "a", "--summary", "manual review"]

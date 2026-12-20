@@ -98,6 +98,25 @@ function reviewAuthors(lane, events) {
   return [...authors]
 }
 
+// The caller still holds the handoff lock after persisting the transition.
+// An assigned runner can resume this request, while a notify reviewer has no
+// dispatcher that could otherwise create it. Publication opens no attempt.
+export async function transitionReviewRequest({ repoRoot, config, laneId, lane, events }) {
+  const transition = events.at(-1)
+  if (transition?.type !== "update" || transition.laneId !== laneId ||
+      transition.before?.status === "needs-review" || transition.after?.status !== "needs-review" ||
+      transition.after.reviewHead !== lane.reviewHead || !lane.owner || !lane.reviewer ||
+      !/^[a-f0-9]{40}$/.test(lane.reviewHead) || pendingShutdown(events) ||
+      activeAttempt(foldReviewRecord(events))) return null
+  const binding = bindingFor(repoRoot, config, lane, events, laneId)
+  if (!await matchesHead(repoRoot, binding)) return null
+  const { otherLab, sameLab } = orderCandidates(config, { owner: lane.owner, authorHistory: reviewAuthors(lane, events) })
+  return { type: "review-request", actor: lane.owner, laneId, details: {
+    ...binding, requestId: randomUUID(), requestedAt: transition.recordedAt,
+    by: "btrain-system", otherLab, sameLab,
+  } }
+}
+
 function reviewerContext(lane, events, config, agentName) {
   const authors = reviewAuthors(lane, events)
   if (authors.some(name => identity(name) === identity(agentName))) return null
