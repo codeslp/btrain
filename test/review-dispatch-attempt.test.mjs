@@ -484,6 +484,51 @@ describe("one automatic coordinator round", () => {
     return { lane, events, launches, options, run: () => runCoordinatorReviewRound(options) }
   }
 
+  for (const [name, messages, retain] of [
+    ["reviewer only", ["first\n\nBtrain-Agent: GEM", "second\n\nBtrain-Agent: gem"], true],
+    ["mixed authors", ["owner\n\nBtrain-Agent: claude", "fix\n\nBtrain-Agent: gem"], false],
+    ["missing trailer", ["fix"], false],
+    ["duplicate trailers", ["fix\n\nBtrain-Agent: claude\nBtrain-Agent: gem"], false],
+    ["unrelated history", ["rewrite\n\nBtrain-Agent: gem"], false],
+  ]) {
+    it("preserves the pinned attempt on branch movement at exit: " + name, async t => {
+      const { options, lane, events, run, launches } = fixture()
+      const root = await mkdtemp(join(tmpdir(), "review-advance-"))
+      t.after(() => rm(root, { recursive: true, force: true }))
+      const git = (...args) => execFileSync("git", ["-c", "user.name=Fixture", "-c", "user.email=test@example.invalid",
+        "-c", "commit.gpgSign=false", ...args], { cwd: root, encoding: "utf8" }).trim()
+      git("init", "-q", "-b", "other")
+      const tree = git("write-tree")
+      const base = git("commit-tree", tree, "-m", "base")
+      git("update-ref", "HEAD", base)
+      git("branch", "review", base)
+      options.repoRoot = root
+      Object.assign(lane, { headBranch: "review", reviewHead: base })
+      Object.assign(events[1].after, lane)
+      const launch = options.launch
+      options.launch = args => {
+        let tip = name === "unrelated history" ? "" : base
+        for (const message of messages) {
+          tip = git("commit-tree", tree, ...(tip ? ["-p", tip] : []), "-m", message)
+        }
+        git("update-ref", "refs/heads/review", tip)
+        return launch(args)
+      }
+      if (retain) {
+        const result = await run()
+        assert.equal(result.outcome, "fix-in-progress")
+        assert.equal(result.attemptId, launches[0].attemptId)
+      } else {
+        await assert.rejects(run(), /review head changed/)
+      }
+      await assert.rejects(run(), /review head changed/)
+      assert.equal(launches.length, 1)
+      assert.deepEqual(events.slice(2).map(e => e.type), ["review-request", "review-attempt"])
+      assert.equal(events.at(-1).details.head, base)
+      assert.equal(lane.reviewHead, base)
+    })
+  }
+
   it("publishes and launches exactly one replacement using the selected runner", async () => {
     const { run, launches, lane, events } = fixture()
     assert.equal((await run()).outcome, "attempts-done")

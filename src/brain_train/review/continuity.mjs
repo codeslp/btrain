@@ -36,8 +36,7 @@ export function bindingFor(repoRoot, config, lane, events, laneId) {
   return { ...fields, key: digest(fields) }
 }
 
-async function matchesHead(repoRoot, binding) {
-  if (!binding.head) return true
+async function branchTip(repoRoot, binding) {
   const branch = binding.branch
   const args = !branch || branch === "HEAD"
     ? ["rev-parse", "--verify", "HEAD"]
@@ -46,7 +45,11 @@ async function matchesHead(repoRoot, binding) {
     if (typeof error.code !== "number") throw error
     return { stdout: "" }
   })
-  return stdout.trim() === binding.head
+  return stdout.trim()
+}
+
+async function matchesHead(repoRoot, binding) {
+  return !binding.head || await branchTip(repoRoot, binding) === binding.head
 }
 
 async function checkHead(repoRoot, binding) {
@@ -519,6 +522,23 @@ export function launchCoordinatorWorker(executeLoopCliRunner, {
     },
   }
 }
+
+// Attribution only keeps an attempt open. Neither evidence nor verdicts
+// may follow a changed tip. Require one linear chain and one trailer per commit.
+async function reviewerAdvance(repoRoot, binding, tip, reviewer) {
+  if (!binding.branch || binding.branch === "HEAD" || !tip || !reviewer) return false
+  const format = "%H%x00%P%x00%(trailers:key=Btrain-Agent,valueonly,separator=%x00)"
+  const { stdout } = await exec("git", ["log", "--no-show-signature", "--format=" + format,
+    binding.head + ".." + tip], { cwd: repoRoot })
+  let expected = tip
+  for (const line of stdout.trimEnd().split("\n")) {
+    const fields = line.split("\0")
+    if (fields.length !== 3 || fields[0] !== expected || identity(fields[2]) !== identity(reviewer)) return false
+    expected = fields[1]
+  }
+  return expected === binding.head
+}
+
 // The host owns the dispatch lease. This adapter owns one foreground round,
 // including request publication, but never acquires a second request lock.
 export async function runCoordinatorReviewRound({
@@ -553,7 +573,7 @@ export async function runCoordinatorReviewRound({
   const superseded = previous && events.indexOf(previous) < events.indexOf(round)
   let requestId = superseded ? undefined : previous?.details?.requestId
   let published
-  const validate = async (latest, history) => {
+  const validateRequest = async (latest, history) => {
     assertReviewerPublication(latest, history, laneId)
     const policy = await readPolicy()
     const source = requestOf(history)
@@ -569,6 +589,10 @@ export async function runCoordinatorReviewRound({
     } else if (request?.requestId !== requestId || source.actor !== latest.owner || source.laneId !== laneId ||
         Object.entries(binding).some(([field, value]) => request[field] !== value) ||
         !isDeepStrictEqual(request.otherLab, candidates.otherLab) || !isDeepStrictEqual(request.sameLab, candidates.sameLab)) throw changed
+    return policy
+  }
+  const validate = async (latest, history) => {
+    const policy = await validateRequest(latest, history)
     await checkHead(repoRoot, binding)
     if (!await lock.stillHeld() || lock.nonce !== nonce) throw changed
     return { policy, binding }
@@ -630,6 +654,7 @@ export async function runCoordinatorReviewRound({
     const latest = await readLane()
     return { ...latest, head: latest.reviewHead, branch: latest.headBranch }
   }
+  let retained
   const writeEvent = event => underLock(async () => {
     const latest = await current()
     const history = await readEvents()
@@ -644,10 +669,29 @@ export async function runCoordinatorReviewRound({
           start.details.reviewer !== published.reviewer || start.details.by !== "btrain-system" ||
           (quarantine ? event.details.requestId !== requestId : active?.id !== published.attemptId) ||
           !await lock.stillHeld() || lock.nonce !== nonce) throw changed
+      // A confirmed worker exit can leave a reviewer fix on the lane.
+      // Keep the original request and attempt for handoff fix or removal.
+      if (!quarantine && !launchError) {
+        const tip = await branchTip(repoRoot, binding)
+        if (tip !== binding.head) {
+          await validateRequest(latest, history)
+          if (published.tier !== "other-lab" || latest.reviewer !== published.reviewer ||
+              active.head !== binding.head || active.requestId !== requestId ||
+              active.tier !== published.tier || start.actor !== latest.owner || start.details.head !== binding.head ||
+              !await reviewerAdvance(repoRoot, binding, tip, published.reviewer)) {
+            throw new Error("The review head changed. Request review of the current revision.")
+          }
+          if (await branchTip(repoRoot, binding) !== tip) throw changed
+          if (!await lock.stillHeld() || lock.nonce !== nonce) throw changed
+          retained = { outcome: "fix-in-progress", attemptId: active.id }
+          return
+        }
+      }
     } else {
       await validate(latest, history)
       if (active || event.type !== "review-escalation" || event.details.requestId !== requestId) throw changed
     }
+    if (!await lock.stillHeld() || lock.nonce !== nonce) throw changed
     await append({ ...event, laneId })
   })
   let handle
@@ -707,5 +751,5 @@ export async function runCoordinatorReviewRound({
   })
   if (outcome.outcome === "verdict") await handle?.finishVerdict?.()
   if (launchError) throw launchError
-  return outcome
+  return retained || outcome
 }
