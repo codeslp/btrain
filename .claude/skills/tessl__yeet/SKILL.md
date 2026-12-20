@@ -16,8 +16,12 @@ description: "Use only when the user explicitly asks to stage, commit, push, and
 
 ## Workflow
 
-1. Inspect `git status -sb` and the staged diff. Keep the current feature branch.
-   From the default branch, create `codex/{description}` unless the repo specifies another convention.
+1. Read repository instructions before changing branches or staging files.
+   In a btrain-managed repository, run `btrain handoff` and confirm the
+   current lane, writer, branch and locks cover the requested changes.
+   Stop if they do not. Follow the lane's branch and commit rules.
+   Inspect `git status -sb` and the staged diff. Keep the current feature branch.
+   In an unmanaged repository on the default branch, create `codex/{description}` unless the repo specifies another convention.
 2. Inspect both staged and unstaged changes. Stop for clarification if a
    requested file is partially staged or includes unrelated changes. Stage only
    the verified files. Review their diff and run the project checks. Use

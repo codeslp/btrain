@@ -35,3 +35,30 @@ Run `node scripts/generate-skill-manifest.mjs --check` after editing both surfac
 | Clarify a requirement and implement tasks with unchecked review items. | Reassess changed spec criteria. Preserve reviewer-owned markers. Report unchecked items before implementation. |
 | Convert T100 and T1000 into issues a second time. | Check both open and closed issues for the same feature. Avoid duplicate issues and cross-feature matches. |
 | Publish a branch with a ready PR and unrelated staged changes. | Preserve the unrelated changes and PR state. Use the project's template and review gates. |
+
+## Verification on December 20, 2026
+
+Spec 020 records the original ast-grep 0.45.3 installation. This refresh
+supersedes that installation pin for CI and the container with 0.51.4.
+Keep the historical entry as the adoption record. The decomposition
+inventory checks passed.
+
+On 4fb43e8 the Node suite passed 3,020 tests with 126 skips. In isolated
+Python 3.11, 3.12 and 3.13 environments, each run of
+`python -m pytest agentchattr/tests -q` passed 317 tests and 114 subtests.
+The Marked 18.4.1 browser bundle matched the SHA-384 in the HTML. Headless
+Chrome loaded the bundle with the chat options and rendering functions.
+A two-line chat message retained the line break, bold and inline code.
+
+After the review corrections, the manifest check passed. All 24 changed
+skill files were included in the dry-run package. Both the 3123a5d and
+candidate digests matched the manifest on each surface (48 checks).
+The local and tracked initialization, skill refresh, symlinks, review
+skills and decomposition suites passed 102 tests. The consumer fixtures
+checked that stock text updates, local modifications survive and localized
+text stays distinct from tracked text.
+
+The legacy feature creator checks remote and local names before assigning
+a number. Issue creation must target the verified origin. In managed
+repositories the publishing skill checks lane authority before changing
+branches or committing. These safeguards apply to both skill directories.

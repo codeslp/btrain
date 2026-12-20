@@ -72,8 +72,13 @@ Given that feature description, do this:
      before this run. Fill the newly created file in step 5.
      Set `feature_directory` in `.specify/feature.json` to the actual feature directory,
      preserving unrelated keys. Leave the current branch unchanged.
-   - For older projects without the resolver, run
-     `bash .specify/scripts/bash/create-new-feature.sh --json --short-name "<short-name>" "$ARGUMENTS"`
+   - For older projects without the resolver, check existing feature
+     names and numeric prefixes in local branches, `git ls-remote --heads origin`
+     and `specs/`. Stop on lookup failure or a conflicting feature name.
+     Set `NUMBER` to the next unused sequential number across all three
+     sources, ignoring timestamp prefixes. Confirm that the creation script
+     accepts `--number`. Stop on a collision or unsupported option. Run
+     `bash .specify/scripts/bash/create-new-feature.sh --json --number "$NUMBER" --short-name "<short-name>" "$ARGUMENTS"`
      once for a new feature. Read `BRANCH_NAME` and `SPEC_FILE` from its JSON.
 
 3. For a new spec only, set `SPEC_FILE` to the resolved spec path and `FEATURE_DIR` to its parent. Use the composed template when

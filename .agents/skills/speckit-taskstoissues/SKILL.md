@@ -25,6 +25,9 @@ Consider the user input before proceeding, when it is not empty.
    Read `TASKS` or `FEATURE_DIR/tasks.md`. Stop on resolver errors.
 2. Verify `git remote get-url origin` names the intended GitHub repository.
    Stop on a missing or mismatched target. Create issues only when authorized.
+   Never create an issue in any repository other than the verified origin.
+   Supply that exact owner and repository to every MCP lookup and creation.
+   Recheck the remote before writing. Stop if it changed.
 3. Extract the task ID and description from each task line. Strip checkbox,
    parallel and story markers. Match whole IDs with `\bT\d{3,}\b` so that
    `T100` and `T1000` remain distinct. Flag duplicate task IDs before writing.
