@@ -261,7 +261,7 @@ async function observeAssigned({ repoRoot, config, laneId, binding, runner, agen
 
 export async function runAssignedReview({
   repoRoot, config, laneId, lane, agentName, runner, timeoutMs, lock, readLane, readEvents,
-  underLock, append, launch, onEvent, now = Date.now,
+  underLock, append, publishAttempt, launch, onEvent, now = Date.now,
 }) {
   const events = await readEvents()
   const binding = bindingFor(repoRoot, config, lane, events, laneId)
@@ -272,18 +272,21 @@ export async function runAssignedReview({
     const latest = await readLane()
     return { ...latest, head: latest.reviewHead, branch: latest.headBranch }
   }
+  const validate = async (latest, history) => {
+    if (latest.status !== "needs-review" || latest.lastUpdated !== lane.lastUpdated
+      || identity(latest.reviewer) !== identity(agentName) || !await lock.stillHeld()
+      || bindingFor(repoRoot, config, latest, history, laneId).key !== binding.key) {
+      throw new Error("The assigned peer review changed before dispatch.")
+    }
+    if (!runner.reviewReport) await checkHead(repoRoot, binding)
+  }
   const write = event => underLock(async () => {
     const latest = await current()
     const history = await readEvents()
     if (event.type === "review-attempt-ended") {
       if (activeAttempt(foldReviewRecord(history))?.id !== event.details.attemptId) return
     } else {
-      if (latest.status !== "needs-review" || latest.lastUpdated !== lane.lastUpdated
-        || identity(latest.reviewer) !== identity(agentName) || !await lock.stillHeld()
-        || bindingFor(repoRoot, config, latest, history, laneId).key !== binding.key) {
-        throw new Error("The assigned peer review changed before dispatch.")
-      }
-      if (!runner.reviewReport) await checkHead(repoRoot, binding)
+      await validate(latest, history)
     }
     await append({ ...event, laneId })
   })
@@ -295,6 +298,7 @@ export async function runAssignedReview({
     lock, now, maxAttempts: 1, readLane: current, readEvents, writeEvent: write,
     startAttempt: async details => {
       const deadline = new Date(Date.parse(details.startedAt) + timeoutMs).toISOString()
+      if (publishAttempt) return publishAttempt({ ...details, runner: runner.command, deadline }, validate)
       await write({ type: "review-attempt", actor: lane.owner, details: {
         ...details, schema: 1, by: "btrain-system", nonce: lock.nonce,
         lab: resolveAgentLab(config, agentName), runner: runner.command, deadline,
