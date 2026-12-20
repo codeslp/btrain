@@ -245,12 +245,24 @@ describe("bundled reverse-engineering skills", () => {
       assert.match(text, /reassign the build lane's owner to the firewall reviewer/)
       assert.match(text, /--owner <firewall reviewer> --reviewer <other peer>/, "owner and reviewer must stay distinct")
       assert.match(text, /Each issue or re-issue is its own short issue lane/, "a PR-flow lane keeps its locks until merge")
-      assert.match(text, /takes that lane through review to merge, which releases its locks before the next issue/)
+      assert.match(text, /takes that lane through review until its locks are released/)
       assert.match(text, /--owner <new builder> --reviewer <other peer>/, "a new build session must own the lane to edit it")
       assert.match(text, /never anything about the target, the study folder's path, or the captures/)
       assert.match(text, /the study lane locks and commits one status file that no other lane uses, `clean-room\/<study-id>\.md`/, "claims need --files and handoffs need a diff")
       assert.doesNotMatch(text, /study lane has no repo files to lock/)
       assert.doesNotMatch(text, /separate rewrite lane/)
+    })
+
+    // Grok review of fowler-culinary-site lane f: the skill assumed PR flow.
+    it("works with PR flow on and off", async () => {
+      const text = await read("clean-room-rebuild")
+      assert.match(text, /`\[pr_flow\]\.enabled`/, "the skill must say how to tell the modes apart")
+      assert.match(text, /With PR flow off, peer `btrain handoff resolve` is final and releases the lane's locks/)
+      assert.doesNotMatch(text, /A lane keeps its locks until its PR merges, so the rewrite/, "the in-lane rewrite must not rest on a PR-only rule")
+      assert.match(text, /Do not open the next issue lane until the issue commit is on the base branch/)
+      assert.match(text, /`git merge --squash`/, "a repo without PRs still squashes the rewritten branch")
+      assert.match(text, /With PR flow off, it holds them until its peer resolves it/)
+      assert.doesNotMatch(text, /reached the base through a merged issue PR/, "the check comment must fit both modes")
     })
 
     it("does not count unknown evidence as a pass", async () => {
