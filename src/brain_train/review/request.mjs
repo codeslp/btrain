@@ -11,11 +11,16 @@
 //                         `review-attempt` (row 20 for a change of reviewer);
 //                         returns { ok: false, reason } when it refuses
 //   runAttempt(args)      starts the runner and returns at once with a handle:
-//                         { exit: Promise<{ exitCode }>, tail(), lastOutputAt(),
+//                         { exit: Promise<{ exitCode, status?, timedOut? }>, tail(), lastOutputAt(),
 //                           executable? }
 //   now(), sleep(ms)      time, so a test runs a 15-minute window in milliseconds
 //
-// and, optionally, `probe(reviewer)` (the runner table's presence probe),
+// A resolved exit confirms termination, including CLI spawn failures. Reject
+// the exit promise if termination is uncertain. The optional trusted host
+// confirmStopped({ requestId, attemptId }) must verify the original process
+// group is gone, even after ownership changes, before returning true.
+//
+// Other optional inputs are `probe(reviewer)` (the runner table's presence probe),
 // `lock` (a holder from request-lock.mjs, checked before every dispatch),
 // `newId()`, `executableOf(reviewer)`, and `extraSignals` per executable.
 //
@@ -42,11 +47,59 @@
 // notify runner (never a candidate: the caller leaves it out of `candidates`).
 
 import { randomUUID } from "node:crypto"
-import { activeAttempt, attemptsForCurrentRequest, foldReviewRecord } from "./record.mjs"
+import { acquireRequestLock, requestLockPath } from "./request-lock.mjs"
+import { activeAttempt, attemptsForCurrentRequest, eventsSinceLastClaim, foldReviewRecord } from "./record.mjs"
 import { getReviewPolicy } from "./review-config.mjs"
 import { classifyExit } from "./runner-table.mjs"
 
 export const DEFAULT_POLL_INTERVAL_MS = 5_000
+
+// A manual pickup owns no child group. Only its recorded hard deadline
+// permits a new pickup or the assigned loop to retire it without recovering a runner nonce.
+export function expiredPickup(events, attempt, nowMs) {
+  if (attempt?.opened !== "pickup") return false
+  const last = events.findLast(e => e.type === "review-attempt")?.details
+  return last?.opened === "pickup" && last.by === "btrain-system" && !last.nonce &&
+    last.attemptId === attempt.id && last.requestId === attempt.requestId &&
+    typeof last.deadline === "string" && Date.parse(last.deadline) <= nowMs
+}
+
+// The live loop still owns reviewer selection and the verdict. Keep the
+// lock through outage handling too, without holding the handoff write lock.
+export async function withReviewDispatch({
+  reviewsDir, laneId, readLane, readEvents, matches, observe, dispatch, serialize, now = Date.now,
+}) {
+  const lockPath = requestLockPath(reviewsDir, laneId)
+  const lock = await acquireRequestLock(lockPath, { recoverStale: false, guardReviewGroup: true, serialize })
+  const wait = `btrain handoff wait${laneId ? ` --lane ${laneId}` : ""}`
+  const watching = `Review already in progress. Follow with ${wait}.`
+  const uncertain = attempt => `Review ownership uncertain. Verify the dispatcher and worker stopped before running btrain review reconcile${laneId ? " --lane " + laneId : ""} --attempt ${attempt?.id || "<id>"} --confirmed-stopped --reason "<evidence>".`
+  if (!lock.acquired) {
+    if (lock.reason === "draining") {
+      return observe(await readLane(), "Previous reviewer process group has not stopped. Retry after it exits.")
+    }
+    const reason = lock.reason === "uncertain"
+      ? uncertain(activeAttempt(foldReviewRecord(await readEvents())))
+      : watching
+    return observe(await readLane(), reason)
+  }
+  try {
+    const events = await readEvents()
+    const attempt = activeAttempt(foldReviewRecord(events))
+    const latest = await readLane()
+    if (latest.status !== "needs-review" || !matches(latest)) {
+      return observe(latest, "The assigned peer review changed before dispatch.")
+    }
+    if (attempt && !lock.recoveredNonce && events.findLast(e => e.type === "review-attempt")?.details?.nonce) {
+      return observe(latest, uncertain(attempt))
+    }
+    if (attempt && !lock.recoveredNonce && !expiredPickup(events, attempt, now())) return observe(latest, watching)
+    if (!await lock.stillHeld()) return observe(latest, watching)
+    return await dispatch(lock)
+  } finally {
+    await lock.release()
+  }
+}
 
 export const FALLBACK_REASONS = Object.freeze({
   NEXT_OTHER_LAB: "next-other-lab",
@@ -56,6 +109,7 @@ export const FALLBACK_REASONS = Object.freeze({
 })
 
 export const ESCALATION_REASONS = Object.freeze({
+  STOP_UNCONFIRMED: "stop-unconfirmed",
   NO_REVIEWER: "no-reviewer",
   SAME_LAB_LIMIT: "same-lab-limit",
   PR_LINKED: "pr-linked",
@@ -63,7 +117,19 @@ export const ESCALATION_REASONS = Object.freeze({
 })
 
 // Two same-lab requests for changes stop the same-lab tier (plan WS5 step 7).
-const SAME_LAB_CHANGE_REQUEST_LIMIT = 2
+export const SAME_LAB_CHANGE_REQUEST_LIMIT = 2
+
+// The request lock serializes manual pickup and dispatch. A retry should
+// show the same warning without publishing the same escalation again.
+export async function escalateSameLab(lane, record, writeEvent) {
+  const requestId = record.request.id
+  const reason = ESCALATION_REASONS.SAME_LAB_LIMIT
+  if (!record.escalations.some(e => e.requestId === requestId && e.reason === reason)) {
+    await writeEvent({ type: "review-escalation", actor: lane.owner,
+      details: { requestId, reason, by: "btrain-system" } })
+  }
+  return { outcome: "escalation", reason }
+}
 
 function toMs(value) {
   if (typeof value === "number") return Number.isFinite(value) ? value : null
@@ -79,6 +145,27 @@ function includesName(list, name) {
   return (list || []).some((item) => keyOf(item) === keyOf(name))
 }
 
+// A new request, head or reviewer cannot prove an earlier worker stopped.
+// Clear a hold only with a subsequent end event for that attempt.
+export function pendingShutdown(events) {
+  const pending = new Map()
+  for (const event of eventsSinceLastClaim(events)) {
+    const { attemptId, requestId, reason, detail } = event.details || {}
+    if (event.type === "review-escalation" && reason === ESCALATION_REASONS.STOP_UNCONFIRMED) {
+      pending.set(attemptId, { requestId, attemptId })
+    } else if (event.type === "review-attempt-ended" && attemptId &&
+        ((detail === "operator-confirmed-stop" && typeof reason === "string" && reason.trim()) ||
+         (detail === "worker-exit-verified" && requestId && pending.get(attemptId)?.requestId === requestId))) {
+      pending.delete(attemptId)
+    }
+  }
+  return pending.values().next().value
+}
+
+function timedOut(result) {
+  return result?.status === "timed-out" || result?.timedOut === true
+}
+
 /**
  * Run one review request until a verdict, an escalation, the end of a
  * same-lab attempt, or (with `maxAttempts`) the end of the attempts this call
@@ -91,6 +178,7 @@ function includesName(list, name) {
  *   lock-lost        the request lock's nonce is no longer this holder's
  */
 export async function runReviewRequest({
+  assigned,
   candidates = {},
   policy,
   readEvents,
@@ -98,6 +186,7 @@ export async function runReviewRequest({
   readLane,
   startAttempt,
   runAttempt,
+  confirmStopped,
   now,
   sleep,
   probe = async () => true,
@@ -124,6 +213,7 @@ export async function runReviewRequest({
   // candidate is visited again, not only the one tried longest ago.
   let passStart = -Infinity
   let started = 0
+  const confirmations = new Set()
 
   const iso = () => new Date(now()).toISOString()
 
@@ -133,15 +223,29 @@ export async function runReviewRequest({
     details: { ...details, by: "btrain-system" },
   })
 
-  // Stop a runner this process started and forget its handle, keeping its
-  // last output time.
-  const stopRunner = (attemptId) => {
+  // Aborting sends a request. Only the runner's exit confirms shutdown.
+  // Give an adapter up to five seconds to terminate its process group.
+  const stopUnconfirmed = { outcome: "escalation", reason: ESCALATION_REASONS.STOP_UNCONFIRMED }
+  const stopRunner = async (attemptId) => {
     const entry = running.get(attemptId)
     if (!entry) return null
     const outputAt = toMs(entry.handle?.lastOutputAt?.())
     if (outputAt !== null) lastOutputAt.set(attemptId, outputAt)
     entry.controller.abort()
     running.delete(attemptId)
+    // The assigned CLI path already awaited launch, including process cleanup.
+    if (!assigned && !entry.launchFailed) {
+      // Let a synchronous abort handler settle without advancing the clock.
+      await Promise.resolve()
+      for (let ticks = 0; !entry.exited && ticks < 50; ticks++) await sleep(100)
+      if (!entry.exited || entry.exitUnknown) {
+        const lane = await readLane()
+        await writeEvent(systemEvent(lane, "review-escalation", {
+          requestId: entry.requestId, attemptId, reason: stopUnconfirmed.reason,
+        }))
+        return stopUnconfirmed
+      }
+    }
     return entry
   }
 
@@ -149,15 +253,17 @@ export async function runReviewRequest({
   // changed the reviewer or a verdict ended it, are stopped before anything
   // else is watched or dispatched, so a superseded reviewer never works
   // alongside its replacement.
-  const reconcile = (record) => {
+  const reconcile = async (record) => {
     const activeId = activeAttempt(record)?.id || ""
-    for (const attemptId of [...running.keys()]) {
-      if (attemptId !== activeId) stopRunner(attemptId)
+    for (const attemptId of running.keys()) {
+      if (attemptId !== activeId) return stopRunner(attemptId)
     }
   }
 
   const endAttempt = async (lane, attempt, outcome, detail = "") => {
-    const entry = stopRunner(attempt.id)
+    const entry = await stopRunner(attempt.id)
+    if (entry === stopUnconfirmed) return stopUnconfirmed
+    if (entry && !assigned && (await readLane()).status !== "needs-review") return null
     await writeEvent(systemEvent(lane, "review-attempt-ended", { attemptId: attempt.id, outcome, detail }))
     return { mine: Boolean(entry), tier: attempt.tier }
   }
@@ -183,6 +289,7 @@ export async function runReviewRequest({
   const writeRequest = async (lane) => {
     const requestId = newId()
     await writeEvent(systemEvent(lane, "review-request", {
+      ...assigned?.binding,
       requestId,
       branch: lane.branch || "",
       head: lane.head || "",
@@ -212,6 +319,12 @@ export async function runReviewRequest({
       // again before calling the exit a failure.
       const latest = await readLane()
       if (latest.status !== "needs-review") return verdict(latest.status)
+      if (entry.launchFailed) return { ended: await endAttempt(lane, attempt, "failed", "launch-failed") }
+      if (entry.exitUnknown) return { ended: await endAttempt(lane, attempt, "failed", "exit-unavailable") }
+      // A timeout can retain an old usage banner. Only classify genuine exits.
+      if (timedOut(entry.exited)) {
+        return { ended: await endAttempt(lane, attempt, "stopped-at-max", "attempt_max") }
+      }
       const executable = entry.handle.executable || executableOf(attempt.reviewer) || ""
       const classified = classifyExit({
         executable,
@@ -242,6 +355,9 @@ export async function runReviewRequest({
   const dispatch = async (lane, record, { reviewer, reason, tier }) => {
     if (started >= maxAttempts) return { outcome: "attempts-done" }
     if (lock && !(await lock.stillHeld())) return { outcome: "lock-lost" }
+    if (tier === "same-lab" && record.sameLabChangeRequests >= SAME_LAB_CHANGE_REQUEST_LIMIT) {
+      return escalateSameLab(lane, record, writeEvent)
+    }
     const attemptId = newId()
     const changes = keyOf(reviewer) !== keyOf(lane.reviewer)
     const result = await startAttempt({
@@ -261,17 +377,28 @@ export async function runReviewRequest({
     }
     started += 1
     const controller = new AbortController()
-    const entry = { controller, handle: null, exited: null, reviewer }
+    const entry = { controller, requestId: record.request.id, handle: null, exited: null, reviewer }
     running.set(attemptId, entry)
     try {
       entry.handle = await runAttempt({ attemptId, reviewer, tier, sameLab: tier === "same-lab", head: record.request.head, signal: controller.signal })
-      Promise.resolve(entry.handle?.exit).then(
-        (value) => { entry.exited = value || { exitCode: null } },
-        (error) => { entry.exited = { exitCode: null, error } },
+      if (typeof entry.handle?.exit?.then !== "function") throw new Error("Missing runner exit promise")
+      Promise.resolve(entry.handle.exit).then(
+        (value) => {
+          entry.exited = value || { exitCode: null }
+          entry.launchFailed = value?.status === "failed" && Boolean(value.error) && !timedOut(value)
+        },
+        () => {
+          entry.exitUnknown = true
+          entry.exited = { exitCode: null }
+        },
       )
     } catch (error) {
-      entry.handle = { tail: () => String(error?.message || error), lastOutputAt: () => null }
-      entry.exited = { exitCode: null, error }
+      // A failed exec has no process to reap. A rejected exit from an
+      // already returned handle still leaves worker ownership uncertain.
+      entry.launchFailed = !entry.handle && ["ENOENT", "EACCES", "ENOEXEC", "ENOTDIR"].includes(error?.code)
+      entry.exitUnknown = !entry.launchFailed
+      entry.handle ??= {}
+      entry.exited = { exitCode: null, error: error || new Error("Runner launch unavailable") }
     }
     return null
   }
@@ -284,8 +411,60 @@ export async function runReviewRequest({
         // Awaited here, so verdictBy is set before the cleanup below runs.
         return await verdict(lane.status)
       }
-      const record = foldReviewRecord(await readEvents(), { status: lane.status })
-      reconcile(record)
+      const events = await readEvents()
+      const record = foldReviewRecord(events, { status: lane.status })
+      const held = pendingShutdown(events)
+      if (held) {
+        if (!held.attemptId || !held.requestId || confirmations.has(held.attemptId) || !confirmStopped ||
+            await confirmStopped({ ...held }) !== true) return stopUnconfirmed
+        if (lock && !await lock.stillHeld()) return { outcome: "lock-lost" }
+        // A writer can decline a stale append. Never spin or dispatch on a lost receipt.
+        confirmations.add(held.attemptId)
+        await writeEvent(systemEvent(lane, "review-attempt-ended", {
+          ...held, outcome: "failed", detail: "worker-exit-verified",
+        }))
+        continue
+      }
+      const retired = await reconcile(record)
+      if (retired === stopUnconfirmed) return stopUnconfirmed
+      if (retired) continue // Lane and verdict may have changed during shutdown.
+      // The live CLI supplies a reviewer already authorized by the lane.
+      // Use the same request/attempt protocol without granting this loop
+      // authority to reassign a reviewer or accept a verdict.
+      if (assigned) {
+        const open = activeAttempt(record)
+        if (open) {
+          if (expiredPickup(events, open, now())) {
+            if (!await lock.stillHeld()) return { outcome: "lock-lost" }
+            await endAttempt(lane, open, "stopped-at-max", "attempt_max")
+            continue
+          }
+          const prior = events.findLast(e => e.type === "review-attempt")?.details
+          if (!lock.recoveredNonce || prior?.nonce !== lock.recoveredNonce) return { outcome: "lock-lost" }
+          await endAttempt(lane, open, "unresponsive", "dispatcher-lost")
+          continue
+        }
+        if (!record.request || events.findLast(e => e.type === "review-request")?.details?.key !== assigned.binding.key) {
+          await writeRequest(lane)
+          continue
+        }
+        const stopped = await dispatch(lane, record, assigned)
+        if (stopped) return stopped
+        const [id, entry] = running.entries().next().value
+        let result
+        try {
+          result = await entry.handle?.exit
+          if (!entry.handle?.exit && entry.exited?.error) throw entry.exited.error
+          return { outcome: "attempts-done", result }
+        } finally {
+          const latest = activeAttempt(foldReviewRecord(await readEvents()))
+          if (latest?.id === id) {
+            const timeout = timedOut(result)
+            await endAttempt(lane, latest, timeout ? "stopped-at-max" : "failed",
+              timeout ? "attempt_max" : "exited without a verdict")
+          }
+        }
+      }
       if (!record.request) {
         await writeRequest(lane)
         continue
@@ -294,7 +473,11 @@ export async function runReviewRequest({
       // Rule 2: the owner moved the head.
       if (lane.head && record.request.head && lane.head !== record.request.head && !lane.headMovedByReviewer) {
         const open = activeAttempt(record)
-        if (open) await endAttempt(lane, open, "superseded", "new-head")
+        if (open) {
+          const ended = await endAttempt(lane, open, "superseded", "new-head")
+          if (ended === stopUnconfirmed) return stopUnconfirmed
+          continue
+        }
         probeFailedAt.clear()
         passStart = -Infinity
         await writeRequest(lane)
@@ -306,6 +489,8 @@ export async function runReviewRequest({
       if (open) {
         const result = await watch(lane, record, open)
         if (result?.outcome) return result
+        if (result?.ended === stopUnconfirmed) return stopUnconfirmed
+        if (result?.ended === null) continue
         if (result?.ended) {
           if (result.ended.mine && result.ended.tier === "same-lab") return { outcome: "same-lab-ended" }
           if (result.ended.mine && started >= maxAttempts) return { outcome: "attempts-done" }
@@ -330,7 +515,7 @@ export async function runReviewRequest({
         // FR-8's same-lab round limit holds for a linked PR too; an other-lab
         // reviewer stays eligible.
         if (!laneOnOtherLab && record.sameLabChangeRequests >= SAME_LAB_CHANGE_REQUEST_LIMIT) {
-          return escalate(lane, record, ESCALATION_REASONS.SAME_LAB_LIMIT)
+          return escalateSameLab(lane, record, writeEvent)
         }
         // A reviewer the caller left out of both lists (a notify runner, or no
         // cli runner) is never dispatched: it keeps manual pickup until the
@@ -397,7 +582,7 @@ export async function runReviewRequest({
       // Rules 6 and 7: the same-lab tier, or an escalation.
       if (otherLab.length === 0 || (windowPassed && !progressing)) {
         if (record.sameLabChangeRequests >= SAME_LAB_CHANGE_REQUEST_LIMIT) {
-          return escalate(lane, record, ESCALATION_REASONS.SAME_LAB_LIMIT)
+          return escalateSameLab(lane, record, writeEvent)
         }
         let reviewer = ""
         for (const name of sameLab) {
@@ -442,7 +627,7 @@ export async function runReviewRequest({
     // takes the lane back. The one exception is the runner of the reviewer
     // that gave the verdict, which may still be finishing its own steps.
     for (const [attemptId, entry] of [...running.entries()]) {
-      if (keyOf(entry.reviewer) !== verdictBy) stopRunner(attemptId)
+      if (keyOf(entry.reviewer) !== verdictBy) await stopRunner(attemptId)
     }
   }
 }

@@ -1,0 +1,7 @@
+{
+  "name": "btrain-offline-sdk-simulation",
+  "private": true,
+  "type": "module",
+  "scripts": { "test": "node --test sdk-check.mjs", "simulate": "node simulate.mjs" },
+  "dependencies": { "openai": "7.66.0" }
+}

@@ -182,7 +182,13 @@ export async function readFakeOrchestratorRecords(runner) {
     if (error.code === "ENOENT") return []
     throw error
   }
-  return text.split("\n").filter(Boolean).map((line) => JSON.parse(line))
+  return completeRecords(text).map((line) => JSON.parse(line))
+}
+
+// The writer terminates every record with a newline. A concurrent reader
+// can observe the last line before that append has finished.
+function completeRecords(text) {
+  return text.split("\n").slice(0, -1).filter(Boolean)
 }
 
 function checkControl(control) {
@@ -261,7 +267,7 @@ function controlForRun(control, runIndex) {
 
 function countRecords(recordPath) {
   try {
-    return fs.readFileSync(recordPath, "utf8").split("\n").filter(Boolean).length
+    return completeRecords(fs.readFileSync(recordPath, "utf8")).length
   } catch (error) {
     if (error.code === "ENOENT") return 0
     throw error

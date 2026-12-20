@@ -6,6 +6,7 @@
 // app posted for the operator has `user` and `app_id`, a bot's has `bot_id`
 // and `app_id`). The cases built on real captured bodies (spec 025 T003) are
 // skipped until those fixtures exist.
+import { captureCase, selectMessages } from "./helpers/slack-captures.mjs"
 import { describe, it } from "node:test"
 import assert from "node:assert/strict"
 import { classifyInbound, HEARD } from "../src/brain_train/slack/inbound.mjs"
@@ -114,14 +115,33 @@ describe("replies in an open thread", () => {
 })
 
 describe("captured message bodies (spec 025 T003)", () => {
-  for (const name of [
-    "a typed mention",
-    "a typed command whose files field names README.md and a .py file",
-    "a typed approve reply",
-    "a message an app posted as the operator",
-    "a thread reply also sent to the channel",
-    "a command typed in a code block",
-  ]) {
-    it(`classifies ${name}`, { skip: "needs the live capture of spec 025 T003 (test/fixtures/slack/)" }, () => {}) // btrain-allow: skipped-test
+  for (const name of ["mention", "files", "code"]) {
+    captureCase(name, "classifies " + name, ({ channel }) => {
+      assert.equal(history(channel).heard, name === "mention" ? HEARD.CONVERSATION : HEARD.COMMAND)
+    })
   }
+  captureCase("approve", "accepts a typed approval only in replies", ({ reply, parent }) => {
+    const result = replies(reply, parent.ts)
+    assert.equal(result.heard, HEARD.APPROVAL)
+    assert.equal(result.approval, "approve")
+    assert.equal(replies(parent, parent.ts).heard, HEARD.IGNORED)
+    assert.equal(history(reply).heard, HEARD.IGNORED)
+  })
+  captureCase("app", "ignores an app posting as the operator", ({ channel }) => {
+    assert.ok(channel.app_id)
+    assert.equal(history(channel).reason, "posted by an app or a bot")
+  })
+  captureCase("broadcast", "hears a broadcast command only in the thread", ({ channel, reply, parent }) => {
+    assert.equal(history(channel).reason, "a thread reply shown in the channel")
+    assert.equal(replies(reply, parent.ts).heard, HEARD.COMMAND)
+  })
+
+  it("fails on missing, ambiguous or incorrectly threaded targets", () => {
+    const target = typed({ thread_ts: "1.000000", text: "approve" })
+    const parent = typed({ ts: target.thread_ts })
+    const history = { ok: true, messages: [parent] }
+    for (const messages of [[], [target], [parent, target, target], [parent, { ...target, thread_ts: target.ts }]]) {
+      assert.throws(() => selectMessages("approve", { history, replies: { ok: true, messages }, targetTs: target.ts }))
+    }
+  })
 })

@@ -1002,3 +1002,18 @@ samples seen in this repository; TLC cost with `fixAuthors` is not measured;
 PR #108, #112, and #113 are unmerged and may change the seams named here.
 **Durable writeback:** this plan and the spec 023 amendments in the same
 lane.
+
+## Subscription report routing (FR-15 and Spec 026 FR-14)
+
+1. Separate provider eligibility and retry calculations from runner I/O.
+   Use the configured subscription list as the only destinations. Keep
+   the caller's original preference order across failures and resets.
+2. Read an optional AI Switch quota snapshot and private local history.
+   Serialize review launches, pin the diff and run in a fresh directory.
+   Treat ambiguous termination as a stop. Persist only bounded metadata.
+3. Test with fake executables and clocks. Verify both absent and stale
+   snapshots, identity mismatch, no API credential inheritance and no
+   workflow writes. Document the explicit opt-in and recovery procedure.
+4. Keep the formal WS5 coordinator separate. Before using availability
+   in that coordinator, validate its live lock, author history, deadline,
+   pinned PR and verdict rules. A report is never an approval.

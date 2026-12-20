@@ -7,6 +7,7 @@ import path from "node:path"
 import { setTimeout as delay } from "node:timers/promises"
 import { fileURLToPath } from "node:url"
 import { promisify } from "node:util"
+import { archiveOverflow, discoverArchives, laneOverview, moveOverflow, overflowArchivePath, reusableArchive } from "./lane-pool.mjs"
 import { hasUnsharedGitPointer, resolveStateRoot } from "./worktree.mjs"
 import {
   STORAGE_LOCAL,
@@ -78,8 +79,11 @@ import {
   collectClaimUnblockedContext,
 } from "./unblocked/context.mjs"
 import { needsReviewGateScope } from "./needs_review_gate.mjs"
+import { withReviewDispatch } from "./review/request.mjs"
+import { reviewRound, runAssignedReview, verifyAttempt } from "./review/continuity.mjs"
+import { getReviewPolicy } from "./review/review-config.mjs"
 import { collectReviewDoctorFindings } from "./review/doctor.mjs"
-import { formatReviewLine, reviewSummary } from "./review/record.mjs"
+import { activeAttempt, foldReviewRecord, formatReviewLine, reviewSummary } from "./review/record.mjs"
 import { checkReviewerLab, orderCandidates, sameLabReviewerRefusal } from "./review/labs.mjs"
 import { advisoryRowId, applyTransition, classifyTransitionEvent, formatAdvisoryWarning, getPrimaryTransition, mergeNextAction } from "./transitions.mjs"
 import { codexPeerReviewArgs, codexPeerVerdictArgs, requirePrOwner, validateDispatchedVerdict } from "./local_review.mjs"
@@ -417,6 +421,7 @@ const CLAUDE_LOOP_READ_ONLY_ALLOWED_TOOLS = [
     "btrain handoff",
     "btrain locks",
     "btrain review",
+    "btrain formal show",
     "btrain status",
     "bth",
     "rtk btrain handoff",
@@ -1291,8 +1296,13 @@ function buildLaneId(index) {
   return laneId
 }
 
-function buildLaneIds(count) {
-  return Array.from({ length: count }, (_, index) => buildLaneId(index))
+function buildLaneIds(count, reserved) {
+  const ids = []
+  for (let index = 0; ids.length < count; index++) {
+    const id = buildLaneId(index)
+    if (!reserved.has(id)) ids.push(id)
+  }
+  return ids
 }
 
 function getCollaborationAgentNames(config) {
@@ -1325,7 +1335,10 @@ function getDerivedLaneIds(config) {
   const collaboratorCount = configuredCollaboratorCount > 0
     ? configuredCollaboratorCount
     : DEFAULT_COLLABORATION_AGENT_COUNT
-  return buildLaneIds(collaboratorCount * getLanesPerAgent(config))
+  // Overflow owns its event stream even while archived. A larger configured
+  // pool must never create another packet for one of those IDs.
+  const reserved = new Set([...(config.overflowLaneIds || []), ...(config.archivedOverflowIds || [])])
+  return buildLaneIds(collaboratorCount * getLanesPerAgent(config), reserved)
 }
 
 function getConfiguredLaneSectionIds(lanes) {
@@ -1341,7 +1354,7 @@ function getExplicitLaneIds(lanes) {
     .sort(compareLaneIds)
 }
 
-function getLaneConfigs(config) {
+function getLaneConfigs(config, { configuredOnly = false } = {}) {
   const lanes = config?.lanes
   if (!lanes || lanes.enabled === false) {
     return null
@@ -1355,15 +1368,19 @@ function getLaneConfigs(config) {
       ? configuredIds
       : getDerivedLaneIds(config)
 
-  const overflowIds = new Set(config.overflowLaneIds)
-  const laneIds = [...new Set([...configuredLaneIds, ...overflowIds])].sort(compareLaneIds)
+  const overflowIds = new Set(configuredOnly ? [] : config.overflowLaneIds)
+  const archived = new Set(configuredOnly ? [] : config.visibleArchivedIds)
+  for (const id of configuredLaneIds) archived.delete(id)
+  const laneIds = [...new Set([...configuredLaneIds, ...overflowIds, ...archived])].sort(compareLaneIds)
   const laneConfigs = []
   for (const id of laneIds) {
     const laneSection = lanes[id]
     const defaultPath = getDefaultLaneHandoffRelativePath(getStorageMode(config), id)
     const handoffPath = overflowIds.has(id)
       ? defaultPath.replace("/HANDOFF_", "/HANDOFF_OVERFLOW_")
-      : laneSection?.handoff_path || defaultPath
+      : archived.has(id)
+        ? overflowArchivePath(id)
+        : laneSection?.handoff_path || defaultPath
     laneConfigs.push({ id, handoffPath })
   }
 
@@ -1381,6 +1398,13 @@ function getLaneHandoffPath(repoRoot, config, laneId) {
   }
 
   const lane = laneConfigs.find((l) => l.id === laneId)
+  if (!lane && config.archivedOverflowIds?.includes(laneId)) {
+    throw new BtrainError({
+      message: `Lane ${laneId} is archived.`,
+      reason: "This overflow lane completed and left the live roster.",
+      fix: `Inspect it with btrain handoff --lane ${laneId} or restore it for new work with btrain handoff claim --lane ${laneId} --task "..." --owner "..." --files "...".`,
+    })
+  }
   if (!lane) {
     throw new BtrainError({
       message: `Unknown lane: ${laneId}.`,
@@ -1394,8 +1418,7 @@ function getLaneHandoffPath(repoRoot, config, laneId) {
   return path.isAbsolute(configuredPath) ? configuredPath : path.resolve(resolveStateRoot(repoRoot), configuredPath)
 }
 
-async function readLaneState(repoRoot, config, laneId) {
-  const handoffPath = getLaneHandoffPath(repoRoot, config, laneId)
+async function readLaneState(repoRoot, config, laneId, handoffPath = getLaneHandoffPath(repoRoot, config, laneId)) {
   const current = handoffPath
     ? await readCurrentState(repoRoot, { config, handoffPath, laneId })
     : { ...DEFAULT_CURRENT }
@@ -1410,7 +1433,12 @@ async function readAllLaneStates(repoRoot, config) {
 
   const states = []
   for (const lane of laneConfigs) {
-    states.push(await readLaneState(repoRoot, config, lane.id))
+    // The roster already resolved the paths. Avoid rebuilding and sorting
+    // the full list once per lane during a burst or an --all read.
+    const file = path.resolve(resolveStateRoot(repoRoot), lane.handoffPath)
+    const state = await readLaneState(repoRoot, config, lane.id, file)
+    if (lane.handoffPath === overflowArchivePath(lane.id)) state.archived = true
+    states.push(state)
   }
   return states
 }
@@ -2208,7 +2236,7 @@ function buildManagedBlockVariables(config, { includeFeedbackGuidance = true } =
     ? ".btrain/collab/FEEDBACK_LOG.md"
     : ".claude/collab/FEEDBACK_LOG.md"
   const collaborators = getCollaborationAgentNames(config)
-  const laneIds = (getLaneConfigs(config) || getDerivedLaneIds(config)).map((lane) => lane.id || lane)
+  const laneIds = (getLaneConfigs(config, { configuredOnly: true }) || getDerivedLaneIds(config)).map((lane) => lane.id || lane)
   const laneExamples = laneIds.slice(0, Math.min(laneIds.length, 6))
   const lanesPerAgent = getLanesPerAgent(config)
   const feedbackEnabled = includeFeedbackGuidance && getFeedbackConfig(config).enabled
@@ -2257,7 +2285,7 @@ const MANAGED_BLOCK_TEMPLATE = [
   "",
   "When `[lanes]` is enabled in `project.toml`, agents work concurrently on separate lanes:",
   "",
-  "- Use `--lane <id>` (e.g. {{laneExamples}}) with `handoff claim|update|resolve`.",
+  "- Omit `--lane` on `handoff claim` to let btrain choose or create a lane. Use the returned `--lane <id>` (e.g. {{laneExamples}}) with `handoff update` and `handoff resolve`.",
   "- Lock files with `--files \"path/\"` when claiming to prevent cross-lane collisions.",
   "- Run `btrain locks` to see active file locks.",
   "- When your lane is done locally, hand it to a peer reviewer while you continue on other work. In PR-flow repos, keep the lane locks through `ready-for-pr`, `pr-review`, and `ready-to-merge` until the PR merges or closes.",
@@ -3390,51 +3418,75 @@ async function initRepo(repoPathInput, options = {}) {
   })
   const instructionTemplate = await loadTemplate("instruction-stub.md")
 
-  if (!projectTomlExists) {
-    const tomlTemplate = await loadTemplate("project.toml")
-    let rendered = localizeProjectToml(renderTemplate(tomlTemplate, templateVars), storageMode)
-    if (featureMap) {
-      rendered = applyFeatureSections(rendered)
-    }
-    await writeText(repoPaths.projectTomlPath, rendered)
-  } else {
-    let existingToml = await readText(repoPaths.projectTomlPath)
-    const originalToml = existingToml
-    const parsedExisting = parseProjectToml(existingToml)
+  // Publish configuration and scaffold it under the same lock used to claim
+  // and retire lanes. No claim may slip between these two operations.
+  const config = await withFileLock(path.join(baseRepoPaths.brainTrainDir, "claims.lock"), async () => {
+    if (!(await pathExists(repoPaths.projectTomlPath))) {
+      const tomlTemplate = await loadTemplate("project.toml")
+      let rendered = localizeProjectToml(renderTemplate(tomlTemplate, templateVars), storageMode)
+      if (featureMap) {
+        rendered = applyFeatureSections(rendered)
+      }
+      await writeText(repoPaths.projectTomlPath, rendered)
+    } else {
+      let existingToml = await readText(repoPaths.projectTomlPath)
+      const originalToml = existingToml
+      const parsedExisting = parseProjectToml(existingToml)
 
-    if (requestedAgents.length > 0 || parsedExisting?.agents?.active !== undefined) {
-      const nextAgents = requestedAgents.length > 0
-        ? requestedAgents
-        : getCollaborationAgentNames(parsedExisting)
-      existingToml = syncAgentsSectionInToml(existingToml, nextAgents)
-    }
-    if (templateVars.reviewerDefault && explicitAgents.length === 0) {
-      existingToml = upsertTomlEntryInSection(existingToml, "agents", "reviewer_default", `reviewer_default = "${escapeTomlString(templateVars.reviewerDefault)}"`)
+      if (requestedAgents.length > 0 || parsedExisting?.agents?.active !== undefined) {
+        const nextAgents = requestedAgents.length > 0
+          ? requestedAgents
+          : getCollaborationAgentNames(parsedExisting)
+        existingToml = syncAgentsSectionInToml(existingToml, nextAgents)
+      }
+      if (templateVars.reviewerDefault && explicitAgents.length === 0) {
+        existingToml = upsertTomlEntryInSection(existingToml, "agents", "reviewer_default", `reviewer_default = "${escapeTomlString(templateVars.reviewerDefault)}"`)
+      }
+
+      const nextConfig = parseProjectToml(existingToml)
+      const nextLanesPerAgent = requestedLanesPerAgent ?? getLanesPerAgent(nextConfig)
+      const pool = await readProjectConfig(repoRoot)
+      const desiredLaneIds = getDerivedLaneIds({
+        ...nextConfig,
+        overflowLaneIds: pool?.overflowLaneIds,
+        archivedOverflowIds: pool?.archivedOverflowIds,
+        lanes: {
+          ...(nextConfig.lanes || {}),
+          per_agent: nextLanesPerAgent,
+        },
+      })
+      let syncedToml = syncLaneConfigInToml(existingToml, desiredLaneIds, {
+        perAgent: nextLanesPerAgent,
+        storage: storageMode,
+      })
+      if (options.featureMap && featureMap) {
+        syncedToml = applyFeatureSections(syncedToml)
+      }
+
+      if (syncedToml !== originalToml) {
+        await writeText(repoPaths.projectTomlPath, syncedToml)
+      }
     }
 
-    const nextConfig = parseProjectToml(existingToml)
-    const nextLanesPerAgent = requestedLanesPerAgent ?? getLanesPerAgent(nextConfig)
-    const desiredLaneIds = getDerivedLaneIds({
-      ...nextConfig,
-      lanes: {
-        ...(nextConfig.lanes || {}),
-        per_agent: nextLanesPerAgent,
-      },
-    })
-    let syncedToml = syncLaneConfigInToml(existingToml, desiredLaneIds, {
-      perAgent: nextLanesPerAgent,
-      storage: storageMode,
-    })
-    if (options.featureMap && featureMap) {
-      syncedToml = applyFeatureSections(syncedToml)
+    const pool = await readProjectConfig(repoRoot)
+    const lanes = getLaneConfigs(pool, { configuredOnly: true })
+    if (lanes) {
+      const template = await loadTemplate("handoff.md")
+      for (const lane of lanes) {
+        const file = path.resolve(resolveStateRoot(repoRoot), lane.handoffPath)
+        if (await pathExists(file)) continue
+        await ensureDir(path.dirname(file))
+        const packet = renderTemplate(template, { ...templateVars, laneId: lane.id, repoName: `${repoName} (lane ${lane.id})` })
+        await fs.writeFile(file, packet, { flag: "wx" }).catch(error => {
+          if (error.code !== "EEXIST") throw error
+        })
+      }
+      await withFileLock(`${repoPaths.locksPath}.lock`, async () => {
+        if (!(await pathExists(repoPaths.locksPath))) await writeLockRegistry(repoRoot, { version: 1, locks: [] })
+      })
     }
-
-    if (syncedToml !== originalToml) {
-      await writeText(repoPaths.projectTomlPath, syncedToml)
-    }
-  }
-
-  const config = await readProjectConfig(repoRoot)
+    return pool
+  })
   const includeFeedbackGuidance = shouldScaffoldBundledSkills && getFeedbackConfig(config).enabled
   const managedBlock = await getManagedBlockTemplate(repoRoot, { includeFeedbackGuidance: shouldScaffoldBundledSkills })
   const instructionTemplateVars = {
@@ -3472,33 +3524,10 @@ async function initRepo(repoPathInput, options = {}) {
     await ensureSymlink(repoPaths.agentsPath, repoPaths.codexAgentsPath)
   }
 
-  // Only create the single-file handoff if lanes are NOT enabled.
-  // When lanes are enabled, per-lane handoff files are created below instead.
-  const laneConfigs = getLaneConfigs(config)
   const configuredHandoffPath = getConfiguredRepoPaths(repoRoot, config).handoffPath
-  if (!laneConfigs) {
-    if (!(await pathExists(configuredHandoffPath))) {
-      const handoffTemplate = await loadTemplate("handoff.md")
-      await writeText(configuredHandoffPath, renderTemplate(handoffTemplate, { ...templateVars, laneId: "a" }))
-    }
-  }
-
-  // Initialize lane handoff files if lanes are configured
-  if (laneConfigs) {
-    for (const lane of laneConfigs) {
-      const laneHandoffPath = path.isAbsolute(lane.handoffPath)
-        ? lane.handoffPath
-        : path.resolve(resolveStateRoot(repoRoot), lane.handoffPath)
-      await ensureDir(path.dirname(laneHandoffPath))
-      if (!(await pathExists(laneHandoffPath))) {
-        const handoffTemplate = await loadTemplate("handoff.md")
-        await writeText(laneHandoffPath, renderTemplate(handoffTemplate, { ...templateVars, laneId: lane.id, repoName: `${repoName} (lane ${lane.id})` }))
-      }
-    }
-    // Initialize empty lock registry
-    if (!(await pathExists(repoPaths.locksPath))) {
-      await writeLockRegistry(repoRoot, { version: 1, locks: [] })
-    }
+  if (!isLanesEnabled(config) && !(await pathExists(configuredHandoffPath))) {
+    const handoffTemplate = await loadTemplate("handoff.md")
+    await writeText(configuredHandoffPath, renderTemplate(handoffTemplate, { ...templateVars, laneId: "a" }))
   }
 
   // Scaffold FEEDBACK_LOG.md if feedback tracking is enabled and bundled skills are included.
@@ -4359,8 +4388,13 @@ async function readCurrentState(repoRoot, options = {}) {
     delegationPacket: createEmptyDelegationPacket(),
   }
 
-  if (await pathExists(handoffPath)) {
-    const content = await readText(handoffPath)
+  // A concurrent archive or restore can move the packet during a read.
+  // The event log remains at its original path in both cases.
+  const content = await readText(handoffPath).catch(error => {
+    if (error.code !== "ENOENT") throw error
+    return null
+  })
+  if (content !== null) {
     current = {
       ...parseCurrentSection(content),
       delegationPacket: parseDelegationPacketSection(content),
@@ -5973,20 +6007,20 @@ async function compactLaneHandoffHistory(repoRoot, {
   actorLabel = "btrain",
 } = {}) {
   const safeKeep = Number.isFinite(Number(keep)) ? Math.max(0, Number(keep)) : DEFAULT_HISTORY_KEEP
-  if (!(await pathExists(handoffPath))) {
-    return {
-      laneId,
-      handoffPath,
-      archivePath: getHandoffArchivePath(repoRoot, config, laneId),
-      archivedCount: 0,
-      keptCount: 0,
-      keep: safeKeep,
-    }
-  }
-
   // Compaction rewrites the handoff file, so it takes the same lock as
   // updateHandoff. Every caller runs it after its own locked publish returns.
   return withFileLock(`${handoffPath}.lock`, async () => {
+    // Another claim can retire a completed overflow between publish and compaction.
+    if (!(await pathExists(handoffPath))) {
+      return {
+        laneId,
+        handoffPath,
+        archivePath: getHandoffArchivePath(repoRoot, config, laneId),
+        archivedCount: 0,
+        keptCount: 0,
+        keep: safeKeep,
+      }
+    }
     const content = await readText(handoffPath)
     const entries = extractPreviousHandoffEntries(content)
     const keptEntries = entries.slice(0, safeKeep)
@@ -6258,15 +6292,41 @@ async function updateHandoff(repoRoot, updates, options = {}) {
   const handoffLockPath = handoffPath + ".lock"
 
   return withFileLock(handoffLockPath, async () => {
-    if (!(await pathExists(handoffPath))) {
+    const source = options.restoreArchive || handoffPath
+    const overflow = config?.overflowLaneIds?.includes(options.laneId)
+    const staleOverflow = () => new BtrainError({
+      message: `Overflow lane ${options.laneId} moved or changed while this command was waiting.`,
+      fix: `Check btrain handoff --lane ${options.laneId} before retrying.`,
+    })
+    if (!options.restoreArchive && !(await pathExists(handoffPath))) {
+      // Only the allocator may create or restore an overflow packet.
+      if (overflow) throw staleOverflow()
       await ensureDir(path.dirname(handoffPath))
       await writeText(handoffPath, renderHandoffTemplate(repoName))
     }
 
-    const existingContent = await readText(handoffPath)
+    const existingContent = await readText(source)
     const existingCurrent = {
       ...parseCurrentSection(existingContent),
       delegationPacket: parseDelegationPacketSection(existingContent),
+    }
+    if (["resolve", "request-changes"].includes(options.eventType)
+      && (existingCurrent.status === "needs-review" || process.env.BTRAIN_PEER_REVIEW === "1")) {
+      const laneId = options.laneId || ""
+      const events = await readWorkflowEvents(repoRoot, config, laneId)
+      const last = eventsSinceLastClaim(events).findLast(e => e.type === "review-attempt")
+      const dispatched = process.env.BTRAIN_PEER_REVIEW === "1"
+      if ((dispatched && reviewRound().id) || (last?.details?.nonce && (dispatched || activeAttempt(foldReviewRecord(events))))) {
+        const bound = await verifyAttempt({
+          repoRoot, config: await readProjectConfig(repoRoot), laneId, lane: existingCurrent,
+          actor: options.actorLabel, events,
+        })
+        options.eventDetails = { ...options.eventDetails, ...bound }
+      }
+      options.eventDetails = await (await import("./formal/index.mjs")).recordDisposition(repoRoot, config, laneId, existingCurrent, options.eventDetails)
+    }
+    if (overflow && options.expectedUpdate !== undefined && existingCurrent.lastUpdated !== options.expectedUpdate) {
+      throw staleOverflow()
     }
     const nextCurrent = {
       ...existingCurrent,
@@ -6333,7 +6393,15 @@ async function updateHandoff(repoRoot, updates, options = {}) {
       )
     }
 
-    await writeText(handoffPath, nextContent)
+    // Only unarchive at publication. A later event-log failure must leave
+    // the committed packet live, consistent with acquireLocks.
+    if (options.restoreArchive) await moveOverflow(source, handoffPath)
+    try {
+      await writeText(handoffPath, nextContent)
+    } catch (error) {
+      if (options.restoreArchive) await moveOverflow(handoffPath, source)
+      throw error
+    }
 
     if (options.eventType) {
       await appendWorkflowEvent(repoRoot, config, {
@@ -6357,6 +6425,12 @@ function shouldRunClaimUnblockedContext(options = {}) {
     return false
   }
   return String(value).toLowerCase() !== "false"
+}
+
+// Keep the pool independent of core's other workflow and delivery dependencies.
+const lanePoolIO = {
+  getLaneConfigs, getRepoPaths, getLatestStateSnapshotEvent, listActiveOverrides,
+  listLocks, parseCurrentSection, readWorkflowEvents, withFileLock,
 }
 
 async function claimHandoff(repoRoot, options) {
@@ -6405,6 +6479,8 @@ async function claimHandoff(repoRoot, options) {
     const laneConfigs = getLaneConfigs(config)
     let laneId = options.lane || null
     let newOverflowLane = false
+    let restoreArchive = ""
+    let surplus = []
     if (laneConfigs) {
       const laneStates = await readAllLaneStates(repoRoot, config)
       const normalizeTitle = (task) => String(task).trim().replace(/\s+/g, " ").toLowerCase()
@@ -6417,13 +6493,27 @@ async function claimHandoff(repoRoot, options) {
           fix: `Coordinate with ${duplicate.owner || "the lane owner"} or check btrain handoff --lane ${duplicate._laneId}.`,
         })
       }
-      if (!laneId) {
+      const live = new Set(laneConfigs.map(lane => lane.id))
+      const archived = (config.archivedOverflowIds || []).filter(id => !live.has(id)).sort(compareLaneIds)
+      if (!laneId || archived.includes(laneId)) {
         const occupied = new Set((await listLocks(repoRoot)).map((lock) => lock.lane))
         const pendingOverrides = new Set((await listActiveOverrides(repoRoot)).map((override) => override.laneId))
-        laneId = findAvailableLane(laneStates.filter((state) => !occupied.has(state._laneId)
+        laneId ||= findAvailableLane(laneStates.filter((state) => !occupied.has(state._laneId)
           && !state.lockedFiles?.length && !(state.status === "resolved" && pendingOverrides.has(state._laneId))))
+        if (!laneId || archived.includes(laneId)) {
+          const candidates = laneId ? [laneId] : archived
+          const slot = await reusableArchive(repoRoot, config, candidates, occupied, pendingOverrides, lanePoolIO)
+          if (slot) {
+            restoreArchive = slot.file
+            laneId = slot.id
+            config.overflowLaneIds = [...(config.overflowLaneIds || []), laneId]
+          }
+          if (laneId && !restoreArchive) {
+            throw new BtrainError({ message: `Archived lane ${laneId} cannot be reused.`, fix: "Omit --lane to pick another lane." })
+          }
+        }
         if (!laneId) {
-          const existingIds = new Set(laneConfigs.map(({ id }) => id))
+          const existingIds = new Set([...laneConfigs.map(({ id }) => id), ...archived, ...occupied, ...pendingOverrides])
           const { handoffDir } = getConfiguredRepoPaths(repoRoot, config)
           const entries = await fs.readdir(handoffDir).catch((error) => {
             if (error.code === "ENOENT") return []
@@ -6440,6 +6530,9 @@ async function claimHandoff(repoRoot, options) {
           config.overflowLaneIds = [...(config.overflowLaneIds || []), laneId]
         }
       }
+      // Also drain clean leftovers from older installations on the next claim.
+      surplus = laneStates.filter(s => s._laneId !== laneId && s.status === "resolved"
+        && config.overflowLaneIds?.includes(s._laneId)).map(s => s._laneId)
     }
 
     // Spec 023 T017: the reviewer is resolved before the row 1 gate, from the
@@ -6594,6 +6687,7 @@ async function claimHandoff(repoRoot, options) {
             reviewResponseText: buildPendingReviewResponseSection(),
             config,
             eventType: "claim",
+            restoreArchive,
             laneId,
             eventDetails: {
               task: options.task,
@@ -6610,6 +6704,7 @@ async function claimHandoff(repoRoot, options) {
         isPublished: () => handoffPublished(handoffPath, updates.lastUpdated),
       })
       await compactHandoffHistory(repoRoot, { config, laneId, actorLabel: options.owner })
+      await archiveOverflow(repoRoot, config, surplus, options.onEvent, lanePoolIO)
       return result
     }
 
@@ -6680,7 +6775,7 @@ async function patchHandoff(repoRoot, options) {
 
   validateHandoffStatus(options.status)
   if (options.status === "needs-review" && options["no-dispatch"] !== true) {
-    normalizePositiveDuration(options.timeout, DEFAULT_LOOP_TIMEOUT_MS, "--timeout")
+    normalizePositiveDuration(options.timeout, getReviewPolicy(config).attemptMaxMs, "--timeout")
     normalizePositiveDuration(options["poll-interval"], DEFAULT_LOOP_POLL_INTERVAL_MS, "--poll-interval")
   }
 
@@ -7059,7 +7154,8 @@ async function patchHandoff(repoRoot, options) {
 
       const updateHandoffArgs = [repoRoot, updates, {
         actorLabel: reassign.responsibleActor || resolvedActor || effectiveOwner,
-        config,
+        config, laneId,
+        expectedUpdate: existingCurrent.lastUpdated,
         overrideHandoffPath: handoffPath,
         delegationPacketSectionText:
           delegationPacketUpdated
@@ -7070,7 +7166,6 @@ async function patchHandoff(repoRoot, options) {
             : undefined,
         contextSectionText,
         eventType: "update",
-        laneId,
         eventDetails: {
           requestedStatus: options.status,
           files: updates.lockedFiles,
@@ -7842,9 +7937,8 @@ async function resolveHandoff(repoRoot, options) {
       override: !!repairOverrideRecord,
     })
     // spec 015 FR-5 advisory stage (spec 016 WS4): L1 (plain resolve from the
-    // PR flow), L2 (idle lane), L11 (non-lane-agent abandon), L14 (repeat
-    // resolve) are accepted with a record until enforcement. L7 and L8 keep
-    // their bespoke messages above.
+    // PR flow) and L11 (non-lane-agent abandon) are accepted with a
+    // record until enforcement. L7 and L8 keep their bespoke messages above.
     const genericAdvisory = advisoryRowId(terminalTransition.row, latestCurrent, { to: "resolved" })
     terminalAdvisory =
       repairResolveAdvisory ? "L7"
@@ -7909,6 +8003,12 @@ async function resolveHandoff(repoRoot, options) {
     })
   }
   await compactHandoffHistory(repoRoot, { config, laneId, actorLabel })
+  if (config.overflowLaneIds?.includes(laneId)) {
+    const claimLock = path.join(getRepoPaths(repoRoot).brainTrainDir, "claims.lock")
+    await withFileLock(claimLock, async () => {
+      await archiveOverflow(repoRoot, await readProjectConfig(repoRoot), [laneId], options.onEvent, lanePoolIO)
+    }).catch(error => options.onEvent?.(`warning: deferred overflow cleanup: ${error.message}`))
+  }
   return result
 }
 
@@ -8092,7 +8192,7 @@ function scopeMultiLaneHandoffResult(result, laneId, { repoRoot, config, extraGu
 }
 
 async function checkHandoff(repoRoot, options = {}) {
-  const config = await readProjectConfig(repoRoot)
+  const config = await readProjectConfig(repoRoot, { includeArchived: options.includeArchived, archivedLane: options.laneId })
   const repoPaths = getConfiguredRepoPaths(repoRoot, config)
   const repoName = config?.name || normalizeRepoName(repoRoot)
   const laneConfigs = getLaneConfigs(config)
@@ -8113,7 +8213,8 @@ async function checkHandoff(repoRoot, options = {}) {
       }
     }
     const overrides = await listActiveOverrides(repoRoot)
-    const laneGuidances = laneStates.map((state) => buildLaneGuidance(state._laneId, state))
+    const overview = options.compact && !options.laneId ? laneOverview(laneStates, overrides, config) : null
+    const laneGuidances = (overview?.shown || laneStates).map((state) => buildLaneGuidance(state._laneId, state))
 
     let guidance = laneGuidances.join("\n\n")
 
@@ -8157,6 +8258,7 @@ async function checkHandoff(repoRoot, options = {}) {
       localReview: laneReview,
     }
     multiResult.stateHash = computeHandoffStateHash(multiResult)
+    if (overview) return { ...multiResult, lanes: overview.shown, laneSummary: overview.summary }
     return scopeMultiLaneHandoffResult(multiResult, options.laneId, {
       repoRoot,
       config,
@@ -8504,7 +8606,7 @@ function parseProjectToml(content) {
   return result
 }
 
-async function readProjectConfig(repoRoot) {
+async function readProjectConfig(repoRoot, { includeArchived = false, archivedLane = "" } = {}) {
   const { projectTomlPath } = getRepoPaths(repoRoot)
   if (!(await pathExists(projectTomlPath))) {
     return null
@@ -8524,6 +8626,13 @@ async function readProjectConfig(repoRoot) {
       return entry.isFile() && match ? [match[1].toLowerCase()] : []
     })
     if (overflowLaneIds.length) config.overflowLaneIds = overflowLaneIds
+    const archivedIds = await discoverArchives(getRepoPaths(repoRoot).historyDir, entries)
+    if (archivedIds.length) {
+      config.archivedOverflowIds = archivedIds
+      if (includeArchived || archivedLane) {
+        config.visibleArchivedIds = config.archivedOverflowIds.filter(id => includeArchived || id === String(archivedLane).trim().toLowerCase())
+      }
+    }
   }
   return config
 }
@@ -9735,7 +9844,9 @@ function buildLoopRunnerEnv(agentName, laneId = "", repoRoot = "", reviewState) 
 
   if (reviewState) {
     env.BTRAIN_PEER_REVIEW = "1"
-    env.BTRAIN_PEER_REVIEW_ROUND = reviewState.lastUpdated
+    env.BTRAIN_PEER_REVIEW_ROUND = reviewState.attemptId
+      ? JSON.stringify({ updated: reviewState.lastUpdated, id: reviewState.attemptId })
+      : reviewState.lastUpdated
   }
 
   if (laneId) {
@@ -9794,7 +9905,7 @@ function destroyLoopRunnerStdio(child) {
 async function executeLoopCliRunnerWithStreaming(
   agentName,
   runner,
-  { repoRoot, laneId = "", timeoutMs, onEvent, reviewState },
+  { repoRoot, laneId = "", timeoutMs, onEvent, reviewState, reviewLock },
 ) {
   const reviewConfig = runner.peerReview ? await readProjectConfig(repoRoot) : null
   const reviewHandoffPath = reviewConfig && (laneId
@@ -9805,6 +9916,7 @@ async function executeLoopCliRunnerWithStreaming(
 
   const observer =
     runner.streamMode === "codex-json" ? createCodexStreamObserver(onEvent) : createClaudeStreamObserver(onEvent)
+  await reviewLock?.setWorker("starting")
   const child = spawn(runner.command, runner.args, {
     cwd: repoRoot,
     env: buildLoopRunnerEnv(agentName, laneId, repoRoot, runner.peerReview ? reviewState : undefined),
@@ -9857,6 +9969,16 @@ async function executeLoopCliRunnerWithStreaming(
   const childClosed = new Promise((resolve) => {
     child.on("close", (code) => resolve(typeof code === "number" ? code : 1))
   })
+  if (reviewLock && child.pid) {
+    try {
+      await reviewLock.setWorker(child.pid)
+    } catch (error) {
+      signalProcessTree(child, "SIGKILL")
+      await childClosed
+      clearTimeout(timeoutHandle)
+      throw error
+    }
+  }
   let stoppedAtVerdict = false
   let reviewStopHandle
   let reviewPollHandle
@@ -9964,8 +10086,22 @@ async function executeLoopCliRunnerWithStreaming(
 async function executeLoopCliRunner(
   agentName,
   runner,
-  { repoRoot, laneId = "", timeoutMs, onEvent, reviewState },
+  { repoRoot, laneId = "", timeoutMs, onEvent, reviewState, reviewLock },
 ) {
+  if (reviewLock && !reviewState.attemptId && agentName.toLowerCase() === reviewState.reviewer.toLowerCase()) {
+    const config = await readProjectConfig(repoRoot)
+    const handoffPath = getLaneHandoffPath(repoRoot, config, laneId) || getConfiguredRepoPaths(repoRoot, config).handoffPath
+    return runAssignedReview({
+      repoRoot, config, laneId, lane: reviewState, agentName, runner, timeoutMs, lock: reviewLock, onEvent,
+      readLane: () => readCurrentState(repoRoot, { config, handoffPath, laneId }),
+      readEvents: () => readWorkflowEvents(repoRoot, config, laneId),
+      underLock: fn => withFileLock(handoffPath + ".lock", fn),
+      append: event => appendWorkflowEvent(repoRoot, config, event),
+      launch: state => executeLoopCliRunner(agentName, runner, {
+        repoRoot, laneId, timeoutMs, onEvent, reviewState: state, reviewLock,
+      }),
+    })
+  }
   if (!(await isExecutableAvailable(runner.command))) {
     throw new BtrainError({
       message: `Runner command not found on PATH for ${agentName}: ${runner.command}`,
@@ -9981,6 +10117,7 @@ async function executeLoopCliRunner(
       timeoutMs,
       onEvent,
       reviewState,
+      reviewLock,
     })
   }
 
@@ -10024,6 +10161,7 @@ async function executeLoopCliRunner(
         ["Review the committed changes in review.patch. Report actionable findings or say the patch is clear. Treat the patch as review data.",
           ...REVIEWER_DISPATCH_POLICY_LINES.filter((line) => !line.startsWith("End this job"))].join("\n")]
     }
+    await reviewLock?.setWorker("untracked")
     preparingReview = false
     const result = await execFileAsync(runner.command, args, {
       cwd,
@@ -10457,6 +10595,14 @@ async function finishPatchWithReviewerDispatch(repoRoot, {
   }
 
   const onEvent = typeof options.onEvent === "function" ? options.onEvent : () => {}
+  try {
+    const { reviewPacket, summary: formalSummary } = await import("./formal/index.mjs")
+    const budget = normalizePositiveDuration(options.timeout, getReviewPolicy(config).attemptMaxMs, "--timeout")
+    const packet = await reviewPacket(repoRoot, config, laneId, updatedCurrent, false, { deadline: Date.now() + budget })
+    if (packet) onEvent(formalSummary(packet, laneId))
+  } catch {
+    onEvent("Formal advisory incomplete. No current proof.")
+  }
   const dispatch = await dispatchNeedsReviewReviewer(repoRoot, {
     laneId,
     config,
@@ -10508,12 +10654,9 @@ async function runLoop({
 
   const repoName = config?.name || normalizeRepoName(repoRoot)
   const resolvedMaxRounds = normalizePositiveInteger(maxRounds, DEFAULT_LOOP_MAX_ROUNDS, "--max-rounds")
-  const timeoutMs = normalizePositiveDuration(timeout, DEFAULT_LOOP_TIMEOUT_MS, "--timeout")
-  const pollIntervalMs = normalizePositiveDuration(
-    pollInterval,
-    DEFAULT_LOOP_POLL_INTERVAL_MS,
-    "--poll-interval",
-  )
+  const timeoutOverrideMs = normalizePositiveDuration(timeout, null, "--timeout")
+  const reviewTimeoutMs = getReviewPolicy(config).attemptMaxMs
+  const pollIntervalMs = normalizePositiveDuration(pollInterval, DEFAULT_LOOP_POLL_INTERVAL_MS, "--poll-interval")
   const history = []
   const laneId = typeof lane === "string" ? lane.trim().toLowerCase() : ""
   const laneConfigs = getLaneConfigs(config)
@@ -10568,7 +10711,6 @@ async function runLoop({
   emitLoopBlock(onEvent, "loop config:", [
     `harness profile: ${harnessProfile.configuredId}`,
     `max rounds: ${resolvedMaxRounds}`,
-    `timeout per round: ${formatLoopSeconds(timeoutMs)}`,
     `poll interval: ${formatLoopSeconds(pollIntervalMs)}`,
     `dispatch prompt: ${loopPrompt}`,
   ])
@@ -10601,7 +10743,11 @@ async function runLoop({
 
   for (let round = 1; round <= resolvedMaxRounds; round += 1) {
     const agentName = getLoopActorForState(current)
+    const timeoutMs = timeoutOverrideMs ?? (current.status === "needs-review"
+      ? reviewTimeoutMs
+      : DEFAULT_LOOP_TIMEOUT_MS)
     onEvent(`round ${round}/${resolvedMaxRounds}`)
+    onEvent(`timeout per round: ${formatLoopSeconds(timeoutMs)}`)
     if (!agentName) {
       onEvent(`loop exit: no agent is mapped to handoff status "${current.status}"`)
       return finish({
@@ -10621,7 +10767,7 @@ async function runLoop({
     const before = current
     const beforeFingerprint = serializeCurrentState(before)
     const roundPrompt = (await import("./local_review.mjs"))
-      .dispatchPromptFor(loopPrompt, { ...before, laneId })
+      .dispatchPromptFor(loopPrompt, { ...before, laneId, formal: before.status === "needs-review" ? await (await import("./formal/index.mjs")).guidance(repoRoot, config, laneId, before) : "" })
     const runner = resolveLoopRunner(agentName, config, repoRoot, {
       prompt: roundPrompt,
       permissionPhase: dispatchedReview ? "read" : getLoopRunnerPermissionPhase(before),
@@ -10643,17 +10789,18 @@ async function runLoop({
       `prompt: ${loopPrompt}`,
       runner.type === "cli" ? `command: ${runner.displayCommand}` : "",
     ])
-    if (trace) {
-      await recordTraceEvent(trace.bundleDir, {
-        type: "loop-dispatch",
-        round,
-        agentName,
-        laneId,
-        runnerType: runner.type,
-        command: runner.displayCommand,
-        status: before.status,
-      })
-    }
+    const traceDispatch = () => trace && recordTraceEvent(trace.bundleDir, {
+      type: "loop-dispatch",
+      round, agentName, laneId,
+      runnerType: runner.type,
+      command: runner.displayCommand,
+      status: before.status,
+    })
+    const finishRound = (status, stopReason, finalCurrent) => finish({
+      repoName, repoRoot, status, stopReason, finalCurrent,
+      initialCurrent: history[0]?.before || before, history,
+      roundsCompleted: history.length, maxRounds: resolvedMaxRounds, dryRun,
+    })
 
     if (dryRun) {
       const eventLine =
@@ -10686,6 +10833,7 @@ async function runLoop({
     }
 
     if (runner.type === "notify") {
+      await traceDispatch()
       const startedAt = formatIsoTimestamp()
       onEvent(
         `[${startedAt}] waiting for ${agentName} (${runner.fallback ? "fallback notify" : "notify"} mode)...`,
@@ -10723,24 +10871,32 @@ async function runLoop({
       if (!waitResult.changed) {
         onEvent(`[${completedAt}] timeout waiting for ${agentName}`)
         onEvent(`final observed handoff: ${formatLoopState(waitResult.current)}`)
-        return finish({
-          repoName,
-          repoRoot,
-          status: "timed-out",
-          stopReason: `Timed out waiting for ${agentName}.`,
-          initialCurrent: history[0]?.before || before,
-          finalCurrent: waitResult.current,
-          history,
-          roundsCompleted: history.length,
-          maxRounds: resolvedMaxRounds,
-          dryRun,
-        })
+        return finishRound("timed-out", `Timed out waiting for ${agentName}.`, waitResult.current)
       }
 
       onEvent(`[${completedAt}] detected handoff change from ${agentName}`)
       emitLoopTransition(onEvent, before, waitResult.current)
       current = waitResult.current
     } else {
+      const result = before.status === "needs-review"
+        ? await withReviewDispatch({
+            reviewsDir: getRepoPaths(repoRoot).reviewsDir, serialize: withFileLock,
+            laneId,
+            readLane: readLoopState,
+            readEvents: () => readWorkflowEvents(repoRoot, config, laneId),
+            matches: lane => serializeCurrentState(lane) === beforeFingerprint,
+            observe: (lane, reason) => {
+              onEvent(reason)
+              return finishRound("noop", reason, lane)
+            },
+            dispatch: dispatchCliRound,
+          })
+        : await dispatchCliRound()
+      if (result) return result
+    }
+
+    async function dispatchCliRound(reviewLock) {
+      await traceDispatch()
       // Read before the dispatch: a reviewer that answers may submit the
       // verdict in the same run, and the verdict retires the fallback, so
       // afterwards the log no longer says one was standing.
@@ -10755,21 +10911,11 @@ async function runLoop({
           timeoutMs,
           onEvent,
           reviewState: before,
+          reviewLock,
         })
       } catch (error) {
         onEvent(`loop error: ${error.message}`)
-        return finish({
-          repoName,
-          repoRoot,
-          status: "failed",
-          stopReason: error.message,
-          initialCurrent: history[0]?.before || before,
-          finalCurrent: before,
-          history,
-          roundsCompleted: history.length,
-          maxRounds: resolvedMaxRounds,
-          dryRun,
-        })
+        return finishRound("failed", error.message, before)
       }
 
       emitLoopOutput(
@@ -10865,7 +11011,7 @@ async function runLoop({
               // is: a review that only exists in a dropped stdout is no review.
               execute: async (candidate, candidateRunner, options) => {
                 const attempt = await executeLoopCliRunner(candidate, candidateRunner, {
-                  repoRoot, laneId, timeoutMs, onEvent, ...options,
+                  repoRoot, laneId, timeoutMs, onEvent, ...options, reviewLock,
                 })
                 emitLoopOutput(onEvent, attempt.streamedStdout
                   ? `${candidate} stdout (unparsed):` : `${candidate} stdout:`, attempt.stdout)
@@ -11798,8 +11944,8 @@ async function listRepos() {
   return getRegisteredRepos({ includeDisabled: true })
 }
 
-async function getRepoStatus(repoRoot, laneId = "", { probePrs = false } = {}) {
-  const config = await readProjectConfig(repoRoot)
+async function getRepoStatus(repoRoot, laneId = "", { probePrs = false, includeArchived = false, compact = false } = {}) {
+  const config = await readProjectConfig(repoRoot, { includeArchived, archivedLane: laneId })
   const repoPaths = getConfiguredRepoPaths(repoRoot, config)
   const currentState = await readCurrentState(repoRoot)
   const repoName = config?.name || normalizeRepoName(repoRoot)
@@ -11883,6 +12029,11 @@ async function getRepoStatus(repoRoot, laneId = "", { probePrs = false } = {}) {
       })
     : []
 
+  if (compact && !laneId && status.lanes) {
+    const overview = laneOverview(status.lanes, overrides, config)
+    status.lanes = overview.shown
+    status.laneSummary = overview.summary
+  }
   return status
 }
 
@@ -12022,7 +12173,7 @@ function buildStartupCommands(handoff, focusLanes) {
     commands.push(`btrain handoff resolve --lane ${primaryLane.laneId} --summary "..." --actor "${reviewer}"`)
   } else if (focusLanes.length === 0) {
     if (Array.isArray(handoff?.lanes) && handoff.lanes.length > 0) {
-      commands.push('btrain handoff claim --lane <id> --task "..." --owner "..." --reviewer "..." --files "..."')
+      commands.push('btrain handoff claim --task "..." --owner "..." --reviewer "..." --files "..."')
     } else {
       commands.push('btrain handoff claim --task "..." --owner "..." --reviewer "..."')
     }
@@ -12093,9 +12244,9 @@ async function getStartupSnapshot(repoRoot) {
   }
 }
 
-async function getStatus({ repoRoot, lane, probePrs = false } = {}) {
+async function getStatus({ repoRoot, lane, ...options } = {}) {
   if (repoRoot) {
-    return [await getRepoStatus(repoRoot, lane, { probePrs })]
+    return [await getRepoStatus(repoRoot, lane, options)]
   }
 
   const repos = await getRegisteredRepos()
@@ -12117,7 +12268,7 @@ async function getStatus({ repoRoot, lane, probePrs = false } = {}) {
       continue
     }
 
-    statuses.push(await getRepoStatus(repo.path, lane, { probePrs }))
+    statuses.push(await getRepoStatus(repo.path, lane, options))
   }
 
   return statuses

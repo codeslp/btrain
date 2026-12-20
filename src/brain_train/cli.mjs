@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 
 import fs from "node:fs/promises"
+import { runFormal, guidance as formalGuidance } from "./formal/index.mjs"
 import { realpathSync } from "node:fs"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
@@ -50,7 +51,10 @@ import {
   detectCurrentAgent,
 } from "./core.mjs"
 import { activityKindFor, recordReviewActivity } from "./review/activity.mjs"
-import { formatReviewLine } from "./review/record.mjs"
+import { acknowledge, lateDecision, lateWarnings } from "./review/late.mjs"
+import { reviewRound, verifyAttempt } from "./review/continuity.mjs"
+import { activeAttempt, foldReviewRecord, formatReviewLine } from "./review/record.mjs"
+import { requestLockPath, reconcileStopped } from "./review/request-lock.mjs"
 import { runSlackCommand, SLACK_SUBCOMMANDS } from "./slack/cli.mjs"
 import { buildSlackReaders, readLaneStates } from "./slack-readers.mjs"
 import { deliverAfterCommand, threadLines } from "./slack/index.mjs"
@@ -130,7 +134,7 @@ Usage:
   btrain features [list|enable|disable] [<name>[,<name>...]] [--repo <path>]    Show or change per-repo feature toggles ([features] in project.toml)
   btrain agents set --repo <path> --agent <name>... [--lanes-per-agent <n>]     Replace the active agent list and refresh docs/lanes
   btrain agents add --repo <path> --agent <name>... [--lanes-per-agent <n>]     Add agent(s) and scaffold any newly required lanes
-  btrain handoff [--repo <path>] [--lane <id>] [--since <hash>]                 Check whose turn it is and what to do (--since short-circuits when state is unchanged)
+  btrain handoff [--repo <path>] [--lane <id>] [--all] [--since <hash>]         Show work and a lane summary (--all includes idle, resolved and archived lanes)
   btrain handoff wait [--lane <id>] [--since <hash>] [--timeout <sec>]          Wait for a lane state change, then print its new canonical guidance (timeout exits 2)
   btrain handoff show-next [--lane <id>] [--repo <path>]                         Print the full Next Action body, expanding any .btrain/handoff-notes/ pointer
   btrain handoff claim --task <text> --owner <name> [--reviewer <name|any-other>] [--pr <number|url>] [options]
@@ -144,6 +148,14 @@ Usage:
   btrain dashboard status [--repo <path>]                                       Show the repo HUD process and URL
   btrain dashboard open [--repo <path>]                                         Start if needed, then open the repo HUD
   btrain dashboard stop [--repo <path>]                                         Stop the repo HUD started by btrain
+  btrain formal doctor|init [--mode advisory|off] [--apply] [--json]             Inspect or opt into clone-local advisory checks
+  btrain formal scan|assess|check|show [--lane <id>] [--base <ref>] [--head <ref>] [--contract <id>] [--json]
+  btrain formal decide|draft --lane <id> --contract <id> --head <sha>           Reconfirm on the final review commit
+  btrain formal decide --action model --source <file> --heading <title> [--machine <file>]  Confirm a committed machine
+  btrain formal check --contract <id> [--budget-ms <ms>] [--probe-sha <digest>] [--fresh]
+  btrain formal migrate [--pilot-runtime git-venv] [--head <sha> --hook-sha <hash> --candidate-sha <hash> --probe-sha <hash> | --rollback] [--apply]
+  btrain formal promote --lane <id> --contract <id> --head <sha> --digest <digest> [--apply]  Record reviewed acceptance
+  btrain formal import --from manifest|local-pilot [--contract <id>] [--head <sha>] [--apply]  Stage a candidate
   btrain harness list [--repo <path>]                                            List bundled and repo-local harness profiles
   btrain harness inspect [--repo <path>] [--profile <name>]                      Inspect one harness profile (defaults to active)
   btrain harness trace list [--repo <path>] [--limit <n>]                        List harness trace bundles under .btrain/harness/runs
@@ -154,6 +166,9 @@ Usage:
                                                                                 Relay one lane between configured agent runners
   btrain review run [--repo <path>] [--mode <manual|parallel|hybrid>] [--base <ref>]   Run the configured review workflow
   btrain review status [--repo <path>]                                           Show review mode and latest review artifact
+  btrain review check --lane <id> [--fresh] -- npm test | node --test [files]     Verify or resume a dispatched review check
+  btrain review reconcile --lane <id> --attempt <id> --confirmed-stopped --reason <text>
+                                                                                Owner records a verified stopped review without approving
   btrain review code --lane <id> [--repo <path>] [--base <ref>] [--head <ref>] [--format json|summary]
                                                                                 Run deterministic code-review rules (hardcoded-secret, cors-wildcard, unprotected-route, env-var-required, new-dependency) against the lane diff. Exit 2 if any hard violation. Per-line "// btrain-allow: <rule-id>" suppresses.
   btrain review context --lane <id> [--repo <path>] [--effort low|medium|high] [--limit <n>] [--format json|summary]
@@ -178,7 +193,7 @@ Usage:
   btrain register <repo-path>                                                    Register an existing repo without bootstrapping it
   btrain sync-templates [--repo <path>] [--dry-run]                              Sync managed AGENTS/CLAUDE blocks from templates
   btrain sync-skills [--repo <path>] [--force] [--skill <name>]                  Sync bundled skills and their helper dependency across registered repos
-  btrain status [--repo <path>]                                                  Show handoff state across repos
+  btrain status [--repo <path>] [--lane <id>] [--all] [--json]                   Show work across repos (--all includes archived lanes)
   btrain transitions [--format json|mermaid]                                    Print the guarded lane-transition contract
   btrain doctor [--repo <path>] [--repair]                                       Check registry and repo health
   btrain hooks [--repo <path>]                                                   Install the managed pre-commit and pre-push hooks
@@ -221,6 +236,7 @@ Handoff/Lane Options:
   --why <text>      Why the change was made.
   --review-ask <text>
                     Repeatable. One specific review ask for the reviewer.
+  --ack-late-review Acknowledge all pending late reviews as the lane owner. Use alone with handoff update --lane.
   --objective <text>
                     Delegation packet objective for the lane.
   --deliverable <text>
@@ -577,6 +593,12 @@ function buildCgraphSummaryLines(cgraph, indent = "") {
   return lines
 }
 
+function laneAgeWarning(lane) {
+  return lane.staleness?.stale && !["idle", "resolved"].includes(lane.status)
+    ? `No handoff update for ${lane.staleness.ageDays}d. Check with the owner before reassigning.`
+    : ""
+}
+
 function formatRepoStatus(status) {
   const updatedLine = status.staleness
     ? `${status.current.lastUpdated || "(unknown)"} ${status.staleness.label}`
@@ -588,6 +610,7 @@ function formatRepoStatus(status) {
   ]
 
   if (status.lanes) {
+    if (status.laneSummary) lines.push(`  ${status.laneSummary}`)
     for (const lane of status.lanes) {
       const lockSuffix =
         lane.lockState === "active"
@@ -595,13 +618,15 @@ function formatRepoStatus(status) {
           : lane.lockState && lane.lockState !== "clear"
             ? ` [${lane.lockState}]`
             : ""
-      const repurposeSuffix = lane.repurposeReady ? ` [repurpose-ready: ${lane.repurposeReason}]` : ""
+      const repurposeSuffix = lane.archived ? " [archived]" : lane.repurposeReady ? ` [repurpose-ready: ${lane.repurposeReason}]` : ""
       const reasonSuffix = lane.reasonCode ? ` [reason: ${lane.reasonCode}]` : ""
       // Spec 023 T011: the display state (in-review after pickup) is shown
       // here; the stored status stays in the handoff file and the JSON.
       lines.push(
         `  lane ${lane._laneId}: ${lane.review?.display || lane.status} — ${lane.task || "(no task)"}${lane.owner ? ` (${lane.owner})` : ""}${lockSuffix}${repurposeSuffix}${reasonSuffix}`,
       )
+      const ageWarning = laneAgeWarning(lane)
+      if (ageWarning) lines.push(`    ${ageWarning}`)
       const reviewLine = formatReviewLine(lane.review)
       if (reviewLine) {
         lines.push(`    ${reviewLine}`)
@@ -654,7 +679,9 @@ function formatRepoStatus(status) {
   lines.push(`  updated: ${updatedLine}`)
   lines.push(`  handoffs: ${status.previousHandoffs ?? 0}`)
   lines.push(`  drift: ${status.templateDrift ? (status.templateDrift.any ? "yes" : "no") : "unknown"}`)
-  if (status.repurposeReady && status.repurposeReady.length > 0) {
+  if (status.laneSummary && status.repurposeReady?.length) {
+    lines.push(`  repurpose-ready: ${status.repurposeReady.length}`)
+  } else if (status.repurposeReady && status.repurposeReady.length > 0) {
     lines.push(
       `  repurpose-ready: ${status.repurposeReady
         .map((entry) => (entry.laneId ? `${entry.laneId} (${entry.reason})` : `current handoff (${entry.reason})`))
@@ -670,6 +697,69 @@ function formatRepoStatus(status) {
   }
 
   return lines.join("\n")
+}
+
+// An expired worker may leave evidence only on its own claim. The active
+// verdict path still verifies the attempt and branch inside the writer lock.
+async function recordMovedReview(options, verdict, attemptId) {
+  const root = await resolveRepoRoot(options.repo)
+  const config = await readProjectConfig(root)
+  const laneId = options.lane
+  const entry = getLaneConfigs(config)?.find(l => l.id === laneId)
+  const identity = detectCurrentAgent(config)
+  if (!entry || identity.status !== "verified") return false
+  const actor = identity.agentName
+  const file = path.resolve(resolveStateRoot(root), entry.handoffPath)
+  return withFileLock(file + ".lock", async () => {
+    const events = await readWorkflowEvents(root, config, laneId)
+    const record = foldReviewRecord(events)
+    const attempt = record.attempts.find(a => a.id === attemptId)
+    if (attempt?.outcome !== "unresponsive") return false
+    // WS5 owns recovery inside the transition writer. Until then, preserve
+    // the finding even if the branch was renamed, deleted or unchanged.
+    const decision = lateDecision({ events, actor, attemptId, verdict })
+    if (decision === "duplicate") return "duplicate"
+    if (decision !== "record") return false
+    const summary = typeof options.summary === "string" ? options.summary : ""
+    await appendWorkflowEvent(root, config, { type: "late-review", laneId, actor,
+      details: { attemptId, verdict, head: attempt.head, summary } })
+    return true
+  })
+}
+
+async function acknowledgeLateReviews(repoRoot, options) {
+  const laneId = options.lane
+  if (options["ack-late-review"] !== true || options._.length ||
+    Object.keys(options).some(k => !["_", "lane", "repo", "ack-late-review"].includes(k))) {
+    throw new Error("Use --ack-late-review alone with handoff update --lane <id>.")
+  }
+  const config = await readProjectConfig(repoRoot)
+  const entry = getLaneConfigs(config)?.find(l => l.id === laneId)
+  if (!entry) throw new Error("Specify a valid lane for --ack-late-review.")
+  const identity = detectCurrentAgent(config)
+  const actor = identity.status === "verified" ? identity.agentName : ""
+  const file = path.resolve(resolveStateRoot(repoRoot), entry.handoffPath)
+  await withFileLock(file + ".lock", async () => {
+    const { current } = await checkHandoff(repoRoot, { laneId })
+    const event = acknowledge(await readWorkflowEvents(repoRoot, config, laneId), actor, current?.owner)
+    if (event) await appendWorkflowEvent(repoRoot, config, { ...event, laneId })
+    console.log(event ? "Late reviews acknowledged." : "No pending late reviews.")
+  })
+}
+
+async function pendingReviewWarnings(root, laneId) {
+  const config = await readProjectConfig(root)
+  const warnings = []
+  laneId = laneId?.trim().toLowerCase()
+  for (const { id } of getLaneConfigs(config) || []) {
+    if (laneId && id !== laneId) continue
+    try {
+      warnings.push(...lateWarnings(await readWorkflowEvents(root, config, id), id))
+    } catch (error) {
+      warnings.push(`Lane ${id}: could not check late reviews (${error.code || "read failed"})`)
+    }
+  }
+  return warnings
 }
 
 // Spec 023 T010: the review pickup and progress signals. Called once after
@@ -704,6 +794,7 @@ async function recordLaneActivity(repoRoot, options, command, subcommand) {
       laneId,
       kind,
       identity: detectCurrentAgent(config),
+      attemptId: reviewRound().id,
       // The lane's handoff lock, the one updateHandoff takes.
       withLaneLock: (fn) => withFileLock(`${handoffPath}.lock`, fn),
       readLane,
@@ -1429,15 +1520,18 @@ function printHandoffState(result, { threadLines = new Map() } = {}) {
   }
 
   if (result.lanes) {
-    // Multi-lane output
+    if (result.laneSummary) console.log(result.laneSummary)
     for (const lane of result.lanes) {
       console.log("")
       console.log(`--- lane ${lane._laneId} ---`)
       console.log(`task: ${lane.task || "(none)"}`)
       console.log(`status: ${lane.status}`)
+      if (lane.archived) console.log("archived: yes")
       console.log(`active agent: ${lane.owner || "(unassigned)"}`)
       console.log(`peer reviewer: ${lane.reviewer || "(unassigned)"}`)
       console.log(`mode: ${lane.reviewMode || "manual"}`)
+      const ageWarning = laneAgeWarning(lane)
+      if (ageWarning) console.log(`attention: ${ageWarning}`)
       for (const line of buildDelegationPacketSummaryLines(lane.delegationPacket)) {
         console.log(line)
       }
@@ -1514,7 +1608,7 @@ function printHandoffState(result, { threadLines = new Map() } = {}) {
   console.log("  needs-review (you are reviewer): do the review now, then `btrain handoff resolve --lane <id> --summary \"...\"`.")
   console.log("  PR flow: the lane owner creates or links the PR, requests bot review, and records the merge.")
   console.log("  in-progress (you are owner): keep working the task; only flip to needs-review after real completed work + filled reviewer context + `pre-handoff` skill.")
-  console.log("  resolved/idle: `btrain handoff claim --lane <id> --task \"...\" --owner \"...\" --reviewer \"...\"` and start immediately.")
+  console.log('  new work: `btrain handoff claim --task "..." --owner "..." --files "..."` picks a free lane or opens one.')
   if (result.overrides?.length > 0) {
     console.log("")
     console.log("active overrides:")
@@ -1554,7 +1648,7 @@ function printHookInstallResult(label, result) {
 }
 
 async function runHandoffShowNext(repoRoot, options) {
-  const result = await checkHandoff(repoRoot)
+  const result = await checkHandoff(repoRoot, { includeArchived: true })
   let nextAction = ""
   let laneLabel = ""
   if (result.lanes) {
@@ -1702,6 +1796,7 @@ async function runDashboardCommand(repoRoot, subcommand, options) {
 // Lane-locked runners get an allowlist, not a blocklist: new repo-wide
 // commands are locked out by default instead of silently escaping the lane.
 const LANE_LOCKED_ALLOWED_COMMANDS = new Set([
+  "formal",
   "handoff",
   "pr",
   "status",
@@ -1729,6 +1824,7 @@ async function enforcePeerReviewScope(command, rest) {
   const subcommand = rest[0]?.startsWith("--") ? "" : rest[0] || ""
   const options = parseOptions(rest)
   const readOnly = (command === "handoff" && ["", "show-next"].includes(subcommand))
+    || (command === "formal" && subcommand === "show")
     || (command === "locks" && !subcommand)
     || (command === "status" && !options.repair)
     || (command === "review" && ["code", "context"].includes(subcommand))
@@ -1737,11 +1833,17 @@ async function enforcePeerReviewScope(command, rest) {
   const { current } = await checkHandoff(await resolveRepoRoot(options.repo), { laneId: options.lane })
   const verdict = command === "handoff" && ["resolve", "request-changes"].includes(subcommand)
   // A verdict must not link a PR or inject next-action instructions.
-  if (verdict && current?.status === "needs-review"
-    && current.lastUpdated === process.env.BTRAIN_PEER_REVIEW_ROUND
-    && !["final", "override-id", "pr", "next", "owner", "allow-pr", "allow-merge"].some((flag) => options[flag] !== undefined)) return
-  if (command === "review" && subcommand === "run" && current?.status === "needs-review"
-    && current.lastUpdated === process.env.BTRAIN_PEER_REVIEW_ROUND) return
+  if (verdict && !["final", "override-id", "pr", "next", "owner", "allow-pr", "allow-merge"].some(flag => options[flag] !== undefined)) {
+    const round = reviewRound()
+    const late = round.id && await recordMovedReview(options, subcommand, round.id)
+    if (late) {
+      console.log(late === "duplicate" ? "Late verdict already recorded." : "Late verdict recorded without changing the lane.")
+      return true
+    }
+    if (current?.status === "needs-review" && current.lastUpdated === round.updated) return
+  }
+  if (command === "review" && ["run", "check"].includes(subcommand) && current?.status === "needs-review"
+    && current.lastUpdated === reviewRound().updated) return
   throw new BtrainError({
     message: "This command is outside the scope of dispatched peer review.",
     reason: "A dispatched reviewer can record one local verdict.",
@@ -1757,7 +1859,7 @@ async function run() {
     return
   }
 
-  if (process.env.BTRAIN_PEER_REVIEW === "1") await enforcePeerReviewScope(command, rest)
+  if (process.env.BTRAIN_PEER_REVIEW === "1" && await enforcePeerReviewScope(command, rest)) return
 
   // A lane-locked runner is pinned to one lane's work: only lane-scoped
   // workflow commands are permitted. Everything else — registry, roster,
@@ -2079,6 +2181,36 @@ async function run() {
     })
   }
 
+  if (command === "formal") {
+    const options = parseOptions(rest.slice(1))
+    const root = await resolveRepoRoot(options.repo)
+    const config = await readProjectConfig(root)
+    const scoped = process.env.BTRAIN_LANE_LOCKED === "1" || process.env.BTRAIN_PEER_REVIEW === "1"
+    if (scoped && realpathSync(resolveStateRoot(root)) !== realpathSync(resolveStateRoot(process.env.BTRAIN_REPO || process.cwd()))) {
+      throw Error("Formal command outside repository scope.")
+    }
+    // runFormal checks the current owner and status again before authoring.
+    const author = process.env.BTRAIN_PEER_REVIEW !== "1" && ["decide", "draft"].includes(rest[0])
+    if (scoped && ((!author && rest[0] !== "show") || !options.lane || options.lane !== process.env.BTRAIN_LANE)) {
+      throw Error("Scoped sessions can inspect their own lane. Only active writers can author drafts.")
+    }
+    const lane = options.lane ? (await checkHandoff(root, { laneId: options.lane })).current : undefined
+    const controller = new AbortController()
+    const cancel = () => controller.abort()
+    if (rest[0] === "check") process.on("SIGINT", cancel)
+    let result
+    try {
+      result = await runFormal({ root, config, options: {...options, signal:controller.signal}, lane, command: rest[0], actor: detectCurrentAgent(config).agentName })
+    } finally {
+      process.off("SIGINT", cancel)
+    }
+    console.log(JSON.stringify({ schemaVersion: 1, ...result }, null, options.json ? 0 : 2))
+    if (controller.signal.aborted) process.exitCode = 130
+    else if (result.checks?.some(c => ["budget_exhausted","cancelled","unverified","invalid_input","tool_unavailable","timeout","policy_blocked","pending"].includes(c.status))) process.exitCode = 2
+    else if (["check", "assess", "scan"].includes(rest[0]) && (result.status === "review" || result.findings?.length)) process.exitCode = 1
+    return
+  }
+
   if (command === "handoff") {
     const subcommand = ["claim", "update", "request-changes", "resolve", "show-next", "pull-pr", "wait"].includes(rest[0]) ? rest[0] : null
     const options = parseOptions(subcommand ? rest.slice(1) : rest)
@@ -2089,7 +2221,13 @@ async function run() {
     }
 
     const repoRoot = await resolveRepoRoot(options.repo)
-    if (process.env.BTRAIN_PEER_REVIEW !== "1") await recordLaneActivity(repoRoot, options, "handoff", subcommand)
+    if (options["ack-late-review"] !== undefined) {
+      if (subcommand !== "update") throw new Error("Use handoff update --ack-late-review.")
+      return acknowledgeLateReviews(repoRoot, options)
+    }
+    if (process.env.BTRAIN_PEER_REVIEW !== "1" || (!subcommand && reviewRound().id)) {
+      await recordLaneActivity(repoRoot, options, "handoff", subcommand)
+    }
 
     if (subcommand === "wait") {
       const config = await readProjectConfig(repoRoot)
@@ -2116,15 +2254,18 @@ async function run() {
         },
       })
 
+      const lateWarnings = await pendingReviewWarnings(repoRoot, laneId)
       if (waitResult.timedOut) {
         console.log(`timed out waiting for ${laneId ? `lane ${laneId}` : "handoff"} after ${timeoutSeconds}s`)
         console.log(`state hash: ${waitResult.result.stateHash}`)
+        for (const warning of lateWarnings) console.log(warning)
         process.exitCode = 2
         return
       }
 
       console.log("handoff changed")
       printHandoffState(waitResult.result)
+      for (const warning of lateWarnings) console.log(warning)
       return
     }
 
@@ -2141,6 +2282,11 @@ async function run() {
     // the `wait` poll loop is left alone: it re-reads on every interval, and
     // the agent it wakes runs `btrain handoff` next.
     const displayedLane = { laneId: options.lane, localReviewGuidance: true }
+    const showAdvisory = async (result, id = options.lane) => {
+      if (!result.current) return
+      const note = await formalGuidance(repoRoot, await readProjectConfig(repoRoot), id, result.current)
+      if (note) console.log(note)
+    }
 
     if (subcommand === "claim") {
       const claimed = await claimHandoff(repoRoot, {
@@ -2150,6 +2296,7 @@ async function run() {
       await maybeAutoStartDashboard(repoRoot)
       const result = await checkHandoff(repoRoot, { ...displayedLane, laneId: claimed._laneId || options.lane })
       printHandoffState(result)
+      await showAdvisory(result, claimed._laneId || options.lane)
       return
     }
 
@@ -2223,7 +2370,10 @@ async function run() {
     // The read command, so it also runs the local-review probe: the lane's
     // head branch against the repository's open PRs. The mutating
     // subcommands above leave it to this one.
-    const result = await checkHandoff(repoRoot, { laneId: options.lane, localReviewGuidance: process.env.BTRAIN_PEER_REVIEW !== "1" })
+    const result = await checkHandoff(repoRoot, {
+      laneId: options.lane, compact: !options.all, includeArchived: Boolean(options.all && !options.lane),
+      localReviewGuidance: process.env.BTRAIN_PEER_REVIEW !== "1",
+    })
     const sinceHash = typeof options.since === "string" ? options.since.trim() : ""
     if (sinceHash && result.stateHash && sinceHash === result.stateHash) {
       console.log("unchanged")
@@ -2236,10 +2386,27 @@ async function run() {
       if (result.localReview?.reportable) {
         console.log(result.localReview.text.trim())
       }
+      for (const warning of await pendingReviewWarnings(repoRoot, options.lane)) console.log(warning)
       return
     }
     // Spec 024 FR-12 (T020): each lane's Slack thread, empty with the publisher off.
-    printHandoffState(result, { threadLines: await threadLines(repoRoot, await readProjectConfig(repoRoot), readLaneStates) })
+    const readThreads = root => readLaneStates(root, {
+      includeArchived: Boolean(options.all && !options.lane), archivedLane: options.lane,
+    })
+    printHandoffState(result, { threadLines: await threadLines(repoRoot, await readProjectConfig(repoRoot), readThreads) })
+    for (const warning of await pendingReviewWarnings(repoRoot, options.lane)) console.log(warning)
+    await showAdvisory(result)
+    if (process.env.BTRAIN_PEER_REVIEW === "1" && reviewRound().id && result.current.status === "needs-review") {
+      const { pendingChecks } = await import("./review/checkpoint.mjs")
+      const config = await readProjectConfig(repoRoot)
+      const laneId = options.lane || ""
+      const events = await readWorkflowEvents(repoRoot, config, laneId)
+      const actor = result.agentCheck.agentName
+      const attempt = await verifyAttempt({ repoRoot, config, laneId, lane: result.current, actor, events })
+      for (const { state, argv } of pendingChecks(events, attempt, actor)) {
+        console.log(`Previous check (${state}): btrain review check${laneId ? " --lane " + laneId : ""} -- ${argv.join(" ")}`)
+      }
+    }
     return
   }
 
@@ -2475,19 +2642,72 @@ async function run() {
   }
 
   if (command === "review") {
-    const subcommand = ["run", "status", "code", "context"].includes(rest[0]) ? rest[0] : null
+    const subcommand = ["run", "status", "code", "context", "check", "reconcile"].includes(rest[0]) ? rest[0] : null
     if (!subcommand) {
       throw new BtrainError({
         message: "`btrain review` requires a subcommand.",
         reason: "No subcommand was provided.",
         fix: "btrain review run --repo . --mode parallel",
-        context: "Available subcommands: run, status, code, context.",
+        context: "Available subcommands: run, status, code, context, check, reconcile.",
       })
     }
 
-    const options = parseOptions(rest.slice(1))
+    const delimiter = subcommand === "check" ? rest.indexOf("--") : -1
+    const options = parseOptions(rest.slice(1, delimiter < 0 ? undefined : delimiter))
     const repoRoot = await resolveRepoRoot(options.repo)
+    if (subcommand === "reconcile") {
+      if (process.env.BTRAIN_LANE_LOCKED === "1" || process.env.BTRAIN_LOOP_ACTIVE === "1"
+        || options["confirmed-stopped"] !== true || typeof options.reason !== "string" || !options.reason.trim()) {
+        throw new Error("The lane owner must verify both processes stopped and supply --confirmed-stopped and --reason.")
+      }
+      const laneId = options.lane || ""
+      const config = await readProjectConfig(repoRoot)
+      if (getLaneConfigs(config) && !laneId) throw new Error("Specify the review lane.")
+      const { handoffPath } = await checkHandoff(repoRoot, { laneId })
+      const file = requestLockPath(path.join(resolveStateRoot(repoRoot), ".btrain", "reviews"), laneId)
+      await withFileLock(file + ".reconcile", () => withFileLock(handoffPath + ".lock", async () => {
+        const { current, agentCheck } = await checkHandoff(repoRoot, { laneId })
+        if (agentCheck.status !== "verified" || agentCheck.agentName !== current.owner || current.status !== "needs-review") {
+          throw new Error("Only the verified owner of a lane in needs-review may reconcile a stopped attempt.")
+        }
+        const events = await readWorkflowEvents(repoRoot, config, laneId)
+        const attempt = activeAttempt(foldReviewRecord(events))
+        const nonce = events.findLast(e => e.type === "review-attempt")?.details?.nonce
+        if (!nonce || !attempt || attempt.id !== options.attempt) throw new Error("No matching open review attempt.")
+        await reconcileStopped(file, nonce, () => appendWorkflowEvent(repoRoot, config, {
+          type: "review-attempt-ended", laneId, actor: current.owner,
+          details: { attemptId: attempt.id, outcome: "failed", detail: "operator-confirmed-stop", reason: options.reason },
+        }))
+      }))
+      console.log("Stopped attempt recorded. Review remains pending.")
+      return
+    }
     await recordLaneActivity(repoRoot, options, "review", subcommand)
+
+    if (subcommand === "check") {
+      if (process.env.BTRAIN_PEER_REVIEW !== "1" || !reviewRound().id || delimiter < 0) {
+        throw new Error("Use review check inside a dispatched review with -- followed by the check.")
+      }
+      const { runCheck } = await import("./review/checkpoint.mjs")
+      const laneId = options.lane || ""
+      const { handoffPath, agentCheck } = await checkHandoff(repoRoot, { laneId })
+      if (agentCheck.status !== "verified") throw new Error("Cannot verify reviewer identity.")
+      const actor = agentCheck.agentName
+      process.exitCode = await runCheck({
+        repoRoot, actor, home: getBrainTrainHome(), argv: rest.slice(delimiter + 1), fresh: options.fresh === true,
+        transaction: fn => withFileLock(handoffPath + ".lock", async () => {
+          const { current: lane } = await checkHandoff(repoRoot, { laneId })
+          const config = await readProjectConfig(repoRoot)
+          const events = await readWorkflowEvents(repoRoot, config, laneId)
+          const attempt = await verifyAttempt({ repoRoot, config, laneId, lane, actor, events })
+          const append = (type, details) => appendWorkflowEvent(repoRoot, config, {
+            type, laneId, actor, details: { schema: 1, ...attempt, ...details },
+          })
+          return fn({ attempt, events, lane, append })
+        }),
+      })
+      return
+    }
 
     if (subcommand === "run") {
       const result = await runReview({
@@ -2696,7 +2916,9 @@ async function run() {
       : lane
         ? await resolveRepoRoot()
         : null
-    const statuses = await getStatus({ repoRoot, lane, probePrs: true })
+    const statuses = await getStatus({
+      repoRoot, lane, probePrs: true, compact: !options.json && !options.all, includeArchived: Boolean(options.all && !lane),
+    })
     if (options.json) {
       console.log(JSON.stringify(statuses, null, 2))
       return
@@ -2740,6 +2962,14 @@ async function run() {
     if (results.length === 0) {
       console.log("No repos registered yet.")
       return
+    }
+    for (const result of results) {
+      if (!result.repoRoot) continue
+      try {
+        result.warnings.push(...await pendingReviewWarnings(result.repoRoot, scopedLane))
+      } catch (error) {
+        result.warnings.push("Could not check late reviews: " + error.message)
+      }
     }
     console.log(results.map(formatDoctorResult).join("\n\n"))
     if (results.some((result) => !result.healthy)) {

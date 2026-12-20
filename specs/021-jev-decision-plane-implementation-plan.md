@@ -307,3 +307,20 @@ failure/quality accounting.
 **Gaps:** no independent real PR labels, no contemporaneous historical head snapshots, no Jev
 evaluation for the eight unmeasured families, and no approved private-text hosted data policy.
 **Durable writeback:** this spec and plan.
+
+## Offline knowledge verification and regression evaluation
+
+Implement FR-11 alongside 026 FR-13. Use the existing typed gateway and
+hash-bound records. Start with the required negative-path handoff control,
+then inspect source fidelity and memory relations. Run history selection
+after the existing local access filter. Review preparation and search both
+use the same requirement-level support decisions. Evaluate each stage on
+paired inputs before considering a live pilot.
+
+The trusted local host selects permitted slices and supplies access records,
+source versions, requirements and independent expected results. Each family
+has its own policy hash. Changing the retrieval policy invalidates the
+comparison too. The optional SDK simulation exercises serialization with
+an in-memory transport. The normal test suite needs no SDK installation.
+Roll back by leaving these offline calls disabled. No storage migration or
+runtime configuration change is required.

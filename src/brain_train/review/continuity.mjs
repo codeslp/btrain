@@ -1,0 +1,219 @@
+import { join } from "node:path"
+import { acquireRequestLock, requestLockPath } from "./request-lock.mjs"
+import { realpathSync } from "node:fs"
+import { createHash, randomUUID } from "node:crypto"
+import { execFile } from "node:child_process"
+import { promisify } from "node:util"
+import { resolveStateRoot } from "../worktree.mjs"
+import { activeAttempt, foldReviewRecord, eventsSinceLastClaim } from "./record.mjs"
+import { authorLabs, checkReviewerLab, listConfiguredAgents, resolveAgentLab, sameLabReviewerRefusal, tierOf } from "./labs.mjs"
+import { getReviewPolicy } from "./review-config.mjs"
+import { escalateSameLab, ESCALATION_REASONS, expiredPickup, FALLBACK_REASONS, pendingShutdown, runReviewRequest, SAME_LAB_CHANGE_REQUEST_LIMIT } from "./request.mjs"
+
+const sameLabWarning = "Review escalation required after two same-lab requests for changes. Ask another lab or a human to review."
+const exec = promisify(execFile)
+const identity = name => String(name || "").trim().toLowerCase()
+export const digest = value => createHash("sha256").update(JSON.stringify(value)).digest("hex")
+
+export function reviewRound(value = process.env.BTRAIN_PEER_REVIEW_ROUND) {
+  if (!value?.startsWith("{")) return { updated: value }
+  try { return JSON.parse(value) } catch { return {} }
+}
+
+export function bindingFor(repoRoot, config, lane, events, laneId) {
+  const claim = events.findLast(e => e.type === "claim")
+  const request = eventsSinceLastClaim(events).findLast(e => e.after?.status === "needs-review" && e.before?.status !== "needs-review")
+  const fields = {
+    schema: 1, repo: digest(realpathSync(resolveStateRoot(repoRoot))), laneId,
+    claim: digest(claim || null), round: request?.recordedAt || lane.lastUpdated,
+    owner: lane.owner, base: lane.reviewBase || lane.base || "", head: lane.reviewHead || "",
+    branch: lane.headBranch || "", scope: digest([...(lane.lockedFiles || [])].sort()),
+    policy: digest([config.review, config.agents, config.pr_flow, lane.delegationPacket?.acceptance]),
+  }
+  return { ...fields, key: digest(fields) }
+}
+
+async function checkHead(repoRoot, binding) {
+  if (!binding.head) return
+  const branch = binding.branch
+  const args = !branch || branch === "HEAD"
+    ? ["rev-parse", "--verify", "HEAD"]
+    : ["show-ref", "--verify", "--hash", branch.startsWith("refs/heads/") ? branch : "refs/heads/" + branch]
+  const { stdout } = await exec("git", args, { cwd: repoRoot }).catch(error => {
+    if (typeof error.code !== "number") throw error
+    return { stdout: "" }
+  })
+  if (stdout.trim() !== binding.head) throw new Error("The review head changed. Request review of the current revision.")
+}
+
+// Called inside the handoff write lock by both verdict paths, and before
+// publishing or reusing evidence. A previous runner may have the same name.
+export async function verifyAttempt({ repoRoot, config, lane, laneId, events, actor }) {
+  const round = reviewRound()
+  const active = activeAttempt(foldReviewRecord(events))
+  const attempts = eventsSinceLastClaim(events)
+  const attempt = attempts.findLast(e => e.type === "review-attempt")?.details
+  const binding = attempts.findLast(e => e.type === "review-request")?.details
+  if (process.env.BTRAIN_PEER_REVIEW !== "1" || !round.id || active?.id !== round.id || attempt?.attemptId !== round.id
+    || lane.status !== "needs-review" || lane.lastUpdated !== round.updated
+    || identity(active.reviewer) !== identity(actor) || identity(lane.reviewer) !== identity(actor)
+    || active.requestId !== binding?.requestId || !(Date.parse(attempt.deadline) > Date.now())
+    || binding.key !== bindingFor(repoRoot, config, lane, events, laneId).key) {
+    throw new Error("This review attempt ended or its inputs changed. Recheck the lane before continuing.")
+  }
+  await checkHead(repoRoot, binding)
+  return { attemptId: active.id, tier: active.tier, requestId: active.requestId, deadline: attempt.deadline }
+}
+
+function reviewerContext(lane, events, config, agentName) {
+  const authors = new Set([lane.owner, events.findLast(e => e.type === "claim")?.after?.owner].filter(Boolean))
+  for (const event of eventsSinceLastClaim(events)) {
+    if (event.before?.owner) authors.add(event.before.owner)
+    if (event.after?.owner) authors.add(event.after.owner)
+  }
+  if ([...authors].some(name => identity(name) === identity(agentName))) return null
+  const tier = tierOf(agentName, { config, authorLabs: authorLabs([...authors], config) })
+  return { tier, authors: [...authors] }
+}
+
+function authorizedAssignment(assignment, receipt, laneId, actor) {
+  if (assignment?.laneId !== laneId || identity(assignment.after?.reviewer) !== identity(actor) ||
+      receipt?.type !== "override-consumed" || receipt.laneId !== laneId ||
+      receipt.details?.action !== "same-lab-review" || !receipt.details.overrideId || !receipt.details.confirmedBy) return false
+  if (assignment.type === "claim") return assignment.details?.sameLabReviewOverride === receipt.details.overrideId
+  // A reviewer replacing itself leaves the owner responsible for repair.
+  // The override was consumed by the initiating reviewer, not the repair actor.
+  const initiator = assignment.details?.actingAgent ?? assignment.actor
+  return assignment.type === "update" && !!identity(receipt.actor) &&
+    identity(initiator) === identity(receipt.actor)
+}
+
+function requirePickupPermission({ config, actor, authors, laneId, events, request }) {
+  const { allowed, otherLab } = checkReviewerLab(config, { reviewer: actor, authorHistory: authors })
+  if (allowed) return
+  // Claim records the consumed ID. A reassignment spends its receipt immediately
+  // before the update. Neither permission survives another reviewer selection.
+  const index = events.findLastIndex(e => e.type === "claim" ||
+    (e.type === "review-attempt" && e.details?.changesReviewer) ||
+    (e.type === "update" && identity(e.before?.reviewer) !== identity(e.after?.reviewer)))
+  const prior = events[index]
+  const override = authorizedAssignment(prior, events[index - 1], laneId, actor)
+  const fallback = prior?.type === "review-attempt" && prior.laneId === laneId &&
+    prior.details.requestId === request.requestId && prior.details.head === request.head &&
+    prior.details.by === "btrain-system" && prior.details.opened === "dispatch" &&
+    prior.details.tier === "same-lab" && prior.details.reason === FALLBACK_REASONS.OTHER_LAB_UNAVAILABLE &&
+    identity(prior.details.reviewer) === identity(actor)
+  if (!override && !fallback) {
+    const refusal = sameLabReviewerRefusal({ reviewer: actor, otherLab, laneId, command: "handoff" })
+    throw new Error([refusal.message, refusal.reason, refusal.fix].join(" "))
+  }
+}
+
+// Called only under the handoff lock. The host supplies current repository
+// policy, never a caller-provided grant, tier, head or reviewer.
+export async function openManualAttempt({ repoRoot, laneId, readEvents, appendEvent, lane, config, actor, now }) {
+  if (!repoRoot) return null
+  // Never wait for a dispatcher under the handoff lock or recover its stale lease.
+  const reviews = join(resolveStateRoot(repoRoot), ".btrain", "reviews")
+  const lock = await acquireRequestLock(requestLockPath(reviews, laneId), { recoverStale: false })
+  if (!lock.acquired) return null
+  try {
+    const events = await readEvents()
+    const record = foldReviewRecord(events)
+    const open = activeAttempt(record)
+    if (open && !expiredPickup(events, open, now.getTime())) return null
+    const details = await manualAttempt({ repoRoot, config, lane, laneId, events, actor, now, record })
+    if (!details || !await lock.stillHeld()) return null
+    if (open) {
+      await appendEvent({ laneId, type: "review-attempt-ended", actor: lane.owner,
+        details: { attemptId: open.id, outcome: "stopped-at-max", detail: "attempt_max", by: "btrain-system" } })
+    }
+    if (details.tier === "same-lab" && record.sameLabChangeRequests >= SAME_LAB_CHANGE_REQUEST_LIMIT) {
+      await escalateSameLab(lane, record, event => appendEvent({ ...event, laneId }))
+      throw new Error(sameLabWarning)
+    }
+    await appendEvent({ laneId, type: "review-attempt", actor: lane.owner, details })
+    return details
+  } finally {
+    await lock.release()
+  }
+}
+
+async function manualAttempt({ repoRoot, config, lane, laneId, events, actor, now, record }) {
+  if (!repoRoot || !config || lane?.status !== "needs-review" || !lane.owner ||
+      !actor || identity(actor) !== identity(lane.reviewer) ||
+      !listConfiguredAgents(config).some(name => identity(name) === identity(actor))) return null
+  const history = eventsSinceLastClaim(events)
+  const requested = history.findLast(e => e.type === "review-request")
+  const request = requested?.details
+  if (!request?.requestId || requested.laneId !== laneId || pendingShutdown(events) ||
+      events.findLast(e => e.type === "claim")?.laneId !== laneId ||
+      record.attempts.some(a => a.requestId === request.requestId && a.verdict) ||
+      !/^[a-f0-9]{40}$/.test(request.head) || request.head !== lane.reviewHead ||
+      request.branch !== (lane.headBranch || "") ||
+      request.key !== bindingFor(repoRoot, config, lane, events, laneId).key) return null
+  const reviewer = reviewerContext(lane, events, config, actor)
+  if (!reviewer) return null
+  const { tier, authors } = reviewer
+  if (tier === "same-lab") {
+    requirePickupPermission({ config, actor, authors, laneId, events, request })
+  }
+  const { attemptMaxMs } = getReviewPolicy(config)
+  if (!(attemptMaxMs > 0)) return null
+  await checkHead(repoRoot, request)
+  return {
+    schema: 1, by: "btrain-system", opened: "pickup", attemptId: randomUUID(),
+    requestId: request.requestId, head: request.head, reviewer: lane.reviewer,
+    previousReviewer: lane.reviewer, changesReviewer: false, reason: "", tier,
+    lab: resolveAgentLab(config, actor), startedAt: now.toISOString(),
+    deadline: new Date(now.getTime() + attemptMaxMs).toISOString(),
+  }
+}
+
+export async function runAssignedReview({
+  repoRoot, config, laneId, lane, agentName, runner, timeoutMs, lock, readLane, readEvents,
+  underLock, append, launch, onEvent, now = Date.now,
+}) {
+  const events = await readEvents()
+  const binding = bindingFor(repoRoot, config, lane, events, laneId)
+  const reviewer = reviewerContext(lane, events, config, agentName)
+  if (!reviewer) throw new Error("A review attempt cannot run as a lane author.")
+  const { tier } = reviewer
+  const current = async () => {
+    const latest = await readLane()
+    return { ...latest, head: latest.reviewHead, branch: latest.headBranch }
+  }
+  const write = event => underLock(async () => {
+    const latest = await current()
+    const history = await readEvents()
+    if (event.type === "review-attempt-ended") {
+      if (activeAttempt(foldReviewRecord(history))?.id !== event.details.attemptId) return
+    } else {
+      if (latest.status !== "needs-review" || latest.lastUpdated !== lane.lastUpdated
+        || identity(latest.reviewer) !== identity(agentName) || !await lock.stillHeld()
+        || bindingFor(repoRoot, config, latest, history, laneId).key !== binding.key) {
+        throw new Error("The assigned peer review changed before dispatch.")
+      }
+      if (!runner.reviewReport) await checkHead(repoRoot, binding)
+    }
+    await append({ ...event, laneId })
+  })
+  const previous = eventsSinceLastClaim(events).findLast(e => e.type === "review-request")?.details
+  if (previous?.key === binding.key) onEvent("Resuming review request " + previous.requestId + ". Matching checks will be verified before reuse.")
+  const outcome = await runReviewRequest({
+    assigned: { reviewer: agentName, tier, binding, reason: "assigned" },
+    candidates: { [tier === "same-lab" ? "sameLab" : "otherLab"]: [agentName] },
+    lock, now, maxAttempts: 1, readLane: current, readEvents, writeEvent: write,
+    startAttempt: async details => {
+      const deadline = new Date(Date.parse(details.startedAt) + timeoutMs).toISOString()
+      await write({ type: "review-attempt", actor: lane.owner, details: {
+        ...details, schema: 1, by: "btrain-system", nonce: lock.nonce,
+        lab: resolveAgentLab(config, agentName), runner: runner.command, deadline,
+      } })
+    },
+    runAttempt: ({ attemptId }) => ({ exit: launch({ ...lane, attemptId }) }),
+  })
+  if (outcome.reason === ESCALATION_REASONS.SAME_LAB_LIMIT) throw new Error(sameLabWarning)
+  if (!outcome.result) throw new Error("Review dispatch stopped: " + outcome.outcome)
+  return outcome.result
+}

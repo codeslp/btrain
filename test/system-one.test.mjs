@@ -5,6 +5,78 @@ import {
   readSystemOneRuntimeConfig,
 } from "../src/brain_train/system-one.mjs"
 
+describe("Jev model fallback", () => {
+  const request = { state: "sample", questions: { signal: { type: "noul", instructions: "Is this feedback?" } } }
+  const valid = () => new Response(JSON.stringify({ answers: { signal: true } }))
+
+  async function exercise(first, { model, second = valid, timeoutMs } = {}) {
+    const bodies = []
+    const client = createSystemOneClient({
+      apiKey: "fixture", model, timeoutMs,
+      fetchImpl: async (_url, options) => {
+        bodies.push(JSON.parse(options.body))
+        return (bodies.length === 1 ? first : second)(options)
+      },
+    })
+    const result = await client.decide(request)
+    return { result, bodies, models: bodies.map(body => body.model) }
+  }
+
+  it("tries the alias first and sends the same request to the pinned fallback once", async () => {
+    for (const fail of [
+      ...[400, 404, 408, 422].map(status => () => new Response("", { status })),
+      () => new Response("", { status: 503 }),
+      () => new Response("malformed"),
+      () => { throw new Error("offline") },
+    ]) {
+      const { result, bodies, models } = await exercise(fail)
+      assert.deepEqual(models, ["jev-latest", "jev-1.14.0"])
+      assert.deepEqual(bodies[1], { ...bodies[0], model: "jev-1.14.0" })
+      assert.equal(result.ok, true)
+      assert.equal(result.model, "jev-1.14.0")
+    }
+  })
+
+  it("stops after success or two failures and preserves explicit model pins", async () => {
+    assert.deepEqual((await exercise(valid)).models, ["jev-latest"])
+    const fail = () => new Response("", { status: 500 })
+    const both = await exercise(fail, { second: fail })
+    assert.deepEqual(both.models, ["jev-latest", "jev-1.14.0"])
+    assert.equal(both.result.reason, "provider-error")
+    for (const model of ["jev-1.14.0", "custom"]) {
+      assert.deepEqual((await exercise(fail, { model })).models, [model])
+    }
+    for (const status of [307, 401, 403, 429]) {
+      assert.deepEqual((await exercise(() => new Response("", { status }))).models, ["jev-latest"])
+    }
+  })
+
+  it("does not retry rejected credentials or size limits when cleanup hangs", async () => {
+    for (const status of [401, 200]) {
+      const first = () => new Response(new ReadableStream({ cancel: () => new Promise(() => {}) }), {
+        status, headers: { "content-length": "2000000" },
+      })
+      const { result, models } = await exercise(first, { timeoutMs: 200 })
+      assert.deepEqual(models, ["jev-latest"])
+      assert.equal(result.reason, status === 401 ? "authentication-error" : "invalid-response")
+    }
+  })
+
+  it("aborts a stalled alias and spends only the remaining deadline on the fallback", async () => {
+    let aborted = false
+    const stall = ({ signal }) => new Promise(() => {
+      signal.addEventListener("abort", () => { aborted = true })
+    })
+    const { models, result } = await exercise(stall, { timeoutMs: 500 })
+    assert.ok(aborted)
+    assert.deepEqual(models, ["jev-latest", "jev-1.14.0"])
+    assert.equal(result.ok, true)
+    const timeout = await exercise(stall, { timeoutMs: 200, second: stall })
+    assert.equal(timeout.result.reason, "timeout")
+    assert.deepEqual(timeout.models, ["jev-latest", "jev-1.14.0"])
+  })
+})
+
 describe("System One runtime configuration", () => {
   it("defaults to feedback assist and reports missing credentials explicitly", () => {
     assert.deepEqual(readSystemOneRuntimeConfig({}), {
@@ -148,18 +220,17 @@ describe("System One client", () => {
   })
 
   it("cancels a non-success response body before returning the HTTP error", async () => {
-    let cancelled = false
-    const stream = new ReadableStream({
-      pull(controller) {
-        controller.enqueue(new TextEncoder().encode("still failing"))
-      },
-      cancel() {
-        cancelled = true
-      },
-    })
+    let cancelled = 0
     const client = createSystemOneClient({
       apiKey: "configured-test-key",
-      fetchImpl: async () => new Response(stream, { status: 503 }),
+      fetchImpl: async () => new Response(new ReadableStream({
+        pull(controller) {
+          controller.enqueue(new TextEncoder().encode("still failing"))
+        },
+        cancel() {
+          cancelled++
+        },
+      }), { status: 503 }),
     })
 
     const result = await client.decide({
@@ -168,7 +239,7 @@ describe("System One client", () => {
     })
 
     assert.equal(result.reason, "provider-error")
-    assert.equal(cancelled, true)
+    assert.equal(cancelled, 2)
   })
 
   it("rejects requests outside the documented question limits before transport", async () => {

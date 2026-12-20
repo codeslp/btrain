@@ -2,7 +2,7 @@
 
 **A Kanban board with mandatory peer review gates and mechanical integrity enforcement, designed for concurrent AI agents.**
 
-btrain coordinates Claude Code, Codex, Gemini, and other AI agents working in the same repo. Lanes are WIP-limited work items moving through status columns (`idle` -> `in-progress` -> `needs-review` -> `ready-for-pr` -> `pr-review` -> `ready-to-merge` -> `resolved`), with feedback loops (`changes-requested`, `repair-needed`) that route work back to the writer or escalate to a human. Work is pulled, not pushed — agents claim lanes when capacity opens. File locks provide branch-level isolation whether agents share one worktree or each work in a linked worktree; lane state is shared across every worktree of a repository. A watchdog auto-detects invalid state transitions, every active lane carries a structured delegation packet, and every handoff requires structured reviewer context (files changed, verification run, review asks) — essentially a PR description plus a worker contract built into the workflow.
+btrain coordinates Claude Code, Codex, Gemini, and other AI agents working in the same repo. Lanes track work items moving through status columns (`idle` -> `in-progress` -> `needs-review` -> `ready-for-pr` -> `pr-review` -> `ready-to-merge` -> `resolved`), with feedback loops (`changes-requested`, `repair-needed`) that route work back to the writer or escalate to a human. Agents claim lanes on demand. File locks provide branch-level isolation whether agents share one worktree or each work in a linked worktree; lane state is shared across every worktree of a repository. A watchdog auto-detects invalid state transitions, every active lane carries a structured delegation packet, and every handoff requires structured reviewer context (files changed, verification run, review asks) — essentially a PR description plus a worker contract built into the workflow.
 
 The closest human equivalent: a team using a Kanban board where every card requires a PR approval before moving to "done", with automated integrity enforcement that a human board can't provide.
 
@@ -37,6 +37,26 @@ lane. If every lane is occupied, btrain creates a reusable overflow lane in
 shared handoff state. File locks still apply. Use `--task-key` with a ticket
 or work ID to catch duplicate claims when the title changes. Claims without
 a shared task key use the normalized title to detect duplicates.
+
+```bash
+btrain handoff claim --task "Refresh the onboarding guide" --owner codex --files "docs/onboarding.md"
+```
+
+Use the returned lane ID for updates and review. The configured lane count
+sets the initial pool. It places no limit on concurrent claims.
+
+- `btrain handoff` and `btrain status` summarize free lanes and show active
+  work. After three days without a handoff update, check with the owner.
+  Age alone never releases a lock or archives work.
+- Completed overflow lanes move automatically to
+  `.btrain/history/overflow-<id>.md` after final resolution. Configured lanes
+  stay in place. Locks, pending overrides or inconsistent completion records
+  defer cleanup. The next claim retries eligible leftovers.
+- Use `--all` to include idle, resolved and archived lanes, or `--lane <id>`
+  to inspect one. `status --json` returns the full live roster by default.
+  Add `--all` to include archives. A new burst can reuse an archived ID.
+  Its packet returns to the live roster and the lane event log continues.
+  Adding agents reserves existing overflow IDs, including archived ones.
 
 PR flow is opt-in per repo:
 
@@ -343,7 +363,7 @@ Pre-flight readiness checks (`btrain-chat status` or `GET /api/btrain/readiness`
 
 ## Lanes and Agents
 
-Lane count = `len(active agents)` x `per_agent`:
+The default starting pool has `len(active agents) × per_agent` lanes. Claims can grow beyond it.
 
 ```
 1 agent,  per_agent=3  -->  lanes a, b, c

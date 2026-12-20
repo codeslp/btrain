@@ -21,10 +21,10 @@
 // Only `cli.mjs` calls it. Code that calls `checkHandoff` from inside btrain,
 // such as the startup snapshot, writes nothing.
 //
-// Opening an attempt for a reviewer that was not dispatched (`opened:
-// pickup`) is WS5 step 6 and is not done here: with no open attempt, this
-// module writes nothing.
+// WS5 step 6 is opt-in. Until the host connects manual verdict binding,
+// calls without manualPickup continue to signal only existing attempts.
 
+import { expiredPickup } from "./request.mjs"
 import { activeAttempt, foldReviewRecord } from "./record.mjs"
 
 /** Progress is written at most this often per attempt. A pickup counts. */
@@ -77,7 +77,7 @@ function planReviewActivity({ kind, agentName, lane, events, now }) {
 
   if (status === "needs-review") {
     const attempt = activeAttempt(record)
-    if (!attempt || keyOf(attempt.reviewer) !== agent) return null
+    if (!attempt || keyOf(attempt.reviewer) !== agent || expiredPickup(events, attempt, nowMs)) return null
     if (kind === "pickup") {
       if (attempt.pickedUpAt) return null
       return { type: "review-pickup", details: { attemptId: attempt.id, at } }
@@ -108,6 +108,8 @@ export async function recordReviewActivity({
   laneId,
   kind,
   identity,
+  attemptId,
+  manualPickup,
   withLaneLock,
   readLane,
   readEvents,
@@ -122,7 +124,15 @@ export async function recordReviewActivity({
   return withLaneLock(async () => {
     const lane = await readLane()
     const events = await readEvents()
-    const planned = planReviewActivity({ kind, agentName: identity.agentName, lane, events, now: now() })
+    if (attemptId && activeAttempt(foldReviewRecord(events))?.id !== attemptId) return NOTHING
+    const at = now()
+    let planned = planReviewActivity({ kind, agentName: identity.agentName, lane, events, now: at })
+    if (!planned && manualPickup && kind === "pickup" && !attemptId) {
+      const { openManualAttempt } = await import("./continuity.mjs")
+      const details = await openManualAttempt({ ...manualPickup, lane, laneId, readEvents, appendEvent, actor: identity.agentName, now: at })
+      if (!details) return NOTHING
+      planned = { type: "review-pickup", details: { attemptId: details.attemptId, at: details.startedAt } }
+    }
     if (!planned) return NOTHING
     const event = { laneId, type: planned.type, actor: identity.agentName, details: planned.details }
     await appendEvent(event)

@@ -29,7 +29,7 @@ This repo uses the `btrain` collaboration workflow.
 
 When `[lanes]` is enabled in `project.toml`, agents work concurrently on separate lanes:
 
-- Use `--lane <id>` (e.g. `a`, `b`, `c`, `d`, `e`, `f`) with `handoff claim|update|resolve`.
+- Omit `--lane` on `handoff claim` to let btrain choose or create a lane. Use the returned `--lane <id>` (e.g. `a`, `b`, `c`, `d`, `e`, `f`) with `handoff update` and `handoff resolve`.
 - Lock files with `--files "path/"` when claiming to prevent cross-lane collisions.
 - Run `btrain locks` to see active file locks.
 - When your lane is done locally, hand it to a peer reviewer while you continue on other work. In PR-flow repos, keep the lane locks through `ready-for-pr`, `pr-review`, and `ready-to-merge` until the PR merges or closes.
@@ -79,7 +79,7 @@ When the user or a workflow signal (handoff, lane status, delegation packet, rev
 - **pr-review** → run `btrain pr poll --lane <id> --apply`. After bot feedback, fix and commit the change, then send the lane through `needs-review`. After peer approval, push and relink the PR. Request bot review again with `btrain pr request-review --lane <id> --bots all`. The gate requires current peer approval or an audited `local-review` override consumed while the lane is in a PR status in this PR cycle. Grant after the lane enters a PR status. A new claim, change request, watchdog repair, any non-PR status snapshot after the grant, or a missing grant event retires the grant without authorization. This includes metadata-only updates at the same non-PR status. Owner or reviewer reassignment within the same claim preserves the grant only while the lane stays in a PR status. Obtain fresh human confirmation and run `btrain override grant --action local-review --lane <id> --requested-by <agent> --confirmed-by <human> --reason "..."` again.
 - **ready-to-merge** → merge the PR, then run `btrain pr poll --lane <id> --apply` so btrain final-resolves and releases locks.
 - **in-progress, you are owner** → keep working on the task. Only flip to `needs-review` after real completed work exists, reviewer context is filled in, and the `pre-handoff` skill has run.
-- **resolved or idle** → `btrain handoff claim --lane <id> --task "..." --owner "..." --reviewer "..."` and start working immediately.
+- **New work** → `btrain handoff claim --task "..." --owner "..." --reviewer "..." --files "..."` and start working immediately. The lane pool summarizes idle, resolved and archived lanes. Use `btrain handoff --all` for details.
 - `bth` in agent chat means the same thing: run `btrain handoff`, then do the work it points to. Never print status and stop.
 
 ## Handoff Gate

@@ -52,8 +52,9 @@ export async function readEnteredByPrPoll(repoRoot, laneId = "") {
  * (FR-5). A repository with lanes turned off has one state, the single
  * handoff, with the lane id "".
  */
-export async function readLaneStates(repoRoot) {
-  const config = await readProjectConfig(repoRoot)
+export async function readLaneStates(repoRoot, options = { includeArchived: true }) {
+  // A terminal resolve can archive the overflow packet before Slack delivers it.
+  const config = await readProjectConfig(repoRoot, options)
   const lanes = await readAllLaneStates(repoRoot, config)
   const states = lanes
     ? lanes.map((lane) => ({ ...lane, laneId: lane._laneId }))

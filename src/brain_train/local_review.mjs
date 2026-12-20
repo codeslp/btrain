@@ -3,6 +3,7 @@ import path from "node:path"
 import { BtrainError, appendWorkflowEvent, consumeOverride, detectCurrentAgent, getRepoPaths, listActiveOverrides, patchHandoff } from "./core.mjs"
 import { getReviewPolicy, parseDuration, stripTomlComment } from "./review/review-config.mjs"
 import { orderCandidates } from "./review/labs.mjs"
+import { reviewRound } from "./review/continuity.mjs"
 import { classifyProviderQuota } from "./review/runner-table.mjs"
 
 const PR_STATUSES = new Set(["ready-for-pr", "pr-review", "ready-to-merge"])
@@ -191,6 +192,7 @@ export function buildReviewerDispatchPrompt(basePrompt, { laneId = "" } = {}) {
         + `\`btrain handoff request-changes${laneArg}\`. Stop after recording the verdict, even if the lane shows another action.`
       : line
   ))
+  lines.unshift(`For reproducible local tests use \`btrain review check${laneArg} -- npm test\` or \`btrain review check${laneArg} -- node --test <files>\`. Repeat each command on retry to validate and reuse matching results. Use --fresh before -- to rerun. Run other checks directly.`)
   return [base, ...lines].filter(Boolean).join("\n")
 }
 
@@ -892,16 +894,16 @@ export async function assignBackupReviewer(repoRoot, { laneId = "", reviewer = "
  * The prompt one dispatch receives. A reviewer's turn carries the review
  * policy; a writer's turn is untouched.
  */
-export function dispatchPromptFor(loopPrompt, { laneId = "", status = "", reviewHead, reviewBase } = {}) {
+export function dispatchPromptFor(loopPrompt, { laneId = "", status = "", reviewHead, reviewBase, formal = "" } = {}) {
   if (status !== "needs-review") return loopPrompt
-  const prompt = buildReviewerDispatchPrompt(loopPrompt, { laneId })
+  const prompt = [buildReviewerDispatchPrompt(loopPrompt, { laneId }), formal].filter(Boolean).join("\n")
   if (!reviewHead || !reviewBase) return prompt
   return `${prompt}\nReview the pinned commits with \`git diff ${reviewBase}...${reviewHead}\`.`
 }
 
 export function codexPeerReviewArgs(args, { model, npx, repoRoot, prompt }) {
   const reasoning = args.find((arg) => /^model_reasoning_effort=(?:"(?:minimal|low|medium|high|xhigh)"|(?:minimal|low|medium|high|xhigh))$/.test(arg))
-  const reviewPrompt = prompt.split("\n").filter((line) => !line.startsWith("End this job")).join("\n")
+  const reviewPrompt = prompt.split("\n").filter((line) => !line.startsWith("End this job") && !line.startsWith("For reproducible local tests")).join("\n")
   return [
     ...(npx ? ["@openai/codex"] : []),
     "exec", "--json", "--sandbox", "read-only", "--ignore-user-config", "--ignore-rules",
@@ -972,7 +974,7 @@ export function requirePrOwner(config, lane, { command, actor, allow, flag }) {
 
 export function validateDispatchedVerdict(current, actor) {
   if (process.env.BTRAIN_PEER_REVIEW !== "1") return
-  if (current.status !== "needs-review" || current.lastUpdated !== process.env.BTRAIN_PEER_REVIEW_ROUND
+  if (current.status !== "needs-review" || current.lastUpdated !== reviewRound().updated
     || String(current.reviewer || "").trim().toLowerCase() !== String(actor || "").trim().toLowerCase()) {
     throw new BtrainError({
       message: "The dispatched peer review has ended.",
@@ -1034,9 +1036,10 @@ function runnerExitEvidence({ agent, executable, result }) {
  * loop's own table, asked about a lane in review, so one place keeps the
  * mapping.
  */
-async function dispatchCandidate(candidate, candidateLane, { laneId, runners, onEvent }) {
+async function dispatchCandidate(candidate, candidateLane, { laneId, runners, onEvent, repoRoot, config }) {
+  const formal = await (await import("./formal/index.mjs")).guidance(repoRoot, config, laneId, candidateLane)
   const runner = runners.resolve(candidate, {
-    prompt: buildReviewerDispatchPrompt(runners.loopPrompt, { laneId }),
+    prompt: [buildReviewerDispatchPrompt(runners.loopPrompt, { laneId }), formal].filter(Boolean).join("\n"),
     permissionPhase: runners.permissionPhase({ ...candidateLane, status: "needs-review" }),
     peerReview: true,
   })
@@ -1129,7 +1132,7 @@ export async function driveReviewerOutage(repoRoot, config, {
     const snapshot = await readLane()
     const raced = await stopForVerdict(snapshot, candidate)
     if (raced) return raced
-    const attempt = await dispatchCandidate(candidate, snapshot, { laneId, runners, onEvent })
+    const attempt = await dispatchCandidate(candidate, snapshot, { laneId, runners, onEvent, repoRoot, config })
     if (!attempt.ran) {
       onEvent(`the fallback needs an observed exit from ${candidate}: ${attempt.reason}`)
       return { evidence: true, activated: false, reason: attempt.reason, reassigned, originalReviewer }

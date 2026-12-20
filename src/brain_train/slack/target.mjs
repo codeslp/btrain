@@ -26,6 +26,7 @@ export async function deliveryTarget(repoRoot, config, { env = process.env } = {
   const options = getSlackOptions(config)
   return {
     stateRoot,
+    pilotRoot: env.BTRAIN_SLACK_PILOT_ROOT === stateRoot ? stateRoot : "",
     slackDir: path.join(stateRoot, ".btrain", "slack"),
     homeDir: btrainHome(env),
     token: credentials.token || "",
@@ -49,6 +50,7 @@ export async function deliveryTarget(repoRoot, config, { env = process.env } = {
 export function deliverToTarget(target, { readLanes, fetchImpl = globalThis.fetch, budgetMs, refresh = false, now } = {}) {
   return deliver({
     slackDir: target.slackDir,
+    pilotRoot: target.pilotRoot,
     repo: { path: target.stateRoot, name: target.context.repoName },
     channel: target.channel,
     token: target.token,

@@ -11,6 +11,7 @@ sample.
 | --- | --- | --- | --- |
 | `codex-usage-limit.txt` | `codex` | `tool_unavailable` (quota) | The turn error the Codex CLI recorded in its local session log on 2026-11-23, when the account was out of usage. Copied verbatim, including the curly apostrophe. |
 | `codex-turn-failed-usage-limit.txt` | `codex` (codex-cli 0.162.1) | `tool_unavailable` (quota) | The same captured message, in the terminal event shape the installed CLI serializes: `turn.failed` with an error object that has **no** `codex_error_info`. The shape comes from the pinned upstream source — `codex-rs/exec/src/exec_events.rs` (`ThreadErrorEvent` holds only `message`) and `codex-rs/exec/src/event_processor_with_jsonl_output.rs` (`TurnStatus::Failed`) at `rust-v0.162.1` — and the same shape appears in a captured exec JSONL quota incident, <https://github.com/character-ai/larch/issues/3390>. The message is verbatim from `codex-usage-limit.txt`; the envelope around it is reconstructed from those two sources, not captured on this machine. |
+| `claude-session-limit.txt` | `claude` | `tool_unavailable` (quota) | Final progress line of a local Claude review on 2026-12-16, immediately before exit 1. The dispatch wrapper indentation is omitted. Used for request routing only. |
 | `claude-not-logged-in.txt` | `claude` | `tool_unavailable` (authentication) | The `result` text of `claude -p --output-format json` run with an empty config directory on 2026-09-02 (`is_error: true`). |
 | `cursor-weekly-usage-limit.txt` | `agent` (Cursor CLI 2026.12.01-2cce722) | `tool_unavailable` (quota) | The line the Cursor CLI wrote **on stderr** before exit 1 on this machine on 2026-12-02, when the weekly limit was reached. Copied verbatim. A probe with `agent -p --mode ask --trust --output-format stream-json` put only JSON system/init and user events on stdout. |
 | `cursor-usage-limit-forum.txt` | `agent` (Cursor CLI) | `tool_unavailable` (quota) | The first line reported in <https://forum.cursor.com/t/cursor-agent-cli-limit-hit/128577>. A second wording of the same limit, kept because the CLI prints either one. |
@@ -42,7 +43,6 @@ evidence; if a release makes that the normal exit, capture it here first.
 
 No sample exists yet for:
 
-- a Claude quota message;
 - a refusal (`policy_blocked`) from any runner;
 - a Gemini message of any class;
 - the Codex `model_not_found` error (the plan names it, but only a config
