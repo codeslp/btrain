@@ -19,9 +19,13 @@ sequence `pre-handoff` step 5 gives, so writer and reviewer use the same command
 1. Operator, once, in an unscoped session: `btrain formal doctor`.
 2. Writer, on the final commit: `final=$(git rev-parse HEAD)`. In an unscoped session, run
    `btrain formal assess --lane <id> --base <Base> --head "$final"` to list the finding IDs.
-   A lane-locked session (`BTRAIN_LANE_LOCKED=1`, as the loop dispatches) cannot run `assess`;
-   skip it there, because the needs-review transition assesses the committed diff (step 4).
-3. Writer, for each finding ID an unscoped assessment reports:
+   A lane-locked session (`BTRAIN_LANE_LOCKED=1`, as the loop dispatches) cannot run `assess`,
+   and its `show` returns only a summary, so it cannot list finding IDs. Run steps 2 and 3 from
+   an unscoped session as the lane owner, or record the missing decisions as a `--gap`; the
+   needs-review transition still assesses the committed diff (step 4).
+3. Writer, while the lane is `in-progress` (btrain accepts `decide` only from the owner of an
+   `in-progress` lane, so move a `changes-requested` lane back to `in-progress` first), for each
+   finding ID the assessment reports:
    `btrain formal decide --lane <id> --contract <finding-id> --action <model|covered|defer|ordinary> --head "$final"`
    (with `--source` and `--heading` for `model`, and `--reason` and `--revisit` for the others).
    A decision is valid only on its commit, so repeat steps 2 and 3 after any further commit.
