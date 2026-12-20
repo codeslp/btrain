@@ -360,6 +360,8 @@ async function runReal(repo, cmd, actor) {
       )
     case "dropRegistry":
       return dropLaneRegistry(repo, cmd.lane)
+    case "seedStatus":
+      return seedLaneStatus(repo, cmd.lane, cmd.status)
     case "doctorRepair":
       return doctor({ repoRoot: repo, repair: true, skipFeedback: true })
     default:
@@ -398,6 +400,8 @@ function applyModel(model, cmd, actor) {
       return model.metadata({ lane: cmd.lane, actor })
     case "dropRegistry":
       return model.dropRegistry(cmd)
+    case "seedStatus":
+      return model.seedStatus(cmd)
     case "doctorRepair":
       return model.doctorRepair()
     default:
@@ -417,12 +421,14 @@ const CANDIDATE_REASON_LABELS = new Map([
   // source of L6 and L10) are enforced since 2026-10-13 (README ledger entry
   // 13). Entry 16 covers all remaining L10 sources. Acceptance is an unknown
   // divergence and fails the run. `approve-uncovered-lane` (L9, retired by
-  // spec 023 WS3, ledger entry 14) is not a candidate either.
+  // spec 023 WS3, ledger entry 14) is not a candidate either, nor are the
+  // PR-flow entry reasons — `ready-for-pr-entry-requires-reviewer`,
+  // `pr-review-from-invalid-status`, `pr-review-requires-owner`,
+  // `pr-review-requires-linked-pr` and `ready-to-merge-requires-clear-bots` —
+  // which L4's retired target slices enforce since ledger entry 18.
   ["metadata-update-requires-lane-agent", "metadata-actor-unchecked"],
   ["resolve-from-pr-flow-status", "resolve-from-pr-flow"],
   ["needs-review-from-invalid-status", "update-source-status"],
-  ["pr-review-from-invalid-status", "update-source-status"],
-  ["ready-to-merge-requires-clear-bots", "update-source-status"],
   ["repair-from-inactive", "update-source-status"],
   ["in-progress-from-invalid-status", "update-source-status"],
   ["no-linked-pr", "pr-outcome-source-status"],
@@ -839,10 +845,11 @@ test(
         return update?.details?.["transition-advisory"] || ""
       }
 
-      // No evidence: an advisory legacy row carries the write.
+      // No evidence: nothing carries the write since spec 023 WS3 retired the
+      // L4 slice that used to.
       await handOff("x")
-      await approveAsOwner("x")
-      assert.ok(await lastAdvisory("x"), "without evidence the owner's approval is recorded as advisory")
+      await assert.rejects(approveAsOwner("x"), { rowId: "L4" })
+      assert.equal((await readAllLaneStates(repo, config)).find((lane) => lane._laneId === "x").status, "needs-review")
 
       // A current evidenced fallback: designated row 21 carries it instead.
       await handOff("y")
@@ -875,6 +882,17 @@ test(
   },
 )
 
+// A PR-flow snapshot with no designated transition behind it: the state an
+// older btrain could leave in a handoff file.
+async function seedLaneStatus(repo, lane, status) {
+  const file = path.join(repo, ".claude", "collab", `HANDOFF_${lane.toUpperCase()}.md`)
+  const content = await fs.readFile(file, "utf8")
+  const start = content.indexOf("## Current")
+  assert.ok(start >= 0, "the handoff file has a Current section")
+  await fs.writeFile(file, content.slice(0, start)
+    + content.slice(start).replace(/^Status: .*$/m, `Status: ${status}`))
+}
+
 // Compatibility witness: terminal PR outcomes accept an explicit --pr even
 // when a legacy status update reached a PR-flow state without persisting the
 // PR number on the lane. resolveHandoff must receive that supplied linkage.
@@ -900,15 +918,10 @@ test(
       await asAgent("beta", () =>
         resolveHandoff(repo, { lane: "x", actor: "beta", summary: "peer approval" }),
       )
-      // Reproduce an old unlinked PR snapshot after local approval.
-      await asAgent("alpha", () =>
-        patchHandoff(repo, {
-          lane: "x",
-          actor: "alpha",
-          status: "ready-to-merge",
-          "no-dispatch": true,
-        }),
-      )
+      // Reproduce an old unlinked PR snapshot after local approval. No write
+      // produces it now that spec 023 WS3 retired the L4 target slice, so the
+      // witness seeds the handoff file the old one would have left.
+      await seedLaneStatus(repo, "x", "ready-to-merge")
 
       await asAgent("alpha", () =>
         applyPrStatusToHandoff(
@@ -1808,9 +1821,11 @@ test(
 // Exercise the normal path as well as the unlinked advisory entry.
 for (const [entry, steps] of Object.entries({
   linked: sameStatusPaths["ready-to-merge"],
-  // Enter through an approved lane before linking a PR. This still
-  // exercises the owner check after premature merge updates are retired.
-  unlinked: [...toPrReview.slice(0, 2), { t: "update", lane: "x", actorSel: "owner", status: "ready-to-merge" }],
+  // An approved lane that reached merge readiness without a linked PR. No
+  // command writes that now (spec 023 WS3 retired L4's `ready-to-merge`
+  // target slice), so the witness seeds the snapshot an older btrain left
+  // and keeps checking the owner rule `requirePrOwner` applies there.
+  unlinked: [...toPrReview.slice(0, 2), { t: "seedStatus", lane: "x", status: "ready-to-merge" }],
 })) {
   for (const actorSel of ["reviewer", "third"]) {
     test(`plain resolve from ready-to-merge requires the owner (${entry}, ${actorSel})`, { skip: !ENABLED }, async () => {

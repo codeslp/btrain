@@ -23,10 +23,12 @@ const PRIMARY_STATUSES_BY_ACTION = Object.freeze({
 // `enforced` is the spec 015 FR-5 retirement record of a legacy row: null
 // while the whole row is in its advisory window, "$all" once the row is
 // retired, or the list of source statuses whose slice is retired while the
-// rest of the row stays advisory. The fourth form, "$update-actor", retires
-// only the L4 slices matched by unauthorizedUpdate. legacyRowEnforced leaves
-// it unmatched so advisoryRowId still records other L4 writes.
-// applyTransition rejects retired matches.
+// rest of the row stays advisory. The fourth form is a record of slices,
+// `{ sources, targets, actor }` (spec 023 WS3): `targets` retires the entry
+// into those statuses, and `actor` names the predicate that picks out the
+// retired actor violations inside the slices still in advisory mode.
+// legacyRowEnforced leaves every other slice unmatched so advisoryRowId
+// still records it. applyTransition rejects retired matches.
 function row(id, action, event, from, to, actor, guard, locks, owner, state, kind = "contract", enforced = null) {
   const primary = Object.freeze([...(PRIMARY_STATUSES_BY_ACTION[action] || [])])
   return Object.freeze({ id, action, event, from, to, actor, guard, locks, owner, state, kind, primary, enforced })
@@ -67,7 +69,11 @@ export const TRANSITION_ROWS = Object.freeze([
   // L6 also rejects unauthorized file updates on active lanes.
   row("L2", "legacy", "handoff resolve", ["idle"], "resolved", "any", "none", "none", "forbidden by 002 CLI Commands", "enforced", "legacy", "$all"),
   row("L3", "legacy", "handoff update --status", ACTIVE_STATUSES, "needs-review", "any", "actor unchecked", "retain", "forbidden by 005 FR-5 and FR-7", "advisory", "legacy", ["in-progress", "changes-requested"]),
-  row("L4", "legacy", "handoff update --status", "$any", "$any", "any", "valid status", "per target", "forbidden by 002 and 014", "advisory", "legacy", "$update-actor"),
+  // spec 023 WS3 (T013, T015): L4 no longer carries a lane into the PR flow.
+  // Rows 4, 7, 12 and 21 are its only entries, and `checkLocalReview`'s
+  // explicit `--allow-pr` delegate keeps the initial link it already had.
+  // The FR-5 registry audit of 2026-12-20 is ledger entry 18.
+  row("L4", "legacy", "handoff update --status", "$any", "$any", "any", "valid status", "per target", "forbidden by 002 and 014", "advisory", "legacy", { targets: PR_FLOW_STATUSES, actor: "$update-actor" }),
   row("L5", "legacy", "pr-poll", "$any", "$any", "system", "linked PR or stale locks", "retain", "forbidden by 002 PR-flow states", "advisory", "legacy", ["in-progress", "needs-review"]),
   row("L6", "legacy", ["handoff update --files", "doctor repair"], "$any", "$same", "any", "current behavior", "replace or release", "forbidden by 014 rescope and resync designations (Q2)", "enforced", "legacy", ["idle", ...ACTIVE_STATUSES]),
   row("L7", "legacy", "handoff resolve", ["repair-needed"], "resolved", "any", "row 15 guard unmet", "release", "forbidden by 006 FR-29", "enforced", "legacy", "$all"),
@@ -265,11 +271,28 @@ export class TransitionRejection extends Error {
   }
 }
 
-function legacyRowEnforced(row, status) {
+function legacyRowEnforced(row, state = {}, input = {}) {
   if (!row || row.kind !== "legacy" || !row.enforced) return false
   if (row.enforced === "$all") return true
-  return asArray(row.enforced).includes(status)
+  const status = state.status
+  if (Array.isArray(row.enforced)) return row.enforced.includes(status)
+  const { sources = [], targets = [], actor = "" } = row.enforced
+  if (sources.includes(status)) return true
+  if (actor === "$update-actor" && unauthorizedUpdate(state, input)) return true
+  // A target slice retires the entry into that status. An identity update
+  // leaves the lane where it is and keeps row 19, and the delegated initial
+  // link stays the exception spec 015 records for row 7.
+  const target = input.to ?? status
+  return target !== status && targets.includes(target) && !delegatedInitialLink(state, input)
 }
+
+// spec 023 WS3 (T013): one fix for each retired L4 target slice, naming the
+// designated row that owns the entry.
+const PR_FLOW_ENTRY_FIXES = Object.freeze({
+  "ready-for-pr": "Ask the lane's recorded reviewer to approve it: btrain handoff resolve --lane <id>. Only a current evidenced reviewer outage admits the owner (spec 015 row 21).",
+  "pr-review": "Link the PR as the lane owner from ready-for-pr: btrain pr create --lane <id>. After PR feedback the owner returns the lane with btrain handoff update --lane <id> --status pr-review.",
+  "ready-to-merge": "Complete peer review, link the PR and use btrain pr poll --apply.",
+})
 
 function enforcedRejection(row, state, event, input) {
   const from = state.status || "idle"
@@ -287,9 +310,8 @@ function enforcedRejection(row, state, event, input) {
     L11: "Have the owner or reviewer close the unlinked lane.",
     L12: state.status === "idle" ? "Claim the lane before updating its metadata." : "Ask the owner or reviewer to update the lane metadata.",
     L3: "Have the lane owner request peer review.",
-    L4: target === "ready-to-merge"
-      ? "Complete peer review, link the PR and use btrain pr poll --apply."
-      : from === "repair-needed" ? repairFix : "Ask the owner to update the lane.",
+    L4: PR_FLOW_ENTRY_FIXES[target !== from ? target : ""]
+      || (from === "repair-needed" ? repairFix : "Ask the owner to update the lane."),
     L10: from === "resolved"
       ? "A resolved lane cannot be reassigned. Start a new claim with btrain handoff claim."
       : "Reassign only before PR linkage. Only the owner may transfer ownership. Choose a distinct reviewer who has not authored this claim. Clear any repair first through the repair owner, system or audited override.",
@@ -308,15 +330,19 @@ function enforcedRejection(row, state, event, input) {
   }
 }
 
+// checkLocalReview passes the explicit --allow-pr decision for an initial link.
+function delegatedInitialLink(state, input) {
+  return state.status === "ready-for-pr" && input.to === "pr-review"
+    && !!input.prFlowEnabled && !!input.prLinked && input.prDelegate === true
+}
+
 // Retire only actor violations. Other L4 legacy transitions keep their
 // independent advisory window. An identity update still belongs to row 19.
 function unauthorizedUpdate(state, input) {
   if (input.to === "in-progress" && state.status === "repair-needed") {
     return !actorMatches("repair-owner, system, or override", state, input.actor, input)
   }
-  // checkLocalReview passes the explicit --allow-pr decision for an initial link.
-  if (state.status === "ready-for-pr" && input.to === "pr-review"
-    && input.prFlowEnabled && input.prLinked && input.prDelegate === true) return false
+  if (delegatedInitialLink(state, input)) return false
   const resume = state.status === "changes-requested" && input.to === "in-progress"
   const link = input.to === "pr-review" && (state.status === "ready-for-pr"
     || (state.status === "changes-requested" && input.prLinked && input.prFlowChangesRequested))
@@ -397,7 +423,7 @@ export function blocksAuthorityRollout(id, event) {
   if (![actor, before.owner].every(value => typeof value === "string" && value.trim())) return true
   if (event.details?.requestedStatus && event.details.requestedStatus !== after.status) return true
   if (id === "L3") {
-    return after.status !== "needs-review" || (legacyRowEnforced(TRANSITION_ROWS.find(row => row.id === id), before.status)
+    return after.status !== "needs-review" || (legacyRowEnforced(TRANSITION_ROWS.find(row => row.id === id), before, { to: after.status })
       && !authorizedReviewRequest(event))
   }
   if (before.status === "repair-needed" && typeof before.repairOwner !== "string") return true
@@ -416,9 +442,7 @@ export function applyTransition(state, event, input = {}) {
   if (!candidate) {
     throw new Error(`No transition row matches ${event}: ${current.status || "(unknown)"} -> ${target || "(unknown)"}`)
   }
-  const prematureMerge = candidate.id === "L4" && target === "ready-to-merge"
-    && ["in-progress", "needs-review"].includes(current.status)
-  if (prematureMerge || legacyRowEnforced(candidate, current.status) || (candidate.enforced === "$update-actor" && unauthorizedUpdate(current, input))) {
+  if (legacyRowEnforced(candidate, current, input)) {
     throw new TransitionRejection(enforcedRejection(candidate, current, event, input))
   }
   return {
@@ -439,7 +463,7 @@ export function applyTransition(state, event, input = {}) {
 export function advisoryRowId(row, state = {}, input = {}) {
   if (!row || row.kind !== "legacy") return ""
   // A retired slice never reaches a caller (applyTransition rejects it).
-  if (legacyRowEnforced(row, state.status)) return ""
+  if (legacyRowEnforced(row, state, input)) return ""
   const target = input.to ?? state.status
   // spec 006 FR-29: the only exits from repair-needed are RepairClear (row
   // 14) and RepairResolve (row 15). Any legacy status change leaving

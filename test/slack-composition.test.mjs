@@ -6,10 +6,26 @@
 import { after, describe, it } from "node:test"
 import assert from "node:assert/strict"
 import fs from "node:fs/promises"
+import { applyPrStatusToHandoff } from "../src/brain_train/pr-flow.mjs"
 import { CHANNEL, claimArgs, createSlackRepo, needsReviewArgs, OPERATOR, outboxFiles } from "./helpers/slack-cli-repo.mjs"
 
 const roots = []
 after(async () => Promise.all(roots.map((root) => fs.rm(root, { recursive: true, force: true }))))
+
+// The in-process poll runs as the lane owner against the fixture's own home.
+async function withAgentEnv(fixture, fn) {
+  const previous = { BRAIN_TRAIN_HOME: process.env.BRAIN_TRAIN_HOME, BTRAIN_AGENT: process.env.BTRAIN_AGENT }
+  process.env.BRAIN_TRAIN_HOME = fixture.home
+  process.env.BTRAIN_AGENT = "claude"
+  try {
+    return await fn()
+  } finally {
+    for (const [key, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[key]
+      else process.env[key] = value
+    }
+  }
+}
 
 describe("spec 024 composition: claim to merge", () => {
   it("posts one card, a reply per step in its thread, and one pinned board", async () => {
@@ -26,10 +42,19 @@ describe("spec 024 composition: claim to merge", () => {
       { args: ["handoff", "resolve", "--lane", "a", "--summary", "Looks good", "--actor", "codex"], agent: "codex" },
       { args: ["handoff", "update", "--lane", "a", "--pr", "7", "--actor", "claude"] },
       { args: ["handoff", "update", "--lane", "a", "--status", "pr-review", "--actor", "claude"] },
-      { args: ["handoff", "update", "--lane", "a", "--status", "ready-to-merge", "--actor", "claude"] },
+      // Merge readiness comes from a cleared PR poll alone since spec 023 WS3
+      // retired the L4 shortcut, and polling talks to GitHub, so the poll's
+      // outcome is applied here. It queues its Slack entry like any other
+      // workflow event; the flush below delivers it through the fake.
+      { apply: { overall: "ready-to-merge", pr: { number: 7 }, bots: [{ id: "codex", state: "approved" }] } },
       { args: ["handoff", "resolve", "--lane", "a", "--summary", "Merged", "--actor", "claude"] },
     ]
-    for (const { args, agent } of steps) {
+    for (const { args, agent, apply } of steps) {
+      if (apply) {
+        await withAgentEnv(fixture, () =>
+          applyPrStatusToHandoff(fixture.repo, { lane: "a", pr: "7", actor: "claude" }, apply))
+        continue
+      }
       const result = await fixture.btrain(args, { agent })
       assert.equal(result.code, 0, `${args.join(" ")}\n${result.stderr}`)
     }

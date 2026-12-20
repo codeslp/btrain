@@ -73,8 +73,18 @@ async function withLaneAt(status, fn) {
         assert.equal(link.code, 0, `${link.stdout}\n${link.stderr}`)
       }
       if (status === "ready-to-merge") {
-        const clear = await btrain(["handoff", "update", "--lane", "a", "--status", "ready-to-merge", "--actor", "alpha"], { cwd: repo, home })
-        assert.equal(clear.code, 0, `${clear.stdout}\n${clear.stderr}`)
+        // `btrain pr poll --apply` is the only route to merge readiness since
+        // spec 023 WS3 retired the L4 target slice, and it needs GitHub, so
+        // the lane snapshot is seeded. These fixtures cover the lock TTL on a
+        // PR-flow lane, not how the lane reached that status.
+        const file = path.join(repo, ".claude", "collab", "HANDOFF_A.md")
+        const content = await fs.readFile(file, "utf8")
+        const current = content.indexOf("## Current")
+        assert.ok(current >= 0, "the handoff file has a Current section")
+        await fs.writeFile(
+          file,
+          content.slice(0, current) + content.slice(current).replace(/^Status: .*$/m, "Status: ready-to-merge"),
+        )
       }
       if (status === "changes-requested") {
         const round = await btrain(["handoff", "update", "--lane", "a", "--status", "changes-requested", "--reason-code", "pr-review-feedback", "--pr", "7", "--actor", "alpha"], { cwd: repo, home })

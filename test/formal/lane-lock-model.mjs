@@ -332,6 +332,15 @@ export class LaneLockModel {
     return this.#accept()
   }
 
+  // A status an older btrain left in a handoff file, with no command behind
+  // it: spec 023 WS3 retired L4's PR-flow target slices, so a witness that
+  // needs such a lane states it instead of building it. Fixtures only; the
+  // generator never draws this.
+  seedStatus({ lane, status }) {
+    this.lane(lane).status = status
+    return this.#accept()
+  }
+
   // spec 006 FR-2 lock/status resync with the spec 014 rescope/resync split
   // (spec 015 row 17; Q2 Option B): `btrain doctor --repair` restores
   // coverage for the handoff's recorded set only while the lane is
@@ -440,14 +449,30 @@ export class LaneLockModel {
     }
     if (s.status === status && actor !== s.owner && actor !== s.reviewer) return this.#reject("metadata-update-requires-lane-agent")
 
+    // patchHandoff reads the lane's handoff file before it runs the gate.
+    if (this.mode === "implementation" && !s.fileExists) return this.#reject("no-handoff-file")
 
-    if (status === "ready-to-merge" && ["in-progress", "needs-review"].includes(s.status)) {
-      return this.#reject("ready-to-merge-requires-clear-bots")
+    // spec 023 WS3 (spec 015 L4's PR-flow target slices retired, README
+    // ledger entry 18): no `handoff update --status` enters the PR flow
+    // outside rows 7 and 12. Row 4 (the reviewer's approval) and row 21 (the
+    // evidenced fallback) have their own operations, so both modes share
+    // these rules and they sit ahead of the implementation mirror.
+    if (status !== s.status && PR_FLOW_STATUSES.has(status)) {
+      if (status === "ready-for-pr") return this.#reject("ready-for-pr-entry-requires-reviewer")
+      // spec 002: ready-to-merge is entered when required bot feedback is
+      // clear, applied by `btrain pr poll --apply`, never by a manual update.
+      if (status === "ready-to-merge") return this.#reject("ready-to-merge-requires-clear-bots")
+      // Row 7 links the PR from ready-for-pr; row 12 returns a linked lane to
+      // pr-review after pr-poll feedback while local approval stands (a local
+      // request-changes withdraws it). Both are the owner's, with the number.
+      const returnToPr = s.status === "changes-requested" && Boolean(s.prNumber || pr) && s.prFeedbackEntered
+      if (s.status !== "ready-for-pr" && !returnToPr) return this.#reject("pr-review-from-invalid-status")
+      if (actor !== s.owner) return this.#reject("pr-review-requires-owner")
+      if (!pr && !s.prNumber) return this.#reject("pr-review-requires-linked-pr")
     }
     // The implementation mirror enforces the owner and repair-owner checks.
     // Other legacy updates keep their advisory behavior and lock checks.
     if (this.mode === "implementation") {
-      if (!s.fileExists) return this.#reject("no-handoff-file")
       if (this.#coverageMismatch(lane)) return this.#reject("lock-state-mismatch")
       if (["in-progress", "changes-requested"].includes(s.status) && status === "needs-review" && actor !== s.owner) {
         return this.#reject("needs-review-requires-owner")
@@ -456,9 +481,6 @@ export class LaneLockModel {
         return this.#reject("in-progress-requires-owner")
       if (status === "in-progress" && s.status === "repair-needed" && actor !== s.repairOwner)
         return this.#reject("repair-clear-requires-repair-owner")
-      if (status === "pr-review" && actor !== s.owner &&
-          (s.status === "ready-for-pr" || (s.status === "changes-requested" && (s.prNumber || pr) && s.prFeedbackEntered)))
-        return this.#reject("pr-review-requires-owner")
       // Every remaining modeled update target is an active status: patchHandoff
       // requires locked files and re-acquires them from the handoff record.
       if (s.lockedFiles.length === 0) return this.#reject("active-status-needs-locks")
@@ -489,27 +511,12 @@ export class LaneLockModel {
     }
 
     if (status === "pr-review") {
-      // Owner links or creates the PR after local approval (spec 002), or
-      // returns a linked changes-requested lane to pr-review after pushing
-      // the fix (spec 002 PR-flow changes-requested row; spec 015 row 12, Q1
-      // Option A, designated 2026-09-09).
-      // PR-flow changes-requested: entered by pr-poll feedback (reason
-      // pr-review-feedback) while local approval stands. A local
-      // request-changes (any other reason) withdraws it.
-      const returnToPr = s.status === "changes-requested" && Boolean(s.prNumber || pr) && s.prFeedbackEntered
-      if (s.status !== "ready-for-pr" && !returnToPr) return this.#reject("pr-review-from-invalid-status")
-      if (actor !== s.owner) return this.#reject("pr-review-requires-owner")
-      if (!pr && !s.prNumber) return this.#reject("pr-review-requires-linked-pr")
+      // The owner's link (row 12, Q1 Option A, designated 2026-09-09) or the
+      // initial one (row 7). The shared PR-flow block above holds the guards.
       s.status = "pr-review"
       this.#applyUpdateEffects(s, status, actor, reason)
       if (pr) s.prNumber = String(pr)
       return this.#accept()
-    }
-
-    if (status === "ready-to-merge") {
-      // spec 002: entered when required bot feedback is clear, applied by
-      // `btrain pr poll --apply` — not by a direct manual update.
-      return this.#reject("ready-to-merge-requires-clear-bots")
     }
 
     if (status === "repair-needed") {
