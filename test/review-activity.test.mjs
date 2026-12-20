@@ -332,6 +332,68 @@ describe("manual pickup under the handoff lock", () => {
     assert.equal(attempt.attemptId, events[3].details.attemptId)
   })
 
+  it("rechecks the recorded request and policy before launching the selected worker", async t => {
+    const { runAssignedReview } = await import("../src/brain_train/review/continuity.mjs")
+    for (const change of ["none", "policy", "removed", "actor", "nonce", "lock", "ended", "replaced", "linked", "binding", "lab", "same", "unauthorized"]) {
+      const { lane, config, repoRoot, events } = await fixture(t)
+      events.pop()
+      const same = change === "same" || change === "unauthorized"
+      if (same) {
+        config.agents.labs.peer = "openai"
+        config.agents.runners.local = "gemini"
+        config.agents.labs.local = "google"
+        if (change === "same") {
+          events[0].details = { sameLabReviewOverride: "id" }
+          events.unshift(receipt())
+        }
+      }
+      let live = config
+      let held = true
+      const launches = []
+      const dispatch = () => runAssignedReview({
+        repoRoot, config, lane, laneId: "e", agentName: "peer", runner: { command: "claude" },
+        timeoutMs: 60000, now: () => T0, lock: { nonce: "lease", stillHeld: async () => held },
+        readLane: () => change === "linked" && events.length >= 3 ? { ...lane, prNumber: 12 } : lane,
+        readEvents: () => events, underLock: fn => fn(), readPolicy: () => live,
+        append: event => events.push(event), onEvent() {},
+        publishAttempt: async (details, validate) => {
+          await validate(lane, events)
+          events.push({ type: "review-attempt", laneId: "e", actor: lane.owner,
+            details: { ...details, schema: 1, by: "btrain-system", nonce: "lease", lab: config.agents.labs.peer } })
+          if (change === "binding") events[1].details.key = "stale"
+          if (change === "lab") events[2].details.lab = "other"
+          if (change === "policy") live = { ...config, review: { attempt_max: "30m" } }
+          if (change === "removed") events[1].details.otherLab = []
+          if (change === "actor") events[2].details.reviewer = "writer"
+          if (change === "nonce") events[2].details.nonce = "another"
+          if (change === "lock") held = false
+          if (change === "ended") events.push(ev("review-attempt-ended", { details: { attemptId: details.attemptId, outcome: "failed" } }))
+          if (change === "replaced") events.push(ev("review-attempt", { details: { ...details, attemptId: "another" } }))
+        },
+        resolveWorker: (name, policy) => {
+          assert.equal(name, "peer")
+          assert.equal(policy, config)
+          return { type: "cli", command: "claude", peerReview: true, args: ["selected"] }
+        },
+        launch: async (state, options) => {
+          assert.equal(options.abortSignal.aborted, false)
+          launches.push({ state, options })
+          return "launched"
+        },
+      })
+      if (change !== "none" && change !== "same") {
+        await assert.rejects(dispatch(), change === "unauthorized" ? /same-lab-review/ : /changed before dispatch|worker changed/, change)
+        assert.equal(launches.length, 0)
+        continue
+      }
+      assert.equal(await dispatch(), "launched")
+      assert.deepEqual(launches[0].options.worker.args, ["selected"])
+      assert.equal(launches[0].options.abortSignal.aborted, true)
+      assert.equal(launches[0].options.sameLabReview, same)
+      assert.equal(launches[0].state.attemptId, events.at(-2).details.attemptId)
+    }
+  })
+
   it("checks live policy before writing the first request", async t => {
     const { runAssignedReview } = await import("../src/brain_train/review/continuity.mjs")
     const { repoRoot, config, lane, events } = await fixture(t)

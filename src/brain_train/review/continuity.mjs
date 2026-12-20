@@ -8,7 +8,7 @@ import { execFile } from "node:child_process"
 import { promisify } from "node:util"
 import { resolveStateRoot } from "../worktree.mjs"
 import { activeAttempt, foldReviewRecord, eventsSinceLastClaim } from "./record.mjs"
-import { authorLabs, checkReviewerLab, listConfiguredAgents, resolveAgentLab, sameLabReviewerRefusal, tierOf } from "./labs.mjs"
+import { authorLabs, checkReviewerLab, listConfiguredAgents, orderCandidates, resolveAgentLab, sameLabReviewerRefusal, tierOf } from "./labs.mjs"
 import { getReviewPolicy } from "./review-config.mjs"
 import { escalateSameLab, ESCALATION_REASONS, expiredPickup, FALLBACK_REASONS, pendingShutdown, runReviewRequest, SAME_LAB_CHANGE_REQUEST_LIMIT } from "./request.mjs"
 
@@ -338,9 +338,42 @@ async function observeAssigned({ repoRoot, config, laneId, binding, runner, agen
   }
 }
 
+// A recorded assignment (including an authorized backup) is the only
+// launchable selection here. Probing an outage does not assign a reviewer.
+function selectedWorker({ policy, binding, lane, history, laneId, attemptId, agentName, tier, lock, now, resolveWorker }) {
+  const changed = new Error("The selected review worker changed before launch.")
+  const record = foldReviewRecord(history)
+  const active = activeAttempt(record)
+  const request = record.request
+  const events = eventsSinceLastClaim(history)
+  const source = events.findLast(event => event.type === "review-request")
+  if (!source || source.actor !== lane.owner || source.laneId !== laneId || source.details?.key !== binding.key) throw changed
+  const start = events.findLast(event => event.type === "review-attempt")
+  const details = start?.details
+  if (active?.id !== attemptId || details?.attemptId !== attemptId || !lock.nonce || details.nonce !== lock.nonce ||
+      start.actor !== lane.owner || start.laneId !== laneId || details.by !== "btrain-system" || details.opened !== "dispatch" ||
+      active.tier !== tier || identity(active.reviewer) !== identity(agentName) ||
+      !request?.id || request.id !== active.requestId || request.head !== active.head ||
+      active.head !== (lane.reviewHead || "") || !(Date.parse(details.deadline) > now())) throw changed
+
+  const context = reviewerContext(lane, history, policy, agentName)
+  if (!context || context.tier !== tier || details.lab !== resolveAgentLab(policy, agentName)) throw changed
+  const live = orderCandidates(policy, { owner: lane.owner, authorHistory: context.authors })
+  const group = tier === "same-lab" ? "sameLab" : "otherLab"
+  const name = live[group].find(candidate => identity(candidate) === identity(agentName))
+  if (!name || !request[group].some(candidate => identity(candidate) === identity(name))) throw changed
+  if (tier === "same-lab") {
+    if (record.sameLabChangeRequests >= SAME_LAB_CHANGE_REQUEST_LIMIT) throw changed
+    requirePickupPermission({ config: policy, actor: name, authors: context.authors, laneId, events: history, request })
+  }
+  const worker = resolveWorker(name, policy)
+  if (worker.type !== "cli" || (!worker.peerReview && !worker.reviewReport) || worker.command !== details.runner) throw changed
+  return worker
+}
+
 export async function runAssignedReview({
   repoRoot, config, laneId, lane, agentName, runner, timeoutMs, lock, readLane, readEvents,
-  underLock, append, publishAttempt, launch, onEvent, now = Date.now, readPolicy = () => config,
+  underLock, append, publishAttempt, resolveWorker, launch, onEvent, now = Date.now, readPolicy = () => config,
 }) {
   const events = await readEvents()
   const binding = bindingFor(repoRoot, config, lane, events, laneId)
@@ -353,12 +386,13 @@ export async function runAssignedReview({
   }
   const validate = async (latest, history) => {
     const policy = await readPolicy()
-    if (latest.status !== "needs-review" || latest.lastUpdated !== lane.lastUpdated
+    if (latest.status !== "needs-review" || latest.lastUpdated !== lane.lastUpdated || latest.prNumber !== lane.prNumber
       || identity(latest.reviewer) !== identity(agentName) || !await lock.stillHeld()
       || !policy || bindingFor(repoRoot, policy, latest, history, laneId).key !== binding.key) {
       throw new Error("The assigned peer review changed before dispatch.")
     }
     if (!runner.reviewReport) await checkHead(repoRoot, binding)
+    return policy
   }
   const write = event => underLock(async () => {
     const latest = await current()
@@ -375,7 +409,7 @@ export async function runAssignedReview({
   if (previous?.key === binding.key) onEvent("Resuming review request " + previous.requestId + ". Matching checks will be verified before reuse.")
   const outcome = await runReviewRequest({
     assigned: { reviewer: agentName, tier, binding, reason: "assigned" },
-    candidates: { [tier === "same-lab" ? "sameLab" : "otherLab"]: [agentName] },
+    candidates: orderCandidates(config, { owner: lane.owner, authorHistory: reviewer.authors }),
     lock, now, maxAttempts: 1, readLane: current, readEvents, writeEvent: write,
     startAttempt: async details => {
       const deadline = new Date(Date.parse(details.startedAt) + timeoutMs).toISOString()
@@ -388,11 +422,18 @@ export async function runAssignedReview({
         lab: resolveAgentLab(config, agentName), runner: runner.command, deadline,
       } })
     },
-    runAttempt: ({ attemptId, signal, sameLab }) => {
-      const launchOpts = { abortSignal: signal, sameLabReview: sameLab === true }
+    runAttempt: async ({ attemptId, signal, sameLab }) => {
+      const worker = resolveWorker ? await underLock(async () => {
+        const latest = await current()
+        const history = await readEvents()
+        const policy = await validate(latest, history)
+        return selectedWorker({ policy, binding, lane: latest, history, laneId, attemptId, agentName, tier, lock, now, resolveWorker })
+      }) : runner
+      signal.throwIfAborted()
+      const launchOpts = { worker, abortSignal: signal, sameLabReview: sameLab === true }
       const report = () => launch({ ...lane, attemptId, attemptNonce: lock.nonce }, launchOpts)
-      if (tier === "other-lab" && runner.reviewReport && process.env.BTRAIN_CURSOR_OBSERVE === "1") {
-        return { exit: observeAssigned({ repoRoot, config, laneId, binding, runner, agentName, attemptId,
+      if (tier === "other-lab" && worker.reviewReport && process.env.BTRAIN_CURSOR_OBSERVE === "1") {
+        return { exit: observeAssigned({ repoRoot, config, laneId, binding, runner: worker, agentName, attemptId,
           readLane, readEvents, underLock, lock, onEvent, signal, report, startedAt: new Date(now()).toISOString() }) }
       }
       return { exit: report() }
