@@ -347,6 +347,43 @@ async function readLane(tmpDir) {
 }
 
 describe("needs-review reviewer dispatch", () => {
+  for (const command of ["resolve", "request-changes"]) {
+    it("binds " + command + " to the current manual pickup", async () => {
+      const { tmpDir } = await setupRepo()
+      try {
+        const { appendWorkflowEvent, checkHandoff, readProjectConfig } = await import("../src/brain_train/core.mjs")
+        const { recordReviewActivity } = await import("../src/brain_train/review/activity.mjs")
+        await exec("git", ["-C", tmpDir, "add", "src"])
+        await exec("git", ["-C", tmpDir, "commit", "-qm", "base"])
+        const first = await runBtrain(needsReviewArgs(tmpDir, { base: "HEAD" }), tmpDir, { REVIEWER_ACTION: "fail" })
+        assert.notEqual(first.code, 0)
+        const config = await readProjectConfig(tmpDir)
+        const readEvents = () => readLaneEvents(tmpDir, "a")
+        const pickup = await recordReviewActivity({
+          laneId: "a", kind: "pickup", identity: { status: "verified", agentName: "claude" },
+          manualPickup: { repoRoot: tmpDir, config }, withLaneLock: fn => fn(),
+          readLane: async () => (await checkHandoff(tmpDir, { laneId: "a" })).current,
+          readEvents, appendEvent: event => appendWorkflowEvent(tmpDir, config, event),
+        })
+        assert.equal(pickup.written, "review-pickup")
+        const attempt = (await readEvents()).findLast(e => e.type === "review-attempt").details
+        assert.equal(attempt.opened, "pickup")
+        const args = ["handoff", command, "--lane", "a", "--summary", "manual review"]
+        if (command === "request-changes") args.push("--reason-code", "spec-mismatch")
+        const env = { BTRAIN_AGENT: "claude", BRAIN_TRAIN_AGENT: "claude" }
+        const stale = await runBtrain(args, tmpDir, { ...env, BTRAIN_PEER_REVIEW_ROUND: "old" })
+        assert.notEqual(stale.code, 0)
+        assert.match(stale.stderr, /attempt ended or its inputs changed/)
+        const result = await runBtrain(args, tmpDir, env)
+        assert.equal(result.code, 0, result.stderr)
+        const verdict = (await readEvents()).findLast(e => e.type === command)
+        assert.equal(verdict.details.attemptId, attempt.attemptId)
+        assert.equal(verdict.details.tier, attempt.tier)
+      } finally {
+        await rmDir(tmpDir)
+      }
+    })
+  }
   it("lets only the owner reconcile an identified stopped attempt with a lost lock and never approves it", async () => {
     const { tmpDir } = await setupRepo()
     try {

@@ -146,7 +146,7 @@ export async function openManualAttempt({ repoRoot, laneId, readEvents, appendEv
   }
 }
 
-async function manualAttempt({ repoRoot, config, lane, laneId, events, actor, now, record }) {
+async function manualPickupEligibility({ repoRoot, config, lane, laneId, events, actor, record }) {
   if (!repoRoot || !config || lane?.status !== "needs-review" || !lane.owner ||
       !actor || identity(actor) !== identity(lane.reviewer) ||
       !listConfiguredAgents(config).some(name => identity(name) === identity(actor))) return null
@@ -168,6 +168,13 @@ async function manualAttempt({ repoRoot, config, lane, laneId, events, actor, no
   const { attemptMaxMs } = getReviewPolicy(config)
   if (!(attemptMaxMs > 0)) return null
   await checkHead(repoRoot, request)
+  return { request, tier, attemptMaxMs }
+}
+
+async function manualAttempt({ repoRoot, config, lane, laneId, events, actor, now, record }) {
+  const eligible = await manualPickupEligibility({ repoRoot, config, lane, laneId, events, actor, record })
+  if (!eligible) return null
+  const { request, tier, attemptMaxMs } = eligible
   return {
     schema: 1, by: "btrain-system", opened: "pickup", attemptId: randomUUID(),
     requestId: request.requestId, head: request.head, reviewer: lane.reviewer,
@@ -175,6 +182,57 @@ async function manualAttempt({ repoRoot, config, lane, laneId, events, actor, no
     lab: resolveAgentLab(config, actor), startedAt: now.toISOString(),
     deadline: new Date(now.getTime() + attemptMaxMs).toISOString(),
   }
+}
+
+// Pin a manual attempt before waiting for the handoff lock. Keep ended pickups
+// in scope so an expired or superseded pickup cannot revert to an unbound verdict.
+// A later needs-review round or dispatched attempt owns its own checks.
+export function manualVerdictId(events) {
+  const latest = eventsSinceLastClaim(events).findLast(e => e.type === "review-attempt" ||
+    (e.after?.status === "needs-review" && e.before?.status !== "needs-review"))
+  if (latest?.type !== "review-attempt" || latest.details?.opened !== "pickup") return ""
+  if (!latest.details.attemptId) throw new Error("Manual pickup has no attempt id.")
+  return latest.details.attemptId
+}
+
+// Called inside the handoff write lock for resolve/request-changes on pickup
+// attempts. Only a non-dispatched reviewer may use this path.
+export async function verifyManualVerdict({ repoRoot, config, lane, laneId, events, actor, now = new Date() }) {
+  const ended = new Error("This review attempt ended or its inputs changed. Recheck the lane before continuing.")
+  if (process.env.BTRAIN_PEER_REVIEW === "1" || process.env.BTRAIN_PEER_REVIEW_ROUND) throw ended
+  const needPickup = new Error(`Run \`btrain handoff${laneId ? ` --lane ${laneId}` : ""}\` before resolving or requesting changes.`)
+  const record = foldReviewRecord(events)
+  const active = activeAttempt(record)
+  const history = eventsSinceLastClaim(events)
+  const startIndex = history.findLastIndex(e => e.type === "review-attempt")
+  const start = history[startIndex]
+  const raw = start?.details
+  const nowMs = now.getTime()
+
+  if (!active?.pickedUpAt || !raw || raw.attemptId !== active.id) throw needPickup
+  if (history.findLastIndex(e => e.type === "review-request") >= startIndex ||
+      history.some((e, i) => i !== startIndex && e.type === "review-attempt" && e.details?.attemptId === active.id)) throw ended
+  const pickup = history.slice(startIndex + 1).find(e => e.type === "review-pickup" && e.details?.attemptId === active.id)
+  if (!pickup || pickup.laneId !== laneId || identity(pickup.actor) !== identity(actor)) throw needPickup
+  const pickedAt = Date.parse(pickup.details?.at || pickup.recordedAt || "")
+  const startedAt = Date.parse(raw.startedAt || "")
+  if (!Number.isFinite(pickedAt) || !Number.isFinite(startedAt) || pickedAt > nowMs || pickedAt < startedAt) throw needPickup
+
+  if (start.laneId !== laneId || start.actor !== lane.owner || raw.schema !== 1 || raw.changesReviewer !== false ||
+      raw.opened !== "pickup" || raw.by !== "btrain-system" || raw.nonce ||
+      active.opened !== "pickup" || active.requestId !== record.request?.id ||
+      raw.requestId !== active.requestId || raw.head !== active.head || raw.head !== lane.reviewHead ||
+      identity(active.reviewer) !== identity(actor) || identity(lane.reviewer) !== identity(actor) ||
+      lane.status !== "needs-review" || typeof raw.deadline !== "string" ||
+      !(Date.parse(raw.deadline) > nowMs)) {
+    throw ended
+  }
+
+  const eligible = await manualPickupEligibility({ repoRoot, config, lane, laneId, events, actor, record })
+  if (!eligible || Date.parse(raw.deadline) !== startedAt + eligible.attemptMaxMs ||
+      raw.lab !== resolveAgentLab(config, actor) || raw.tier !== eligible.tier || active.tier !== eligible.tier) throw ended
+
+  return { attemptId: active.id, tier: active.tier, requestId: active.requestId, deadline: raw.deadline }
 }
 
 // The assigned request already owns the lane lock and records its attempt.
