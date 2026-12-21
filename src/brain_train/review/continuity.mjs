@@ -358,13 +358,12 @@ export async function restoreLateRecoveredReviewer(options) {
   const ctx = await lateCancellationContext(options)
   if (!ctx || activeAttempt(ctx.record) || !ctx.record.request?.id || !round?.id) return refused
   const { config, lane, events } = ctx
-  const source = eventsSinceLastClaim(events).find(e =>
-    e.type === "review-attempt" && e.details?.attemptId === round.id)?.details
-  if (!source || identity(source.reviewer) !== identity(actor) ||
-      identity(source.reviewer) === identity(lane.reviewer)) return refused
+  const scoped = eventsSinceLastClaim(events)
+  const source = scoped.find(e => e.type === "review-attempt" && e.details?.attemptId === round.id)?.details
+  if (!source || identity(source.reviewer) !== identity(actor)) return refused
+  const changesReviewer = identity(source.reviewer) !== identity(lane.reviewer)
   const runner = verdictCommand(resolveWorker, source.reviewer, config)
   if (!runner || runner !== source.runner) return refused
-  const scoped = eventsSinceLastClaim(events)
   if (!lateRecoveryVerdictMatches(scoped, round.id, verdict)) return refused
 
   // updateHandoff owns the only writer lock. Never reuse an earlier probe.
@@ -383,8 +382,8 @@ export async function restoreLateRecoveredReviewer(options) {
   }
   const details = {
     attemptId: randomUUID(), requestId: ctx.record.request.id, head: ctx.record.request.head,
-    reviewer: source.reviewer, previousReviewer: lane.reviewer, changesReviewer: true,
-    reason: FALLBACK_REASONS.OTHER_LAB_RECOVERED, tier: "other-lab",
+    reviewer: source.reviewer, ...(changesReviewer ? { previousReviewer: lane.reviewer } : {}),
+    changesReviewer, reason: FALLBACK_REASONS.OTHER_LAB_RECOVERED, tier: "other-lab",
     recoveredFrom: round.id, boundVerdict: verdict, startedAt: new Date().toISOString(),
   }
   const result = await writeReviewDispatchAttempt({
