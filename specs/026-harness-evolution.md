@@ -10,7 +10,7 @@ Ship one versioned harness. Each repository chooses whether to remember engineer
 
 Start with an expensive, observable failure. A reviewer spent ten minutes inspecting a patch and running tests, timed out, and started over. On [PR 166](https://github.com/codeslp/btrain/pull/166) Grok also found a real case where adding an agent hid an archived lane. The useful long-term result is a regression test and evidence of when the check applies. A transcript of the session would be an expensive substitute.
 
-**Delivery boundary.** The first change implements FR-1 and FR-2. FR-3 through FR-12 define follow-on work. Checkpoint recovery, automatic Cursor verdicts, memory capture, experiments and promotion remain proposals. The initial delivery grants no new approval authority and sends no new class of data to a model.
+**Delivery boundary.** The first change implements FR-1 and FR-2. The [task list](026-harness-evolution-tasks.md) tracks subsequent implementation and offline pilots. FR-15 and FR-16 propose optional local workflows. The initial delivery grants no new approval authority and sends no new class of data to a model.
 
 ## Who needs this
 
@@ -20,6 +20,7 @@ Start with an expensive, observable failure. A reviewer spent ten minutes inspec
 | P1 | As an operator, I want Jev to recover when the latest model fails. | A failed alias is followed by one call to the requested fallback. Both failing leaves the original deterministic PR decision in force. |
 | P1 | As a reviewer, I want to resume work safely and submit a decision from a read-only runner. | A second caller joins the first review. An interrupted reviewer sees applicable completed checks. An old response cannot approve a newer change. |
 | P2 | As a maintainer, I want the next agent to see one useful lesson and no private material from another project. | Two projects with the same name and one shared harness recall different lessons. A withdrawn note disappears before the next dispatch. |
+| P2 | As a maintainer, I want to notice missed engineering lessons without delaying a review. | A retry shows no duplicate prompt. The local report finds an eligible change made outside btrain and marks an unreadable interval incomplete. |
 | P2 | As a harness owner, I want to see whether a proposed improvement earns its cost. | A comparison shows wins, losses, missing evidence and total cost. A faster run that misses a required check cannot be promoted. |
 
 ## Scope and existing contracts
@@ -139,6 +140,24 @@ billing controls outside the patch. Test with simulated clocks and local
 runner doubles, including recovery across invocations, missing identity,
 cross-lab eligibility, unexpected model substitution and an exhausted pool.
 
+### FR-15 — Offer one local lesson prompt
+
+The proposed owner policy has two independent switches, `lessonPrompts` and `missedLessonReport`. Both default to off. Either can run alone in `record` or `recall` mode with capture enabled. Neither enables recall. Require an attached repository, current owner authorization and permission for the actor, claim and local destination before access and again at use. Otherwise skip these features without reading evidence or writing state. Explicitly authorized withdrawal and purge remain available under FR-8. Never require Slack, a model, a hosted service or handoff history.
+
+Use owner-selected paths and test categories to identify relevant changes, such as parser fixes, failed approaches, benchmark changes and revisions to evidence rules. Before review, ask the writer at most once per eligible change, “What should another project test after this change?” Offer **nothing transferable**, **local only** and **propose a generic example**. All choices stay local. Even a generic proposal queues no delivery. The writer may skip. A reviewer with capture permission can flag a missed lesson independently, without changing the writer's response or verifying their own nomination.
+
+For prompts and counts, one btrain change means one immutable claim in one local store. Use that pair as the prompt key. A retry, new commit or linked worktree keeps that key. A new claim on a reused lane gets a new key. Revisions and fingerprints identify evidence versions separately. A skipped or interrupted prompt remains unanswered until an explicit response. Only an explicit dismissal counts as nothing transferable.
+
+A response records intent. Only a verified work outcome can support a nomination. Bind the evidence to its immutable claim, revision and fingerprint under FR-8. A separate reviewer must verify the lesson. A passing command, peer approval or merge alone cannot do that. The optional step always succeeds, even on skip, interruption or rendering failure. Both `pre-handoff` and `reflect` preserve all original checks and their pass or failure results. A skipped prompt, rejected proposal or unavailable report never changes lane state, mandatory checks, verdict eligibility or merge permission.
+
+### FR-16 — Report missed lessons locally
+
+An owner-designated local maintainer can request a private report comparing eligible reviewed changes with recorded decisions. For work completed outside btrain, count one change per local store, source and stable source change ID. If evidence later links it to a claim, count the pair once. Mark unidentified work incomplete. Start with the last seven days of ingestion, retrieval and evaluation test changes. This is a starting range, never a waiting period. Catch up after missed runs. Identify the covered range and mark gaps **incomplete**. Never report zero misses for an unexamined interval.
+
+Count distinct eligible changes. Show which were never prompted, which went unanswered and which were dismissed as having nothing transferable. Report local nominations separately by status, including pending, verified, rejected, stale and withdrawn. Show generic proposals awaiting review, approved examples awaiting Pronto review and second-project replays only from authorized local receipts. Label missing status unknown. Never query another project. Route unanswered and stale items to a named local maintainer in the report. Allow a local sample of dismissals and optional recording of review time to assess noise.
+
+Keep all dispositions, evidence, mappings and reports in the originating repository's private state. The owner may delegate read access to change IDs, disposition status and follow-up dates across named claims and sources. Filter before counting or displaying anything. Exclude unauthorized rows and totals. With no report scope, return no data. Maintainer status never grants access to private drafts. No cross-project lookup, synchronization, export of records or pooled metrics. Pronto owns shared synthetic examples, regression tools and publication review. A contributor may independently author an example with invented inputs. Require independent publication review even after structural checks. Never include source files, transcripts, prompts, handoff logs or private records. The source owner must authorize each exact artifact and destination before delivery, including each correction or withdrawal notice. Editing the artifact or changing the destination invalidates that authorization. No prompt, report or recall permission authorizes delivery.
+
 ## Success and release criteria
 
 1. Both dispatch paths honor the configured limit and explicit override. A review exceeding ten minutes but finishing before its limit can complete in one attempt. Failure never grants approval.
@@ -146,6 +165,7 @@ cross-lab eligibility, unexpected model substitution and an exhausted pool.
 3. In the recovery fixtures, concurrent observers start one reviewer, matching completed checks run once, stale evidence is rejected and exactly one valid verdict can advance the request.
 4. In every isolation and withdrawal fixture there are zero unauthorized disclosures and zero skipped mandatory checks. Disabled execution makes zero memory calls.
 5. A pilot earns a larger trial only with more verified completions at no greater cost per success, or lower cost per success without fewer completions, and no unexplained paired loss. An inconclusive result leaves learning off.
+6. With prompts and reporting disabled, ordinary work produces no lesson prompts, scans or records. With both enabled, retries produce at most one prompt and one current disposition per eligible change. A replay finds a deliberately missed change once, distinguishes a dismissal from silence and shows incomplete coverage after an interrupted scan. Mandatory review outcomes remain identical in all modes.
 
 ## Non-goals and assumptions
 

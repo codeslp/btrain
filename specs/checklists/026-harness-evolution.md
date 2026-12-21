@@ -15,6 +15,7 @@ These checks assess the design. The linked task list tracks delivery.
 - [x] Repository isolation covers shared worktrees, private candidates, unrelated repositories, external destinations and withdrawal.
 - [x] The experiment defines its baseline, held-out tasks, cutoff, denominator, costs, decision rule and explicit stop conditions.
 - [x] Rollback and operator approval are defined. No unresolved placeholder or live experiment is required for the first release.
+- [x] The design separates advisory prompts and local reconciliation from verification, recall, publication authority and merge gates.
 
 | Requirements | Plan | Acceptance evidence |
 | --- | --- | --- |
@@ -24,3 +25,5 @@ These checks assess the design. The linked task list tracks delivery.
 | FR-7, FR-8, FR-9 | D | T16–T19, isolation and withdrawal |
 | FR-10, FR-11 | C, E | T13–T15, T20–T21, frozen verifiers and paired trials |
 | FR-12 | E | T22–T23, rollback and human promotion |
+| FR-15 | D | T25–T26, T29, optional prompts and evidence binding |
+| FR-16 | D | T27–T29, reconciliation, privacy and offline rehearsal |
