@@ -1,7 +1,7 @@
 import { limits, ScoutError } from "./contract.mjs"
 
 import { boundedTerms, spellings } from "./terms.mjs"
-import { relation } from "./relations.mjs"
+import { evidence, relation } from "./relations.mjs"
 
 const stop = new Set("a an and are as at be by can do does for from how i in is it of on or our that the this to was what when where which who why with".split(" "))
 const identifier = /^[\p{L}_$][\p{L}\p{M}\p{N}_$]*$/u
@@ -53,7 +53,7 @@ export function queryFor(task, mode = "auto") {
 
 function category(file) {
   if (/\.(md|rst|txt|adoc)$/i.test(file)) return "documentation"
-  if (/(^|\/)(__tests__|tests?|spec)\/|(^|\/)test_|\.(spec|test)\./i.test(file)) return "test"
+  if (/(^|\/)(__tests__|tests?|spec)\/|(^|\/)test_|_test\.py$|\.(spec|test)\./i.test(file)) return "test"
   return "source"
 }
 
@@ -73,7 +73,8 @@ export function bestMatch(file, text, query, gaps, checkStop) {
   const pathWords = new Set(words(file))
   const wanted = query.terms
   const contains = (set, term) => set.has(term) || (query.aliases.size && set.has(query.aliases.get(term)))
-  let best
+  let best, selected, selectedRole
+  const imports = []
   let number = 0
   for (const line of text.split("\n")) {
     number++
@@ -82,6 +83,7 @@ export function bestMatch(file, text, query, gaps, checkStop) {
       gaps.add("Skipped long lines")
       continue
     }
+    if (imports.length < 16 && (line.includes("import") || line.includes("require(")) && /^\s*(?:import |from |(?:const|let|var) .{1,100}require\()/.test(line)) imports.push(line)
     if (!line || !query.phrases.every(phrase => line.includes(phrase))) continue
     const literal = query.token ? query.token.test(line) : line.includes(query.literal)
     if (query.exact && !literal && (!query.suggest || best?.exact)) continue
@@ -108,22 +110,35 @@ export function bestMatch(file, text, query, gaps, checkStop) {
     score += kind === "source" ? 6 : kind === "test" && query.test ? 10 : 0
     const role = relation(line, named && symbol, query, kind)
     if (role === "caller") score += 4
+    // Test and assertion syntax alone says little about the behavior exercised.
+    if (kind === "source") {
+      if (role === "guard") score += 13
+      if (role === "call") score += 6
+      if (role === "comment" || role === "literal") score -= 24
+    }
     if (role === "import") score -= 2
     if (!best || (exact && !best.exact) || (exact === best.exact && score > best.score)) {
       const basis = basisFor(kind, defined, literal)
       best = { path: file, line: number, kind, basis, exact, score, matched }
       if (named) best.symbol = symbol
       if (role === "definition") best.basis = role
-      else if (role) best.role = role
+      else if (role && !["comment", "literal"].includes(role)) best.role = role
+      selected = line
+      selectedRole = role
     }
   }
+  if (best && query.facts) query.facts.set(best, evidence(file, selected, imports, selectedRole))
   return best
 }
 
-export function rank(hits, limit, split = false) {
+export function rank(hits, limit, split = false, facts = new Map(), preferTests = false) {
   const ordered = hits.sort(compare)
   if (!split || limit < 2 || hits.length <= limit) return ordered.slice(0, limit)
-  const tests = ordered.filter(h => h.kind === "test").slice(0, Math.floor(limit * 0.5))
+  // Guarantee one verification lead when available. Extra seats need a direct link,
+  // executable test syntax, or an explicit request for more verification.
+  const tests = ordered.filter(h => h.kind === "test")
+    .filter((h, i) => !i || preferTests || facts.get(h)?.target || ["test", "call", "caller"].includes(h.role))
+    .slice(0, Math.floor(limit / 2))
   const rest = ordered.filter(h => h.kind !== "test")
   const source = rest.filter(h => h.kind === "source").slice(0, limit - tests.length)
   const picked = new Set([...source, ...tests])

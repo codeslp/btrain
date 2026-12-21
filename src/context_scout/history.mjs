@@ -1,6 +1,16 @@
 import { git } from "./git.mjs"
 import { words } from "./search.mjs"
 
+// Infer only a one-for-one declaration rename, with an otherwise identical signature.
+function previousName(patch, needle) {
+  const lines = patch.split("\n").filter(line => /^[+-](?![+-])/.test(line))
+  if (lines.length !== 2 || !lines[0].startsWith("-") || !lines[1].startsWith("+")) return
+  const declaration = /^[+-]\s*(?:(?:export|async|default)\s+)*(?:function|def|class|const)\s+([\w$]+)/
+  const before = lines[0].match(declaration)?.[1]
+  if (!before || lines[1].match(declaration)?.[1] !== needle || before === needle) return
+  if (lines[0].slice(1).replace(before, needle) === lines[1].slice(1)) return before
+}
+
 // Subjects are search input only. Do not expose arbitrary commit text or author data.
 export function historyLeads(root, files, query, sources, deadline, gaps, stop, scoped, blobs) {
   const commits = new Map()
@@ -57,6 +67,16 @@ export function historyLeads(root, files, query, sources, deadline, gaps, stop, 
           "-S" + needle, "HEAD", "--", target.path]).split("\n")
         if (changes.length > 5) gaps.add("History change limit")
         for (const sha of changes.slice(0, 5)) add(sha, "change", 1)
+        if (!scoped && oid === blobs.get(target.path) && target.basis === "definition" && changes[0]) {
+          const patch = read([...log, "-1", "-U0", "--format=", "--follow", "-S" + needle, "HEAD", "--", target.path])
+          const prior = previousName(patch, needle)
+          if (prior) {
+            const earlier = read([...log, "-6", "--format=%H", "--follow", "-S" + prior,
+              "HEAD", "--", target.path]).split("\n").filter(sha => sha && sha !== changes[0])
+            if (earlier.length) add(earlier[0], "rename", 1)
+            else gaps.add("Earlier symbol history unavailable")
+          }
+        }
       }
     }
   } catch {

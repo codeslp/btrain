@@ -1,4 +1,4 @@
-# Context-scout · Alpha 1.3
+# Context-scout · Alpha 1.4
 
 Search tracked working files from a local Git checkout with Node and Git. No btrain initialization, account, optional index or service is needed. The command reads current files, including uncommitted edits. It reports leads without executing the project. Only `scout` is implemented.
 
@@ -28,6 +28,19 @@ Use `--repo` with any permitted checkout or nested directory. Each `--scope` is 
 
 Use `--explain` for the lexical basis, terms and verification limits. A definition is a syntactic hint. A reference can occur in a comment. Documentation can describe an obsolete rule. A candidate test has not been run. Read the cited file and line before using a result.
 
+### Questions and criteria
+
+```sh
+"$scout" scout --task "Where is delivery retried?" --kind regression --criterion implementation --criterion verification --json
+"$scout" scout --task "Fix a spelling typo" --kind routine
+```
+
+Choose `routine`, `feature`, `regression`, `migration`, `specification` or `review` with `--kind`. Otherwise the scanner uses local wording cues. Explicit routine tasks and narrowly worded typo fixes in auto mode skip the scan when no criteria are requested. Use `--mode discover` to search instead of an inferred skip. The reported tier describes this local operation and never authorizes a provider.
+
+Repeat `--criterion` to replace the defaults with any of `implementation`, `callers`, `verification`, `specification` and `history`. Criteria organize the displayed results from one search. They do not start a separate file scan. Explicitly requesting history or setting `--history` enables Git history reads. An inferred history question can remain open. Each criterion lists source locations or an unresolved gap with a next question. A gap in the briefing can occur even when every eligible file was scanned.
+
+A source ID is a working-tree path and line, stable on unchanged inputs. Recheck after edits. `relatedTo` and `specRef` refer to other displayed leads. Static import hints use up to 16 matching import lines per file and eight identifiers on the selected line. Unresolved bindings and ambiguous names can leave links absent. Optional in-process hints can set `hintMatched` only on an observed definition with matching path, line and symbol. They cannot expand scope or establish verification.
+
 ### Profiles, verification and history
 
 ```sh
@@ -37,9 +50,9 @@ Use `--explain` for the lexical basis, terms and verification limits. A definiti
 
 Profiles are inferred from eligible filenames. Use repeated `--profile` with `javascript`, `python` or `specs` to choose the metadata you want. Use `generic` alone to suppress detection. Profile selection does not alter read permissions. No package code or configuration is executed. Results may include the nearest package directory, a numbered spec, a direct import or caller hint, and an ambiguity marker on repeated exact definitions. These are syntax and path hints. They do not resolve a module graph.
 
-Discovery keeps up to 32 terms and quoted phrases from a question of at most 1,000 characters. On overflow, it preserves quoted constraints, favors terms from both ends and longer terms, and reports a partial result. More than 32 phrases is an error. An inflected query word can add one silent-e variant. Literal comparisons remain case-sensitive. When discovery exceeds five slots at the default limit, the scanner selects up to three source files and two test files from a single pass, then fills unused slots by rank. At other limits, up to half the slots are reserved for tests. Exact and single-result searches retain ordinary ordering.
+Discovery keeps up to 32 terms and quoted phrases from a question of at most 1,000 characters. On overflow, it preserves quoted constraints, favors terms from both ends and longer terms, and reports a partial result. More than 32 phrases is an error. An inflected query word can add one silent-e variant. Literal comparisons remain case-sensitive. When more candidates exist than slots, discovery reserves one slot for a test if possible. Another test needs a direct relationship, executable syntax or explicit test wording. At most half the slots are reserved for tests. Source leads get the other reserved slots, then unused capacity goes to remaining candidates by rank. Exact and single-result searches retain ordinary ordering.
 
-`--history` adds up to five local commit leads. It searches subjects for eligible paths, checks attribution on the first source lead against committed bytes, and looks for changes in the symbol count when a symbol is available. It follows file renames for unscoped change searches. It does not infer a renamed symbol or prove why a change occurred. Limits include 512 log rows, 96,000 bytes of path arguments, five symbol changes, and the shared deadline. Dirty or unavailable attribution, shallow history and truncation are gaps. The current content comparison uses Git SHA-1 blob IDs. Other object formats conservatively skip attribution.
+`--history` adds up to five local commit leads. It searches subjects for eligible paths, checks attribution on the first source lead against committed bytes, and looks for changes in the symbol count when a symbol is available. It follows file renames for unscoped change searches. For an unscoped unchanged definition, it can infer one earlier name from a single declaration replacement with the same signature. A rename lead does not establish intent. Limits include 512 log rows, 96,000 bytes of path arguments, five symbol changes, and the shared deadline. Dirty or unavailable attribution, shallow history and truncation are gaps. The current content comparison uses Git SHA-1 blob IDs. Other object formats conservatively skip attribution.
 
 ## Reading JSON and incomplete scans
 
@@ -212,3 +225,61 @@ Frozen SHA256 references for the private replay
 - Scorer `f70da8dc69072431bc884183a2a51d5de861be875abfe20f6cdd760a97b189f7`
 
 Before promotion, compare adaptive test allocation with the fixed split on fresh families, improve decisive-line evidence and complete the outstanding profile, relationship, criterion and review tasks. Keep the map deferred.
+
+## Alpha 1.4 · standalone results
+
+### First independent run
+
+The independent curator froze 25 local and five simulated cases before tuning. Ten used direct parents of later btrain changes. Earlier benchmark, development and proxy topics and the disclosed pilot families were excluded. The simulated revert used removal of previously tracked items. The same private procedure, baseline and ranking limits as Alpha 1.3 applied. Both Alpha arms received `--history` on history cases. The independent scorer and the registry agreed on file, line and test counts. Action fields were assessed separately because the private retrieval scorer does not accept them.
+
+| Five discovery cases | Native | Alpha 1.3 | Initial Alpha 1.4 |
+| --- | ---: | ---: | ---: |
+| Production file first | 1 | 2 | 2 |
+| Production file in five | 2 | 4 | 4 |
+| Decisive line in five | 0 | 1 | 1 |
+| Designated test in five | 3 | 4 | 3 |
+| File and test in five | 1 | 3 | 2 |
+| Line and test in five | 0 | 1 | 1 |
+
+The initial candidate lost one test and the same file-plus-test pair against Alpha 1.3 with no paired gain. On the prior discovery set it also lost one test, dropping from 3/5 to 2/5. Both losses occurred with two tests still displayed. Removing the extra test-line syntax scores recovered both. Disabling adaptive allocation alone recovered only the new case. Removing the relationship bonus alone recovered neither. These diagnostics informed the correction, so both sets now count as regression data.
+
+Of the other 20 local cases, both Alphas recovered 3/4 accessible historical origins against native search's 4/4 and identified the shallow gap. Every history checkout reported an oversized file. Alpha 1.4 made zero reasoned skips on five routine questions. Each Alpha located one routine target and returned leads for one evidence case and no reuse cases. The harness withheld one revoked case before dispatch. No tool receives credit for that decision. In the five provider simulations, native search returned local leads for five and the Alphas for zero. No arm classified provider events or made external calls. No completed investigation, test pass, savings per success or release verdict follows.
+
+Initial reader SHA256 `cd673785f6ba7cb3c80aaa52128ef85633e5bf4d36fca222f7da06e56d7bb612`. Private key `11e5e57d8a088ec12b7d76a357eae24f905a393dc46faf090e3028ed2c3f74a3`. Scorer `f1e0359a82ee5df7d4110f638887ac99c43a01799b91e65a5025775789b79f48`.
+
+### Confirmation after the test-ranking correction
+
+The final candidate keeps guard and call bonuses on production lines. A generic assertion does not receive those extra points in a test file. Instead, a test call tied to the production definition through its own static import receives the strongest link bonus. This recovered the exact lost test on each diagnostic set. The first freeze went from 3 to 4 tests and from 2 to 3 file-plus-test pairs. The previous benchmark went from 2 to 3 on both metrics. No other paired discovery metric declined in either replay.
+
+The curator replaced all five discovery families before implementation of this correction. The other 25 inputs stayed fixed as controls. This confirmation is a separate comparison. Three designated tests share a broad test module at different revisions, making file presence weak evidence. The registry and independent scorer agreed.
+
+| Five replacement questions | Native | Alpha 1.3 | Final Alpha 1.4 |
+| --- | ---: | ---: | ---: |
+| Production file first | 2 | 4 | 4 |
+| Production file in five | 4 | 5 | 5 |
+| Decisive line in five | 0 | 0 | 0 |
+| Designated test in five | 3 | 3 | 3 |
+| File and test in five | 3 | 3 | 3 |
+| Line and test in five | 0 | 0 | 0 |
+
+No paired discovery metric gained or lost against Alpha 1.3. All 25 controls kept their scored outcomes, including the shallow warning and 3/4 historical origins. History file lists changed despite stable commit results. Production reached the five-file target. Verification fell short of four. The five questions are too few to establish generalization. Neither a correct file nor a linked test establishes behavior.
+
+Confirmation reader SHA256 `d785a979dbbad27a43bd8214de83964313739bc3b56225c0f9db4cf9a73c06fe`. Private key `78b770eee4c7d38f71f717ab01cf5a3916e6e1390bbcced51b6f01169a366194`. Scorer `aaf741585ac98cfe354e586d6f0356126053e34ca74b74eeb3a0d25250432bf4`.
+
+### Final paired pilots
+
+Both versions passed all 40 development cases. Each pilot pass repeated the five Alpha 1.3 questions per repository five times for each version with alternating version order. The initial and corrected comparisons used 250 launches apiece. No history flag was supplied. The first comparison kept 19/20 positive targets first and 20/20 in five, with zero primary hits on five negative controls. The initial candidate's repeated median rose from 189.5 to 197.5 ms and median JSON size from 1,303 to 1,836 bytes.
+
+The table compares `7b49053` with the corrected candidate. The first request always ran Alpha 1.3 first with uncontrolled cache state. Exclude the first pass for median and nearest-rank p95, leaving 20 observations per version per checkout.
+
+| Checkout | First ms | Repeated median ms | Repeated p95 ms | Peak RSS MiB | Text / skipped |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| btrain `fa165fc3` | 287 → 199 | 241 → 263 | 328 → 368 | 114 → 98 | 641 / 14 |
+| Pronto `f3b2b48d` | 1,443 → 121 | 108.5 → 114 | 118 → 123 | 63 → 63 | 187 / 2 |
+| Calliebrain `e583381e` | 1,052 → 253 | 310.5 → 328 | 354 → 379 | 119 → 115 | 1,168 / 7 |
+| ai_sales `89ea5ccb` | 5,349 → 242 | 326.5 → 335 | 709 → 423 | 105 → 92 | 1,365 / 242 |
+| mech_ai `c40ff950` | 6,023 → 1,557 | 178 → 192 | 185 → 206 | 73 → 73 | 774 / 115 |
+
+Each pair stayed stable. Pronto advanced between pilot runs. In the final run both arms retained 19/20 first, 20/20 in five and zero primary hits on all five absent identifiers. One mech_ai question fell from second to third. Scanned files and bytes were unchanged within pairs. Four checkouts reported partial coverage. The pooled repeated median increased from 191 to 215.5 ms, p95 from 360 to 384 ms and median JSON size from 1,303 to 1,841 bytes. The new briefing repeats source IDs across criteria. Do not infer a first-touch speedup from run order.
+
+**Decision.** Hold Alpha 2. Keep the standalone changes under review. Prioritize selecting an executable statement inside the right file, then measuring branch-specific verification and the cost of returning criteria. Use new families for future claims. The independent retrieval score is separate from peer approval.

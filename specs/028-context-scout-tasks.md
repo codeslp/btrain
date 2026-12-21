@@ -4,7 +4,7 @@
 
 **Start with T001–T003 and T013.** Establish a controlled checkout and a failing installed-command test before writing the executable. Alpha 1 exercises a thin vertical slice of the preview. T035 finishes the broader discovery preview. A curator can prepare the frozen comparison separately. Keep all results unscored until the split is frozen. No task authorizes a live provider, paid evaluation, public release or project enrollment.
 
-**Alpha 1.3 · [Usage and pilot report](../docs/context-scout.md) · independent review pending.** Run `./src/context_scout/cli.mjs scout --task "How does btrain recover a failed reviewer?"` from this checkout, or use the installed `context-scout` command from a newly packed copy. Optional flags include `--history`, repeated `--profile`, `--mode auto|exact|discover`, `--explain`, `--timeout-ms`, `--repo`, repeatable `--scope`, `--limit` and `--json`. Only the scout operation is available. A ranked lead does not verify behavior. T009, T014–015, T019, T025, T031 and T033 remain open for their broader contracts.
+**Alpha 1.4 · [Usage and pilot report](../docs/context-scout.md) · independent review pending.** Run `./src/context_scout/cli.mjs scout --task "How does btrain recover a failed reviewer?"` from this checkout, or use the installed `context-scout` command from a newly packed copy. Optional flags include `--kind`, repeatable `--criterion`, `--history`, repeated `--profile`, `--mode auto|exact|discover`, `--explain`, `--timeout-ms`, `--repo`, repeatable `--scope`, `--limit` and `--json`. Only the scout operation is available. A ranked lead does not verify behavior. T009 and T019 remain open for the broader record and resource contracts. See slice 2d for the new evidence gate.
 
 ## Review slices and milestones
 
@@ -17,6 +17,7 @@ Use these slices for review. Task IDs remain stable. A partial implementation le
 | 2a | Alpha 1.1 · correctness and pilot comparison | T136–T146 after Alpha 1. Hold Alpha 2 for review. |
 | 2b | Alpha 1.2 · scan cost, coverage and ranking | T147–T153 after T145. Keep T146 open through review. |
 | 2c | Alpha 1.3 · standalone retrieval and evaluation | T154–T163, advancing slices 3–4. Review T146 and T153 before Alpha 2. |
+| 2d | Alpha 1.4 · adaptive selection, direct links and criteria | T164–T171 after the Alpha 1.3 comparison. Keep Alpha 2 on hold. |
 | 3 | Profiles and terminology | After 2, T016, T020–026, T126. |
 | 4 | Structure and history | After 2, T015, T027–030, T127–128. Run alongside 3 using separate modules. Join for T031–035 and finish deferred preview checks. |
 | 5 | Alpha 2 · implementation, test and coverage discovery | After 3–4, T036, T039–040, T047 briefing and T129. |
@@ -78,28 +79,28 @@ Freeze before tuning. Curators work separately from implementers. Use private in
 
 A fresh checkout yields the correct retry handler and test or an explicit gap. A private rename suggests no research. No files or requests are created.
 
-- [ ] T014 [P] [US1] Specify text and JSON parity, exit codes, scoped refusals and unsaved operation in `test/context-scout/cli.test.mjs`.
-- [ ] T015 [P] [US1] Cover quoted terms, ambiguous callers, mixed packages, shallow history and missing objects in `test/context-scout/discovery.test.mjs`.
+- [x] T014 [P] [US1] Specify text and JSON parity, exit codes, scoped refusals and unsaved operation in `test/context-scout/cli.test.mjs`.
+- [x] T015 [P] [US1] Cover quoted terms, ambiguous callers, mixed packages, shallow history and missing objects in `test/context-scout/discovery.test.mjs`.
 - [x] T016 [P] [US1] Cover generic fallback, composable detection, overrides and inert project configuration in `test/context-scout/profiles.test.mjs`.
 - [x] T017 [US1] Resolve a local worktree and restrict Git to literal read operations with lazy fetch and hooks disabled in `src/context_scout/git.mjs`.
 - [x] T018 [US1] Bound tracked file reads and reject excluded, binary, escaping and symlink paths in `src/context_scout/reads.mjs`.
 - [ ] T019 [US1] Enforce cancellation, child deadlines and byte caps with typed partial results in `src/context_scout/limits.mjs`.
 - [x] T020 [US1] Detect package boundaries and combine fixed local profiles with validated overrides in `src/context_scout/profiles.mjs`.
-- [ ] T021 [P] [US1] Identify JS and TS modules, import paths and test conventions in `src/context_scout/profiles/javascript.mjs`.
-- [ ] T022 [P] [US1] Identify Python packages, modules and pytest or unittest naming in `src/context_scout/profiles/python.mjs`.
-- [ ] T023 [P] [US1] Relate numbered requirements to plans, tasks and tests in `src/context_scout/profiles/specs.mjs`.
-- [ ] T024 [US1] Select editable FR-09 criteria by kind and task cues with a reason for the tier in `src/context_scout/questions.mjs`.
-- [ ] T025 [US1] Preserve exact phrases and expand case splits and versioned aliases within a fixed bound in `src/context_scout/terms.mjs`.
+- [x] T021 [P] [US1] Identify JS and TS modules, import paths and test conventions in `src/context_scout/profiles/javascript.mjs`.
+- [x] T022 [P] [US1] Identify Python packages, modules and pytest or unittest naming in `src/context_scout/profiles/python.mjs`.
+- [x] T023 [P] [US1] Relate numbered requirements to plans, tasks and tests in `src/context_scout/profiles/specs.mjs`.
+- [x] T024 [US1] Select editable FR-09 criteria by kind and task cues with a reason for the tier in `src/context_scout/questions.mjs`.
+- [x] T025 [US1] Preserve exact phrases and expand case splits and versioned aliases within a fixed bound in `src/context_scout/terms.mjs`.
 - [x] T026 [US1] Rank exact locations, then terminology matches, with stable path and line ties in `src/context_scout/search.mjs`.
-- [ ] T027 [US1] Trace direct definitions, imports and callers with ambiguity markers in `src/context_scout/relations.mjs`.
-- [ ] T028 [US1] Link candidate tests and specification citations without claiming execution in `src/context_scout/verification.mjs`.
-- [ ] T029 [US1] Add scoped log, blame and pickaxe with rename handling and missing-history gaps in `src/context_scout/history.mjs`.
-- [ ] T030 [US1] Validate supplied optional graph or semantic leads against current paths without invoking tools in `src/context_scout/enrichment.mjs`.
-- [ ] T031 [US1] Assemble per-criterion leads, exclusions and proposed next questions under one local allowance in `src/context_scout/scout.mjs`.
+- [x] T027 [US1] Trace direct definitions, imports and callers with ambiguity markers in `src/context_scout/relations.mjs`.
+- [x] T028 [US1] Link candidate tests and specification citations without claiming execution in `src/context_scout/verification.mjs`.
+- [x] T029 [US1] Add scoped log, blame and pickaxe with rename handling and missing-history gaps in `src/context_scout/history.mjs`.
+- [x] T030 [US1] Validate supplied optional graph or semantic leads against current paths without invoking tools in `src/context_scout/enrichment.mjs`.
+- [x] T031 [US1] Assemble per-criterion leads, exclusions and proposed next questions under one local allowance in `src/context_scout/scout.mjs`.
 - [x] T032 [US1] Emit deterministic text and schema 1 JSON with safe error categories in `src/context_scout/render.mjs`.
-- [ ] T033 [US1] Parse scout, task kind, repeated scopes, criteria and profile choices without importing managed startup in `src/context_scout/cli.mjs`.
+- [x] T033 [US1] Parse scout, task kind, repeated scopes, criteria and profile choices without importing managed startup in `src/context_scout/cli.mjs`.
 - [x] T034 [US1] Expose the context-scout executable and run the packed-command tripwire test in `package.json`.
-- [ ] T035 [US1] Verify exact-definition precedence, no unnecessary research and identical source IDs across reruns in `test/context-scout/preview.test.mjs`.
+- [x] T035 [US1] Verify exact-definition precedence, no unnecessary research and identical source IDs across reruns in `test/context-scout/preview.test.mjs`.
 
 ## 4 · Investigator · C and C1 · P1
 
@@ -238,9 +239,9 @@ Apply relevant checks to each increment. Keep live comparisons separately author
 - [x] T123 [US1] Define the internal source contract for identity, capabilities, availability, external access, cost, freshness, cancellation and results in `src/context_scout/contract.mjs`.
 - [x] T124 [US1] Test the Alpha 1 packed binary on an uninitialized repository for ranked citations, scoped exclusion and unchanged inputs in `test/context-scout/packed.test.mjs`.
 - [x] T125 [US1] Record the local reviewer-recovery smoke test, its limitations and no held-out scoring in `specs/checklists/028-context-scout.md`.
-- [ ] T126 [P] [US1] Separate same-named symbols by package and prefer current behavior over obsolete guidance in `test/context-scout/profiles.test.mjs`.
-- [ ] T127 [P] [US1] Follow a moved and renamed function where history permits, leaving a gap otherwise, in `test/context-scout/history.test.mjs`.
-- [ ] T128 [P] [US1] Disambiguate two retry systems and reject a test that never exercises the target branch as proof in `test/context-scout/discovery.test.mjs`.
+- [x] T126 [P] [US1] Separate same-named symbols by package and prefer current behavior over obsolete guidance in `test/context-scout/profiles.test.mjs`.
+- [x] T127 [P] [US1] Follow a moved and renamed function where history permits, leaving a gap otherwise, in `test/context-scout/history.test.mjs`.
+- [x] T128 [P] [US1] Disambiguate two retry systems and reject a test that never exercises the target branch as proof in `test/context-scout/discovery.test.mjs`.
 - [ ] T129 [US5] Keep mirror collapse and dirty implementation invalidation as permanent controls in `test/context-scout/coverage.test.mjs`.
 - [ ] T130 [US7] Test three mutually exclusive impact modes, unrelated co-changes and four distinct result groups in `test/context-scout/impact-cli.test.mjs`.
 - [ ] T131 [US7] Compare the index alone to HEAD for --staged and trace an unchanged tracked --file without a diff in `src/context_scout/diff.mjs`.
@@ -293,3 +294,21 @@ Measure against 042706a. Freeze independent labels before tuning. Keep the prior
 - [x] T161 Compare 40 development cases, all five permitted repository pilots and the new independent 25 + 5 split. Report unsupported outcomes and paired losses in `docs/context-scout.md`.
 - [x] T162 Verify installed isolation, cancellation, scoring, task IDs and regression tests.
 - [ ] T163 Hold Alpha 2 for review of T146, T153, residual slice 3–4 work and pilot results. Targets are 40/40 development, 5/5 production files, at least 4/5 designated tests, preserved performance and no unexplained paired losses.
+
+## 17 · Alpha 1.4 standalone retrieval
+
+Compare against 7b49053 without changing prior examples. Keep fresh cases isolated from development and earlier diagnostic families. No Alpha 2, service calls, persistent index or changes to other checkouts.
+
+- [x] T164 Freeze 25 local and five simulated inputs with an independent curator and private scoring key before tuning.
+- [x] T165 Reproduce production displacement, weak verification and misleading comment hits in `test/context-scout/discovery.test.mjs`.
+- [x] T166 Replace fixed quotas with evidence-sensitive selection within the same result and scan limits in `src/context_scout/search.mjs`.
+- [x] T167 Trace direct calls and imports, package-local verification and numbered specification references in `src/context_scout/verification.mjs`.
+- [x] T168 Add local criterion selection, safe overrides, gap reporting and stable citations to the CLI in `src/context_scout/questions.mjs`.
+- [x] T169 Compare the development set, five paired pilots, prior regression and a fresh independent freeze in `docs/context-scout.md`.
+- [x] T170 Recheck history, exclusions, cancellation, scoring, installed isolation and related regressions.
+- [ ] T171 Hold Alpha 2 for human assessment of results, peer review and unresolved preview tasks. Retain 5/5 production and 4/5 verification targets.
+
+
+[Alpha 1.4 evidence](../docs/context-scout.md#alpha-14--standalone-results) covers the first freeze, the diagnostic comparisons and the separate discovery confirmation. Preserve first-run losses. Only discovery gets replacement cases. Keep the remaining 25 controls in the regression set. Do not combine the discovery denominators.
+
+The completed profile and criterion items cover direct syntax, selected in-scope candidates, named criterion overrides and unresolved questions. Dynamic module resolution, executed verification, receipt persistence and managed activation remain outside this preview. T146, T153 and T163 are still pending.

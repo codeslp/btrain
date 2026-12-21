@@ -50,3 +50,52 @@ test("direct use outranks imports and comments, without inventing a call", async
   assert.equal(r.sources[0].role, "caller")
   assert.equal(r.sources[1].role, undefined)
 })
+
+test("a weak second test cannot evict the fourth implementation", async t => {
+  const files = {
+    "test/order.test.js": "retryOrder()",
+    "test/unrelated.test.js": "// retry order",
+  }
+  for (let i = 0; i < 4; i++) files[i + ".js"] = "function retryOrder" + i + "() { retryOrder() }"
+  const { repo } = fixture(t, files)
+  const r = await scout({ repo, task: "Where is an order retried?" })
+  assert.equal(r.sources.filter(s => s.kind === "source").length, 4)
+  assert.ok(r.sources.some(s => s.path === "test/order.test.js"))
+  assert.equal(r.counts.scanned, 6)
+})
+
+test("a matching guard outranks a comment and incidental string", async t => {
+  const { repo } = fixture(t, { "sync.ts": [
+    "// where are sync errors rejected before dispatch?",
+    "const label = 'sync errors rejected before dispatch'",
+    "if (syncError) throw rejectDispatch()",
+  ].join("\n") })
+  const r = await scout({ repo, task: "Where are sync errors rejected before dispatch?" })
+  assert.equal(r.sources[0].line, 3)
+  assert.equal(r.sources[0].role, "guard")
+})
+
+test("a direct retry test outranks nearby setup but never proves execution", async t => {
+  const { repo } = fixture(t, {
+    "src/parcel.ts": "export function retryParcel() {}",
+    "src/vendor.ts": "export function retryVendor() {}",
+    "test/a.test.ts": "const label = 'parcel retry delivery errors'",
+    "test/z.test.ts": "import {retryParcel} from '../src/parcel'\nretryParcel()",
+  })
+  const r = await scout({ repo, task: "parcel retry delivery errors", limit: 2 })
+  const check = r.sources.find(x => x.kind === "test")
+  assert.equal(check.path, "test/z.test.ts")
+  assert.equal(check.line, 2)
+  assert.equal(check.relatedTo, r.sources.find(h => h.kind === "source").id)
+  assert.equal(r.verified, false)
+})
+
+test("generic assertion syntax cannot outrank a more specific test fixture", async t => {
+  const { repo } = fixture(t, {
+    "src/load.js": "function loadParcelReceipt() {}",
+    "test/a.js": "assert(loadParcel())",
+    "test/z.js": "const name = 'load parcel receipt'",
+  })
+  const result = await scout({ repo, task: "load parcel receipt", limit: 2 })
+  assert.equal(result.sources.find(x => x.kind === "test").path, "test/z.js")
+})
