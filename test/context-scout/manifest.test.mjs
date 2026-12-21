@@ -122,3 +122,21 @@ test("native output cannot move across repositories with identical bases", () =>
   assert.throws(() => scoutScenario.record(plan, row))
   assert.equal(scoutScenario.record(plan, { ...row, repo: "project" }).repo, "project")
 })
+
+test("the 50-question benchmark requires ten pinned subjects per repository", () => {
+  const cases = fixture().filter(c => c.group !== "discovery")
+  const repositories = {}
+  for (let i = 0; i < 50; i++) {
+    const id = "case" + i
+    const repo = "project" + (i % 5)
+    cases.push({ ...fixture()[5], id, family: "subject" + i, repo })
+    repositories[id] = repo
+  }
+  const options = { repositories, discoveryCount: 50 }
+  assert.equal(freeze(cases, options).length, 75)
+  assert.throws(() => freeze(cases))
+  cases.at(-1).repo = repositories.case49 = "project0"
+  assert.throws(() => freeze(cases, options))
+  for (const c of cases) delete c.repo
+  assert.throws(() => freeze(cases, { discoveryCount: 50 }))
+})

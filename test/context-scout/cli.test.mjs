@@ -203,3 +203,43 @@ test("selective reads prioritize scoped paths, count omissions and never imply a
   invoke(f, [...args, "--read-limit", "1", "--history"], 2)
   for (const n of ["0", "1.5", "10001"]) invoke(f, [...args, "--read-limit", n], 2)
 })
+
+test("progressive JSON streams provisional lexical leads then the normal final result", t => {
+  const f = fixture(t, {
+    "a.js": "enqueueParcel(input)",
+    "z.js": "export function enqueueParcel(input) { return input }",
+  })
+  const args = ["--task", "enqueueParcel"]
+  const stream = extra => {
+    const r = spawnSync(process.execPath, [cli, "scout", "--progressive", "--json", ...args, ...extra],
+      { cwd: f.repo, env: f.env, encoding: "utf8" })
+    assert.equal(r.status, 0, r.stderr)
+    return r.stdout.trim().split("\n").map(line => JSON.parse(line))
+  }
+  for (const extra of [[], ["--compact"]]) {
+    const [preview, last, unexpected] = stream(extra)
+    assert.equal(unexpected, undefined)
+    assert.equal(preview.phase, "preview")
+    assert.equal(preview.partial, true)
+    assert.equal(preview.verified, false)
+    assert.equal(preview.sources[0].path, "a.js")
+    assert.equal(last.phase, "final")
+    assert.equal(last.sources[0].path, "z.js")
+    assert.deepEqual(last, { ...invoke(f, [...args, ...extra]), phase: "final" })
+  }
+  assert.deepEqual(stream(["--scope", "absent"]).map(r => r.phase), ["final"])
+  invoke(f, [...args, "--progressive", "--read-limit", "1"], 2)
+})
+
+test("progressive mode never previews a related alternative, skip or invalid profile", t => {
+  const f = fixture(t, { "src/parcel.js": "enqueueParcel(input)" })
+  const args = ["--progressive", "--task", "enqueueParcel"]
+  const gap = invoke(f, [...args.slice(0, 2), "enqueueParcelMissing"])
+  assert.equal(gap.phase, "final")
+  assert.equal(gap.sources.length, 0)
+  assert.equal(invoke(f, [...args, "--kind", "routine"]).action, "skip")
+  const invalid = spawnSync(process.execPath, [cli, "scout", "--json", ...args, "--profile", "invalid"],
+    { cwd: f.repo, env: f.env, encoding: "utf8" })
+  assert.equal(invalid.status, 2)
+  assert.equal(invalid.stdout, "")
+})

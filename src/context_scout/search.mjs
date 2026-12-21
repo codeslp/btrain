@@ -139,7 +139,7 @@ export function rank(hits, limit, split = false, facts = new Map(), preferTests 
   const tests = ordered.filter(h => h.kind === "test")
     // Prefer assertions within the test quota without changing overall file scores.
     .sort((a, b) => Number(b.role === "assertion") - Number(a.role === "assertion"))
-    .filter((h, i) => !i || preferTests || facts.get(h)?.target || ["test", "call", "caller"].includes(h.role))
+    .filter((h, i) => !i || preferTests || facts.get(h)?.target || ["test", "call", "caller", "check", "assertion"].includes(h.role))
     .slice(0, Math.floor(limit / 2))
   const rest = ordered.filter(h => h.kind !== "test")
   const source = rest.filter(h => h.kind === "source").slice(0, limit - tests.length)

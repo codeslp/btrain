@@ -72,3 +72,18 @@ test("first and repeated scans retain the same coverage under binary pressure", 
   }
   t.diagnostic("First scan ms " + times[0] + ", repeated ms " + times.slice(1).join(", "))
 })
+
+test("a provisional lead is detached and cancellation still stops the single scan", async t => {
+  const { repo } = fixture(t, { "a.js": "enqueueParcel(input)", "b.js": "function enqueueParcel() {}" })
+  const controller = new AbortController()
+  let previews = 0
+  const r = await scout({ repo, task: "enqueueParcel", signal: controller.signal, onPreview(preview) {
+    previews++
+    preview.sources[0].path = "changed"
+    controller.abort()
+  } })
+  assert.equal(previews, 1)
+  assert.equal(r.sources[0].path, "a.js")
+  assert.equal(r.counts.bytes, Buffer.byteLength("enqueueParcel(input)"))
+  assert.ok(r.partial && r.gaps.includes("Search cancelled"))
+})

@@ -35,7 +35,7 @@ function selectFiles(files, scopes, query, limit, counts, gaps, stop) {
 
 export async function scout({ repo = ".", task, scope = [], limit = 5, signal,
   timeoutMs = limits.timeoutMs, mode = "auto", explain = false, profile = [], history = false,
-  kind, criterion = [], leads = [], syntax = true, readLimit }) {
+  kind, criterion = [], leads = [], syntax = true, readLimit, onPreview }) {
   checkStandalone(process.env)
   const query = queryFor(task, mode)
   query.facts = new WeakMap()
@@ -43,6 +43,10 @@ export async function scout({ repo = ".", task, scope = [], limit = 5, signal,
   history ||= criterion.includes("history")
   if (readLimit !== undefined && (!Number.isInteger(readLimit) || readLimit < 1 || readLimit > 10000 || history)) {
     throw new ScoutError("Use a read limit of 1–10000 files without history.")
+  }
+  if (onPreview) {
+    if (readLimit !== undefined) throw new ScoutError("Progressive search requires a full scan.")
+    profiles([], profile) // Reject invalid options before emitting a provisional lead.
   }
   const scopes = scope.map(scopePath)
   const deadline = Date.now() + timeoutMs
@@ -109,6 +113,14 @@ export async function scout({ repo = ".", task, scope = [], limit = 5, signal,
       candidates?.consider(hit, result)
       hits.push(hit)
       query.suggest = false
+      if (onPreview && hits.length === 1 && !stop()) {
+        // Snapshot only the first primary hit. Ranking and syntax may change it later.
+        const { path, line, kind, basis } = hit
+        onPreview({ schemaVersion, phase: "preview", partial: true, verified: false,
+          sources: [{ path, line, kind, basis }], counts: { ...counts, matches: 1 },
+          gaps: [...gaps, "Search in progress"] })
+        await yieldTurn()
+      }
     }
   }
   stop()

@@ -22,7 +22,7 @@ export function validate(raw, { readerDigest, keyDigest, scorerDigest, excludedF
   requirePin(new Set([readerDigest, keyDigest, scorerDigest]).size === 3)
   requirePin(createHash("sha256").update(raw).digest("hex") === readerDigest)
   const cases = JSON.parse(raw)
-  requirePin(discoveryCount === 5 || discoveryCount === 20)
+  requirePin([5, 20, 50].includes(discoveryCount))
   requirePin(Array.isArray(cases) && cases.length === 25 + discoveryCount && Array.isArray(excludedFamilies) && nonempty(policy))
   const ids = new Set()
   const families = new Set(excludedFamilies)
@@ -52,6 +52,13 @@ export function validate(raw, { readerDigest, keyDigest, scorerDigest, excludedF
   for (const group of groups) {
     const count = group === "discovery" ? discoveryCount : 5
     requirePin(cases.filter(c => c.group === group).length === count)
+  }
+  if (discoveryCount === 50) {
+    const counts = new Map()
+    for (const c of cases) {
+      if (c.group === "discovery") counts.set(c.repo, (counts.get(c.repo) ?? 0) + 1)
+    }
+    requirePin(counts.size === 5 && [...counts.values()].every(n => n === 10))
   }
   return cases
 }

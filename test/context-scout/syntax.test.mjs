@@ -393,3 +393,69 @@ test("Python block refinement skips a decorated disabled check", async t => {
   const [h] = (await scout({ repo, task })).sources
   assert.equal(h.line, 2)
 })
+
+test("a Python definition yields to the relevant branch, excluding helper bodies and comments", async t => {
+  const { repo } = fixture(t, { "src/fees.py": [
+    "def calculate_shipping_fee(order):",
+    "    # waive remote surcharge",
+    "    def helper():",
+    "        if order.waive_remote_surcharge: return 0",
+    "    if order.remote_surcharge:",
+    "        return order.total + 9",
+    "    return order.total",
+  ].join("\n") })
+  const task = "Where does calculate_shipping_fee apply remote surcharge?"
+  const [hit] = (await scout({ repo, task })).sources
+  assert.equal(hit.line, 5)
+  assert.equal(hit.definitionLine, 1)
+  assert.equal(hit.role, "guard")
+  assert.equal((await scout({ repo, task, syntax: false })).sources[0].line, 1)
+  assert.equal((await scout({ repo, task: "calculate_shipping_fee" })).sources[0].line, 1)
+})
+
+test("trace assignment values and awaited calls in the selected JS function", async t => {
+  const { repo } = fixture(t, { "src/delivery.js": [
+    "async function updateDeliveryRecord(input) {",
+    "  state.value = calculateCarrierRate(input)",
+    "  await persistInvoice(input)",
+    "}",
+  ].join("\n") })
+  for (const [terms, line] of [["carrier rate", 2], ["persist invoice", 3]]) {
+    const [hit] = (await scout({ repo, task: "Where does updateDeliveryRecord handle " + terms + "?" })).sources
+    assert.equal(hit.line, line)
+    assert.equal(hit.definitionLine, 1)
+  }
+})
+
+test("weak name-only Python evidence leaves the declaration intact", async t => {
+  const { repo } = fixture(t, { "src/data.py": "def process_item(item):\n    return item" })
+  const [hit] = (await scout({ repo, task: "Where does process_item handle an item?" })).sources
+  assert.equal(hit.line, 1)
+})
+
+test("Python statement selection ignores docstrings, comments and nested helpers", async t => {
+  const { repo } = fixture(t, { "fees.py": [
+    "def calculate_shipping_fee(order):",
+    "    \"\"\"Documentation:",
+    "    if order.remote_surcharge: return 1",
+    "    \"\"\"",
+    "    def helper():",
+    "        return order.remote_surcharge",
+    "    return 0  # remote surcharge",
+  ].join("\n") })
+  const [hit] = (await scout({ repo, task: "Where does calculate_shipping_fee apply remote surcharge?" })).sources
+  assert.equal(hit.line, 1)
+})
+
+test("JavaScript assignment and dispatch evidence cannot leak from a nested callback", async t => {
+  const { repo } = fixture(t, { "delivery.js": [
+    "async function updateDeliveryRecord(input) {",
+    "  each(async entry => {",
+    "    cache.value = calculateCarrierRate(entry)",
+    "    await persistInvoice(entry)",
+    "  })",
+    "}",
+  ].join("\n") })
+  const [hit] = (await scout({ repo, task: "Where does updateDeliveryRecord calculate carrier rate?" })).sources
+  assert.equal(hit.line, 1)
+})

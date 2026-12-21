@@ -134,7 +134,8 @@ function statement(hit, nodes, text, query, offset) {
   for (const entry of nodes) {
     const { node } = entry
     const guard = ["IfStatement", "ConditionalExpression", "SwitchCase", "WhileStatement"].includes(node.type)
-    const action = node.type === "ExpressionStatement" && node.expression
+    let action = node.type === "ExpressionStatement" ? node.expression : null
+    if (action?.type === "AwaitExpression") action = action.argument
     let expr, role
     if (guard) { expr = node.test; role = "guard" }
     else if (node.type === "ThrowStatement") { expr = node.argument; role = "throw" }
@@ -142,8 +143,12 @@ function statement(hit, nodes, text, query, offset) {
     else if (node.type === "VariableDeclarator" && node.init && !/Function/.test(node.init.type)) {
       expr = node.init
       role = "initializer"
-    } else if (action.type === "AssignmentExpression") { expr = action.left; role = "write" }
-    else if (action.type === "CallExpression") { expr = action.callee; role = "call" }
+    } else if (action?.type === "AssignmentExpression") {
+      // Score both the destination and the computed value, but not a deferred body.
+      expr = /Function/.test(action.right.type) ? action.left : action
+      role = "write"
+    }
+    else if (action?.type === "CallExpression") { expr = action.callee; role = "call" }
     if (!expr || node.loc.start.line + offset === hit.line || expr.end - expr.start > 512 || enclosing(entry) !== fn) continue
     // Repeating the declaration name is weaker than matching the requested behavior.
     const lines = text.slice(expr.start, expr.end).split("\n")

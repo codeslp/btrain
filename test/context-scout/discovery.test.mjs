@@ -99,3 +99,18 @@ test("generic assertion syntax cannot outrank a more specific test fixture", asy
   const result = await scout({ repo, task: "load parcel receipt", limit: 2 })
   assert.equal(result.sources.find(x => x.kind === "test").path, "test/z.js")
 })
+
+test("a refined second test stays eligible ahead of an incidental production mention", async () => {
+  const { rank } = await import("../../src/context_scout/search.mjs")
+  for (const role of ["check", "assertion"]) {
+    const sources = [1, 2, 3, 4].map(i => ({ kind: "source", path: "src/" + i, score: 90 - i }))
+    const tests = [
+      { kind: "test", path: "test/one", role: "assertion", score: 87 },
+      { kind: "test", path: "test/two", role, score: 70 },
+    ]
+    const picked = rank([...sources, ...tests], 5, true)
+    assert.ok(picked.includes(tests[1]), role)
+    assert.equal(picked[0], sources[0])
+    assert.equal(picked.filter(h => h.kind === "source").length, 3)
+  }
+})

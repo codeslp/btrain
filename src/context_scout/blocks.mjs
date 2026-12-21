@@ -111,5 +111,57 @@ export function pythonBlock(hit, text, query) {
       }
     }
   }
+  if (hit.kind === "source") pythonStatement(hit, block, lines, query)
   citeBlock(hit, block)
+}
+
+// Stay inside a lexical Python definition and require evidence beyond its name.
+// Prefer leaving the declaration alone when a multiline string obscures the body.
+function pythonStatement(hit, block, lines, query) {
+  if (hit.basis !== "definition" || hit.line !== block.start || !hit.symbol) return
+  const name = new Set(words(hit.symbol))
+  const terms = query.terms.filter(term => !name.has(term))
+  if (!terms.length) return
+  let best, nestedIndent, quote
+  for (let line = block.start + 1; line <= block.end; line++) {
+    const raw = lines[line - 1]
+    const body = raw.trim()
+    if (!body || body.startsWith("#")) continue
+    if (quote) {
+      if (body.includes(quote)) quote = undefined
+      continue
+    }
+    const triple = body.match(/"""|'''/)
+    if (triple) {
+      if (!body.includes(triple[0], triple.index + 3)) quote = triple[0]
+      continue
+    }
+    const indent = raw.search(/\S/)
+    if (nestedIndent !== undefined && indent > nestedIndent) continue
+    nestedIndent = undefined
+    if (/^(?:async )?(?:def|class)\s/.test(body)) {
+      nestedIndent = indent
+      continue
+    }
+    const code = body.split("#", 1)[0]
+    const guard = /^(?:if|elif|while|case)\b/.test(code)
+    let role
+    if (guard) role = "guard"
+    else if (/^return\b/.test(code)) role = "return"
+    else if (/^raise\b/.test(code)) role = "throw"
+    else if (/^[\w.]+\s*=(?!=)/.test(code)) role = "write"
+    else if (/^(?:await )?[\w.]+\s*\(/.test(code)) role = "call"
+    else continue
+    const tokens = new Set(words(code))
+    const matched = terms.filter(t => tokens.has(t) || tokens.has(query.aliases.get(t)))
+    if (!matched.length) continue
+    const score = matched.length * 3 + Number(guard)
+    if (!best || score > best.score) best = { line, matched, role, score }
+  }
+  if (!best) return
+  hit.definitionLine = hit.line
+  hit.line = best.line
+  hit.matched = best.matched
+  hit.role = best.role
+  hit.basis = "statement"
 }

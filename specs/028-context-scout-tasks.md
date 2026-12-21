@@ -4,7 +4,7 @@
 
 **Start with T001–T003 and T013.** Establish a controlled checkout and a failing installed-command test before writing the executable. Alpha 1 exercises a thin vertical slice of the preview. T035 finishes the broader discovery preview. A curator can prepare the frozen comparison separately. Keep all results unscored until the split is frozen. No task authorizes a live provider, paid evaluation, public release or project enrollment.
 
-**Alpha 1.7 · [Usage and pilot report](../docs/context-scout.md) · independent review pending.** Run `./src/context_scout/cli.mjs scout --task "How does btrain recover a failed reviewer?"` from this checkout, or use the installed `context-scout` command from a newly packed copy. Optional flags include `--kind`, repeatable `--criterion`, `--history`, repeated `--profile`, `--mode auto|exact|discover`, `--explain`, `--compact`, `--no-syntax`, `--read-limit`, `--timeout-ms`, `--repo`, repeatable `--scope`, `--limit` and `--json`. Only the scout operation is available. A ranked lead does not verify behavior. T009 and T019 remain open for the broader record and resource contracts. See slice 2g for the new evidence gate.
+**Alpha 1.8 · [Usage and pilot report](../docs/context-scout.md) · independent review pending.** Run `./src/context_scout/cli.mjs scout --task "How does btrain recover a failed reviewer?"` from this checkout, or use the installed `context-scout` command from a newly packed copy. Optional flags include `--kind`, repeatable `--criterion`, `--history`, repeated `--profile`, `--mode auto|exact|discover`, `--explain`, `--compact`, `--no-syntax`, `--read-limit`, `--progressive --json`, `--timeout-ms`, `--repo`, repeatable `--scope`, `--limit` and `--json`. Only the scout operation is available. A ranked lead does not verify behavior. T009 and T019 remain open for the broader record and resource contracts. See slice 2h for the new evidence gate.
 
 ## Review slices and milestones
 
@@ -21,6 +21,7 @@ Use these slices for review. Task IDs remain stable. A partial implementation le
 | 2e | Alpha 1.5 · statement and assertion leads, compact citations | T172–T179 after Alpha 1.4. Review both frozen comparisons before promotion. |
 | 2f | Alpha 1.6 · evidence selection and cost | T180–T187 after Alpha 1.5. Keep Alpha 2 on hold. |
 | 2g | Alpha 1.7 · block selection, bounded evidence and read budget | T188–T195 after 1.6. Keep Alpha 2 on hold. |
+| 2h | Alpha 1.8 · decisive statements, complementary tests and progressive retrieval | T196–T203 after 1.7. Keep Alpha 2 on hold. |
 | 3 | Profiles and terminology | After 2, T016, T020–026, T126. |
 | 4 | Structure and history | After 2, T015, T027–030, T127–128. Run alongside 3 using separate modules. Join for T031–035 and finish deferred preview checks. |
 | 5 | Alpha 2 · implementation, test and coverage discovery | After 3–4, T036, T039–040, T047 briefing and T129. |
@@ -360,3 +361,18 @@ Pair with 9e683fa. Keep activation, external providers, project execution and pe
 - [ ] T195 Hold Alpha 2 for review of evidence, performance and open gates. Retain 20/20 production and at least 16/20 verification files in five. Do not count a span as an exact line.
 
 [Alpha 1.7 evidence](../docs/context-scout.md#alpha-17--standalone-multi-repository-evaluation) records the shared-scope comparison, lost test file, proximity control and read-budget costs. T195 remains open alongside T146, T153, T163, T171, T179 and T187.
+
+## 21 · Alpha 1.8 standalone comparison
+
+Pair with 8367e28. Freeze before tuning. Require ten fresh discovery questions for each of five repositories, with the 25 prior controls reported separately. Keep questions and labels private. No provider calls, checkout execution, persistent map or activation.
+
+- [x] T196 Validate explicit 50-case discovery manifests and repository balance without relaxing existing sizes or pins.
+- [x] T197 Reproduce wrong statement choices, complementary test displacement and streaming requirements with development fixtures.
+- [x] T198 Improve production-line selection within the chosen function. Preserve exact matching, scope and fallback behavior.
+- [x] T199 Keep strong complementary checks eligible for the second verification slot. Replay the prior loss as a diagnostic.
+- [x] T200 Compare simple proximity and block-clipped citations at the same seven-line maximum on identical anchors. Score exact hits separately.
+- [x] T201 Add opt-in progressive search with a provisional response, one scan and the same final ranking. Test cancellation and partial coverage.
+- [x] T202 Run 40 development questions, offline package tests, five paired pilots and the independent comparison. Record first-response and completion costs, ranking changes and limitations.
+- [ ] T203 Hold Alpha 2 for peer review and open gates. Retain 50/50 production and 40/50 test files in five, inspect exact pairs and account for every paired loss.
+
+[Alpha 1.8 evidence](../docs/context-scout.md#alpha-18--standalone-multi-repository-evaluation) records the independent comparison, two Pronto test losses, prior diagnostic, equal-width ranges and progressive response tradeoffs. T203 remains open alongside T146, T153, T163, T171, T179, T187 and T195.

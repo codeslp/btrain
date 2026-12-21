@@ -21,6 +21,9 @@ test("packed command finds tracked implementation in an unmanaged checkout witho
     cwd: f.repo, env: trip.env, encoding: "utf8", timeout: 5000,
   })
   const result = JSON.parse(run("--json"))
+  const [preview, final] = run("--json", "--progressive").trim().split("\n").map(line => JSON.parse(line))
+  assert.equal(preview.phase, "preview")
+  assert.deepEqual(final, { ...result, phase: "final" })
   assert.equal(result.schemaVersion, 1)
   assert.equal(result.persisted, false)
   assert.equal(result.sources[0].path, "src/delivery.js")
