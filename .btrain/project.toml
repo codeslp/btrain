@@ -66,14 +66,12 @@ handoff_path = ".claude/collab/HANDOFF_E.md"
 [lanes.f]
 handoff_path = ".claude/collab/HANDOFF_F.md"
 
+# No GitHub bot gates the merge here: the owner dropped the Codex bot
+# (2026-12-21). A PR needs local peer review (Grok) and passing CI.
 [pr_flow]
 enabled = true
 base = "main"
-required_bots = ["gh-codex"]
-
-[pr_flow.bots.gh-codex]
-aliases = ["chatgpt-codex-connector[bot]", "chatgpt-codex-connector"]
-request_body = "@codex review"
+required_bots = []
 
 [pr_flow.bots.gh-unblocked]
 aliases = ["unblocked[bot]", "unblocked"]
