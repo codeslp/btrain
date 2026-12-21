@@ -17,7 +17,7 @@ import { setTimeout as delay } from "node:timers/promises"
 import { acquireRequestLock, exited, requestLockPath } from "../src/brain_train/review/request-lock.mjs"
 import { loadRunner } from "./helpers/review-core.mjs"
 import { execFileSync } from "node:child_process"
-import { bindingFor, launchCoordinatorWorker, runCoordinatorReviewRound } from "../src/brain_train/review/continuity.mjs"
+import { bindingFor, launchCoordinatorWorker, runCoordinatorReviewRound, transitionReviewRequest } from "../src/brain_train/review/continuity.mjs"
 import { ESCALATION_REASONS, runReviewRequest } from "../src/brain_train/review/request.mjs"
 import { foldReviewRecord } from "../src/brain_train/review/record.mjs"
 
@@ -484,14 +484,20 @@ describe("one automatic coordinator round", () => {
     return { lane, events, launches, options, run: () => runCoordinatorReviewRound(options) }
   }
 
+  const ownerCommits = ["first\n\nBtrain-Agent: CLAUDE", "second\n\nBtrain-Agent: claude"]
   for (const [name, messages, retain] of [
+    ["owner only", ownerCommits, false],
+    ["confirmed abort", ownerCommits, false],
+    ["lost lease", ownerCommits, false],
+    ["unknown exit", ownerCommits, false],
+    ["failed launch", ownerCommits, false],
     ["reviewer only", ["first\n\nBtrain-Agent: GEM", "second\n\nBtrain-Agent: gem"], true],
     ["mixed authors", ["owner\n\nBtrain-Agent: claude", "fix\n\nBtrain-Agent: gem"], false],
     ["missing trailer", ["fix"], false],
     ["duplicate trailers", ["fix\n\nBtrain-Agent: claude\nBtrain-Agent: gem"], false],
     ["unrelated history", ["rewrite\n\nBtrain-Agent: gem"], false],
   ]) {
-    it("preserves the pinned attempt on branch movement at exit: " + name, async t => {
+    it("checks branch movement at exit: " + name, async t => {
       const { options, lane, events, run, launches } = fixture()
       const root = await mkdtemp(join(tmpdir(), "review-advance-"))
       t.after(() => rm(root, { recursive: true, force: true }))
@@ -512,7 +518,47 @@ describe("one automatic coordinator round", () => {
           tip = git("commit-tree", tree, ...(tip ? ["-p", tip] : []), "-m", message)
         }
         git("update-ref", "refs/heads/review", tip)
+        if (name === "confirmed abort") {
+          launches.push(args)
+          return { exit: new Promise(resolve => args.signal.addEventListener("abort", () => {
+            assert.equal(events.at(-1).type, "review-attempt")
+            resolve({ exitCode: 1 })
+          }, { once: true })) }
+        }
+        if (name === "lost lease") options.lock.stillHeld = async () => false
+        if (name === "unknown exit") return { exit: Promise.reject(new Error("no confirmation")) }
+        if (name === "failed launch") throw Object.assign(new Error("missing"), { code: "ENOENT" })
         return launch(args)
+      }
+      if (name === "unknown exit") {
+        assert.equal((await run()).reason, "stop-unconfirmed")
+        assert.equal(events.at(-1).type, "review-escalation")
+        assert.ok(!events.some(e => e.type === "review-attempt-ended"))
+        return
+      }
+      if (name === "owner only" || name === "confirmed abort") {
+        assert.equal((await run()).outcome, "attempts-done")
+        assert.equal(lane.reviewHead, base)
+        assert.equal(launches.length, 1)
+        const end = events.at(-1)
+        assert.equal(end.type, "review-attempt-ended")
+        assert.equal(end.details.attemptId, launches[0].attemptId)
+        assert.equal(end.details.outcome, "superseded")
+        assert.equal(end.details.detail, "new-head")
+        await assert.rejects(run(), /review head changed/)
+        const next = { ...lane, reviewHead: git("rev-parse", "review") }
+        events.push({ type: "update", laneId: "a", actor: OWNER, before: lane, after: next,
+          recordedAt: "2026-01-01T00:20:00Z" })
+        const request = await transitionReviewRequest({ repoRoot: root, config: options.config, laneId: "a", lane: next, events })
+        assert.equal(request.details.head, next.reviewHead)
+        assert.equal(request.details.requestedAt, events.at(-1).recordedAt)
+        assert.notEqual(request.details.requestId, events[2].details.requestId)
+        return
+      }
+      if (name === "failed launch" || name === "lost lease") {
+        await assert.rejects(run(), /changed/)
+        assert.equal(events.at(-1).type, "review-attempt")
+        return
       }
       if (retain) {
         const result = await run()

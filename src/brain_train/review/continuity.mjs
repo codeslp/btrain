@@ -717,22 +717,28 @@ export async function runCoordinatorReviewRound({
           start.details.reviewer !== published.reviewer || start.details.by !== "btrain-system" ||
           (quarantine ? event.details.requestId !== requestId : active?.id !== published.attemptId) ||
           !await lock.stillHeld() || lock.nonce !== nonce) throw changed
-      // A confirmed worker exit can leave a reviewer fix on the lane.
-      // Keep the original request and attempt for handoff fix or removal.
+      // Only a confirmed dispatch can release an attempt on a moved branch.
+      // The owner still has to pin the new head to open the next window.
       if (!quarantine && !launchError) {
         const tip = await branchTip(repoRoot, binding)
         if (tip !== binding.head) {
           await validateRequest(latest, history)
-          if (published.tier !== "other-lab" || latest.reviewer !== published.reviewer ||
+          if (start.details.opened !== "dispatch" || latest.reviewer !== published.reviewer ||
               active.head !== binding.head || active.requestId !== requestId ||
-              active.tier !== published.tier || start.actor !== latest.owner || start.details.head !== binding.head ||
-              !await agentAdvance(repoRoot, binding, tip, published.reviewer)) {
-            throw new Error("The review head changed. Request review of the current revision.")
-          }
+              active.tier !== published.tier || start.actor !== latest.owner || start.details.head !== binding.head) throw changed
+          const moved = new Error("The review head changed. Request review of the current revision.")
+          if (["launch-failed", "exit-unavailable"].includes(event.details.detail)) throw moved
+          const ownerAdvance = await agentAdvance(repoRoot, binding, tip, latest.owner)
+          const reviewerFix = !ownerAdvance && published.tier === "other-lab" &&
+            await agentAdvance(repoRoot, binding, tip, published.reviewer)
+          if (!ownerAdvance && !reviewerFix) throw moved
           if (await branchTip(repoRoot, binding) !== tip) throw changed
           if (!await lock.stillHeld() || lock.nonce !== nonce) throw changed
-          retained = { outcome: "fix-in-progress", attemptId: active.id }
-          return
+          if (reviewerFix) {
+            retained = { outcome: "fix-in-progress", attemptId: active.id }
+            return
+          }
+          event = { ...event, details: { ...event.details, requestId, outcome: "superseded", detail: "new-head" } }
         }
       }
     } else {
