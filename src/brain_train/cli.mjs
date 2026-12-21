@@ -702,28 +702,31 @@ function formatRepoStatus(status) {
 
 // An expired worker may leave evidence only on its own claim. The active
 // verdict path still verifies the attempt and branch inside the writer lock.
-async function recordMovedReview(options, verdict, attemptId) {
+async function recordMovedReview(options, verdict, round) {
+  const attemptId = round.id
   const root = await resolveRepoRoot(options.repo)
   const config = await readProjectConfig(root)
   const laneId = options.lane
   const entry = getLaneConfigs(config)?.find(l => l.id === laneId)
-  const identity = detectCurrentAgent(config)
-  if (!entry || identity.status !== "verified") return false
-  const actor = identity.agentName
+  if (!entry) return false
   const file = path.resolve(resolveStateRoot(root), entry.handoffPath)
   return withFileLock(file + ".lock", async () => {
-    const events = await readWorkflowEvents(root, config, laneId)
-    const record = foldReviewRecord(events)
-    const attempt = record.attempts.find(a => a.id === attemptId)
-    if (attempt?.outcome !== "unresponsive") return false
-    // WS5 owns recovery inside the transition writer. Until then, preserve
-    // the finding even if the branch was renamed, deleted or unchanged.
-    const decision = lateDecision({ events, actor, attemptId, verdict })
+    const policy = await readProjectConfig(root)
+    if (getLaneConfigs(policy)?.find(l => l.id === laneId)?.handoffPath !== entry.handoffPath) {
+      throw new Error("Review lane changed before late verdict.")
+    }
+    const identity = detectCurrentAgent(policy)
+    if (identity.status !== "verified") return false
+    const actor = identity.agentName
+    const events = await readWorkflowEvents(root, policy, laneId)
+    // Only the transition writer can apply same-head recovery.
+    const decision = lateDecision({ events, actor, laneId, round, verdict })
     if (decision === "duplicate") return "duplicate"
     if (decision !== "record") return false
     const summary = typeof options.summary === "string" ? options.summary : ""
-    await appendWorkflowEvent(root, config, { type: "late-review", laneId, actor,
-      details: { attemptId, verdict, head: attempt.head, summary } })
+    const start = events.findLast(e => e.type === "review-attempt" && e.details?.attemptId === attemptId)
+    await appendWorkflowEvent(root, policy, { type: "late-review", laneId, actor,
+      details: { attemptId, verdict, head: start.details.head, summary } })
     return true
   })
 }
@@ -1851,7 +1854,7 @@ async function enforcePeerReviewScope(command, rest) {
   // A verdict must not link a PR or inject next-action instructions.
   if (verdict && !["final", "override-id", "pr", "next", "owner", "allow-pr", "allow-merge"].some(flag => options[flag] !== undefined)) {
     const round = reviewRound()
-    const late = round.id && await recordMovedReview(options, subcommand, round.id)
+    const late = round.id && await recordMovedReview(options, subcommand, round)
     if (late) {
       console.log(late === "duplicate" ? "Late verdict already recorded." : "Late verdict recorded without changing the lane.")
       return true
