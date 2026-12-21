@@ -59,6 +59,59 @@ export function lateRecoverySourceConsumed(history, sourceAttemptId) {
   return history.some(event => event.type === "review-attempt" && event.details?.recoveredFrom === sourceAttemptId)
 }
 
+// The bound verdict kind comes from a single staged cancellation when present.
+// Without staging, the first successful restore publishes boundVerdict on the
+// new dispatch and consumption blocks later switches.
+function stagedLateRecoveryVerdict(history, sourceAttemptId) {
+  if (!sourceAttemptId) return undefined
+  const staged = history.filter(event => event.type === CANCEL_REQUEST_TYPE
+    && event.details?.sourceAttemptId === sourceAttemptId)
+  if (staged.length === 0) return undefined
+  if (staged.length !== 1) return null
+  const signal = cancelEventSignal(staged[0], history)
+  if (!signal) return null
+  const atStage = foldReviewRecord(history.slice(0, history.indexOf(staged[0])))
+  if (activeAttempt(atStage)?.id !== signal.replacementAttemptId) return null
+  const matches = id => history.filter(e => e.type === "review-attempt" && e.details?.attemptId === id)
+  const source = matches(sourceAttemptId)
+  const replacement = matches(signal.replacementAttemptId)
+  const requests = history.filter(e => e.type === "review-request" && e.details?.requestId === signal.requestId)
+  if (requests.length !== 1 || requests[0].laneId !== staged[0].laneId ||
+      source.length !== 1 || history.indexOf(requests[0]) >= history.indexOf(source[0]) || replacement.length !== 1 || replacement[0].details.tier !== "same-lab"
+      || history.indexOf(source[0]) >= history.indexOf(replacement[0])
+      || history.indexOf(replacement[0]) >= history.indexOf(staged[0])
+      || [source[0], replacement[0]].some(e => e.laneId !== staged[0].laneId
+        || e.details.requestId !== signal.requestId || e.details.opened !== "dispatch")) return null
+  return signal.verdict
+}
+
+export function lateRecoveryVerdictMatches(history, sourceAttemptId, verdict) {
+  if (!sourceAttemptId || !["resolve", "request-changes"].includes(verdict)) return false
+  const bound = stagedLateRecoveryVerdict(history, sourceAttemptId)
+  return (bound === undefined || bound === verdict) && !lateRecoverySourceConsumed(history, sourceAttemptId)
+}
+
+// CLI evidence checks have no verdict. Both transitions supply the event type
+// inside the handoff lock and must match the verdict on the restored attempt.
+export function restoredVerdictMatches(history, start, verdict) {
+  const { recoveredFrom, boundVerdict, reviewer, tier, requestId, head } = start.details
+  if (recoveredFrom === undefined) return boundVerdict === undefined
+  if (!recoveredFrom || tier !== "other-lab" || !["resolve", "request-changes"].includes(boundVerdict)
+      || (verdict !== undefined && boundVerdict !== verdict)) return false
+  const sources = history.filter(e => e.type === "review-attempt" && e.details?.attemptId === recoveredFrom)
+  const recoveries = history.filter(e => e.type === "review-attempt" && e.details?.recoveredFrom === recoveredFrom)
+  if (sources.length !== 1 || recoveries.length !== 1 || recoveries[0] !== start) return false
+  const [source] = sources
+  const staged = stagedLateRecoveryVerdict(history, recoveredFrom)
+  return source.laneId === start.laneId && history.indexOf(source) < history.indexOf(start)
+    && source.details.opened === "dispatch" && source.details.tier === "other-lab"
+    && identity(source.details.reviewer) === identity(reviewer)
+    && source.details.requestId === requestId && source.details.head === head
+    && (staged === undefined || staged === boundVerdict)
+    && !history.slice(history.indexOf(start)).some(e => e.type === CANCEL_REQUEST_TYPE
+      && e.details?.sourceAttemptId === recoveredFrom)
+}
+
 export function lateRecoveryCancelRequestEvent({ actor, laneId, sourceAttemptId, replacementAttemptId, requestId, verdict }) {
   if (!actor || !laneId || !sourceAttemptId || !replacementAttemptId || !requestId) return null
   if (!["resolve", "request-changes"].includes(verdict)) return null

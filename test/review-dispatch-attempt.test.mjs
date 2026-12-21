@@ -19,10 +19,14 @@ import { acquireRequestLock, exited, requestLockPath } from "../src/brain_train/
 import { loadRunner } from "./helpers/review-core.mjs"
 import { execFileSync } from "node:child_process"
 import {
-  verifyLateRecovery, bindingFor, launchCoordinatorWorker, runAssignedReview, runCoordinatorReviewRound,
-  restoreLateRecoveredReviewer, stageLateCancellationRequest, transitionReviewRequest,
+  verifyLateRecovery, verifyAttempt, bindingFor, launchCoordinatorWorker, runAssignedReview,
+  runCoordinatorReviewRound, restoreLateRecoveredReviewer,
+  stageLateCancellationRequest, transitionReviewRequest,
 } from "../src/brain_train/review/continuity.mjs"
-import { readCancellationSignal, lateRecoverySourceConsumed, LATE_RECOVERY_CANCEL_SCHEMA } from "../src/brain_train/review/late.mjs"
+import {
+  readCancellationSignal, lateRecoverySourceConsumed, lateRecoveryVerdictMatches,
+  LATE_RECOVERY_CANCEL_SCHEMA,
+} from "../src/brain_train/review/late.mjs"
 import { ESCALATION_REASONS, FALLBACK_REASONS, runReviewRequest } from "../src/brain_train/review/request.mjs"
 import { eventsSinceLastClaim, foldReviewRecord } from "../src/brain_train/review/record.mjs"
 
@@ -548,7 +552,7 @@ describe("one automatic coordinator round", () => {
     const snapshot = structuredClone({ events, lane })
     for (const verdict of ["resolve", "request-changes"]) {
       assert.deepEqual(await check({ verdict }), {
-        sourceAttemptId: round.id, requestId: events[2].details.requestId, reviewer: B, head: base,
+        sourceAttemptId: round.id, requestId: events[2].details.requestId, reviewer: B, head: base, verdict,
       })
     }
     assert.deepEqual({ events, lane }, snapshot)
@@ -631,6 +635,7 @@ describe("one automatic coordinator round", () => {
     assert.ok(isReviewerChange(attempt))
     assert.equal(attempt.details.reason, FALLBACK_REASONS.OTHER_LAB_RECOVERED)
     assert.equal(attempt.details.recoveredFrom, round.id)
+    assert.equal(attempt.details.boundVerdict, "resolve")
     assert.equal(attempt.details.runner, options.resolveWorker(B, options.config).command)
     assert.equal(lane.status, "needs-review")
     assert.equal(attempt.details.nonce, lock.nonce)
@@ -711,6 +716,170 @@ describe("one automatic coordinator round", () => {
     const activeLock = await lease("a")
     assert.deepEqual(await restoreLateRecoveredReviewer({ ...base, lock: activeLock }),
       { ok: false, reason: ESCALATION_REASONS.REASSIGNMENT_REFUSED })
+  })
+
+  it("verifies a restored attempt through verifyAttempt for both bound outcomes (T029)", async t => {
+    const saved = { ...process.env }
+    t.after(() => { process.env = saved })
+    const peerEnv = (attempt, lane, lock) => {
+      process.env.BTRAIN_PEER_REVIEW = "1"
+      process.env.BTRAIN_PEER_REVIEW_ROUND = JSON.stringify({
+        id: attempt.details.attemptId, nonce: lock.nonce, updated: lane.lastUpdated,
+      })
+    }
+    const verify = (verdict, ctx) => verifyAttempt({
+      repoRoot: ctx.options.repoRoot, config: ctx.options.config, lane: ctx.lane, laneId: "a",
+      events: ctx.events, actor: B, verdict,
+    })
+    for (const verdict of ["resolve", "request-changes"]) {
+      const ctx = await lateFixture(t, true)
+      assert.ok(await ctx.check({ verdict }))
+      assert.ok((await restoreLateRecoveredReviewer({
+        ...ctx.options, lock: ctx.lock, actor: B, round: ctx.round, verdict,
+      })).ok)
+      const attempt = ctx.events.at(-1)
+      peerEnv(attempt, ctx.lane, ctx.lock)
+      const bound = await verify(verdict, ctx)
+      assert.deepEqual(await verify(undefined, ctx), bound)
+      assert.equal(bound.attemptId, attempt.details.attemptId)
+      const opposite = verdict === "resolve" ? "request-changes" : "resolve"
+      await assert.rejects(() => verify(opposite, ctx), /ended or its inputs changed/)
+      delete process.env.BTRAIN_PEER_REVIEW
+      delete process.env.BTRAIN_PEER_REVIEW_ROUND
+    }
+  })
+
+  it("verifyAttempt refuses recovered publication without the bound source attempt", async t => {
+    const saved = { ...process.env }
+    t.after(() => { process.env = saved })
+    const { events, options, lane, round, lock, check } = await lateFixture(t, true)
+    assert.ok(await check())
+    assert.ok((await restoreLateRecoveredReviewer({
+      ...options, lock, actor: B, round, verdict: "resolve",
+    })).ok)
+    const attempt = events.at(-1)
+    process.env.BTRAIN_PEER_REVIEW = "1"
+    process.env.BTRAIN_PEER_REVIEW_ROUND = JSON.stringify({
+      id: attempt.details.attemptId, nonce: lock.nonce, updated: lane.lastUpdated,
+    })
+    const verify = () => verifyAttempt({
+      repoRoot: options.repoRoot, config: options.config, lane, laneId: "a", events, actor: B,
+      verdict: "resolve",
+    })
+    await verify()
+    const index = events.findIndex(e => e.type === "review-attempt" && e.details.attemptId === round.id)
+    const [source] = events.splice(index, 1)
+    await assert.rejects(verify, /publication is incomplete|ended or its inputs changed/)
+    events.splice(index, 0, source, structuredClone(source))
+    await assert.rejects(verify, /publication is incomplete|ended or its inputs changed/)
+    events.splice(index, 1)
+    await verify()
+    events.splice(-1, 0, { ...attempt, details: { ...attempt.details, attemptId: "duplicate-recovery" } })
+    await assert.rejects(verify, /publication is incomplete|ended or its inputs changed/)
+  })
+
+  it("verifyAttempt refuses malformed late-recovery staging on a recovered attempt", async t => {
+    const saved = { ...process.env }
+    t.after(() => { process.env = saved })
+    const { events, options, lane, round, lock, check } = await lateFixture(t, true)
+    assert.ok(await check({ verdict: "request-changes" }))
+    events.push({
+      type: "late-recovery-cancel-request", actor: B, laneId: "a",
+      details: {
+        schema: LATE_RECOVERY_CANCEL_SCHEMA, sourceAttemptId: round.id,
+        replacementAttemptId: events.at(-1).details.attemptId,
+        requestId: events[2].details.requestId,
+      },
+    })
+    assert.equal((await restoreLateRecoveredReviewer({
+      ...options, lock, actor: B, round, verdict: "request-changes",
+    })).ok, false)
+    assert.equal(events.filter(e => e.type === "review-attempt" && e.details?.recoveredFrom === round.id).length, 0)
+    const malformed = events.pop()
+    assert.ok((await restoreLateRecoveredReviewer({
+      ...options, lock, actor: B, round, verdict: "request-changes",
+    })).ok)
+    const attempt = events.at(-1)
+    process.env.BTRAIN_PEER_REVIEW = "1"
+    process.env.BTRAIN_PEER_REVIEW_ROUND = JSON.stringify({
+      id: attempt.details.attemptId, nonce: lock.nonce, updated: lane.lastUpdated,
+    })
+    events.push(malformed)
+    await assert.rejects(() => verifyAttempt({
+      repoRoot: options.repoRoot, config: options.config, lane, laneId: "a", events, actor: B,
+      verdict: "request-changes",
+    }), /ended or its inputs changed/)
+    events.pop()
+    events.push({
+      type: "late-recovery-cancel-request", actor: A, laneId: "a",
+      details: {
+        schema: LATE_RECOVERY_CANCEL_SCHEMA, sourceAttemptId: round.id,
+        replacementAttemptId: events.find(e => e.type === "review-attempt" && e.details.tier === "same-lab").details.attemptId,
+        requestId: events[2].details.requestId, verdict: "request-changes",
+      },
+    })
+    await assert.rejects(() => verifyAttempt({
+      repoRoot: options.repoRoot, config: options.config, lane, laneId: "a", events, actor: B,
+      verdict: "request-changes",
+    }), /ended or its inputs changed/)
+  })
+
+  it("refuses restore and verify when the verdict kind is switched or staging mismatches", async t => {
+    const saved = { ...process.env }
+    t.after(() => { process.env = saved })
+    const { events, options, round, lock, lane, check } = await lateFixture(t, true)
+    const replacement = events.findLast(e => e.type === "review-attempt" && e.details.tier === "same-lab")
+    events.push({
+      type: "late-recovery-cancel-request", actor: B, laneId: "a", recordedAt: "2026-01-02T00:00:00Z",
+      details: {
+        schema: LATE_RECOVERY_CANCEL_SCHEMA, sourceAttemptId: round.id,
+        replacementAttemptId: replacement.details.attemptId,
+        requestId: events[2].details.requestId, verdict: "request-changes",
+      },
+    })
+    const scoped = () => eventsSinceLastClaim(events)
+    assert.equal(lateRecoveryVerdictMatches(scoped(), round.id, "request-changes"), false)
+    const staged = events.pop()
+    const position = events.indexOf(replacement) + 1
+    events.splice(position, 0, staged, structuredClone(staged))
+    assert.equal(lateRecoveryVerdictMatches(scoped(), round.id, "request-changes"), false)
+    events.splice(position, 1)
+    assert.equal(lateRecoveryVerdictMatches(scoped(), round.id, "resolve"), false)
+    const restore = verdict => restoreLateRecoveredReviewer({
+      ...options, lock, actor: B, round, verdict,
+    })
+    assert.equal((await restore("resolve")).ok, false)
+    assert.equal(lane.reviewer, same)
+    assert.ok((await restore("request-changes")).ok)
+    const attempt = events.at(-1)
+    assert.equal(attempt.details.boundVerdict, "request-changes")
+    assert.equal((await restore("request-changes")).ok, false)
+    process.env.BTRAIN_PEER_REVIEW = "1"
+    process.env.BTRAIN_PEER_REVIEW_ROUND = JSON.stringify({
+      id: attempt.details.attemptId, nonce: lock.nonce, updated: lane.lastUpdated,
+    })
+    await assert.rejects(() => verifyAttempt({
+      repoRoot: options.repoRoot, config: options.config, lane, laneId: "a", events, actor: B,
+      verdict: "resolve",
+    }), /ended or its inputs changed/)
+    assert.deepEqual(await verifyAttempt({
+      repoRoot: options.repoRoot, config: options.config, lane, laneId: "a", events, actor: B,
+      verdict: "request-changes",
+    }), {
+      attemptId: attempt.details.attemptId, tier: "other-lab",
+      requestId: attempt.details.requestId, deadline: attempt.details.deadline,
+    })
+  })
+
+  it("refuses restore without a matching source and blocks duplicate consumption", async t => {
+    const { events, options, round, lock, lane } = await lateFixture(t, true)
+    const restore = overrides => restoreLateRecoveredReviewer({
+      ...options, lock, actor: B, round, verdict: "resolve", ...overrides,
+    })
+    assert.equal((await restore({ round: { ...round, id: "missing-source" } })).ok, false)
+    assert.ok((await restore()).ok)
+    assert.equal((await restore()).ok, false)
+    assert.equal(lateRecoverySourceConsumed(eventsSinceLastClaim(events), round.id), true)
   })
 
   it("stages a bounded cancellation request and consumes it from the event log", async t => {

@@ -11,7 +11,10 @@ import { resolveStateRoot } from "../worktree.mjs"
 import { activeAttempt, foldReviewRecord, eventsSinceLastClaim } from "./record.mjs"
 import { authorLabs, checkReviewerLab, listConfiguredAgents, orderCandidates, resolveAgentLab, sameLabReviewerRefusal, tierOf } from "./labs.mjs"
 import { assertReviewerPublication, writeReviewDispatchAttempt } from "./dispatch-attempt.mjs"
-import { lateDecision, lateRecoveryCancelRequestEvent } from "./late.mjs"
+import {
+  lateDecision, lateRecoveryCancelRequestEvent, lateRecoveryVerdictMatches,
+  restoredVerdictMatches,
+} from "./late.mjs"
 import { freshReviewParentEnv } from "./fresh-session.mjs"
 import { classifyProviderQuota, getRunnerEntry } from "./runner-table.mjs"
 import { getReviewPolicy } from "./review-config.mjs"
@@ -62,7 +65,7 @@ async function checkHead(repoRoot, binding) {
 
 // Called inside the handoff write lock by both verdict paths, and before
 // publishing or reusing evidence. A previous runner may have the same name.
-export async function verifyAttempt({ repoRoot, config, lane, laneId, events, actor }) {
+export async function verifyAttempt({ repoRoot, config, lane, laneId, events, actor, verdict }) {
   assertReviewerPublication(lane, events, laneId)
   const round = reviewRound()
   const record = foldReviewRecord(events)
@@ -77,6 +80,7 @@ export async function verifyAttempt({ repoRoot, config, lane, laneId, events, ac
   const published = event => event?.actor === lane.owner && event.laneId === laneId &&
     event.details?.schema === 1 && event.details.by === "btrain-system"
   if (process.env.BTRAIN_PEER_REVIEW !== "1" || !round.id || active?.id !== round.id || attempt?.attemptId !== round.id
+    || !restoredVerdictMatches(history, start, verdict)
     || attempt.opened !== "dispatch" || typeof round.nonce !== "string" || !round.nonce || round.nonce !== attempt.nonce
     || lane.status !== "needs-review" || lane.lastUpdated !== round.updated
     || identity(active.reviewer) !== identity(actor) || identity(lane.reviewer) !== identity(actor)
@@ -252,6 +256,7 @@ async function confirmLateCancellation({
   const source = history.find(e => e.type === "review-attempt" && e.details?.attemptId === round.id)
   if (!source || !round.nonce || !round.updated || source.details.nonce !== round.nonce ||
       source.after?.lastUpdated !== round.updated ||
+      !lateRecoveryVerdictMatches(history, round.id, verdict) ||
       lateDecision({ events, actor, laneId, round, verdict, head: request.head, lane }) !== "recover") return null
   const reviewer = source.details.reviewer
   const active = activeAttempt(record)
@@ -274,7 +279,7 @@ async function confirmLateCancellation({
       latest.details.reviewer !== lane.reviewer || latest.after?.lastUpdated !== lane.lastUpdated ||
       !candidates.otherLab.includes(reviewer) || !isDeepStrictEqual(candidates.otherLab, request.otherLab) ||
       !isDeepStrictEqual(candidates.sameLab, request.sameLab) || !await matchesHead(repoRoot, request)) return null
-  return { sourceAttemptId: round.id, requestId: request.requestId, reviewer, head: request.head }
+  return { sourceAttemptId: round.id, requestId: request.requestId, reviewer, head: request.head, verdict }
 }
 
 async function lateCancellationContext(options) {
@@ -359,6 +364,8 @@ export async function restoreLateRecoveredReviewer(options) {
       identity(source.reviewer) === identity(lane.reviewer)) return refused
   const runner = verdictCommand(resolveWorker, source.reviewer, config)
   if (!runner || runner !== source.runner) return refused
+  const scoped = eventsSinceLastClaim(events)
+  if (!lateRecoveryVerdictMatches(scoped, round.id, verdict)) return refused
 
   // updateHandoff owns the only writer lock. Never reuse an earlier probe.
   const validate = async (latest, history) => {
@@ -378,13 +385,13 @@ export async function restoreLateRecoveredReviewer(options) {
     attemptId: randomUUID(), requestId: ctx.record.request.id, head: ctx.record.request.head,
     reviewer: source.reviewer, previousReviewer: lane.reviewer, changesReviewer: true,
     reason: FALLBACK_REASONS.OTHER_LAB_RECOVERED, tier: "other-lab",
-    recoveredFrom: round.id, startedAt: new Date().toISOString(),
+    recoveredFrom: round.id, boundVerdict: verdict, startedAt: new Date().toISOString(),
   }
   const result = await writeReviewDispatchAttempt({
     repoRoot, config, laneId, handoffPath, lock, expectedLastUpdated: lane.lastUpdated, details, runner,
   }, { updateHandoff, readEvents, validate, getConfiguredAgentNames, authorHistorySinceClaim, normalizeAgentName })
   if (!result.ok || !holdsDispatchLease(lock, file) || !await lock.stillHeld()) return refused
-  return { ok: true, attemptId: details.attemptId, reviewer: source.reviewer, sourceAttemptId: round.id }
+  return { ok: true, attemptId: details.attemptId, reviewer: source.reviewer, sourceAttemptId: round.id, boundVerdict: verdict }
 }
 
 async function manualPickupEligibility({ repoRoot, config, lane, laneId, events, actor, record }) {

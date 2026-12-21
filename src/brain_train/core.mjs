@@ -6365,7 +6365,7 @@ async function updateHandoff(repoRoot, updates, options = {}) {
         const verify = current.pickup ? verifyManualVerdict : verifyAttempt
         const bound = await verify({
           repoRoot, config: await readProjectConfig(repoRoot), laneId, lane: existingCurrent,
-          actor: options.actorLabel, events,
+          actor: options.actorLabel, events, verdict: options.eventType,
         })
         options.eventDetails = { ...options.eventDetails, ...bound }
       }

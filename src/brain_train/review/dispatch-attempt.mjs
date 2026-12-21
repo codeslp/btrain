@@ -4,7 +4,7 @@ import { applyTransition, TransitionRejection } from "../transitions.mjs"
 import { checkReviewerLab, orderCandidates, resolveAgentLab } from "./labs.mjs"
 import { getReviewPolicy } from "./review-config.mjs"
 import { checkPendingFallback, ESCALATION_REASONS, FALLBACK_REASONS, pendingShutdown } from "./request.mjs"
-import { lateRecoverySourceConsumed } from "./late.mjs"
+import { lateRecoveryVerdictMatches } from "./late.mjs"
 import { activeAttempt, eventsSinceLastClaim, foldReviewRecord } from "./record.mjs"
 
 export const REVIEW_SYSTEM_ACTOR = "btrain-system"
@@ -116,10 +116,11 @@ export function buildReviewAttemptPrecondition({
       if (recovered) {
         const confirmed = validated.recovery
         const history = eventsSinceLastClaim(events)
-        if (!changes || details.tier !== "other-lab" || !details.recoveredFrom || !lock?.nonce ||
+        if (!changes || details.tier !== "other-lab" || !details.recoveredFrom || !details.boundVerdict || !lock?.nonce ||
             confirmed?.sourceAttemptId !== details.recoveredFrom || confirmed.requestId !== details.requestId ||
+            confirmed?.verdict !== details.boundVerdict ||
             key(confirmed.reviewer) !== next || confirmed.head !== head ||
-            lateRecoverySourceConsumed(history, details.recoveredFrom) ||
+            !lateRecoveryVerdictMatches(history, details.recoveredFrom, details.boundVerdict) ||
             history.some(event => event.type === "review-attempt" && event.details?.nonce === lock.nonce)) {
           throw new ReviewAttemptRefused()
         }
