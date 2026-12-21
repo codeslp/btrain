@@ -722,12 +722,17 @@ export async function runCoordinatorReviewRound({
   // owner advance under the lock, then again after the worker stops.
   const branchCheckMs = 15_000
   let nextBranchCheck = now() + branchCheckMs
-  let stopTip
+  let ignoredTip
+  let stoppingForAdvance = false
   const shouldStopForOwnerAdvance = async attempt => {
     if (!binding.branch || binding.branch === "HEAD" || now() < nextBranchCheck) return false
     nextBranchCheck = now() + branchCheckMs
     const tip = await branchTip(repoRoot, binding)
-    if (!tip || tip === binding.head || !await agentAdvance(repoRoot, binding, tip, binding.owner)) return false
+    if (!tip || tip === binding.head || tip === ignoredTip) return false
+    if (!await agentAdvance(repoRoot, binding, tip, binding.owner)) {
+      ignoredTip = tip
+      return false
+    }
     return underLock(async () => {
       const latest = await current()
       const history = await readEvents()
@@ -737,7 +742,7 @@ export async function runCoordinatorReviewRound({
       await validateMovedAttempt(latest, history, active, start)
       if (await branchTip(repoRoot, binding) !== tip) return false
       if (!await lock.stillHeld() || lock.nonce !== nonce) throw changed
-      stopTip = tip
+      stoppingForAdvance = true
       return true
     })
   }
@@ -754,9 +759,15 @@ export async function runCoordinatorReviewRound({
       // The owner still has to pin the new head to open the next window.
       if (!quarantine) {
         const tip = await branchTip(repoRoot, binding)
-        if (stopTip && tip !== stopTip) throw changed
-        if (tip !== binding.head) {
+        if (stoppingForAdvance || tip !== binding.head) {
           await validateMovedAttempt(latest, history, active, start)
+        }
+        if (stoppingForAdvance && tip === binding.head) {
+          // The owner restored the pin during shutdown. The worker is gone,
+          // but the original window still applies and no approval was given.
+          if (await branchTip(repoRoot, binding) !== tip) throw changed
+          event = { ...event, details: { ...event.details, outcome: "failed", detail: "branch-restored" } }
+        } else if (tip !== binding.head) {
           const moved = new Error("The review head changed. Request review of the current revision.")
           if (event.details.detail === "exit-unavailable") throw moved
           const failedLaunch = launchError || event.details.detail === "launch-failed"

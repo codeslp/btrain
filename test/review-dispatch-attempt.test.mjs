@@ -509,7 +509,7 @@ describe("one automatic coordinator round", () => {
   }
 
   const ownerCommits = ["first\n\nBtrain-Agent: CLAUDE", "second\n\nBtrain-Agent: claude"]
-  for (const scenario of ["owner", "reverted", "unconfirmed", "reviewer", "mixed"]) {
+  for (const scenario of ["owner", "reverted", "further advance", "concurrent verdict", "unconfirmed", "reviewer", "mixed"]) {
     it("watches a running review for branch changes: " + scenario, async t => {
       const { options, events, run, lane, base, git, advance } = await branchFixture(t)
       const started = options.now()
@@ -525,16 +525,29 @@ describe("one automatic coordinator round", () => {
       options.launch = async ({ signal }) => ({
         exit: new Promise(resolve => signal.addEventListener("abort", () => {
           abortedAt = options.now() - started
-          if (scenario === "reverted") git("update-ref", "refs/heads/review", base)
+          if (scenario === "reverted" || scenario === "concurrent verdict") git("update-ref", "refs/heads/review", base)
+          if (scenario === "further advance") advance(["next\n\nBtrain-Agent: claude"], git("rev-parse", "review"))
+          if (scenario === "concurrent verdict") {
+            events.push({ type: "resolve", actor: lane.reviewer, before: { ...lane }, after: { ...lane, status: "resolved" },
+              details: { attemptId: events.at(-1).details.attemptId } })
+            lane.status = "resolved"
+          }
           if (scenario !== "unconfirmed") resolve({ exitCode: 1 })
         }, { once: true })),
       })
-      if (scenario === "reverted" || scenario === "mixed") {
+      if (scenario === "mixed") {
         await assert.rejects(run(), /changed/)
         assert.equal(events.at(-1).type, "review-attempt")
       } else {
         const result = await run()
-        if (scenario === "owner") {
+        if (scenario === "concurrent verdict") {
+          assert.equal(result.outcome, "verdict")
+          assert.equal(events.at(-1).type, "resolve")
+        } else if (scenario === "reverted") {
+          assert.equal(events.at(-1).details.outcome, "failed")
+          assert.equal(events.at(-1).details.detail, "branch-restored")
+          assert.equal(foldReviewRecord(events).activeAttemptId, "")
+        } else if (scenario === "owner" || scenario === "further advance") {
           assert.equal(events.at(-1).details.outcome, "superseded")
           assert.equal(events.at(-1).details.detail, "new-head")
         } else if (scenario === "unconfirmed") {
