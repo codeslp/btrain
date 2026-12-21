@@ -547,6 +547,33 @@ describe("one automatic coordinator round", () => {
     return { ...world, lock, lease, check, round }
   }
 
+  async function coordinatorStagedSupersession(t, verdict) {
+    const ctx = await lateFixture(t)
+    await ctx.options.sleep(16 * 60_000)
+    ctx.options.lock = ctx.lock
+    ctx.options.readCancellationSignal = readCancellationSignal
+    ctx.options.launch = async ({ signal, attemptId, reviewer }) => {
+      assert.equal(reviewer, same)
+      assert.ok(await stageLateCancellationRequest({
+        repoRoot: ctx.options.repoRoot, laneId: "a", underLock: ctx.options.underLock,
+        readPolicy: ctx.options.readPolicy, readLane: ctx.options.readLane, readEvents: ctx.options.readEvents,
+        append: ctx.options.append, actor: B, round: ctx.round, verdict, replacementAttemptId: attemptId,
+      }))
+      return { exit: new Promise(resolve => signal.addEventListener("abort", () => resolve({ exitCode: 1 }), { once: true })) }
+    }
+    assert.equal((await ctx.run()).outcome, "same-lab-ended")
+    const cancel = ctx.events.find(e => e.type === "late-recovery-cancel-request")
+    assert.ok(cancel)
+    const ends = ctx.events.filter(e => e.type === "review-attempt-ended" &&
+      e.details.attemptId === cancel.details.replacementAttemptId)
+    assert.equal(ends.length, 1)
+    assert.equal(ends[0].details.outcome, "superseded")
+    assert.equal(ends[0].details.detail, "other-lab-recovered")
+    await ctx.lock.release()
+    ctx.lock = await ctx.lease("a")
+    return { ...ctx, cancel, replacement: ctx.events.findLast(e => e.type === "review-attempt" && e.details.tier === "same-lab") }
+  }
+
   it("checks a late verdict against the named branch and original request without granting approval", async t => {
     const { events, lane, check, round, advance, base } = await lateFixture(t)
     const snapshot = structuredClone({ events, lane })
@@ -916,24 +943,98 @@ describe("one automatic coordinator round", () => {
     }), /ended or its inputs changed/)
   })
 
+  it("restores and verifies after coordinator staged cancellation with a fresh lease (T029)", async t => {
+    const saved = { ...process.env }
+    t.after(() => { process.env = saved })
+    const peerEnv = (attempt, lane, lock) => {
+      process.env.BTRAIN_PEER_REVIEW = "1"
+      process.env.BTRAIN_PEER_REVIEW_ROUND = JSON.stringify({
+        id: attempt.details.attemptId, nonce: lock.nonce, updated: lane.lastUpdated,
+      })
+    }
+    for (const verdict of ["resolve", "request-changes"]) {
+      const { events, options, round, lock, lane, check, lease } = await coordinatorStagedSupersession(t, verdict)
+      assert.deepEqual(await check({ verdict, lock }), {
+        sourceAttemptId: round.id, requestId: events[2].details.requestId, reviewer: B, head: lane.reviewHead, verdict,
+      })
+      const restore = overrides => restoreLateRecoveredReviewer({
+        ...options, lock, actor: B, round, verdict, ...overrides,
+      })
+      assert.ok((await restore()).ok)
+      const attempt = events.at(-1)
+      assert.equal(attempt.details.boundVerdict, verdict)
+      assert.equal(attempt.details.recoveredFrom, round.id)
+      assert.equal(attempt.details.nonce, lock.nonce)
+      peerEnv(attempt, lane, lock)
+      const verify = () => verifyAttempt({
+        repoRoot: options.repoRoot, config: options.config, lane, laneId: "a", events, actor: B, verdict,
+      })
+      const endIndex = events.findLastIndex(e => e.type === "review-attempt-ended")
+      const [end] = events.splice(endIndex, 1)
+      await assert.rejects(verify, /ended or its inputs changed/)
+      events.push(end)
+      await assert.rejects(verify, /ended or its inputs changed/)
+      events.pop()
+      events.splice(endIndex, 0, end)
+      assert.deepEqual(await verify(), {
+        attemptId: attempt.details.attemptId, tier: "other-lab",
+        requestId: attempt.details.requestId, deadline: attempt.details.deadline,
+      })
+      delete process.env.BTRAIN_PEER_REVIEW
+      delete process.env.BTRAIN_PEER_REVIEW_ROUND
+      const opposite = verdict === "resolve" ? "request-changes" : "resolve"
+      assert.equal((await restore()).ok, false)
+      assert.equal(lateRecoveryVerdictMatches(eventsSinceLastClaim(events), round.id, opposite), false)
+      events.push({ type: "review-attempt-ended", actor: OWNER, laneId: "a",
+        details: { by: "btrain-system", attemptId: attempt.details.attemptId, outcome: "failed", requestId: attempt.details.requestId } })
+      await lock.release()
+      const replayLock = await lease("a")
+      assert.equal((await restore({ lock: replayLock })).ok, false)
+      assert.ok(events.some(e => e.type === "late-recovery-cancel-request" && e.details.sourceAttemptId === round.id))
+    }
+  })
+
+  it("refuses staged restore on wrong-end, quarantined or duplicate shutdown evidence (T029)", async t => {
+    const { events, options, round, lock, cancel } = await coordinatorStagedSupersession(t, "resolve")
+    const restore = () => restoreLateRecoveredReviewer({ ...options, lock, actor: B, round, verdict: "resolve" })
+    const endIdx = events.findIndex(e => e.type === "review-attempt-ended" &&
+      e.details.attemptId === cancel.details.replacementAttemptId)
+    const savedEnd = events[endIdx]
+    for (const invalid of [
+      { ...savedEnd, actor: B },
+      { ...savedEnd, laneId: "b" },
+      { ...savedEnd, details: { ...savedEnd.details, requestId: "unrelated" } },
+      { ...savedEnd, details: { ...savedEnd.details, detail: "new-head" } },
+      { ...savedEnd, details: { ...savedEnd.details, outcome: "failed" } },
+    ]) {
+      events[endIdx] = invalid
+      assert.equal(lateRecoveryVerdictMatches(eventsSinceLastClaim(events), round.id, "resolve"), false)
+      assert.equal((await restore()).ok, false)
+    }
+    events.splice(endIdx, 1)
+    assert.equal((await restore()).ok, false)
+    events.splice(endIdx, 0, savedEnd)
+    events.push({
+      type: "review-escalation", actor: OWNER, laneId: "a",
+      details: { requestId: events[2].details.requestId, attemptId: cancel.details.replacementAttemptId,
+        reason: ESCALATION_REASONS.STOP_UNCONFIRMED },
+    })
+    assert.equal((await restore()).ok, false)
+    events.pop()
+    events.splice(endIdx + 1, 0, { ...savedEnd, recordedAt: "2026-01-02T00:01:00Z" })
+    assert.equal(lateRecoveryVerdictMatches(eventsSinceLastClaim(events), round.id, "resolve"), false)
+    assert.equal((await restore()).ok, false)
+  })
+
   it("refuses restore and verify when the verdict kind is switched or staging mismatches", async t => {
     const saved = { ...process.env }
     t.after(() => { process.env = saved })
-    const { events, options, round, lock, lane, check } = await lateFixture(t, true)
-    const replacement = events.findLast(e => e.type === "review-attempt" && e.details.tier === "same-lab")
-    events.push({
-      type: "late-recovery-cancel-request", actor: B, laneId: "a", recordedAt: "2026-01-02T00:00:00Z",
-      details: {
-        schema: LATE_RECOVERY_CANCEL_SCHEMA, sourceAttemptId: round.id,
-        replacementAttemptId: replacement.details.attemptId,
-        requestId: events[2].details.requestId, verdict: "request-changes",
-      },
-    })
+    const { events, options, round, lock, lane, replacement } = await coordinatorStagedSupersession(t, "request-changes")
     const scoped = () => eventsSinceLastClaim(events)
-    assert.equal(lateRecoveryVerdictMatches(scoped(), round.id, "request-changes"), false)
-    const staged = events.pop()
+    assert.equal(lateRecoveryVerdictMatches(scoped(), round.id, "request-changes"), true)
+    const staged = events.find(e => e.type === "late-recovery-cancel-request")
     const position = events.indexOf(replacement) + 1
-    events.splice(position, 0, staged, structuredClone(staged))
+    events.splice(position, 0, structuredClone(staged))
     assert.equal(lateRecoveryVerdictMatches(scoped(), round.id, "request-changes"), false)
     events.splice(position, 1)
     assert.equal(lateRecoveryVerdictMatches(scoped(), round.id, "resolve"), false)
