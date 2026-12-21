@@ -11155,7 +11155,7 @@ async function runLoop({
             if (!selected && Date.now() >= deadline) throw selectionTimeout
           }
           const outcome = await runCoordinatorReviewRound({
-            repoRoot, laneId, config, handoffPath, lock: reviewLock, onEvent,
+            repoRoot, laneId, config, handoffPath, lock: reviewLock, onEvent, selectionDeadline: deadline,
             readPolicy: () => readProjectConfig(repoRoot),
             readLane: async () => {
               const latest = await readLoopState()
@@ -11177,7 +11177,7 @@ async function runLoop({
             },
             sleep: ms => {
               checkBudget()
-              return delay(Math.min(ms, pollIntervalMs))
+              return delay(Math.min(ms, pollIntervalMs, selected ? Infinity : deadline - Date.now()))
             },
             launch: args => {
               selected = { agentName: args.reviewer, command: args.worker.displayCommand }
@@ -11189,12 +11189,13 @@ async function runLoop({
               return handle
             },
           }).catch(error => {
-            if (error !== selectionTimeout) throw error
+            if (error !== selectionTimeout) return { outcome: "failed", reason: error.message }
             return { outcome: "timed-out", reason: error.message }
           })
           const latest = await readLoopState()
+          const expired = !selected && Date.now() >= deadline
           const status = outcome.outcome === "verdict" ? "completed"
-            : outcome.outcome === "timed-out" || workerExit?.status === "timed-out" ? "timed-out" : "failed"
+            : expired || outcome.outcome === "timed-out" || workerExit?.status === "timed-out" ? "timed-out" : "failed"
           if (selected) {
             history.push({
               round, ...selected, runnerType: "cli", status, exitCode: workerExit?.exitCode,

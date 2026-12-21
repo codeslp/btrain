@@ -1563,7 +1563,10 @@ describe("lane-scope stripping keeps pace with the runner env", () => {
           const backup = path.join(tmpDir, "bin", "backup", "codex")
           const source = fakeResolvingRunnerSource().replace('const { spawnSync }', `
 if (process.argv[2] === "--version") {
-  if ("${action}" === "slow probe") Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1500)
+  if ("${action}" === "slow probe") {
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 2500)
+    require("node:fs").writeFileSync("probe-overrun", "late")
+  }
   console.log("codex 1.0")
   process.exit(0)
 }
@@ -1579,6 +1582,7 @@ const { spawnSync }`)
           const events = await readLaneEvents(tmpDir, "a")
           const attempts = events.filter(event => event.type === "review-attempt")
           if (action === "slow probe") {
+            await assert.rejects(fs.access(path.join(tmpDir, "probe-overrun")), { code: "ENOENT" })
             assert.deepEqual(attempts, [])
             assert.match(result.stderr, /Reviewer dispatch timed-out/)
             return
