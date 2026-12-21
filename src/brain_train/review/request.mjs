@@ -17,6 +17,7 @@
 //                         { exit: Promise<{ exitCode, status?, timedOut?, lastOutputAt? }>, tail(), lastOutputAt(),
 //                           executable? }
 //   shouldStopForOwnerAdvance(attempt) optional host check for a live dispatch
+//   shouldStopForLateRecovery(attempt) optional FR-6 cancellation check
 //   now(), sleep(ms)      time, so a test runs a 15-minute window in milliseconds
 //
 // A resolved exit confirms termination, including CLI spawn failures. Reject
@@ -205,6 +206,7 @@ export async function runReviewRequest({
   startAttempt,
   runAttempt,
   shouldStopForOwnerAdvance,
+  shouldStopForLateRecovery,
   confirmStopped,
   now,
   sleep,
@@ -380,6 +382,9 @@ export async function runReviewRequest({
     // exit and the coordinator revalidates the branch before publication.
     if (entry && shouldStopForOwnerAdvance && await shouldStopForOwnerAdvance(attempt)) {
       return { ended: await endAttempt(lane, attempt, "superseded", "new-head") }
+    }
+    if (entry && shouldStopForLateRecovery && await shouldStopForLateRecovery(attempt)) {
+      return { ended: await endAttempt(lane, attempt, "superseded", FALLBACK_REASONS.OTHER_LAB_RECOVERED) }
     }
     if (pickedUpAt === null && t - startedAt >= limits.silenceLimitMs) {
       return { ended: await endAttempt(lane, attempt, "unresponsive", lost ? "dispatcher-lost" : "no-pickup") }
