@@ -51,6 +51,13 @@ export function getDefaultLaneHandoffRelativePath(mode, laneId) {
   return `${getHandoffDirRelative(mode)}/HANDOFF_${String(laneId).toUpperCase()}.md`
 }
 
+// Single-handoff storage uses the first default path unless explicitly configured.
+export function singleHandoffPath(config) {
+  return typeof config?.handoff_path === "string" && config.handoff_path.trim()
+    ? config.handoff_path.trim()
+    : getDefaultLaneHandoffRelativePath(getStorageMode(config), "a")
+}
+
 // Mode-specific repo paths. core.mjs merges this over its base paths, so every
 // reader that goes through getConfiguredRepoPaths() sees the right location.
 export function getModeRepoPaths(repoRoot, mode) {

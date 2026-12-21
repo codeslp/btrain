@@ -15,6 +15,7 @@ import {
   IGNORE_TARGET_EXCLUDE,
   IGNORE_TARGET_GITIGNORE,
   getStorageMode,
+  singleHandoffPath,
   getDefaultLaneHandoffRelativePath,
   getModeRepoPaths,
   ensureLocalStateIgnored,
@@ -2164,11 +2165,7 @@ function getRepoPaths(repoRoot, mode = STORAGE_TRACKED) {
 }
 
 function getConfiguredHandoffPath(repoRoot, config) {
-  const configuredPath =
-    typeof config?.handoff_path === "string" && config.handoff_path.trim()
-      ? config.handoff_path.trim()
-      : getDefaultLaneHandoffRelativePath(getStorageMode(config), "a")
-
+  const configuredPath = singleHandoffPath(config)
   return path.isAbsolute(configuredPath) ? configuredPath : path.resolve(resolveStateRoot(repoRoot), configuredPath)
 }
 
@@ -6358,7 +6355,7 @@ async function updateHandoff(repoRoot, updates, options = {}) {
       && (existingCurrent.status === "needs-review" || options.expectedAttempt || process.env.BTRAIN_PEER_REVIEW === "1")) {
       const laneId = options.laneId || ""
       const events = await readWorkflowEvents(repoRoot, config, laneId)
-      const current = verdictAttempt(events, existingCurrent, options.actorLabel, laneId)
+      const current = verdictAttempt(events, existingCurrent, options.actorLabel)
       if (current?.id !== options.expectedAttempt?.id || current?.pickup !== options.expectedAttempt?.pickup
         || current?.matches === false) {
         throw new Error("Review attempt changed while publishing. Recheck the lane before continuing.")
@@ -7566,7 +7563,7 @@ async function requestChangesHandoff(repoRoot, options) {
       : await readCurrentState(repoRoot)
 
   const expectedAttempt = existingCurrent.status === "needs-review"
-    ? verdictAttempt(await readWorkflowEvents(repoRoot, config, laneId), existingCurrent, resolvedActor, laneId) : undefined
+    ? verdictAttempt(await readWorkflowEvents(repoRoot, config, laneId), existingCurrent, resolvedActor) : undefined
   const validateRequestChanges = (source) => {
     validateDispatchedVerdict(source, resolvedActor)
     if (source.status !== "needs-review") {
@@ -7823,7 +7820,7 @@ async function resolveHandoff(repoRoot, options) {
   }
 
   const expectedAttempt = existingCurrent.status === "needs-review"
-    ? verdictAttempt(await readWorkflowEvents(repoRoot, config, laneId), existingCurrent, resolvedActor, laneId) : undefined
+    ? verdictAttempt(await readWorkflowEvents(repoRoot, config, laneId), existingCurrent, resolvedActor) : undefined
   validateDispatchedVerdict(existingCurrent, resolvedActor)
   if (prFlow.enabled && existingCurrent.status === "ready-to-merge") {
     requirePrOwner(config, existingCurrent, {

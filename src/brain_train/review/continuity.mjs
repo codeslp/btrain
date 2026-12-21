@@ -242,7 +242,7 @@ export function manualVerdictId(events) {
 
 // Capture the attempt before the transition and re-read it under the write
 // lock. The persisted lane can outlive an interrupted event-log append.
-export function verdictAttempt(events, lane, actor, laneId) {
+export function verdictAttempt(events, lane, actor) {
   const record = foldReviewRecord(events)
   const active = activeAttempt(record)
   const pickupId = manualVerdictId(events)
@@ -252,10 +252,8 @@ export function verdictAttempt(events, lane, actor, laneId) {
   if (!id) {
     const history = eventsSinceLastClaim(events)
     const last = dispatched && history.findLast(e => e.type === "review-attempt")
-    // Manual pickup requires an explicit lane. A single-handoff repository
-    // has no lane selector and keeps its legacy verdict path.
     const bound = lane.status === "needs-review" && (
-      (laneId && lane.reviewHead) || history.some(e => e.type === "review-request" && e.laneId && e.details?.head)
+      lane.reviewHead || history.some(e => e.type === "review-request" && e.details?.head)
     )
     if (!bound && !last?.details?.nonce && !process.env.BTRAIN_PEER_REVIEW_ROUND) return undefined
   }

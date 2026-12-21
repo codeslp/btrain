@@ -127,7 +127,8 @@ with a TLC run, then the gate.
   - [x] Test manual pickup under the handoff lock in `test/review-activity.test.mjs`. The opt-in path in `activity.mjs` uses the request binding, shutdown hold and same-lab limits shared with dispatch.
   - [x] Retire expired manual pickups before an assigned dispatch or a fresh manual pickup. Test the exact deadline, interrupted pickup and protection of attempts owned by a runner.
   - [x] Connect explicit lane pickup to verdict enforcement. The CLI reads current policy under lock. Committed lanes require a request and an open attempt. The live loop test in `test/reviewer-dispatch.test.mjs` verifies that the loop waits for the manual deadline, replaces the missing reviewer session once and refuses stale verdicts.
-  - [ ] Cover single-handoff repositories without a lane selector and the reviewer fix exit.
+  - [x] Bind single-handoff reviews to a bare `btrain handoff` pickup. Test both verdicts, a custom handoff path, stale branch detection across worktrees and isolation of multi-lane summaries.
+  - [ ] Complete the reviewer fix exit with WS7.
 - [ ] T026 [WS5] Write `review-escalation` when no reviewer is available at any tier, when the lane already has two same-lab requests for changes (the fallback rule is then skipped, so no third same-lab round starts), and when a linked PR blocks reassignment at the window's end.
   - [x] Stop a third same-lab round on assigned dispatch and manual pickup. Both paths warn the caller and record the same escalation once per request. An other-lab reviewer remains eligible.
   - [ ] Verify the no-candidate and linked-PR cases through the live selection loop after T024.

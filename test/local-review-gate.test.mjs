@@ -85,7 +85,7 @@ async function commit(repo, text) {
 // A PR-flow repo with lane a claimed by alpha and reviewed by beta, and a
 // real bare `origin` carrying `main`. The gate reads the base off the remote
 // on every path, so a repo without one cannot exercise it.
-async function withRepo(fn, { single = false, third = false } = {}) {
+async function withRepo(fn, { single = false, third = false, custom = false, local = false } = {}) {
   const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "btrain-local-review-")))
   const home = path.join(root, "home")
   const repo = path.join(root, "repo")
@@ -96,12 +96,16 @@ async function withRepo(fn, { single = false, third = false } = {}) {
     await git(repo, "config", "user.name", "Test Bot")
     await git(repo, "config", "commit.gpgsign", "false")
     await fs.mkdir(path.join(repo, "src", "a"), { recursive: true })
-    const init = await btrain(["init", repo, "--tracked", "--agent", "alpha", "--agent", "beta", ...(third ? ["--agent", "gamma"] : []), "--core-only", "--no-hooks"], { cwd: repo, home })
+    const init = await btrain(["init", repo, ...(local ? [] : ["--tracked"]), "--agent", "alpha", "--agent", "beta", ...(third ? ["--agent", "gamma"] : []), "--core-only", "--no-hooks"], { cwd: repo, home })
     assert.equal(init.code, 0, init.stderr)
     await fs.appendFile(path.join(repo, ".btrain", "project.toml"), '\n[pr_flow]\nenabled = true\nbase = "main"\n')
     if (single) {
       const configPath = path.join(repo, ".btrain", "project.toml")
       await fs.writeFile(configPath, (await fs.readFile(configPath, "utf8")).replace("[lanes]\nenabled = true", "[lanes]\nenabled = false"))
+      if (custom) {
+        const text = await fs.readFile(configPath, "utf8")
+        await fs.writeFile(configPath, 'handoff_path = ".btrain/custom-review.md"\n' + text.replace(/^handoff_path = .*$/m, ""))
+      }
     }
     await commit(repo, "export const feature = 0\n")
     await exec("git", ["init", "-q", "--bare", "-b", "main", bare])
@@ -410,6 +414,78 @@ describe("local peer-review workflow", () => {
     })
   })
 
+  for (const command of ["resolve", "request-changes"]) {
+    it("binds single-handoff " + command + " to one bare reviewer pickup", async () => {
+      await withRepo(async ({ repo, home }) => {
+        const handoff = (args, agent = "beta") => btrain(["handoff", ...args], { cwd: repo, home, agent })
+        const review = await handoff(["update", "--status", "needs-review", "--base", "main", "--no-dispatch", ...REVIEW_CONTEXT], "alpha")
+        assert.equal(review.code, 0, review.stderr)
+        const verdict = [command, "--summary", "reviewed"]
+        if (command === "request-changes") verdict.push("--reason-code", "spec-mismatch")
+        const early = await handoff(verdict)
+        assert.notEqual(early.code, 0)
+        assert.match(early.stderr, /btrain handoff`/)
+        assert.doesNotMatch(early.stderr, /--lane/)
+        await handoff([], "alpha")
+        assert.equal((await readLaneEvents(repo)).some(e => e.type === "review-attempt"), false)
+        for (let i = 0; i < 2; i++) {
+          const pick = await handoff([])
+          assert.equal(pick.code, 0, pick.stderr)
+        }
+        const result = await handoff(verdict)
+        assert.equal(result.code, 0, result.stderr)
+        const events = await readLaneEvents(repo)
+        const starts = events.filter(e => e.type === "review-attempt")
+        assert.equal(starts.length, 1)
+        assert.equal(starts[0].laneId, "")
+        assert.equal(starts[0].details.opened, "pickup")
+        assert.equal(events.filter(e => e.type === "review-pickup").length, 1)
+        assert.equal(events.findLast(e => e.type === command).details.attemptId, starts[0].details.attemptId)
+      }, { single: true, custom: command === "request-changes" })
+    })
+  }
+
+  for (const { mode, local, custom, stale } of [
+    { mode: "local storage", local: true },
+    { mode: "a custom path", custom: true },
+    { mode: "a stale branch", stale: true },
+  ]) {
+    it("checks a single-handoff verdict from a linked worktree with " + mode, async () => {
+      await withRepo(async ({ repo, home }) => {
+        const linked = path.join(path.dirname(repo), "peer-tree")
+        await git(repo, "worktree", "add", "--detach", linked, "HEAD")
+        const review = await btrain(["handoff", "update", "--status", "needs-review", "--base", "main",
+          "--no-dispatch", ...REVIEW_CONTEXT], { cwd: repo, home })
+        assert.equal(review.code, 0, review.stderr)
+        const peer = { cwd: linked, home, agent: "beta" }
+        const pickup = await btrain(["handoff"], peer)
+        assert.equal(pickup.code, 0, pickup.stderr)
+        const id = (await readLaneEvents(repo)).find(e => e.type === "review-pickup")?.details.attemptId
+        assert.ok(id)
+        if (stale) await commit(repo, "export const feature = 2\n")
+        const result = await btrain(["handoff", "resolve", "--summary", "checked"], peer)
+        const resolved = (await readLaneEvents(repo)).findLast(e => e.type === "resolve")
+        if (stale) {
+          assert.notEqual(result.code, 0)
+          assert.match(result.stderr, /review head changed/)
+          assert.equal(resolved, undefined)
+        } else {
+          assert.equal(result.code, 0, result.stderr)
+          assert.equal(resolved.details.attemptId, id)
+        }
+      }, { single: true, local, custom })
+    })
+  }
+
+  it("does not pick up any lane from a multi-lane summary", async () => {
+    await withRepo(async ({ repo, home }) => {
+      await handOff(repo, home)
+      const summary = await btrain(["handoff"], { cwd: repo, home, agent: "beta" })
+      assert.equal(summary.code, 0, summary.stderr)
+      assert.equal((await readLaneEvents(repo, "a")).some(e => e.type === "review-attempt"), false)
+    })
+  })
+
   it("allows single-lane re-review with an unchanged peer but refuses linked role changes", async () => {
     await withRepo(async ({ repo, home, headA, baseSha }) => {
       await git(repo, "remote", "add", "upstream", "https://github.com/o/r.git")
@@ -420,6 +496,7 @@ describe("local peer-review workflow", () => {
         assert.equal(result.code, 0, result.stderr)
       }
       await accept(review)
+      await accept([], "beta")
       await accept(["resolve", "--summary", "Peer checks passed"], "beta")
       await accept(["update", "--status", "pr-review", "--pr", "7"])
       await withGitHub(repo, headA, baseSha, async ({ setReview }) => {
