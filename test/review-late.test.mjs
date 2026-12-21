@@ -3,13 +3,22 @@ import assert from "node:assert/strict"
 import { lateDecision, guardLateReviews, acknowledge, lateWarnings } from "../src/brain_train/review/late.mjs"
 
 const head = "a".repeat(40)
+const round = { id: "a", nonce: "dispatch", updated: "alpha stamp" }
+const source = { actor: "alpha", laneId: "a" }
+const system = { by: "btrain-system", schema: 1 }
 const events = [
   { type: "claim" },
-  { type: "review-request", details: { requestId: "r", branch: "topic", head } },
-  { type: "review-attempt", details: { attemptId: "a", requestId: "r", reviewer: "beta", head, tier: "other-lab" } },
-  { type: "review-attempt-ended", details: { attemptId: "a", outcome: "unresponsive" } },
+  { ...source, type: "review-request", details: {
+    ...system, requestId: "r", branch: "topic", head, owner: "alpha", laneId: "a", otherLab: ["beta"],
+  } },
+  { ...source, type: "review-attempt",
+    after: { owner: "alpha", status: "needs-review", lastUpdated: round.updated, reviewer: "beta", reviewHead: head },
+    details: { ...system, attemptId: "a", requestId: "r", reviewer: "beta", head, tier: "other-lab",
+      opened: "dispatch", nonce: round.nonce } },
+  { ...source, type: "review-attempt-ended", details: { by: system.by, attemptId: "a", outcome: "unresponsive" } },
 ]
-const input = { events, actor: "beta", attemptId: "a", verdict: "request-changes", head, lane: { status: "needs-review" } }
+const input = { events, actor: "beta", laneId: "a", round, verdict: "request-changes", head,
+  lane: { status: "needs-review", reviewHead: head } }
 const late = { type: "late-review", details: { attemptId: "a", verdict: input.verdict, head } }
 test("only an unresponsive outside reviewer on this claim can recover at the request head", () => {
   assert.equal(lateDecision(input), "recover")
@@ -19,6 +28,25 @@ test("only an unresponsive outside reviewer on this claim can recover at the req
   assert.equal(lateDecision({ ...input, events: [...events, { type: "claim" }] }), null)
   assert.equal(lateDecision({ ...input, events: [...events, late] }), "duplicate")
 })
+test("a late verdict needs one original dispatch on the same claim, lane and request", () => {
+  for (const index of [1, 2, 3]) {
+    assert.throws(() => lateDecision({ ...input, events: [...events, events[index]] }), /dispatch/)
+  }
+  for (const invalid of [{ nonce: "" }, { opened: "pickup" }, { requestId: "other" }, { requestId: undefined }, { by: "alpha" }]) {
+    const copy = structuredClone(events)
+    Object.assign(copy[2].details, invalid)
+    assert.throws(() => lateDecision({ ...input, events: copy }), /dispatch/)
+  }
+  assert.throws(() => lateDecision({ ...input, laneId: "b" }), /dispatch/)
+  assert.equal(lateDecision({ ...input, lane: { ...input.lane, prNumber: "7" } }), "record")
+  assert.equal(lateDecision({ ...input, lane: { ...input.lane, reviewHead: "b".repeat(40) } }), "record")
+  assert.equal(lateDecision({ ...input, head: "" }), "record")
+  const replacement = { ...events[2], details: { ...events[2].details, attemptId: "replacement" } }
+  assert.equal(lateDecision({ ...input, events: [...events, replacement] }), "record")
+  replacement.details.tier = "same-lab"
+  assert.equal(lateDecision({ ...input, events: [...events, replacement] }), "recover")
+})
+
 test("late change requests block only creation and only until acknowledged", () => {
   const history = [...events, late]
   assert.throws(() => guardLateReviews(history, {}, "a"), /ack-late-review/)
@@ -76,7 +104,7 @@ test("CLI shows late changes, checks verified ownership and refuses mixed writes
   const poll = () => cli("alpha", "handoff", "--lane", "a", "--since", baseline)
   const submit = () => exec(process.execPath, [path.resolve("src/brain_train/cli.mjs"), "handoff", "request-changes", "--lane", "a", "--summary", "late finding"],
     { cwd: repo, env: { ...process.env, BRAIN_TRAIN_HOME: path.join(root, "home"), BTRAIN_AGENT: "beta",
-      BTRAIN_PEER_REVIEW: "1", BTRAIN_PEER_REVIEW_ROUND: JSON.stringify({ id: "a" }) } })
+      BTRAIN_PEER_REVIEW: "1", BTRAIN_PEER_REVIEW_ROUND: JSON.stringify(round) } })
   assert.match((await submit()).stdout, /Late verdict recorded/)
   assert.match((await submit()).stdout, /already recorded/)
   assert.equal((await readWorkflowEvents(repo, config, "a")).filter(e => e.type === "late-review").length, 1)

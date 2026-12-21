@@ -415,6 +415,31 @@ describe("spec 023 invariants", () => {
     assert.notEqual(resolved.after.status, "needs-review")
   })
 
+  it("binds a moved late approval to the original unresponsive dispatch", async () => {
+    const repo = await createReviewRepo({ reviewers: ["otherLabA"], review: SHORT_REVIEW })
+    const agent = AGENTS.otherLabA.name
+    await repo.scenario({ agents: { [agent]: [{ do: "silent" }] } })
+    await repo.btrain(needsReviewArgs(), { env: DISPATCH_ON })
+    const events = await repo.events()
+    const start = events.find(e => e.type === "review-attempt")
+    assert.equal(events.findLast(e => e.type === "review-attempt-ended")?.details.outcome, "unresponsive")
+    const round = { id: start.details.attemptId, nonce: start.details.nonce, updated: start.after.lastUpdated }
+    await repo.ownerCommit()
+    const submit = overrides => repo.btrain(["handoff", "resolve", "--lane", "a", "--summary", "late approval"], {
+      agent, env: { BTRAIN_PEER_REVIEW: "1", BTRAIN_PEER_REVIEW_ROUND: JSON.stringify({ ...round, ...overrides }) },
+    })
+    for (const invalid of [{ nonce: undefined }, { nonce: "other" }, { updated: "other" }]) {
+      assert.notEqual((await submit(invalid)).code, 0)
+    }
+    assert.ok(!(await repo.events()).some(e => e.type === "late-review"))
+    assert.match((await submit()).stdout, /Late verdict recorded/)
+    assert.match((await submit()).stdout, /already recorded/)
+    const history = await repo.events()
+    assert.equal(history.filter(e => e.type === "late-review").length, 1)
+    assert.equal(history.find(e => e.type === "late-review").details.verdict, "resolve")
+    assert.ok(!history.some(e => e.type === "resolve"))
+  })
+
   it("4. while a lane is needs-review with an open request, its recorded reviewer is the active attempt's reviewer", async () => {
     const repo = await createReviewRepo()
     const quota = await fs.readFile(path.join(SAMPLES, "codex-usage-limit.txt"), "utf8")
