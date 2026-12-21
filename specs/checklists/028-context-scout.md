@@ -32,3 +32,14 @@ These checks assess the draft. The Pronto rehearsal tests synthetic evidence onl
 - [x] The shared case covers partial, complete and stale evidence.
 - [x] Additional local controls cover reuse, conflicts and revoked access.
 - [x] The draft distinguishes proposed budgets and outcomes from measured results.
+
+## Implementation plan review
+
+[Standalone implementation plan](../028-context-scout-implementation-plan.md) · These checks cover the design. Execution remains pending.
+
+- [x] A defines six groups of five, separates held-out families and scores local work independently.
+- [x] B starts in a fresh checkout without btrain initialization, automatic execution or optional services.
+- [x] C defines private save, cross-session validation, selective invalidation and deletion.
+- [x] D binds eligible evidence to one claim without relaxing lane or peer authority.
+- [x] E requires local qualification and rollback before expanding managed use.
+- [x] F and G keep provider simulations and Pronto comparisons outside the local release gate.

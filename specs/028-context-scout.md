@@ -1,12 +1,12 @@
 # 028 — Local-first context-scout and optional research providers
 
-**Draft · 2026-12-21** · [Quality checklist](checklists/028-context-scout.md)
+**Draft · 2026-12-21** · [Implementation plan](028-context-scout-implementation-plan.md) · [Quality checklist](checklists/028-context-scout.md)
 
 ## Decision
 
 Give a writer and an independent reviewer one concise answer to “What evidence changes how we should do or check this task?” Show what remains unknown. When the same question returns, reuse support that still applies and investigate only what changed.
 
-**Ship the local workflow first.** A maintainer must be able to disable Unblocked and work for a month without Pronto, a hosted service, a model, a graph or a search index. Btrain manages the investigation. The skill guides agents through unresolved questions. Context-scout remains a Pronto reference consumer through a separate compatibility exercise.
+**Ship context-scout as a standalone engineering research tool first.** Run it in an unfamiliar repository without initializing btrain, creating project files, selecting an agent, claiming a lane or configuring an account. Btrain consumes the same capability in managed projects. A maintainer must be able to disable Unblocked and work for a month without Pronto, a hosted service, a model, a graph or a search index. The investigator controls standalone research. Btrain manages attached investigations. The skill guides agents through unresolved questions. Context-scout remains a Pronto reference consumer through a separate compatibility exercise.
 
 | Priority | Deliverable | Evidence needed to proceed |
 | --- | --- | --- |
@@ -25,7 +25,7 @@ The [semantic search trial](../research/zvec-grep-evaluation.md) found policy wh
 2. **P1 · Reviewer.** Open the writer's receipt after an unrelated edit. Inspect the original evidence without repeating the search. Change the cited test and see which answer lost support. The reviewer can challenge the surviving evidence and must still verify the actual change.
 3. **P2 · Maintainer.** Run the same synthetic case with Pronto absent and with a prepared Pronto result. Both identify the missing check. A refused or stale result leaves local evidence usable. Neither run changes review authority.
 4. **P2 · Project owner.** Adopt one approved regression example. An eligible writer sees why it applies. A second project sees nothing. Withdraw it and repeat the first task. The withdrawn suggestion disappears, including from previously saved views.
-5. **P1 · Investigator.** Research a failure before a claim. Attach the permitted findings to a matching claim. Opening the review shows the same supported conclusions and no second search. A different project cannot attach the investigation.
+5. **P1 · Investigator.** In a clean repository with no btrain configuration, investigate a failure without altering the checkout. Save explicitly, reopen in another session, then edit the cited file and observe stale support. Attach the permitted findings to a matching claim. Opening the review shows the same supported conclusions and no second search. A different project cannot attach the investigation.
 6. **P2 · Budget owner.** Simulate an interrupted subscription during a deep investigation. Work continues locally. The owner sees the reason and next eligible retry. Repeated requests during suspension spend nothing.
 
 ## Responsibilities
@@ -70,7 +70,7 @@ Reuse [021 FR-11](021-jev-decision-plane.md#fr-11--verify-knowledge-against-the-
 
 ### FR-04 — Carry evidence into review
 
-A **receipt** belongs to one repository and claim. Show the tier, question, required parts, supported constraints, unresolved gaps, specific review checks and durable decision reference when needed. Link each conclusion to its permitted source, revision or fingerprint and observation. Distinguish a proposed check from a recorded result. Include only authorized, scoped Pronto decision, release and quality references. Keep detail available on demand. Never fill review requests with an undigested list of hits.
+A **receipt** belongs to one repository and investigation. A lane receipt also binds to one immutable claim. Show the tier, question, required parts, supported constraints, unresolved gaps, specific review checks and durable decision reference when needed. Link each conclusion to its permitted source, revision or fingerprint and observation. Distinguish a proposed check from a recorded result. Include only authorized, scoped Pronto decision, release and quality references. Keep detail available on demand. Never fill review requests with an undigested list of hits.
 
 Before reuse, check the task scope, checkout including uncommitted changes, source dependencies, policy, audience, expiry and withdrawal. Recheck only affected conclusions when dependencies are known. If applicability cannot be established, withhold the affected answer. A recycled lane cannot inherit another claim's receipt. A new revision always requires the normal independent review even when background research remains useful.
 
@@ -92,7 +92,9 @@ Use [026 FR-13](026-harness-evolution.md#fr-13--measure-knowledge-quality-on-kno
 
 ### FR-08 — Follow the investigation through the task
 
-Allow local research without a lane or a claim. Give it a stable identity, owner, repository, permitted audience and scope. Attach it explicitly to a matching claim only after rechecking FR-04 and FR-05. Carry prior spend forward. Refuse incompatible attachments without exposing the contents.
+Start with a read-only, unsaved local investigation. Let the user explicitly save, reopen and forget a private investigation outside the checkout. Retain permitted references and decisions only. Never ingest conversation history. Revalidate references on every reopen, including after a branch change. A missing or unverifiable input leaves a gap. Deleting a standalone record ends access through its saved identifier. Issued lane receipts remain subject to their own retention and withdrawal rules.
+
+Bind each investigation to a stable identity, owner, repository, permitted audience and scope. Attach it explicitly to a matching claim only after rechecking FR-04 and FR-05. Carry prior spend forward. Refuse incompatible attachments without exposing the contents.
 
 At claim, material scope change, reported test failure, pre-handoff and review, check the existing receipt first. Investigate only added questions or invalidated support. Opening a receipt alone spends nothing. At completion, route eligible observations through 026 without another capture prompt. Do not start a scheduled search.
 
@@ -108,7 +110,9 @@ Offer editable questions appropriate to the work. Skip irrelevant questions and 
 | Specification or plan | Which decisions constrain the design and which alternatives were previously rejected? |
 | Peer review | Which claim lacks current evidence or conflicts with a test? |
 
-Use tracked specifications, research, code, tests and locally available Git history. Distinguish missing history in a shallow checkout from evidence that no prior change exists. Do not fetch remote history automatically. Optional local indexes may suggest leads. Verify them against exact sources and fall back to direct reads if stale or absent.
+Within authorized scope, automatically read tracked specifications, research, code, tests, local Git history and existing permitted analysis results. Report contradictions and missing evidence. Separately authorize execution of tests or project code, tool installation, index creation and paid calls under existing project rules. Finding a test is never proof it passed.
+
+Start with direct file and history discovery. Consider a disposable local map only if a measured comparison shows faster repeated discovery with no loss of accuracy or freshness. Reuse healthy existing graph results before adding infrastructure. Distinguish missing history in a shallow checkout from evidence that no prior change exists. Do not fetch remote history automatically. Optional local indexes may suggest leads. Verify them against exact sources and fall back to direct reads if stale or absent.
 
 ### FR-10 — Reveal detail on demand
 
@@ -136,10 +140,24 @@ After confirmed quota exhaustion, suspend the affected provider account and oper
 
 Run the same frozen tasks through today's local workflow and the candidate with network access disabled. Use pre-task evidence, independent expected answers and the same verification checks. Compare in shadow first, keeping candidate observations out of agent prompts. Then allow project opt-in and a return to the previous workflow. Preserve disabled features and existing explicit provider choices during migration. No upgrade may enable new external access or increase spending limits.
 
+### Initial benchmark
+
+Freeze 30 scored cases, five in each group below. Use historical btrain tasks with evidence as it existed before the solution, supplemented by synthetic controls. Keep development examples and related variants outside the held-out set. Label the expected action, decisive sources and unacceptable outcomes independently of the candidate. Report each group separately. The first 25 cases require only local inputs. The final five use simulated providers. Neither group requires Pronto.
+
+| Group | What earns credit |
+| --- | --- |
+| Routine work | Correctly skip unnecessary research with a reason |
+| Implementation discovery | Find the production behavior and appropriate verification |
+| Historical decisions | Trace the original decision or explicitly identify insufficient history |
+| Stale or contradictory evidence | Reject invalid support and preserve independent evidence |
+| Reuse and invalidation | Avoid repeated work across sessions and skills without sharing across unauthorized boundaries |
+| Disconnected operations | Identify the correct failure and observe spending and recovery limits |
+
 ## Independent acceptance suite
 
 | Control | Required observation |
 | --- | --- |
+| Standalone | Run in a fresh Git repository with no btrain state or provider. Read only, propose a check and leave no files behind. Save explicitly outside the checkout, reopen, invalidate a changed input and forget. The tool runs no tests, hooks, installs, indexing or remote requests. |
 | Disconnected month | Simulate 31 days with no credentials, partner checkout, indexes or network. Run all three tiers across claim, scope change and review. No remote attempts, including at reset dates. |
 | Similar retry mechanisms | Find [delegated delivery retries](../agentchattr/btrain/notifications.py) and [their regression test](../agentchattr/tests/test_poller_regressions.py). Reject reviewer fallback as unrelated. In a shallow history variant mark prior intent unknown. |
 | Selective reuse | Carry a standalone answer into a claim. An unrelated edit preserves support. An uncommitted implementation edit invalidates the affected test result even with unchanged Git HEAD. Deny a cross-project attachment. |
@@ -148,7 +166,7 @@ Run the same frozen tasks through today's local workflow and the candidate with 
 | Recovery | Simulate quota refusal, repeated demand, two concurrent requests after reset, repeated refusal and later success. Observe zero calls during suspension, one recovery per window and no unrequested probes. A subscription refusal stays paused without renewed authority. |
 | Rollback | Disable the candidate mid-investigation. Pending optional calls stop before dispatch. Existing review and approval requirements still apply. |
 
-The first three controls and rollback run with local inputs only. P1 also requires the rename, revoked-access and briefing checks with local evidence. Exercise connected controls with simulated providers and a simulated clock. Report local and connected results separately.
+Standalone, disconnected month, similar retry mechanisms, selective reuse and rollback run with local inputs only. P1 also requires the rename, revoked-access and briefing checks with local evidence. Exercise connected controls with simulated providers and a simulated clock. Report local and connected results separately.
 
 ## Optional shared acceptance exercise
 
