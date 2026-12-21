@@ -614,7 +614,7 @@ async function confirmMissingRunner(repoRoot, command) {
 
 // Launchers may fork a worker that inherits the output pipes. Stop the
 // entire probe group on timeout or overflow, and verify exit before selection.
-async function probeRunnerPresence(repoRoot, command) {
+async function probeRunnerPresence(repoRoot, command, timeoutMs) {
   if (process.platform === "win32") return
   const { probeArgs } = getRunnerEntry(basename(command))
   const child = spawn(command, probeArgs, {
@@ -637,7 +637,7 @@ async function probeRunnerPresence(repoRoot, command) {
     bytes += chunk.length
     if (bytes > 64 * 1024) stop()
   }
-  const timer = setTimeout(stop, 5000)
+  const timer = setTimeout(stop, timeoutMs)
   let failure
   const code = await new Promise(done => {
     child.once("error", error => { failure = error })
@@ -659,7 +659,7 @@ async function probeRunnerPresence(repoRoot, command) {
 export async function runCoordinatorReviewRound({
   repoRoot, config, laneId, handoffPath, lock, readLane, readEvents, readPolicy, underLock,
   append, updateHandoff, getConfiguredAgentNames, authorHistorySinceClaim, normalizeAgentName,
-  probe, resolveWorker, launch, now = Date.now, sleep, onEvent,
+  probe, resolveWorker, launch, now = Date.now, sleep, onEvent, selectionDeadline = Infinity,
 }) {
   const changed = new Error("The coordinator review changed before dispatch.")
   const nonce = lock?.nonce
@@ -877,7 +877,9 @@ export async function runCoordinatorReviewRound({
     if (probe) return probe(name)
     // The resolver already separated the executable from the review arguments.
     // Keep paths with spaces intact and never pass the review prompt to a probe.
-    return probeRunnerPresence(repoRoot, command)
+    const remaining = selectionDeadline - now()
+    if (remaining <= 0) return
+    return probeRunnerPresence(repoRoot, command, Math.min(5000, remaining))
   }
   const outcome = await runReviewRequest({
     binding, candidates, policy: limits, extraSignals: limits.signals, lock, now, sleep, probe: probeCandidate, maxAttempts: 1,

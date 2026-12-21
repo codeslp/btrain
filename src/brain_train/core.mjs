@@ -83,7 +83,8 @@ import { needsReviewGateScope } from "./needs_review_gate.mjs"
 import { withReviewDispatch } from "./review/request.mjs"
 import { exited as groupExited } from "./review/request-lock.mjs"
 import { assertReviewerPublication, checkReviewerWrite, isReviewerChange, writeReviewDispatchAttempt } from "./review/dispatch-attempt.mjs"
-import { reviewIsIdle, runAssignedReview, transitionReviewRequest, verdictAttempt, verifyAttempt, verifyManualVerdict } from "./review/continuity.mjs"
+import { getRunnerEntry } from "./review/runner-table.mjs"
+import { launchCoordinatorWorker, reviewIsIdle, runAssignedReview, runCoordinatorReviewRound, transitionReviewRequest, verdictAttempt, verifyAttempt, verifyManualVerdict } from "./review/continuity.mjs"
 import { getReviewPolicy } from "./review/review-config.mjs"
 import { collectReviewDoctorFindings } from "./review/doctor.mjs"
 import { prepareSameLabPeerRunner, freshReviewParentEnv } from "./review/fresh-session.mjs"
@@ -10808,9 +10809,9 @@ async function dispatchNeedsReviewReviewer(repoRoot, {
   return {
     status: classified.status,
     loopStatus: result.status,
-    agentName,
+    agentName: result.history.at(-1)?.agentName || agentName,
     runnerType: "cli",
-    command: runner.displayCommand,
+    command: result.history.at(-1)?.command || runner.displayCommand,
     finalStatus: classified.finalStatus,
     stopReason: result.stopReason,
   }
@@ -11139,6 +11140,70 @@ async function runLoop({
         : null
       let dispatchResult
       try {
+        // A missing assigned CLI cannot report provider quota. Let the request
+        // coordinator independently probe and publish a replacement under this
+        // lease. A working assigned peer keeps the existing outage/report path.
+        if (dispatchedReview && reviewLock && /^[a-f0-9]{40}$/.test(before.reviewHead) && !before.prNumber &&
+            process.platform !== "win32" && runner.peerReview && !runner.reviewReport &&
+            getRunnerEntry(path.basename(runner.command)) && !await isExecutableAvailable(runner.command)) {
+          let workerExit
+          let selected
+          let initial = true
+          const deadline = roundStartedAt + timeoutMs
+          const selectionTimeout = new Error("Reviewer selection timed out.")
+          const checkBudget = () => {
+            if (!selected && Date.now() >= deadline) throw selectionTimeout
+          }
+          const outcome = await runCoordinatorReviewRound({
+            repoRoot, laneId, config, handoffPath, lock: reviewLock, onEvent, selectionDeadline: deadline,
+            readPolicy: () => readProjectConfig(repoRoot),
+            readLane: async () => {
+              const latest = await readLoopState()
+              if (initial && serializeCurrentState(latest) !== beforeFingerprint) {
+                throw new Error("Reviewer assignment changed before selection.")
+              }
+              initial = false
+              return latest
+            },
+            readEvents: () => readWorkflowEvents(repoRoot, config, laneId),
+            underLock: fn => withFileLock(handoffPath + ".lock", fn),
+            append: event => appendWorkflowEvent(repoRoot, config, event),
+            updateHandoff, getConfiguredAgentNames, authorHistorySinceClaim, normalizeAgentName,
+            resolveWorker: (name, policy) => {
+              checkBudget()
+              return resolveLoopRunner(name, policy, repoRoot, {
+                prompt: roundPrompt, permissionPhase: "read", peerReview: true,
+              })
+            },
+            sleep: ms => {
+              checkBudget()
+              return delay(Math.min(ms, pollIntervalMs, selected ? Infinity : deadline - Date.now()))
+            },
+            launch: args => {
+              selected = { agentName: args.reviewer, command: args.worker.displayCommand }
+              onEvent("coordinator selected " + args.reviewer)
+              const handle = launchCoordinatorWorker(executeLoopCliRunner, {
+                ...args, timeoutMs: Math.min(args.timeoutMs, Math.max(1, deadline - Date.now())),
+              })
+              handle.exit.then(result => { workerExit = result }, () => {})
+              return handle
+            },
+          }).catch(error => {
+            if (error !== selectionTimeout) return { outcome: "failed", reason: error.message }
+            return { outcome: "timed-out", reason: error.message }
+          })
+          const latest = await readLoopState()
+          const expired = !selected && Date.now() >= deadline
+          const status = outcome.outcome === "verdict" ? "completed"
+            : expired || outcome.outcome === "timed-out" || workerExit?.status === "timed-out" ? "timed-out" : "failed"
+          if (selected) {
+            history.push({
+              round, ...selected, runnerType: "cli", status, exitCode: workerExit?.exitCode,
+              startedAt: workerExit?.startedAt, completedAt: workerExit?.completedAt, before, after: latest,
+            })
+          }
+          return finishRound(status, outcome.reason || workerExit?.error?.message || outcome.outcome, latest)
+        }
         dispatchResult = await executeLoopCliRunner(agentName, runner, {
           repoRoot,
           laneId,
