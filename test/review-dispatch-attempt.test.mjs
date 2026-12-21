@@ -8,6 +8,7 @@ import {
   assertReviewerPublication,
   checkReviewerWrite,
   buildReviewAttemptPrecondition,
+  isReviewerChange,
   writeReviewDispatchAttempt,
 } from "../src/brain_train/review/dispatch-attempt.mjs"
 import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises"
@@ -19,11 +20,11 @@ import { loadRunner } from "./helpers/review-core.mjs"
 import { execFileSync } from "node:child_process"
 import {
   verifyLateRecovery, bindingFor, launchCoordinatorWorker, runAssignedReview, runCoordinatorReviewRound,
-  stageLateCancellationRequest, transitionReviewRequest,
+  restoreLateRecoveredReviewer, stageLateCancellationRequest, transitionReviewRequest,
 } from "../src/brain_train/review/continuity.mjs"
-import { readCancellationSignal, LATE_RECOVERY_CANCEL_SCHEMA } from "../src/brain_train/review/late.mjs"
-import { ESCALATION_REASONS, runReviewRequest } from "../src/brain_train/review/request.mjs"
-import { foldReviewRecord } from "../src/brain_train/review/record.mjs"
+import { readCancellationSignal, lateRecoverySourceConsumed, LATE_RECOVERY_CANCEL_SCHEMA } from "../src/brain_train/review/late.mjs"
+import { ESCALATION_REASONS, FALLBACK_REASONS, runReviewRequest } from "../src/brain_train/review/request.mjs"
+import { eventsSinceLastClaim, foldReviewRecord } from "../src/brain_train/review/record.mjs"
 
 const OWNER = "claude"
 const A = "codex-reviewer"
@@ -602,6 +603,114 @@ describe("one automatic coordinator round", () => {
       await lock.release()
       return options.config
     } }), null)
+  })
+
+  it("still allows an ordinary recovered runner without consuming a late source", async t => {
+    const { events, options, lock, run, lane } = await lateFixture(t, true)
+    options.lock = lock
+    options.probe = async () => true
+    assert.equal((await run()).outcome, "attempts-done")
+    const start = events.findLast(e => e.type === "review-attempt")
+    assert.equal(lane.reviewer, A)
+    assert.equal(start.details.reason, FALLBACK_REASONS.OTHER_LAB_RECOVERED)
+    assert.equal(start.details.recoveredFrom, undefined)
+  })
+
+  it("restores the independent reviewer via row 20 on an idle same-head late recovery (T029)", async t => {
+    const { events, options, lane, round, lease, check, lock } = await lateFixture(t, true)
+    assert.ok(await check())
+    const restore = overrides => restoreLateRecoveredReviewer({
+      ...options, lock, actor: B, round, verdict: "resolve", ...overrides,
+    })
+    const result = await restore()
+    assert.ok(result.ok)
+    assert.equal(lane.reviewer, B)
+    const attempt = events.at(-1)
+    assert.equal(attempt.type, "review-attempt")
+    assert.equal(attempt.actor, OWNER)
+    assert.ok(isReviewerChange(attempt))
+    assert.equal(attempt.details.reason, FALLBACK_REASONS.OTHER_LAB_RECOVERED)
+    assert.equal(attempt.details.recoveredFrom, round.id)
+    assert.equal(attempt.details.runner, options.resolveWorker(B, options.config).command)
+    assert.equal(lane.status, "needs-review")
+    assert.equal(attempt.details.nonce, lock.nonce)
+    assert.notEqual(attempt.details.attemptId, round.id)
+    assert.ok(lateRecoverySourceConsumed(eventsSinceLastClaim(events), round.id))
+    events.push({ type: "review-attempt-ended", actor: OWNER, laneId: "a",
+      details: { by: "btrain-system", attemptId: attempt.details.attemptId, outcome: "failed", requestId: attempt.details.requestId } })
+    await lock.release()
+    const replayLock = await lease("a")
+    const replay = await verifyLateRecovery({ ...options, lock: replayLock, actor: B, round, verdict: "resolve" })
+    assert.equal(replay, null)
+    const before = { ...lane }
+    Object.assign(lane, { reviewer: same, lastUpdated: "owner updated" })
+    events.push({ type: "update", actor: OWNER, laneId: "a", before, after: { ...lane } })
+    assert.deepEqual(await restore({ lock: replayLock, verdict: "request-changes" }),
+      { ok: false, reason: ESCALATION_REASONS.REASSIGNMENT_REFUSED })
+    assert.ok(lateRecoverySourceConsumed(eventsSinceLastClaim(events), round.id))
+  })
+
+  it("refuses an idle restore with wrong source evidence or a copied lease", async t => {
+    const { events, options, round, lock, lane } = await lateFixture(t, true)
+    const restore = overrides => restoreLateRecoveredReviewer({
+      ...options, lock, actor: B, round, verdict: "request-changes", ...overrides,
+    })
+    for (const overrides of [{ lock: { ...lock } }, { actor: A }, { round: { ...round, nonce: "other" } },
+      { verdict: "confirm-fix" }, { resolveWorker: () => ({ type: "notify" }) }]) {
+      assert.equal((await restore(overrides)).ok, false)
+    }
+    assert.equal(lane.reviewer, same)
+    assert.ok((await restore()).ok)
+    assert.equal(events.at(-1).details.recoveredFrom, round.id)
+    assert.equal(lane.status, "needs-review")
+  })
+
+  for (const change of ["scope", "reviewer", "policy", "runner", "report", "branch", "lease"]) {
+    it("rechecks " + change + " inside the late recovery write after a successful preflight", async t => {
+      const { events, options, lane, round, check, lock, advance } = await lateFixture(t, true)
+      assert.ok(await check())
+      const update = options.updateHandoff
+      const resolve = options.resolveWorker
+      let writing = false
+      options.updateHandoff = (repo, updates, opts) => update(repo, updates, {
+        ...opts,
+        precondition: async state => {
+          writing = true
+          if (change === "scope") lane.lockedFiles = ["other"]
+          if (change === "reviewer") lane.reviewer = A
+          if (change === "policy") options.config.review = { reviewer_order: [B] }
+          if (change === "branch") advance(["owner advance"])
+          if (change === "lease") await lock.release()
+          return opts.precondition(state)
+        },
+      })
+      options.resolveWorker = (...args) => {
+        const worker = resolve(...args)
+        if (writing && change === "runner") worker.command = "different"
+        if (writing && change === "report") worker.reviewReport = true
+        return worker
+      }
+      const restore = () => restoreLateRecoveredReviewer({ ...options, lock, actor: B, round, verdict: "request-changes" })
+      if (change === "reviewer") await assert.rejects(restore(), /publication is incomplete/)
+      else assert.deepEqual(await restore(), { ok: false, reason: ESCALATION_REASONS.REASSIGNMENT_REFUSED })
+      assert.ok(writing)
+      assert.equal(events.filter(e => e.type === "review-attempt").length, 2)
+    })
+  }
+
+  it("refuses idle restore when the lease nonce was already spent or a replacement is active", async t => {
+    const { events, options, round, lease, lock } = await lateFixture(t, true)
+    const base = { ...options, actor: B, round, verdict: "resolve" }
+    const previous = events.findLast(e => e.type === "review-attempt")
+    previous.details.nonce = lock.nonce
+    assert.deepEqual(await restoreLateRecoveredReviewer({ ...base, lock }),
+      { ok: false, reason: ESCALATION_REASONS.REASSIGNMENT_REFUSED })
+    events.pop()
+    assert.ok(foldReviewRecord(events).activeAttemptId)
+    await lock.release()
+    const activeLock = await lease("a")
+    assert.deepEqual(await restoreLateRecoveredReviewer({ ...base, lock: activeLock }),
+      { ok: false, reason: ESCALATION_REASONS.REASSIGNMENT_REFUSED })
   })
 
   it("stages a bounded cancellation request and consumes it from the event log", async t => {

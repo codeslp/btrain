@@ -53,6 +53,12 @@ export function readCancellationSignal(events) {
   return matches.length === 1 ? cancelEventSignal(matches[0], history) : null
 }
 
+// A restore dispatch records recoveredFrom once. That consumption survives the
+// new attempt ending without a verdict and blocks replay of the same source.
+export function lateRecoverySourceConsumed(history, sourceAttemptId) {
+  return history.some(event => event.type === "review-attempt" && event.details?.recoveredFrom === sourceAttemptId)
+}
+
 export function lateRecoveryCancelRequestEvent({ actor, laneId, sourceAttemptId, replacementAttemptId, requestId, verdict }) {
   if (!actor || !laneId || !sourceAttemptId || !replacementAttemptId || !requestId) return null
   if (!["resolve", "request-changes"].includes(verdict)) return null
@@ -109,7 +115,8 @@ export function lateDecision({ events, actor, laneId, round, verdict, head, lane
   if (!matchesDispatch(eventsSinceLastClaim(events), laneId, round, attempt)) {
     throw new Error("Late verdict does not match the original review dispatch.")
   }
-  if (record.lateReviews.some(r => r.attemptId === attemptId)) return "duplicate"
+  if (record.lateReviews.some(r => r.attemptId === attemptId) ||
+      lateRecoverySourceConsumed(eventsSinceLastClaim(events), attemptId)) return "duplicate"
   const replacement = activeAttempt(record)
   return lane?.status === "needs-review" && !lane.prNumber && head && lane.reviewHead === head && head === attempt.head
     && (!replacement || replacement.tier === "same-lab")
