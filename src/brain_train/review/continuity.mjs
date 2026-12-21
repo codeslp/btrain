@@ -235,9 +235,14 @@ function currentReviewRequest({ repoRoot, config, lane, laneId, events, record }
 // Read-only prerequisite for FR-6. The caller owns a new dispatch lease
 // before entering the handoff lock. An active replacement must be stopped
 // and reconciled separately. This result cannot authorize a verdict.
-export async function verifyLateRecovery({
-  repoRoot, laneId, lock, underLock, readPolicy, readLane, readEvents, actor, round, verdict,
-}) {
+export function verifyLateRecovery(options) {
+  return checkLateSource(options)
+}
+
+// Only the coordinator holding the active replacement's lease may request
+// cancellation. The idle path still requires a fresh, unused lease.
+async function checkLateSource(options, replacement) {
+  const { repoRoot, laneId, lock, underLock, readPolicy, readLane, readEvents } = options
   const file = requestLockPath(join(resolveStateRoot(repoRoot), ".btrain", "reviews"), laneId)
   if (!holdsDispatchLease(lock, file) || !await lock.stillHeld()) return null
   return underLock(async () => {
@@ -248,17 +253,32 @@ export async function verifyLateRecovery({
         !lane.owner || !lane.headBranch || lane.headBranch === "HEAD") return null
     assertReviewerPublication(lane, events, laneId)
     const record = foldReviewRecord(events)
-    if (activeAttempt(record)) return null
+    const active = activeAttempt(record)
+    if (replacement ? active?.id !== replacement.id : active) return null
+    const signal = replacement ? await options.readCancellationSignal(events) : options
+    if (!signal) return null
+    const { actor, round, verdict } = signal
     const request = currentReviewRequest({ repoRoot, config, lane, laneId, events, record })
-    if (!request || lateDecision({ events, actor, laneId, round, verdict, head: request.head, lane }) !== "recover") return null
-
+    if (!request || typeof actor !== "string" || !round?.id) return null
     const history = eventsSinceLastClaim(events)
     const source = history.find(e => e.type === "review-attempt" && e.details?.attemptId === round.id)
+    if (!source || !round.nonce || !round.updated || source.details.nonce !== round.nonce ||
+        source.after?.lastUpdated !== round.updated ||
+        lateDecision({ events, actor, laneId, round, verdict, head: request.head, lane }) !== "recover") return null
     const reviewer = source.details.reviewer
     const latest = history.findLast(e => e.type === "review-attempt")
     const candidates = orderCandidates(config, { owner: lane.owner, authorHistory: reviewAuthors(lane, events) })
-    if (history.some(e => e.type === "review-attempt" && e.details?.nonce === lock.nonce) ||
-        source.details.lab !== resolveAgentLab(config, reviewer) || latest.details.requestId !== request.requestId ||
+    if (replacement) {
+      const raw = latest.details
+      if (signal.requestId !== request.requestId || signal.replacementAttemptId !== active.id ||
+          active.requestId !== request.requestId || active.head !== request.head || active.reviewer !== lane.reviewer ||
+          raw.attemptId !== active.id || raw.nonce !== lock.nonce || raw.opened !== "dispatch" ||
+          raw.schema !== 1 || raw.by !== "btrain-system" || latest.actor !== lane.owner || latest.laneId !== laneId ||
+          raw.tier !== "same-lab" || raw.lab !== resolveAgentLab(config, active.reviewer) ||
+          !candidates.sameLab.includes(active.reviewer) ||
+          history.filter(e => e.type === "review-attempt" && e.details?.attemptId === active.id).length !== 1) return null
+    } else if (history.some(e => e.type === "review-attempt" && e.details?.nonce === lock.nonce)) return null
+    if (source.details.lab !== resolveAgentLab(config, reviewer) || latest.details.requestId !== request.requestId ||
         latest.details.head !== request.head || latest.after?.reviewHead !== request.head ||
         latest.details.reviewer !== lane.reviewer || latest.after?.lastUpdated !== lane.lastUpdated ||
         !candidates.otherLab.includes(reviewer) || !isDeepStrictEqual(candidates.otherLab, request.otherLab) ||
@@ -710,6 +730,7 @@ export async function runCoordinatorReviewRound({
   repoRoot, config, laneId, handoffPath, lock, readLane, readEvents, readPolicy, underLock,
   append, updateHandoff, getConfiguredAgentNames, authorHistorySinceClaim, normalizeAgentName,
   probe, resolveWorker, launch, now = Date.now, sleep, onEvent, selectionDeadline = Infinity, retryUnavailable = false,
+  readCancellationSignal,
 }) {
   const changed = new Error("The coordinator review changed before dispatch.")
   const nonce = lock?.nonce
@@ -866,6 +887,12 @@ export async function runCoordinatorReviewRound({
       return true
     })
   }
+  const shouldStopForLateRecovery = readCancellationSignal && (async attempt => {
+    if (attempt.tier !== "same-lab" || published?.attemptId !== attempt.id || lock.nonce !== nonce) return false
+    return Boolean(await checkLateSource({
+      repoRoot, laneId, lock, underLock, readPolicy, readLane, readEvents, readCancellationSignal,
+    }, attempt))
+  })
   let retained
   let assignedFailure = false
   const writeEvent = event => underLock(async () => {
@@ -955,7 +982,7 @@ export async function runCoordinatorReviewRound({
       // worker. Never replace those channels with a later worker’s result.
       return !assignedFailure || !classifyProviderQuota({ ...exit, executable: basename(published.runner) })
     },
-    readLane: current, readEvents, writeEvent, shouldStopForOwnerAdvance,
+    readLane: current, readEvents, writeEvent, shouldStopForOwnerAdvance, shouldStopForLateRecovery,
     startAttempt: async details => {
       assignedFailure = false
       retrySafe = false

@@ -600,6 +600,61 @@ describe("one automatic coordinator round", () => {
     } }), null)
   })
 
+  for (const scenario of ["confirmed", "unconfirmed", "concurrent verdict", "stale signals"]) {
+    it("handles late cancellation of a same-lab replacement: " + scenario, async t => {
+      const { events, options, round, run, lock, lane } = await lateFixture(t)
+      await options.sleep(16 * 60_000)
+      options.lock = lock
+      const cancellation = {
+        round, actor: B, verdict: "request-changes", requestId: events[2].details.requestId,
+      }
+      const stale = [{ requestId: "other" }, { replacementAttemptId: "other" }, { actor: A },
+        { round: { ...round, nonce: "other" } }, { verdict: "confirm-fix" }]
+      let reads = 0
+      options.readCancellationSignal = async () => {
+        reads++
+        if (scenario === "stale signals" && stale.length) return { ...cancellation, ...stale.shift() }
+        return cancellation
+      }
+      let aborts = 0
+      options.launch = async ({ signal, attemptId, reviewer }) => {
+        assert.equal(reviewer, same)
+        cancellation.replacementAttemptId = attemptId
+        return { exit: new Promise(resolve => signal.addEventListener("abort", () => {
+          aborts++
+          if (scenario === "concurrent verdict") {
+            events.push({ type: "resolve", actor: same, before: { ...lane }, after: { ...lane, status: "resolved" },
+              details: { attemptId } })
+            lane.status = "resolved"
+          }
+          if (scenario !== "unconfirmed") resolve({ exitCode: 1 })
+        }, { once: true })) }
+      }
+      const outcome = await run()
+      assert.equal(aborts, 1)
+      assert.equal(reads, scenario === "stale signals" ? 6 : 1)
+      assert.equal(events.filter(e => e.type === "review-attempt").length, 2)
+      const ends = events.filter(e => e.type === "review-attempt-ended" &&
+        e.details.attemptId === cancellation.replacementAttemptId)
+      if (scenario === "concurrent verdict") {
+        assert.equal(outcome.outcome, "verdict")
+        assert.equal(ends.length, 0)
+        assert.equal(events.at(-1).type, "resolve")
+      } else if (scenario === "unconfirmed") {
+        assert.equal(outcome.reason, ESCALATION_REASONS.STOP_UNCONFIRMED)
+        assert.equal(events.at(-1).type, "review-escalation")
+        assert.equal(ends.length, 0)
+      } else {
+        assert.equal(outcome.outcome, "same-lab-ended")
+        assert.equal(ends.length, 1)
+        assert.equal(ends[0].details.outcome, "superseded")
+        assert.equal(ends[0].details.detail, "other-lab-recovered")
+        assert.equal(lane.status, "needs-review")
+        assert.equal(lane.reviewer, same)
+      }
+    })
+  }
+
   const ownerCommits = ["first\n\nBtrain-Agent: CLAUDE", "second\n\nBtrain-Agent: claude"]
   for (const scenario of ["owner", "reverted", "further advance", "concurrent verdict", "unconfirmed", "reviewer", "mixed"]) {
     it("watches a running review for branch changes: " + scenario, async t => {
