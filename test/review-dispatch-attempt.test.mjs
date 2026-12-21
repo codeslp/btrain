@@ -655,6 +655,98 @@ describe("one automatic coordinator round", () => {
     assert.ok(lateRecoverySourceConsumed(eventsSinceLastClaim(events), round.id))
   })
 
+  for (const verdict of ["resolve", "request-changes"]) {
+    it("opens a fresh bound dispatch without row 20 when the recovered reviewer is still assigned (" + verdict + ") (T029)", async t => {
+      const saved = { ...process.env }
+      t.after(() => { process.env = saved })
+      const { events, options, lane, round, check, lock, lease } = await lateFixture(t)
+      assert.equal(lane.reviewer, B)
+      assert.ok(await check({ verdict }))
+      const restore = overrides => restoreLateRecoveredReviewer({
+        ...options, lock, actor: B, round, verdict, ...overrides,
+      })
+      const result = await restore()
+      assert.ok(result.ok)
+      assert.equal(lane.reviewer, B)
+      const attempt = events.at(-1)
+      assert.equal(attempt.type, "review-attempt")
+      assert.equal(attempt.details.changesReviewer, false)
+      assert.equal(isReviewerChange(attempt), false)
+      assert.equal(attempt.details.reason, FALLBACK_REASONS.OTHER_LAB_RECOVERED)
+      assert.equal(attempt.details.recoveredFrom, round.id)
+      assert.equal(attempt.details.boundVerdict, verdict)
+      assert.equal(attempt.details.nonce, lock.nonce)
+      assert.notEqual(attempt.details.attemptId, round.id)
+      process.env.BTRAIN_PEER_REVIEW = "1"
+      process.env.BTRAIN_PEER_REVIEW_ROUND = JSON.stringify({
+        id: attempt.details.attemptId, nonce: lock.nonce, updated: lane.lastUpdated,
+      })
+      const verified = await verifyAttempt({
+        repoRoot: options.repoRoot, config: options.config, lane, laneId: "a", events, actor: B, verdict,
+      })
+      assert.equal(verified.attemptId, attempt.details.attemptId)
+      const opposite = verdict === "resolve" ? "request-changes" : "resolve"
+      await assert.rejects(() => verifyAttempt({
+        repoRoot: options.repoRoot, config: options.config, lane, laneId: "a", events, actor: B, verdict: opposite,
+      }), /ended or its inputs changed/)
+      delete process.env.BTRAIN_PEER_REVIEW
+      delete process.env.BTRAIN_PEER_REVIEW_ROUND
+      assert.equal((await restore()).ok, false)
+      assert.ok(lateRecoverySourceConsumed(eventsSinceLastClaim(events), round.id))
+      events.push({ type: "review-attempt-ended", actor: OWNER, laneId: "a",
+        details: { by: "btrain-system", attemptId: attempt.details.attemptId, outcome: "failed", requestId: attempt.details.requestId } })
+      await lock.release()
+      const replayLock = await lease("a")
+      assert.equal((await restore({ lock: replayLock })).ok, false)
+    })
+  }
+
+  it("refuses still-assigned restore replay and a switched verdict kind after consumption (T029)", async t => {
+    const { events, options, round, lock, lane } = await lateFixture(t)
+    assert.equal(lane.reviewer, B)
+    const restore = verdict => restoreLateRecoveredReviewer({ ...options, lock, actor: B, round, verdict })
+    assert.ok((await restore("resolve")).ok)
+    assert.equal(events.at(-1).details.changesReviewer, false)
+    assert.equal((await restore("request-changes")).ok, false)
+    assert.equal(lateRecoveryVerdictMatches(eventsSinceLastClaim(events), round.id, "request-changes"), false)
+    assert.ok(lateRecoverySourceConsumed(eventsSinceLastClaim(events), round.id))
+  })
+
+  it("rejects a still-assigned reviewer found in the locked author history", async t => {
+    const { events, options, round, check, lock } = await lateFixture(t)
+    assert.ok(await check())
+    const result = await restoreLateRecoveredReviewer({
+      ...options, lock, actor: B, round, verdict: "resolve",
+      authorHistorySinceClaim: (history, lane) => authorHistorySinceClaim(history, lane).add(B),
+    })
+    assert.equal(result.ok, false)
+    assert.equal(events.filter(e => e.type === "review-attempt").length, 1)
+  })
+
+  for (const change of ["locked files", "lease", "branch"]) {
+    it("refuses still-assigned recovery after a change under lock to " + change, async t => {
+      const { events, options, lane, round, check, lock, advance } = await lateFixture(t)
+      assert.ok(await check())
+      const update = options.updateHandoff
+      let writing = false
+      options.updateHandoff = (repo, updates, opts) => update(repo, updates, {
+        ...opts,
+        precondition: async state => {
+          writing = true
+          if (change === "locked files") lane.lockedFiles = ["other"]
+          if (change === "lease") await lock.release()
+          if (change === "branch") advance(["owner advance"])
+          return opts.precondition(state)
+        },
+      })
+      assert.deepEqual(await restoreLateRecoveredReviewer({
+        ...options, lock, actor: B, round, verdict: "resolve",
+      }), { ok: false, reason: ESCALATION_REASONS.REASSIGNMENT_REFUSED })
+      assert.ok(writing)
+      assert.equal(events.filter(e => e.type === "review-attempt").length, 1)
+    })
+  }
+
   it("refuses an idle restore with wrong source evidence or a copied lease", async t => {
     const { events, options, round, lock, lane } = await lateFixture(t, true)
     const restore = overrides => restoreLateRecoveredReviewer({

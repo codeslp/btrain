@@ -116,7 +116,7 @@ export function buildReviewAttemptPrecondition({
       if (recovered) {
         const confirmed = validated.recovery
         const history = eventsSinceLastClaim(events)
-        if (!changes || details.tier !== "other-lab" || !details.recoveredFrom || !details.boundVerdict || !lock?.nonce ||
+        if (details.tier !== "other-lab" || !details.recoveredFrom || !details.boundVerdict || !lock?.nonce ||
             confirmed?.sourceAttemptId !== details.recoveredFrom || confirmed.requestId !== details.requestId ||
             confirmed?.verdict !== details.boundVerdict ||
             key(confirmed.reviewer) !== next || confirmed.head !== head ||
@@ -129,11 +129,15 @@ export function buildReviewAttemptPrecondition({
         policy: getReviewPolicy(policy),
         candidates: orderCandidates(policy, { owner: lane.owner, authorHistory: [...authors] }),
       })) throw new ReviewAttemptRefused()
-      if (!changes) return
+      if (!changes && fallback) return
     }
     const lab = checkReviewerLab(config, {
       owner: lane.owner, authorHistory: [...authors], reviewer: details.reviewer, configuredAgents,
     })
+    // A recovery must still name an eligible independent peer. Only a
+    // reviewer change needs the row 20 transition.
+    if (recovered && !lab.otherLab.some(name => key(name) === next)) throw new ReviewAttemptRefused()
+    if (!changes) return
     try {
       const { row } = applyTransition(lane, "handoff update --reassign", {
         to: lane.status, actor: REVIEW_SYSTEM_ACTOR, systemEvent: true, ownerChanged: false,
