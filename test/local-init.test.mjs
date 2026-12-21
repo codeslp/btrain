@@ -138,6 +138,8 @@ describe("local-only init (default)", () => {
     assert.equal(config.agents.reviewer_default, "codex")
 
     await workLaneEndToEnd(repo)
+    const pickup = await btrain(["handoff", "--lane", "a"], repo, { BTRAIN_AGENT: "codex" })
+    assert.equal(pickup.code, 0, pickup.stderr)
     const resolved = await btrain(["handoff", "resolve", "--lane", "a", "--summary", "ok", "--actor", "codex"], repo, { BTRAIN_AGENT: "codex" })
     assert.equal(resolved.code, 0, resolved.stderr)
     assert.equal(await porcelain(repo), "?? .gitignore")

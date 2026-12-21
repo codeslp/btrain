@@ -65,6 +65,8 @@ async function withLaneAt(status, fn) {
     if (status !== "in-progress") {
       const review = await btrain(["handoff", "update", "--lane", "a", "--status", "needs-review", "--actor", "alpha", "--base", "main", "--no-diff", "--no-dispatch", ...REVIEW_CONTEXT], { cwd: repo, home })
       assert.equal(review.code, 0, `${review.stdout}\n${review.stderr}`)
+      const pickup = await btrain(["handoff", "--lane", "a"], { cwd: repo, home, agent: "beta" })
+      assert.equal(pickup.code, 0, pickup.stderr)
       const approve = await btrain(["handoff", "resolve", "--lane", "a", "--summary", "approved locally", "--actor", "beta"], { cwd: repo, home, agent: "beta" })
       assert.equal(approve.code, 0, `${approve.stdout}\n${approve.stderr}`)
       assert.match(approve.stdout, /ready-for-pr/)

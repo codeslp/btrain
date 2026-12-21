@@ -1657,6 +1657,8 @@ describe("btrain PR flow handoff lifecycle", () => {
       assert.equal(await fs.readFile(locksPath, "utf8"), held, actor)
     }
 
+    const pickup = await runBtrain(["handoff", "--repo", tmpDir, "--lane", "a"], tmpDir, { BTRAIN_AGENT: "ReviewBot" })
+    assert.equal(pickup.code, 0, pickup.stderr)
     const resolved = await runBtrain(
       [
         "handoff",
@@ -6596,6 +6598,8 @@ describe("multi-lane handoff lifecycle", () => {
   })
 
   it("resolve lane a releases its locks", async () => {
+    const pickup = await runBtrain(["handoff", "--repo", tmpDir, "--lane", "a"], tmpDir, { BTRAIN_AGENT: "Gemini" })
+    assert.equal(pickup.code, 0, pickup.stderr)
     await runBtrain(
       ["handoff", "resolve", "--repo", tmpDir, "--lane", "a", "--summary", "Auth done", "--actor", "Gemini"],
       tmpDir,

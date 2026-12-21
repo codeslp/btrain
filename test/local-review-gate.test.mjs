@@ -187,6 +187,8 @@ async function seedLaneSnapshot(repo, { lane = "a", status = "", prNumber = "", 
 const readyWithoutApproval = (repo) => seedLaneSnapshot(repo, { status: "ready-for-pr" })
 
 async function finishPeerReview(repo, home) {
+  const pickup = await btrain(["handoff", "--lane", "a"], { cwd: repo, home, agent: "beta" })
+  assert.equal(pickup.code, 0, pickup.stderr)
   const result = await btrain(["handoff", "resolve", "--lane", "a", "--summary", "Peer checks passed"], { cwd: repo, home, agent: "beta" })
   assert.equal(result.code, 0, result.stderr)
 }
@@ -632,6 +634,8 @@ describe("local peer-review workflow", () => {
             "--owner", "alpha", "--reviewer", "beta", "--files", "src/a/"], { cwd: repo, home })
           assert.equal(result.code, 0, result.stderr)
         } else if (withdrawal === "request-changes") {
+          const pickup = await btrain(["handoff", "--lane", "a"], { cwd: repo, home, agent: "beta" })
+          assert.equal(pickup.code, 0, pickup.stderr)
           const result = await btrain(["handoff", "request-changes", "--lane", "a", "--summary", "Fix it",
             "--reason-code", "regression-risk"], { cwd: repo, home, agent: "beta" })
           assert.equal(result.code, 0, result.stderr)
@@ -1957,6 +1961,7 @@ describe("pending integration: early PR links, detection, and the fallback", () 
         assert.equal(update.code, 0, update.stderr)
         assert.match(update.stdout, /pr-opened-before-review/, `handoff update suppressed the audit: ${update.stdout}`)
 
+        assert.equal((await btrain(["handoff", "--lane", "a"], { cwd: repo, home, agent: "beta" })).code, 0)
         const changes = await btrain([
           "handoff", "request-changes", "--lane", "a", "--summary", "needs a test", "--reason-code", "spec-mismatch",
         ], { cwd: repo, home, agent: "beta" })
@@ -1964,6 +1969,7 @@ describe("pending integration: early PR links, detection, and the fallback", () 
         assert.match(changes.stdout, /pr-opened-before-review/, `request-changes suppressed the audit: ${changes.stdout}`)
 
         await handOff(repo, home)
+        assert.equal((await btrain(["handoff", "--lane", "a"], { cwd: repo, home, agent: "beta" })).code, 0)
         const resolve = await btrain(["handoff", "resolve", "--lane", "a", "--summary", "Peer checks passed"], { cwd: repo, home, agent: "beta" })
         assert.equal(resolve.code, 0, resolve.stderr)
         assert.match(resolve.stdout, /pr-opened-before-review/, `handoff resolve suppressed the audit: ${resolve.stdout}`)

@@ -260,6 +260,8 @@ async function withPath(binDir, fn) {
 const GH_REPO = "github.com/o/r"
 
 async function finishPeerReview(repo, home) {
+  const pickup = await btrain(["handoff", "--lane", "a"], { cwd: repo, home, agent: "beta" })
+  assert.equal(pickup.code, 0, pickup.stderr)
   const result = await btrain(["handoff", "resolve", "--lane", "a", "--summary", "Peer checks passed"], { cwd: repo, home, agent: "beta" })
   assert.equal(result.code, 0, result.stderr)
 }
