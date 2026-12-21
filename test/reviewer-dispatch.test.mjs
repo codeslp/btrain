@@ -378,6 +378,101 @@ describe("needs-review reviewer dispatch", () => {
     assert.equal(events.filter(e => e.type === "review-pickup" && e.details.attemptId === id).length, 1)
   }
 
+  it("keeps an hour-old idle request unchanged during status, handoff and locks", async () => {
+    const { tmpDir } = await setupRepo()
+    try {
+      await exec("git", ["-C", tmpDir, "add", "src"])
+      await exec("git", ["-C", tmpDir, "commit", "-qm", "base"])
+      const args = needsReviewArgs(tmpDir, { base: "HEAD" })
+      const ready = await runBtrain([...args, "--no-dispatch"], tmpDir)
+      assert.equal(ready.code, 0, ready.stderr)
+      const before = await readLaneEvents(tmpDir, "a")
+      const request = before.findLast(e => e.type === "review-request")
+      const clock = path.join(tmpDir, "idle.cjs")
+      await fs.writeFile(clock, `
+        const RealDate = Date
+        const offset = ${Date.parse(request.details.requestedAt) + 3_601_000} - RealDate.now()
+        global.Date = class extends RealDate {
+          constructor(...args) { super(...(args.length ? args : [RealDate.now() + offset])) }
+          static now() { return RealDate.now() + offset }
+        }
+      `)
+      const mark = path.join(tmpDir, "starts")
+      for (const command of [["status"], ["handoff"], ["handoff", "--lane", "a"], ["locks"]]) {
+        const result = await runBtrain(command, tmpDir, { REVIEWER_SPAWN_MARK: mark }, { nodeArgs: ["--require", clock] })
+        assert.equal(result.code, 0, result.stderr)
+        assert.deepEqual(await readLaneEvents(tmpDir, "a"), before)
+      }
+      const same = await runBtrain([...args, "--head", "HEAD"], tmpDir, { REVIEWER_SPAWN_MARK: mark })
+      assert.equal(same.code, 0, same.stderr)
+      await assert.rejects(fs.access(mark), { code: "ENOENT" })
+      assert.deepEqual((await readLaneEvents(tmpDir, "a")).filter(e => e.type.startsWith("review-")), [request])
+    } finally {
+      await rmDir(tmpDir)
+    }
+  })
+
+  it("restarts once on an owner repin after the superseded worker stops",
+    { skip: process.platform === "win32", timeout: 60000 }, async () => {
+      const { tmpDir } = await setupRepo()
+      const release = path.join(tmpDir, "release")
+      const starts = path.join(tmpDir, "starts")
+      const git = async (...args) => (await exec("git", ["-C", tmpDir, ...args])).stdout.trim()
+      const waitForWorker = async file => {
+        const deadline = Date.now() + 8000
+        while (Date.now() < deadline) {
+          const text = await fs.readFile(file, "utf8").catch(() => "")
+          if (text) return JSON.parse(text)
+          await new Promise(resolve => setTimeout(resolve, 40))
+        }
+        assert.fail("Expected a live review worker")
+      }
+      let first, second
+      try {
+        await git("add", "src")
+        await git("commit", "-qm", "base")
+        const base = await git("rev-parse", "HEAD")
+        const args = needsReviewArgs(tmpDir, { base })
+        const env = { REVIEWER_WAIT_FOR: release, REVIEWER_SPAWN_MARK: starts }
+        const oldFile = path.join(tmpDir, "old-worker")
+        first = runBtrain(args, tmpDir, { ...env, REVIEWER_ENV_PATH: oldFile })
+        const stale = await waitForWorker(oldFile)
+        await fs.appendFile(path.join(tmpDir, "src", "feature.ts"), "// owner change\n")
+        await git("commit", "-qam", "advance\n\nBtrain-Agent: owner")
+        const head = await git("rev-parse", "HEAD")
+        const stopped = await first
+        assert.notEqual(stopped.code, 0)
+        const prior = await readLaneEvents(tmpDir, "a")
+        const ended = prior.findLast(e => e.type === "review-attempt-ended")
+        assert.equal(ended?.details.outcome, "superseded", stopped.stderr)
+        assert.equal(ended.details.detail, "new-head")
+        assert.equal(prior.filter(e => e.type === "review-request").length, 1)
+        const newFile = path.join(tmpDir, "new-worker")
+        second = runBtrain([...args, "--head", head], tmpDir, { ...env, REVIEWER_ENV_PATH: newFile })
+        const fresh = await waitForWorker(newFile)
+        const late = await runBtrain(["handoff", "resolve", "--lane", "a", "--summary", "obsolete verdict"], tmpDir, stale)
+        assert.notEqual(late.code, 0)
+        assert.match(late.stderr, /outside the scope of dispatched peer review/)
+        assert.notEqual(JSON.parse(stale.BTRAIN_PEER_REVIEW_ROUND).id, JSON.parse(fresh.BTRAIN_PEER_REVIEW_ROUND).id)
+        await fs.writeFile(release, "")
+        const result = await second
+        assert.equal(result.code, 0, result.stderr)
+        const events = await readLaneEvents(tmpDir, "a")
+        const requests = events.filter(e => e.type === "review-request")
+        const attempts = events.filter(e => e.type === "review-attempt")
+        assert.deepEqual(requests.map(e => e.details.head), [base, head])
+        assert.notEqual(requests[0].details.requestId, requests[1].details.requestId)
+        assert.deepEqual(attempts.map(e => e.details.requestId), requests.map(e => e.details.requestId))
+        assert.deepEqual(events.filter(e => e.type === "resolve").map(e => e.details.attemptId),
+          [JSON.parse(fresh.BTRAIN_PEER_REVIEW_ROUND).id])
+        assert.equal(await fs.readFile(starts, "utf8"), "spawned\nspawned\n")
+      } finally {
+        await fs.writeFile(release, "")
+        await Promise.allSettled([first, second])
+        await rmDir(tmpDir)
+      }
+    })
+
   it("replaces an expired manual pickup once and accepts only the new worker verdict", async () => {
     const { tmpDir } = await setupRepo()
     const waiting = path.join(tmpDir, "worker.json")

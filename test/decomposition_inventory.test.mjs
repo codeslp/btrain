@@ -105,7 +105,8 @@ describe("decomposition inventory, function spans", () => {
     // the transition gate's input through to the advisory classifier in both
     // of `patchHandoff`'s paths. The property is the scanner's reading of two
     // large, stable functions, not that they never change.
-    assert.equal(spans.find((f) => f.name === "patchHandoff").lines, 703)
+    // WS5 threads a per-update publication receipt through both handoff paths.
+    assert.equal(spans.find((f) => f.name === "patchHandoff").lines, 706)
     assert.equal(spans.find((f) => f.name === "runLoop").lines, 688)
     assert.ok(spans.length >= 352, `expected at least the 352 functions the plan measured, got ${spans.length}`)
     const inFunctions = spans.reduce((a, f) => a + f.lines, 0)
