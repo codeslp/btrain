@@ -466,6 +466,19 @@ describe("runReviewRequest", TIMEOUT, () => {
     assert.equal(world.dispatched[1].at, 5 * MIN)
   })
 
+  for (const present of [true, false]) {
+    it("probes the assigned same-lab peer before a backup, present=" + present, async () => {
+      const clock = createFakeClock()
+      const winner = present ? SAME : B
+      const world = createWorld({ clock, reviewer: SAME, behaviors: { [winner]: { verdictAtMs: MIN } } })
+      const probes = []
+      await run(world, { candidates: { otherLab: [], sameLab: [B, SAME] }, maxAttempts: 1,
+        probe: async name => { probes.push(name); return name !== SAME || present } })
+      assert.deepEqual(probes, present ? [SAME] : [SAME, B])
+      assert.deepEqual(world.dispatched.map(item => item.reviewer), [winner])
+    })
+  }
+
   it("goes to the same lab at once when no other-lab agent is configured", async () => {
     const clock = createFakeClock()
     const world = createWorld({ clock, reviewer: SAME, behaviors: { [SAME]: { pickupAtMs: 30_000, outputUntilMs: MIN, verdictAtMs: MIN } } })

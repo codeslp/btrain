@@ -11138,14 +11138,24 @@ async function runLoop({
       const standingFallback = before.status === "needs-review"
         ? await (await import("./local_review.mjs")).readLocalReviewFallback(repoRoot, { laneId })
         : null
+      const reportExit = async (actor, result) => {
+        emitLoopOutput(onEvent, result.streamedStdout ? "agent stdout (unparsed):" : "agent stdout:", result.stdout)
+        emitLoopOutput(onEvent, result.streamedStderr ? "agent stderr (unparsed):" : "agent stderr:", result.stderr)
+        // A reviewer who ran successfully retires the previous outage, even
+        // when a report still needs a separate verdict.
+        if (before.status === "needs-review" && result.status === "completed") {
+          await (await import("./local_review.mjs")).revokeLocalReviewFallback(repoRoot, config, {
+            laneId, actor, reason: "reviewer-ran", state: standingFallback,
+          })
+        }
+      }
       let dispatchResult
       try {
-        // A missing assigned CLI cannot report provider quota. Let the request
-        // coordinator independently probe and publish a replacement under this
-        // lease. A working assigned peer keeps the existing outage/report path.
+        // Committed foreground CLI reviews share one coordinator and lease.
+        // Only the original peer can contribute its own provider exit below.
         if (dispatchedReview && reviewLock && /^[a-f0-9]{40}$/.test(before.reviewHead) && !before.prNumber &&
             process.platform !== "win32" && runner.peerReview && !runner.reviewReport &&
-            getRunnerEntry(path.basename(runner.command)) && !await isExecutableAvailable(runner.command)) {
+            !getReviewPolicy(config).errors.length && getRunnerEntry(path.basename(runner.command))) {
           let workerExit
           let selected
           let initial = true
@@ -11196,47 +11206,38 @@ async function runLoop({
           const expired = !selected && Date.now() >= deadline
           const status = outcome.outcome === "verdict" ? "completed"
             : expired || outcome.outcome === "timed-out" || workerExit?.status === "timed-out" ? "timed-out" : "failed"
-          if (selected) {
-            history.push({
-              round, ...selected, runnerType: "cli", status, exitCode: workerExit?.exitCode,
-              startedAt: workerExit?.startedAt, completedAt: workerExit?.completedAt, before, after: latest,
-            })
+          if (outcome.assignedFailure && selected?.agentName === agentName &&
+              workerExit?.status === "failed" && !workerExit.aborted && !workerExit.error &&
+              serializeCurrentState(latest) === beforeFingerprint && await reviewLock.stillHeld()) {
+            // Preserve the runner's separate provider channels. Neither a
+            // failed probe nor a replacement is evidence about this peer.
+            dispatchResult = workerExit
+          } else {
+            if (selected) {
+              if (workerExit) await reportExit(selected.agentName, workerExit)
+              history.push({
+                round, ...selected, runnerType: "cli", status, exitCode: workerExit?.exitCode,
+                startedAt: workerExit?.startedAt, completedAt: workerExit?.completedAt, before, after: latest,
+              })
+            }
+            return finishRound(status, outcome.reason || workerExit?.error?.message || outcome.outcome, latest)
           }
-          return finishRound(status, outcome.reason || workerExit?.error?.message || outcome.outcome, latest)
+        } else {
+          dispatchResult = await executeLoopCliRunner(agentName, runner, {
+            repoRoot,
+            laneId,
+            timeoutMs,
+            onEvent,
+            reviewState: before,
+            reviewLock, config,
+          })
         }
-        dispatchResult = await executeLoopCliRunner(agentName, runner, {
-          repoRoot,
-          laneId,
-          timeoutMs,
-          onEvent,
-          reviewState: before,
-          reviewLock, config,
-        })
       } catch (error) {
         onEvent(`loop error: ${error.message}`)
         return finishRound("failed", error.message, before)
       }
 
-      emitLoopOutput(
-        onEvent,
-        dispatchResult.streamedStdout ? "agent stdout (unparsed):" : "agent stdout:",
-        dispatchResult.stdout,
-      )
-      emitLoopOutput(
-        onEvent,
-        dispatchResult.streamedStderr ? "agent stderr (unparsed):" : "agent stderr:",
-        dispatchResult.stderr,
-      )
-
-      // The reviewer's provider answered, so a fallback an earlier attempt
-      // left standing is over before anything else reads it. Both shapes of a
-      // reviewer that ran pass here: one that submitted the verdict, and a
-      // review report that exits 0 and leaves the verdict to the peer.
-      if (before.status === "needs-review" && dispatchResult.status === "completed") {
-        await (await import("./local_review.mjs")).revokeLocalReviewFallback(repoRoot, config, {
-          laneId, actor: agentName, reason: "reviewer-ran", state: standingFallback,
-        })
-      }
+      await reportExit(agentName, dispatchResult)
 
       // A review report ends the round: the reviewer returned findings and
       // the lane's verdict stays with the assigned peer. One descriptor, so a
