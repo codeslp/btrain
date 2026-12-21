@@ -6506,7 +6506,12 @@ async function updateHandoff(repoRoot, updates, options = {}) {
         if (repin && !request) throw new BtrainError({
           message: "Review changed during publication. Reopen review from in-progress.",
         })
-        if (request) await appendWorkflowEvent(repoRoot, config, request)
+        if (request) {
+          await appendWorkflowEvent(repoRoot, config, request)
+          // Only the writer that published a fresh owner pin may restart
+          // dispatch. A same-status edit or empty comparison has no receipt.
+          if (repin && options.publication) options.publication.requestId = request.details.requestId
+        }
       }
     }
 
@@ -6857,6 +6862,7 @@ async function claimHandoff(repoRoot, options) {
 }
 
 async function patchHandoff(repoRoot, options) {
+  const publication = {}
   const config = await readProjectConfig(repoRoot)
   const laneConfigs = getLaneConfigs(config)
   if (laneConfigs && !options.lane) {
@@ -7255,6 +7261,7 @@ async function patchHandoff(repoRoot, options) {
           : null
 
       const updateHandoffArgs = [repoRoot, updates, {
+        publication,
         actorLabel: reassign.responsibleActor || resolvedActor || effectiveOwner,
         config, laneId,
         expectedUpdate: existingCurrent.lastUpdated,
@@ -7323,7 +7330,7 @@ async function patchHandoff(repoRoot, options) {
         updatedCurrent = await updateHandoff(...updateHandoffArgs)
       }
       return finishPatchWithReviewerDispatch(repoRoot, {
-        previousStatus: existingCurrent.status,
+        previousStatus: existingCurrent.status, publication,
         nextStatus,
         laneId,
         config,
@@ -7521,6 +7528,7 @@ async function patchHandoff(repoRoot, options) {
       : null
 
   const updatedCurrent = await updateHandoff(repoRoot, updates, {
+    publication,
     singleReassign,
     actorLabel: singleReassign.responsibleActor || resolvedActor || updates.owner || existingCurrent.owner || "btrain",
     delegationPacketSectionText:
@@ -7551,7 +7559,7 @@ async function patchHandoff(repoRoot, options) {
     },
   })
   return finishPatchWithReviewerDispatch(repoRoot, {
-    previousStatus: existingCurrent.status,
+    previousStatus: existingCurrent.status, publication,
     nextStatus,
     laneId,
     config,
@@ -10726,6 +10734,7 @@ function classifyNeedsReviewDispatch(result, previousStatus = "needs-review") {
 }
 
 async function dispatchNeedsReviewReviewer(repoRoot, {
+  restart,
   laneId = "",
   config,
   timeout,
@@ -10748,6 +10757,14 @@ async function dispatchNeedsReviewReviewer(repoRoot, {
     ? getLaneHandoffPath(repoRoot, projectConfig, laneId)
     : getConfiguredRepoPaths(repoRoot, projectConfig).handoffPath
   const current = await readCurrentState(repoRoot, { config: projectConfig, handoffPath, laneId })
+  if (restart) {
+    const events = await readWorkflowEvents(repoRoot, projectConfig, laneId)
+    const request = events.findLast(event => event.type === "review-request")
+    if (request?.details?.requestId !== restart.requestId || current.reviewHead !== restart.head ||
+        current.lastUpdated !== restart.updated || current.reviewer !== restart.reviewer) {
+      return { status: "completed", reason: "request-changed", finalStatus: current.status }
+    }
+  }
   const agentName = current.reviewer || ""
   if (current.status !== "needs-review") {
     onEvent(`reviewer dispatch skipped: lane already ${current.status}`)
@@ -10818,14 +10835,14 @@ async function dispatchNeedsReviewReviewer(repoRoot, {
 }
 
 async function finishPatchWithReviewerDispatch(repoRoot, {
-  previousStatus,
+  previousStatus, publication,
   nextStatus,
   laneId = "",
   config,
   options = {},
   updatedCurrent,
 }) {
-  if (nextStatus !== "needs-review" || previousStatus === "needs-review") {
+  if (nextStatus !== "needs-review" || (previousStatus === "needs-review" && !publication.requestId)) {
     return updatedCurrent
   }
 
@@ -10839,6 +10856,10 @@ async function finishPatchWithReviewerDispatch(repoRoot, {
     onEvent("Formal advisory incomplete. No current proof.")
   }
   const dispatch = await dispatchNeedsReviewReviewer(repoRoot, {
+    restart: publication.requestId && {
+      requestId: publication.requestId, head: updatedCurrent.reviewHead,
+      updated: updatedCurrent.lastUpdated, reviewer: updatedCurrent.reviewer,
+    },
     laneId,
     config,
     timeout: options.timeout,
