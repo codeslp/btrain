@@ -484,7 +484,87 @@ describe("one automatic coordinator round", () => {
     return { lane, events, launches, options, run: () => runCoordinatorReviewRound(options) }
   }
 
+  async function branchFixture(t, world = fixture()) {
+    const { options, lane, events } = world
+    const root = await mkdtemp(join(tmpdir(), "review-advance-"))
+    t.after(() => rm(root, { recursive: true, force: true }))
+    const git = (...args) => execFileSync("git", ["-c", "user.name=Fixture", "-c", "user.email=test@example.invalid",
+      "-c", "commit.gpgSign=false", ...args], { cwd: root, encoding: "utf8" }).trim()
+    git("init", "-q", "-b", "other")
+    const tree = git("write-tree")
+    const base = git("commit-tree", tree, "-m", "base")
+    git("update-ref", "HEAD", base)
+    git("branch", "review", base)
+    options.repoRoot = root
+    Object.assign(lane, { headBranch: "review", reviewHead: base })
+    Object.assign(events[1].after, lane)
+    const advance = (messages, parent = base) => {
+      let tip = parent
+      for (const message of messages) {
+        tip = git("commit-tree", tree, ...(tip ? ["-p", tip] : []), "-m", message)
+      }
+      git("update-ref", "refs/heads/review", tip)
+    }
+    return { ...world, base, git, advance }
+  }
+
   const ownerCommits = ["first\n\nBtrain-Agent: CLAUDE", "second\n\nBtrain-Agent: claude"]
+  for (const scenario of ["owner", "reverted", "further advance", "concurrent verdict", "unconfirmed", "reviewer", "mixed"]) {
+    it("watches a running review for branch changes: " + scenario, async t => {
+      const { options, events, run, lane, base, git, advance } = await branchFixture(t)
+      const started = options.now()
+      const sleep = options.sleep
+      const fix = "fix\n\nBtrain-Agent: gem"
+      options.sleep = async ms => {
+        await sleep(ms)
+        if (options.now() - started === 10_000) {
+          advance(scenario === "reviewer" ? [fix] : scenario === "mixed" ? [...ownerCommits, fix] : ownerCommits)
+        }
+      }
+      let abortedAt
+      options.launch = async ({ signal }) => ({
+        exit: new Promise(resolve => signal.addEventListener("abort", () => {
+          abortedAt = options.now() - started
+          if (scenario === "reverted" || scenario === "concurrent verdict") git("update-ref", "refs/heads/review", base)
+          if (scenario === "further advance") advance(["next\n\nBtrain-Agent: claude"], git("rev-parse", "review"))
+          if (scenario === "concurrent verdict") {
+            events.push({ type: "resolve", actor: lane.reviewer, before: { ...lane }, after: { ...lane, status: "resolved" },
+              details: { attemptId: events.at(-1).details.attemptId } })
+            lane.status = "resolved"
+          }
+          if (scenario !== "unconfirmed") resolve({ exitCode: 1 })
+        }, { once: true })),
+      })
+      if (scenario === "mixed") {
+        await assert.rejects(run(), /changed/)
+        assert.equal(events.at(-1).type, "review-attempt")
+      } else {
+        const result = await run()
+        if (scenario === "concurrent verdict") {
+          assert.equal(result.outcome, "verdict")
+          assert.equal(events.at(-1).type, "resolve")
+        } else if (scenario === "reverted") {
+          assert.equal(events.at(-1).details.outcome, "failed")
+          assert.equal(events.at(-1).details.detail, "branch-restored")
+          assert.equal(foldReviewRecord(events).activeAttemptId, "")
+        } else if (scenario === "owner" || scenario === "further advance") {
+          assert.equal(events.at(-1).details.outcome, "superseded")
+          assert.equal(events.at(-1).details.detail, "new-head")
+        } else if (scenario === "unconfirmed") {
+          assert.equal(result.reason, "stop-unconfirmed")
+          assert.equal(events.at(-1).type, "review-escalation")
+          assert.ok(!events.some(e => e.type === "review-attempt-ended"))
+        } else {
+          assert.equal(result.outcome, "fix-in-progress")
+        }
+      }
+      if (scenario === "mixed" || scenario === "reviewer") assert.equal(abortedAt, 300_000)
+      else assert.ok(abortedAt >= 10_000 && abortedAt <= 30_000, String(abortedAt))
+      assert.equal(lane.reviewHead, base)
+      assert.equal(events.filter(e => e.type === "review-request").length, 1)
+    })
+  }
+
   for (const [name, messages, retain] of [
     ["owner only", ownerCommits, false],
     ["confirmed abort", ownerCommits, false],
@@ -502,38 +582,19 @@ describe("one automatic coordinator round", () => {
     ["unrelated history", ["rewrite\n\nBtrain-Agent: gem"], false],
   ]) {
     it("checks branch movement at exit: " + name, async t => {
-      const { options, lane, events, run, launches } = fixture()
-      const root = await mkdtemp(join(tmpdir(), "review-advance-"))
-      t.after(() => rm(root, { recursive: true, force: true }))
-      const git = (...args) => execFileSync("git", ["-c", "user.name=Fixture", "-c", "user.email=test@example.invalid",
-        "-c", "commit.gpgSign=false", ...args], { cwd: root, encoding: "utf8" }).trim()
-      git("init", "-q", "-b", "other")
-      const tree = git("write-tree")
-      const base = git("commit-tree", tree, "-m", "base")
-      git("update-ref", "HEAD", base)
-      git("branch", "review", base)
-      options.repoRoot = root
-      Object.assign(lane, { headBranch: "review", reviewHead: base })
-      Object.assign(events[1].after, lane)
+      const { options, lane, events, run, launches, base, git, advance } = await branchFixture(t)
       const launch = options.launch
-      const advance = () => {
-        let tip = name === "unrelated history" ? "" : base
-        for (const message of messages) {
-          tip = git("commit-tree", tree, ...(tip ? ["-p", tip] : []), "-m", message)
-        }
-        git("update-ref", "refs/heads/review", tip)
-      }
       const prelaunch = name.startsWith("prelaunch")
       if (prelaunch) {
         const publish = options.updateHandoff
         options.updateHandoff = async (...args) => {
           await publish(...args)
-          advance()
+          advance(messages)
         }
       }
       options.launch = args => {
         assert.equal(prelaunch, false)
-        advance()
+        advance(messages, name === "unrelated history" ? "" : base)
         if (name === "reviewer drift") lane.reviewer = A
         if (name === "owner drift") lane.owner = A
         if (name === "confirmed abort") {
@@ -569,7 +630,7 @@ describe("one automatic coordinator round", () => {
         const next = { ...lane, reviewHead: git("rev-parse", "review") }
         events.push({ type: "update", laneId: "a", actor: OWNER, before: lane, after: next,
           recordedAt: "2026-01-01T00:20:00Z" })
-        const request = await transitionReviewRequest({ repoRoot: root, config: options.config, laneId: "a", lane: next, events })
+        const request = await transitionReviewRequest({ repoRoot: options.repoRoot, config: options.config, laneId: "a", lane: next, events })
         assert.equal(request.details.head, next.reviewHead)
         assert.equal(request.details.requestedAt, events.at(-1).recordedAt)
         assert.notEqual(request.details.requestId, events[2].details.requestId)
@@ -914,6 +975,25 @@ describe("one automatic coordinator round", () => {
     assert.ok(Number.isInteger(pid) && pid > 1)
     assert.equal(exited(pid), true)
     assert.equal(await world.worker(), "idle")
+  })
+
+  it("stops a live CLI group on an owner advance before silence", { timeout: 15_000, skip: process.platform === "win32" }, async t => {
+    const world = await processFixture(t, 'process.stdout.write("ready"); setTimeout(() => {}, 8000)')
+    const { options, events, advance } = await branchFixture(t, world)
+    let pid
+    options.now = () => Date.now() + (pid ? 20_000 : 0)
+    options.sleep = async () => {
+      await delay(30)
+      if (pid || !world.handle?.lastOutputAt()) return
+      pid = await world.worker()
+      advance(ownerCommits)
+    }
+    await world.run()
+    assert.ok(Number.isInteger(pid) && pid > 1)
+    assert.equal((await world.handle.exit).aborted, true)
+    assert.equal(exited(-pid), true)
+    assert.equal(await world.worker(), "idle")
+    assert.equal(events.at(-1).details.outcome, "superseded")
   })
 
   it("aborts and reaps the CLI group on reviewer supersession", { timeout: 15_000, skip: process.platform === "win32" }, async t => {

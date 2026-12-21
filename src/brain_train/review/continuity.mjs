@@ -702,6 +702,50 @@ export async function runCoordinatorReviewRound({
     const latest = await readLane()
     return { ...latest, head: latest.reviewHead, branch: latest.headBranch }
   }
+  const checkDispatch = async (history, active, attemptId, quarantine = false, eventRequestId) => {
+    const start = eventsSinceLastClaim(history).findLast(e =>
+      e.type === "review-attempt" && e.details?.attemptId === attemptId)
+    if (!published || attemptId !== published.attemptId || start?.laneId !== laneId ||
+        start.details.nonce !== nonce || start.details.requestId !== requestId ||
+        start.details.reviewer !== published.reviewer || start.details.by !== "btrain-system" ||
+        (quarantine ? eventRequestId !== requestId : active?.id !== published.attemptId) ||
+        !await lock.stillHeld() || lock.nonce !== nonce) throw changed
+    return start
+  }
+  const validateMovedAttempt = async (latest, history, active, start) => {
+    await validateRequest(latest, history)
+    if (start.details.opened !== "dispatch" || latest.reviewer !== published.reviewer ||
+        active.head !== binding.head || active.requestId !== requestId ||
+        active.tier !== published.tier || start.actor !== latest.owner || start.details.head !== binding.head) throw changed
+  }
+  // Sample the named branch outside the handoff lock. Recheck a possible
+  // owner advance under the lock, then again after the worker stops.
+  const branchCheckMs = 15_000
+  let nextBranchCheck = now() + branchCheckMs
+  let ignoredTip
+  let stoppingForAdvance = false
+  const shouldStopForOwnerAdvance = async attempt => {
+    if (!binding.branch || binding.branch === "HEAD" || now() < nextBranchCheck) return false
+    nextBranchCheck = now() + branchCheckMs
+    const tip = await branchTip(repoRoot, binding)
+    if (!tip || tip === binding.head || tip === ignoredTip) return false
+    if (!await agentAdvance(repoRoot, binding, tip, binding.owner)) {
+      ignoredTip = tip
+      return false
+    }
+    return underLock(async () => {
+      const latest = await current()
+      const history = await readEvents()
+      const active = activeAttempt(foldReviewRecord(history))
+      if (latest.status !== "needs-review" || active?.id !== attempt.id) return false
+      const start = await checkDispatch(history, active, attempt.id)
+      await validateMovedAttempt(latest, history, active, start)
+      if (await branchTip(repoRoot, binding) !== tip) return false
+      if (!await lock.stillHeld() || lock.nonce !== nonce) throw changed
+      stoppingForAdvance = true
+      return true
+    })
+  }
   let retained
   const writeEvent = event => underLock(async () => {
     const latest = await current()
@@ -710,22 +754,20 @@ export async function runCoordinatorReviewRound({
     const quarantine = event.type === "review-escalation" && event.details.reason === ESCALATION_REASONS.STOP_UNCONFIRMED
     if (event.type === "review-attempt-ended" || quarantine) {
       // Supersession ends an attempt but does not prove its process stopped.
-      const start = eventsSinceLastClaim(history).findLast(e =>
-        e.type === "review-attempt" && e.details?.attemptId === event.details.attemptId)
-      if (!published || event.details.attemptId !== published.attemptId || start?.laneId !== laneId ||
-          start.details.nonce !== nonce || start.details.requestId !== requestId ||
-          start.details.reviewer !== published.reviewer || start.details.by !== "btrain-system" ||
-          (quarantine ? event.details.requestId !== requestId : active?.id !== published.attemptId) ||
-          !await lock.stillHeld() || lock.nonce !== nonce) throw changed
+      const start = await checkDispatch(history, active, event.details.attemptId, quarantine, event.details.requestId)
       // Only a confirmed exit or a known failure before spawn can release a moved attempt.
       // The owner still has to pin the new head to open the next window.
       if (!quarantine) {
         const tip = await branchTip(repoRoot, binding)
-        if (tip !== binding.head) {
-          await validateRequest(latest, history)
-          if (start.details.opened !== "dispatch" || latest.reviewer !== published.reviewer ||
-              active.head !== binding.head || active.requestId !== requestId ||
-              active.tier !== published.tier || start.actor !== latest.owner || start.details.head !== binding.head) throw changed
+        if (stoppingForAdvance || tip !== binding.head) {
+          await validateMovedAttempt(latest, history, active, start)
+        }
+        if (stoppingForAdvance && tip === binding.head) {
+          // The owner restored the pin during shutdown. The worker is gone,
+          // but the original window still applies and no approval was given.
+          if (await branchTip(repoRoot, binding) !== tip) throw changed
+          event = { ...event, details: { ...event.details, outcome: "failed", detail: "branch-restored" } }
+        } else if (tip !== binding.head) {
           const moved = new Error("The review head changed. Request review of the current revision.")
           if (event.details.detail === "exit-unavailable") throw moved
           const failedLaunch = launchError || event.details.detail === "launch-failed"
@@ -756,7 +798,7 @@ export async function runCoordinatorReviewRound({
   let launchError
   const outcome = await runReviewRequest({
     binding, candidates, policy: limits, extraSignals: limits.signals, lock, now, sleep, probe, maxAttempts: 1,
-    readLane: current, readEvents, writeEvent,
+    readLane: current, readEvents, writeEvent, shouldStopForOwnerAdvance,
     startAttempt: async details => {
       const worker = resolveWorker(details.reviewer, config)
       const checkSelection = async (latest, history) => {
