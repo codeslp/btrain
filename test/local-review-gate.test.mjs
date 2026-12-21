@@ -85,7 +85,7 @@ async function commit(repo, text) {
 // A PR-flow repo with lane a claimed by alpha and reviewed by beta, and a
 // real bare `origin` carrying `main`. The gate reads the base off the remote
 // on every path, so a repo without one cannot exercise it.
-async function withRepo(fn, { single = false, third = false, custom = false } = {}) {
+async function withRepo(fn, { single = false, third = false, custom = false, local = false } = {}) {
   const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "btrain-local-review-")))
   const home = path.join(root, "home")
   const repo = path.join(root, "repo")
@@ -96,7 +96,7 @@ async function withRepo(fn, { single = false, third = false, custom = false } = 
     await git(repo, "config", "user.name", "Test Bot")
     await git(repo, "config", "commit.gpgsign", "false")
     await fs.mkdir(path.join(repo, "src", "a"), { recursive: true })
-    const init = await btrain(["init", repo, "--tracked", "--agent", "alpha", "--agent", "beta", ...(third ? ["--agent", "gamma"] : []), "--core-only", "--no-hooks"], { cwd: repo, home })
+    const init = await btrain(["init", repo, ...(local ? [] : ["--tracked"]), "--agent", "alpha", "--agent", "beta", ...(third ? ["--agent", "gamma"] : []), "--core-only", "--no-hooks"], { cwd: repo, home })
     assert.equal(init.code, 0, init.stderr)
     await fs.appendFile(path.join(repo, ".btrain", "project.toml"), '\n[pr_flow]\nenabled = true\nbase = "main"\n')
     if (single) {
@@ -445,24 +445,37 @@ describe("local peer-review workflow", () => {
     })
   }
 
-  it("checks the recorded branch after single-handoff pickup from another worktree", async () => {
-    await withRepo(async ({ repo, home }) => {
-      const linked = path.join(path.dirname(repo), "peer-tree")
-      await git(repo, "worktree", "add", "--detach", linked, "HEAD")
-      const review = await btrain(["handoff", "update", "--status", "needs-review", "--base", "main",
-        "--no-dispatch", ...REVIEW_CONTEXT], { cwd: repo, home })
-      assert.equal(review.code, 0, review.stderr)
-      const peer = { cwd: linked, home, agent: "beta" }
-      const pickup = await btrain(["handoff"], peer)
-      assert.equal(pickup.code, 0, pickup.stderr)
-      assert.equal((await readLaneEvents(repo)).filter(e => e.type === "review-pickup").length, 1)
-      await commit(repo, "export const feature = 2\n")
-      const stale = await btrain(["handoff", "resolve", "--summary", "old revision"], peer)
-      assert.notEqual(stale.code, 0)
-      assert.match(stale.stderr, /review head changed/)
-      assert.equal((await readLaneEvents(repo)).some(e => e.type === "resolve"), false)
-    }, { single: true })
-  })
+  for (const { mode, local, custom, stale } of [
+    { mode: "local storage", local: true },
+    { mode: "a custom path", custom: true },
+    { mode: "a stale branch", stale: true },
+  ]) {
+    it("checks a single-handoff verdict from a linked worktree with " + mode, async () => {
+      await withRepo(async ({ repo, home }) => {
+        const linked = path.join(path.dirname(repo), "peer-tree")
+        await git(repo, "worktree", "add", "--detach", linked, "HEAD")
+        const review = await btrain(["handoff", "update", "--status", "needs-review", "--base", "main",
+          "--no-dispatch", ...REVIEW_CONTEXT], { cwd: repo, home })
+        assert.equal(review.code, 0, review.stderr)
+        const peer = { cwd: linked, home, agent: "beta" }
+        const pickup = await btrain(["handoff"], peer)
+        assert.equal(pickup.code, 0, pickup.stderr)
+        const id = (await readLaneEvents(repo)).find(e => e.type === "review-pickup")?.details.attemptId
+        assert.ok(id)
+        if (stale) await commit(repo, "export const feature = 2\n")
+        const result = await btrain(["handoff", "resolve", "--summary", "checked"], peer)
+        const resolved = (await readLaneEvents(repo)).findLast(e => e.type === "resolve")
+        if (stale) {
+          assert.notEqual(result.code, 0)
+          assert.match(result.stderr, /review head changed/)
+          assert.equal(resolved, undefined)
+        } else {
+          assert.equal(result.code, 0, result.stderr)
+          assert.equal(resolved.details.attemptId, id)
+        }
+      }, { single: true, local, custom })
+    })
+  }
 
   it("does not pick up any lane from a multi-lane summary", async () => {
     await withRepo(async ({ repo, home }) => {

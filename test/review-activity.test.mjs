@@ -514,6 +514,8 @@ describe("manual pickup under the handoff lock", () => {
     const { lane, events, run } = await fixture(t)
     const interrupted = events.slice(0, 1)
     assert.equal(verdictAttempt(interrupted, lane, "peer").matches, false)
+    const single = interrupted.map(event => ({ ...event, laneId: "" }))
+    assert.equal(verdictAttempt(single, lane, "peer").matches, false)
     assert.equal(verdictAttempt(interrupted, { ...lane, reviewHead: "" }, "peer"), undefined)
     assert.equal(verdictAttempt(events, lane, "peer").matches, false)
     await run()
