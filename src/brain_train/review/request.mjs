@@ -225,6 +225,11 @@ export async function runReviewRequest({
   const lastOutputAt = new Map()
   // When each candidate last failed its presence probe, by lower-case name.
   const probeFailedAt = new Map()
+  // Inconclusive probes exclude a candidate for this request. They never
+  // authorize crossing labs, even after a prior failed probe.
+  const excluded = new Set()
+  const eligible = name => !excluded.has(keyOf(name))
+  const nextSameLab = () => sameLab.find(name => eligible(name) && !probeFailedAt.has(keyOf(name)))
   let probeRequestId
   // The start of the current pass over the other-lab list. A candidate is
   // untried in this pass when its last attempt or failed probe is older. The
@@ -415,13 +420,14 @@ export async function runReviewRequest({
           || !isDeepStrictEqual(live.otherLab, otherLab) || !isDeepStrictEqual(live.sameLab, sameLab)
           || policy.otherLabWindowMs !== limits.otherLabWindowMs || policy.silenceLimitMs !== limits.silenceLimitMs
           || fresh.sameLabChangeRequests >= SAME_LAB_CHANGE_REQUEST_LIMIT
-          || sameLab.find(name => !probeFailedAt.has(keyOf(name))) !== reviewer) return false
+          || nextSameLab() !== reviewer) return false
 
         const t = now()
         const start = toMs(request.requestedAt)
         if (start === null || t - start < policy.otherLabWindowMs || !otherLab.length) return false
         const attempts = attemptsForCurrentRequest(fresh)
         return otherLab.every(name => {
+          if (!eligible(name)) return false
           const tried = attempts.filter(attempt => keyOf(attempt.reviewer) === keyOf(name))
           if (!tried.length) return probeFailedAt.has(keyOf(name))
           return tried.every(attempt => {
@@ -571,6 +577,7 @@ export async function runReviewRequest({
       if (probeRequestId !== record.request.id) {
         probeRequestId = record.request.id
         probeFailedAt.clear()
+        excluded.clear()
         passStart = -Infinity
       }
       const requestedAt = toMs(record.request.requestedAt) ?? t
@@ -620,6 +627,7 @@ export async function runReviewRequest({
         return tries.length > 0 ? Math.max(...tries) : null
       }
       const untried = ordered.filter((name) => {
+        if (!eligible(name)) return false
         const last = lastTry(name)
         return last === null || last < passStart
       })
@@ -635,8 +643,9 @@ export async function runReviewRequest({
         const present = await probe(name)
         const latest = foldReviewRecord(await readEvents(), { status: lane.status })
         if (latest.request?.id !== record.request.id) return false
-        if (!present) probeFailedAt.set(keyOf(name), now())
-        return present
+        if (present === false) probeFailedAt.set(keyOf(name), now())
+        else if (present !== true) excluded.add(keyOf(name))
+        return present === true
       }
       if (untried.length > 0) {
         const name = untried[0]
@@ -652,12 +661,16 @@ export async function runReviewRequest({
         return last !== null && t - last < limits.silenceLimitMs
       })
 
+      if (otherLab.length && (!otherLab.some(eligible) || (windowPassed && !otherLab.every(eligible)))) {
+        return escalate(lane, record, ESCALATION_REASONS.NO_REVIEWER)
+      }
+
       // Rules 6 and 7: the same-lab tier, or an escalation.
       if (otherLab.length === 0 || (windowPassed && !progressing)) {
         if (record.sameLabChangeRequests >= SAME_LAB_CHANGE_REQUEST_LIMIT) {
           return escalateSameLab(lane, record, writeEvent)
         }
-        const reviewer = sameLab.find(name => !probeFailedAt.has(keyOf(name)))
+        const reviewer = nextSameLab()
         if (!reviewer) return escalate(lane, record, ESCALATION_REASONS.NO_REVIEWER)
         if (!await available(reviewer)) continue
         const reason = otherLab.length === 0

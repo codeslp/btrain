@@ -10,6 +10,7 @@ import { resolveStateRoot } from "../worktree.mjs"
 import { activeAttempt, foldReviewRecord, eventsSinceLastClaim } from "./record.mjs"
 import { authorLabs, checkReviewerLab, listConfiguredAgents, orderCandidates, resolveAgentLab, sameLabReviewerRefusal, tierOf } from "./labs.mjs"
 import { assertReviewerPublication, writeReviewDispatchAttempt } from "./dispatch-attempt.mjs"
+import { getRunnerEntry, runnerExecutable } from "./runner-table.mjs"
 import { getReviewPolicy } from "./review-config.mjs"
 import { escalateSameLab, ESCALATION_REASONS, expiredPickup, FALLBACK_REASONS, pendingShutdown, runReviewRequest, SAME_LAB_CHANGE_REQUEST_LIMIT } from "./request.mjs"
 
@@ -803,13 +804,29 @@ export async function runCoordinatorReviewRound({
   })
   let handle
   let launchError
+  // A report or notification is not a failed independent verdict attempt.
+  const probed = new Map()
+  const verdictCommand = (name, policy) => {
+    const worker = resolveWorker(name, policy)
+    if (worker?.type === "cli" && worker.peerReview === true && !worker.reviewReport && !worker.fallback &&
+        getRunnerEntry(runnerExecutable(worker.command))) return worker.command
+  }
+  const probeCandidate = async name => {
+    const command = verdictCommand(name, await readPolicy())
+    if (!command) return
+    probed.set(name, command)
+    return probe(name)
+  }
   const outcome = await runReviewRequest({
-    binding, candidates, policy: limits, extraSignals: limits.signals, lock, now, sleep, probe, maxAttempts: 1,
+    binding, candidates, policy: limits, extraSignals: limits.signals, lock, now, sleep, probe: probeCandidate, maxAttempts: 1,
     readLane: current, readEvents, writeEvent, shouldStopForOwnerAdvance,
     startAttempt: async details => {
       const worker = resolveWorker(details.reviewer, config)
       const checkSelection = async (latest, history) => {
         const checked = await validate(latest, history)
+        for (const [name, command] of probed) {
+          if (verdictCommand(name, checked.policy) !== command) throw changed
+        }
         const live = resolveWorker(details.reviewer, checked.policy)
         const group = details.tier === "other-lab" ? candidates.otherLab : candidates.sameLab
         if (!group.includes(details.reviewer) || !live.command || live.command !== worker.command ||
