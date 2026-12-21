@@ -19,8 +19,8 @@ import { acquireRequestLock, exited, requestLockPath } from "../src/brain_train/
 import { loadRunner } from "./helpers/review-core.mjs"
 import { execFileSync } from "node:child_process"
 import {
-  verifyLateRecovery, verifyAttempt, bindingFor, launchCoordinatorWorker, runAssignedReview,
-  runCoordinatorReviewRound, restoreLateRecoveredReviewer,
+  verifyLateRecovery, verifyAttempt, verdictAttempt, reviewRound, bindingFor, launchCoordinatorWorker, runAssignedReview,
+  runCoordinatorReviewRound, restoreLateRecoveredReviewer, withRecoveredReviewVerdict,
   stageLateCancellationRequest, transitionReviewRequest,
 } from "../src/brain_train/review/continuity.mjs"
 import {
@@ -680,6 +680,205 @@ describe("one automatic coordinator round", () => {
     assert.deepEqual(await restore({ lock: replayLock, verdict: "request-changes" }),
       { ok: false, reason: ESCALATION_REASONS.REASSIGNMENT_REFUSED })
     assert.ok(lateRecoverySourceConsumed(eventsSinceLastClaim(events), round.id))
+  })
+
+  function bindStalePeerEnv(round, agent = B) {
+    process.env.BTRAIN_PEER_REVIEW = "1"
+    process.env.BTRAIN_AGENT = agent
+    process.env.BTRAIN_PEER_REVIEW_ROUND = JSON.stringify({
+      id: round.id, nonce: round.nonce, updated: round.updated,
+    })
+  }
+
+  function publishRecoveredVerdict({ options, lane, events }, verdict) {
+    return () => options.underLock(async () => {
+      const verified = await verifyAttempt({
+        repoRoot: options.repoRoot, config: options.config, lane, laneId: "a", events, actor: B, verdict,
+      })
+      await options.append({
+        type: verdict, actor: B, laneId: "a", details: verified, before: { ...lane },
+        after: { ...lane, status: verdict === "resolve" ? "ready-for-pr" : "changes-requested" },
+      })
+      return verified
+    })
+  }
+
+  for (const verdict of ["resolve", "request-changes"]) {
+    it("withRecoveredReviewVerdict scopes a fresh round for verdictAttempt and verifyAttempt (" + verdict + ") (T029)", async t => {
+      const saved = { ...process.env }
+      t.after(() => { process.env = saved })
+      const { events, options, lane, round, lock, check } = await lateFixture(t)
+      assert.ok(await check({ verdict }))
+      bindStalePeerEnv(round)
+      const ctx = { events, options, lane, lock }
+      const attemptArgs = () => ({
+        repoRoot: options.repoRoot, config: options.config, lane, laneId: "a", events, actor: B, verdict,
+      })
+      const result = await withRecoveredReviewVerdict(
+        { ...options, lock, actor: B, round, verdict },
+        async () => {
+          const bound = verdictAttempt(events, lane, B)
+          assert.ok(bound.matches)
+          assert.notEqual(bound.id, round.id)
+          const opposite = verdict === "resolve" ? "request-changes" : "resolve"
+          await assert.rejects(() => verifyAttempt({ ...attemptArgs(), verdict: opposite }), /ended or its inputs changed/)
+          assert.deepEqual(reviewRound(), round)
+          assert.deepEqual(reviewRound('{"id":"explicit"}'), { id: "explicit" })
+          await assert.rejects(() => verifyAttempt({ ...attemptArgs(), laneId: "b" }))
+          await assert.rejects(() => verifyAttempt({ ...attemptArgs(), actor: A }))
+          return publishRecoveredVerdict(ctx, verdict)()
+        },
+      )
+      assert.ok(result.ok)
+      assert.equal(result.attemptId, result.publication.attemptId)
+      assert.equal(result.sourceAttemptId, round.id)
+      assert.equal(process.env.BTRAIN_PEER_REVIEW_ROUND, JSON.stringify({
+        id: round.id, nonce: round.nonce, updated: round.updated,
+      }))
+      bindStalePeerEnv(round)
+      await assert.rejects(() => verifyAttempt(attemptArgs()), /ended or its inputs changed/)
+      const opposite = verdict === "resolve" ? "request-changes" : "resolve"
+      assert.equal((await withRecoveredReviewVerdict(
+        { ...options, lock, actor: B, round, verdict: opposite },
+        publishRecoveredVerdict(ctx, opposite),
+      )).ok, false)
+    })
+  }
+
+  it("withRecoveredReviewVerdict refuses a stale lease, replay, unrelated actor and non-peer env (T029)", async t => {
+    const saved = { ...process.env }
+    t.after(() => { process.env = saved })
+    const { events, options, round, lock, lane, check } = await lateFixture(t)
+    assert.ok(await check())
+    bindStalePeerEnv(round)
+    const base = { ...options, lock, actor: B, round, verdict: "resolve" }
+    const publish = publishRecoveredVerdict({ events, options, lane, lock }, "resolve")
+    assert.equal((await withRecoveredReviewVerdict({
+      ...base, lock: { ...lock, stillHeld: async () => false },
+    }, publish)).ok, false)
+    delete process.env.BTRAIN_PEER_REVIEW
+    assert.equal((await withRecoveredReviewVerdict(base, publish)).ok, false)
+    bindStalePeerEnv(round)
+    assert.equal((await withRecoveredReviewVerdict({ ...base, actor: A }, publish)).ok, false)
+    assert.equal((await withRecoveredReviewVerdict({ ...base, laneId: "b" }, publish)).ok, false)
+    for (const edit of [{ id: "other" }, { nonce: "wrong" }, { updated: "old" }]) {
+      assert.equal((await withRecoveredReviewVerdict({ ...base, round: { ...round, ...edit } }, publish)).ok, false)
+    }
+    assert.ok((await withRecoveredReviewVerdict(base, publish)).ok)
+    assert.equal((await withRecoveredReviewVerdict(base, publish)).ok, false)
+  })
+
+  it("withRecoveredReviewVerdict surfaces publisher failure without treating it as approval (T029)", async t => {
+    const saved = { ...process.env }
+    t.after(() => { process.env = saved })
+    const { events, options, lane, round, lock, check } = await lateFixture(t)
+    assert.ok(await check())
+    bindStalePeerEnv(round)
+    const before = events.length
+    await assert.rejects(() => withRecoveredReviewVerdict(
+      { ...options, lock, actor: B, round, verdict: "resolve" },
+      async () => { throw new Error("publisher failed") },
+    ), /publisher failed/)
+    assert.equal(events.length, before + 1)
+    assert.equal(events.at(-1).details.recoveredFrom, round.id)
+    await assert.rejects(() => verifyAttempt({
+      repoRoot: options.repoRoot, config: options.config, lane, laneId: "a", events, actor: B, verdict: "resolve", lock,
+    }), /ended or its inputs changed/)
+  })
+
+  it("withRecoveredReviewVerdict refuses BTRAIN_AGENT mismatch and a no-op publisher (T029)", async t => {
+    const saved = { ...process.env }
+    t.after(() => { process.env = saved })
+    const { events, options, round, lock, lane, check } = await lateFixture(t)
+    assert.ok(await check())
+    bindStalePeerEnv(round, A)
+    assert.equal((await withRecoveredReviewVerdict(
+      { ...options, lock, actor: B, round, verdict: "resolve" },
+      publishRecoveredVerdict({ events, options, lane, lock }, "resolve"),
+    )).ok, false)
+    bindStalePeerEnv(round, B)
+    assert.equal((await withRecoveredReviewVerdict(
+      { ...options, lock, actor: B, round, verdict: "resolve" },
+      async () => ({ noop: true }),
+    )).ok, false)
+  })
+
+  it("does not report success for an event without the publisher's locked attempt check", async t => {
+    const saved = { ...process.env }
+    t.after(() => { process.env = saved })
+    const { events, options, round, lock } = await lateFixture(t)
+    bindStalePeerEnv(round)
+    const result = await withRecoveredReviewVerdict(
+      { ...options, lock, actor: B, round, verdict: "resolve" },
+      () => options.underLock(() => {
+        const { attemptId, requestId } = events.at(-1).details
+        return options.append({ type: "resolve", actor: B, laneId: "a", details: { attemptId, requestId } })
+      }),
+    )
+    assert.equal(result.ok, false)
+  })
+
+  it("withRecoveredReviewVerdict denies nested scope borrow and lease loss during publish (T029)", async t => {
+    const saved = { ...process.env }
+    t.after(() => { process.env = saved })
+    const { events, options, round, lock, lane, check } = await lateFixture(t)
+    assert.ok(await check())
+    bindStalePeerEnv(round)
+    const ctx = { events, options, lane, lock }
+    assert.equal((await withRecoveredReviewVerdict(
+      { ...options, lock, actor: B, round, verdict: "resolve" },
+      async () => {
+        const nested = await withRecoveredReviewVerdict(
+          { ...options, lock, actor: B, round, verdict: "resolve" },
+          publishRecoveredVerdict(ctx, "resolve"),
+        )
+        assert.equal(nested.ok, false)
+        await lock.release()
+        await assert.rejects(() => verifyAttempt({
+          repoRoot: options.repoRoot, config: options.config, lane, laneId: "a", events, actor: B, verdict: "resolve",
+        }), /ended or its inputs changed/)
+        return nested
+      },
+    )).ok, false)
+  })
+
+  for (const failure of [false, true]) {
+    it("revokes detached work after the recovered publisher " + (failure ? "throws" : "returns"), async t => {
+      const saved = { ...process.env }
+      t.after(() => { process.env = saved })
+      const { events, options, lane, lock, round } = await lateFixture(t)
+      bindStalePeerEnv(round)
+      let release, detached
+      const barrier = new Promise(resolve => { release = resolve })
+      const verify = () => verifyAttempt({
+        repoRoot: options.repoRoot, config: options.config, lane, laneId: "a", events, actor: B, verdict: "resolve",
+      })
+      const run = withRecoveredReviewVerdict({ ...options, lock, actor: B, round, verdict: "resolve" }, async () => {
+        await verify()
+        detached = barrier.then(async () => {
+          assert.equal(verdictAttempt(events, lane, B).matches, false)
+          await assert.rejects(verify, /ended or its inputs changed/)
+        })
+        if (failure) throw new Error("publish failed")
+      })
+      if (failure) await assert.rejects(run, /publish failed/)
+      else assert.equal((await run).ok, false)
+      release()
+      await detached
+    })
+  }
+
+  it("refuses changes to original peer credentials during publication", async t => {
+    const saved = { ...process.env }
+    t.after(() => { process.env = saved })
+    const { events, options, lane, lock, round } = await lateFixture(t)
+    bindStalePeerEnv(round)
+    const publish = publishRecoveredVerdict({ events, options, lane }, "resolve")
+    await assert.rejects(withRecoveredReviewVerdict({ ...options, lock, actor: B, round, verdict: "resolve" }, () => {
+      bindStalePeerEnv({ ...round, nonce: "changed" })
+      return publish()
+    }), /ended or its inputs changed/)
+    assert.equal(events.at(-1).type, "review-attempt")
   })
 
   for (const verdict of ["resolve", "request-changes"]) {
