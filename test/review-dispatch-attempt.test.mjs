@@ -656,7 +656,7 @@ describe("one automatic coordinator round", () => {
     })
   }
 
-  for (const scenario of ["present", "missing", "nonzero", "timeout", "excess output", "unknown"]) {
+  for (const scenario of ["present", "relative", "missing", "missing interpreter", "nonzero", "timeout", "excess output", "unknown"]) {
     it("checks exact runner presence in the repo: " + scenario, { skip: process.platform === "win32", timeout: 15_000 }, async t => {
       const { options, launches, run } = await branchFixture(t, fixture([OWNER, A, same]))
       delete options.probe
@@ -670,16 +670,18 @@ describe("one automatic coordinator round", () => {
         timeout: "exec sleep 30",
         "excess output": "yes version | head -c 1048576",
       }[scenario] || "echo codex 1.0"
-      if (scenario !== "missing") await writeFile(command, script(body), { mode: 0o700 })
+      if (scenario === "missing interpreter") await writeFile(command, "#!/missing-fixture-interpreter\n", { mode: 0o700 })
+      else if (scenario !== "missing") await writeFile(command, script(body), { mode: 0o700 })
       await writeFile(backup, script("echo claude 1.0"), { mode: 0o700 })
-      options.resolveWorker = name => ({ type: "cli", peerReview: true, command: name === A ? command : backup,
+      const primary = scenario === "relative" ? join("runner tools", "codex") : command
+      options.resolveWorker = name => ({ type: "cli", peerReview: true, command: name === A ? primary : backup,
         args: ["review", "never-pass-to-probe"] })
       const result = await run()
-      const expected = scenario === "present" ? [A] : scenario === "missing" ? [same] : []
+      const expected = ["present", "relative"].includes(scenario) ? [A] : scenario === "missing" ? [same] : []
       assert.deepEqual(launches.map(item => item.reviewer), expected)
       if (!expected.length) assert.equal(result.outcome, "escalation")
       const log = readFile(join(options.repoRoot, "checked"), "utf8")
-      if (scenario === "unknown") await assert.rejects(log, { code: "ENOENT" })
+      if (["unknown", "missing interpreter"].includes(scenario)) await assert.rejects(log, { code: "ENOENT" })
       else assert.equal(await log, "1 --version\n")
     })
   }

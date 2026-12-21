@@ -1,6 +1,6 @@
-import { basename, join } from "node:path"
+import { basename, delimiter, join, resolve } from "node:path"
 import { acquireRequestLock, holdsDispatchLease, recoveredDispatch, requestLockPath } from "./request-lock.mjs"
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
+import { lstat, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { realpathSync } from "node:fs"
 import { createHash, randomUUID } from "node:crypto"
@@ -595,6 +595,23 @@ async function agentAdvance(repoRoot, binding, tip, agent) {
   return expected === binding.head
 }
 
+// Spawn also reports ENOENT for a missing cwd or script interpreter. Only
+// count absence when lookup can be reproduced and no candidate exists.
+async function confirmMissingRunner(repoRoot, command) {
+  if (process.platform === "win32") return
+  const dirs = command.includes("/") ? [""] : process.env.PATH?.split(delimiter)
+  if (!dirs || !await stat(repoRoot).then(info => info.isDirectory(), () => false)) return
+  for (const dir of dirs) {
+    try {
+      await lstat(resolve(repoRoot, dir, command))
+      return
+    } catch (error) {
+      if (error.code !== "ENOENT" && error.code !== "ENOTDIR") return
+    }
+  }
+  return false
+}
+
 // The host owns the dispatch lease. This adapter owns one foreground round,
 // including request publication, but never acquires a second request lock.
 export async function runCoordinatorReviewRound({
@@ -827,7 +844,7 @@ export async function runCoordinatorReviewRound({
     } catch (error) {
       // Only a missing executable proves absence. A tool error, signal,
       // timeout or excessive output cannot authorize same-lab fallback.
-      return error.code === "ENOENT" ? false : undefined
+      if (error.code === "ENOENT") return confirmMissingRunner(repoRoot, command)
     }
   }
   const outcome = await runReviewRequest({
