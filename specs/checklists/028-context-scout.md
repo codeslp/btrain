@@ -21,6 +21,10 @@ These checks assess the draft. The Pronto rehearsal tests synthetic evidence onl
 - [x] FR-07 distinguishes verified outcomes from observations and missing data.
 - [x] Success measures include counts, paired losses and cost per verified success.
 - [x] Optional dependencies, disabled behavior and rollback have defined boundaries.
+- [x] FR-08 and FR-09 cover standalone work, scope changes, attachment and shallow history.
+- [x] FR-10 and FR-11 preserve visible warnings and coordinate concurrent requests and spend.
+- [x] FR-12 distinguishes service health, coverage, subscription refusals and quota recovery.
+- [x] FR-13 separates local evaluation, simulated providers, partner comparisons and live adoption.
 
 ## Feature readiness
 
