@@ -4,6 +4,7 @@ const identity = name => String(name || "").trim().toLowerCase()
 
 export const LATE_RECOVERY_CANCEL_SCHEMA = 1
 const CANCEL_REQUEST_TYPE = "late-recovery-cancel-request"
+const REPLACEMENT_RECOVERY_SHUTDOWN = "other-lab-recovered"
 const CANCEL_DETAIL_KEYS = new Set([
   "schema", "sourceAttemptId", "replacementAttemptId", "requestId", "verdict",
 ])
@@ -62,7 +63,7 @@ export function lateRecoverySourceConsumed(history, sourceAttemptId) {
 // The bound verdict kind comes from a single staged cancellation when present.
 // Without staging, the first successful restore publishes boundVerdict on the
 // new dispatch and consumption blocks later switches.
-function stagedLateRecoveryVerdict(history, sourceAttemptId) {
+function stagedLateRecoveryVerdict(history, sourceAttemptId, restored) {
   if (!sourceAttemptId) return undefined
   const staged = history.filter(event => event.type === CANCEL_REQUEST_TYPE
     && event.details?.sourceAttemptId === sourceAttemptId)
@@ -82,6 +83,21 @@ function stagedLateRecoveryVerdict(history, sourceAttemptId) {
       || history.indexOf(replacement[0]) >= history.indexOf(staged[0])
       || [source[0], replacement[0]].some(e => e.laneId !== staged[0].laneId
         || e.details.requestId !== signal.requestId || e.details.opened !== "dispatch")) return null
+  const owner = requests[0].actor
+  const ends = history.filter(e => e.type === "review-attempt-ended" && e.details?.attemptId === signal.replacementAttemptId)
+  const before = restored ? history.slice(0, history.indexOf(restored)) : history
+  if (replacement[0].actor !== owner || replacement[0].details.by !== "btrain-system"
+      || before.findLast(e => e.type === "review-attempt") !== replacement[0]) return null
+  if (!ends.length) {
+    // Staging and stopping occur while the replacement is still active.
+    return !restored && activeAttempt(foldReviewRecord(history))?.id === signal.replacementAttemptId
+      ? signal.verdict : null
+  }
+  const [end] = ends
+  if (ends.length !== 1 || before.indexOf(end) <= history.indexOf(staged[0])
+      || end.actor !== owner || end.laneId !== staged[0].laneId || end.details.by !== "btrain-system"
+      || end.details.outcome !== "superseded" || end.details.detail !== REPLACEMENT_RECOVERY_SHUTDOWN
+      || (end.details.requestId !== undefined && end.details.requestId !== signal.requestId)) return null
   return signal.verdict
 }
 
@@ -102,7 +118,7 @@ export function restoredVerdictMatches(history, start, verdict) {
   const recoveries = history.filter(e => e.type === "review-attempt" && e.details?.recoveredFrom === recoveredFrom)
   if (sources.length !== 1 || recoveries.length !== 1 || recoveries[0] !== start) return false
   const [source] = sources
-  const staged = stagedLateRecoveryVerdict(history, recoveredFrom)
+  const staged = stagedLateRecoveryVerdict(history, recoveredFrom, start)
   return source.laneId === start.laneId && history.indexOf(source) < history.indexOf(start)
     && source.details.opened === "dispatch" && source.details.tier === "other-lab"
     && identity(source.details.reviewer) === identity(reviewer)
