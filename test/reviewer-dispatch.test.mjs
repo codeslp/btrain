@@ -1476,8 +1476,9 @@ describe("lane-scope stripping keeps pace with the runner env", () => {
   // observations behind it are no longer current, so the next attempt must
   // observe every reviewer again instead of reading the expired round's
   // entries as "already covered".
-  const laneLoop = (tmpDir) => [
-    "loop", "--repo", tmpDir, "--lane", "a", "--max-rounds", "1", "--timeout", "30", "--poll-interval", "0.05",
+  // Outage recovery fixtures exercise both the original peer and a backup.
+  const laneLoop = (tmpDir, rounds = 2) => [
+    "loop", "--repo", tmpDir, "--lane", "a", "--max-rounds", String(rounds), "--timeout", "30", "--poll-interval", "0.05",
   ]
 
   it("activates the fallback again from fresh observations once the window has closed", async () => {
@@ -1750,6 +1751,70 @@ const { spawnSync }`)
       })
   }
 
+  for (const expired of [true, false]) {
+    it("ends a linked single round on " + (expired ? "window expiry" : "a changes request"),
+      { skip: process.platform === "win32", timeout: 45000 }, async () => {
+        const { tmpDir } = await setupRepo()
+        try {
+          await exec("git", ["-C", tmpDir, "add", "src"])
+          await exec("git", ["-C", tmpDir, "commit", "-qm", "base"])
+          if (expired) {
+            await fs.appendFile(path.join(tmpDir, ".btrain", "project.toml"), '\n[review]\nother_lab_window = "1ms"\n')
+          }
+          const args = [...needsReviewArgs(tmpDir, { base: "HEAD" }), "--pr", "42", "--no-dispatch"]
+          const ready = await runBtrain(args, tmpDir)
+          assert.equal(ready.code, 0, ready.stderr)
+          const result = await runBtrain(laneLoop(tmpDir, 1), tmpDir, { REVIEWER_ACTION: "request-changes" })
+          const events = await readLaneEvents(tmpDir, "a")
+          if (expired) {
+            assert.equal(events.findLast(e => e.type === "review-escalation")?.details.reason, "pr-linked")
+            assert.ok(!events.some(e => e.type === "review-attempt"))
+          } else {
+            assert.equal(events.findLast(e => e.type === "request-changes")?.actor, "claude")
+            assert.match(result.stdout, /final handoff: changes-requested/)
+            assert.match(result.stdout, /max-rounds-exceeded/)
+          }
+        } finally {
+          await rmDir(tmpDir)
+        }
+      })
+  }
+
+  for (const missing of [true, false]) {
+    it("limits an explicit single round to one worker on " + (missing ? "replacement" : "quota failure"),
+      { skip: process.platform === "win32", timeout: 45000 }, async () => {
+        const { tmpDir, baseSha, codexBin } = await setupTwoReviewerRepo({ healthyBackup: true })
+        try {
+          const ready = await runBtrain([...needsReviewArgs(tmpDir, { base: baseSha }), "--no-dispatch"], tmpDir)
+          assert.equal(ready.code, 0, ready.stderr)
+          if (missing) await fs.rm(codexBin)
+          const log = path.join(tmpDir, "quota-log")
+          const result = await runBtrain(laneLoop(tmpDir, 1), tmpDir, { QUOTA_LOG: log })
+          const events = await readLaneEvents(tmpDir, "a")
+          const attempts = events.filter(e => e.type === "review-attempt")
+          assert.deepEqual(attempts.map(e => e.details.reviewer), [missing ? "backup" : "reviewer"], result.stderr)
+          assert.equal(await fs.readFile(log, "utf8"), missing ? "backup\n" : "probe\nrun\n")
+          assert.ok(!events.some(e => e.type === "local-review-fallback"))
+          if (missing) {
+            assert.equal(result.code, 0, result.stderr)
+            assert.equal(events.findLast(e => e.type === "resolve")?.actor, "backup")
+          } else {
+            assert.notEqual(result.code, 0)
+            assert.deepEqual(events.filter(e => e.type === "reviewer-unavailable").map(e => e.details.agent), ["reviewer"])
+            assert.ok(!events.some(e => e.type === "resolve" || e.type === "reviewer-reassignment-needed"))
+            const retry = await runBtrain(laneLoop(tmpDir, 1), tmpDir, { QUOTA_LOG: log })
+            assert.equal(retry.code, 0, retry.stderr)
+            const after = await readLaneEvents(tmpDir, "a")
+            assert.deepEqual(after.filter(e => e.type === "review-attempt").map(e => e.details.reviewer), ["reviewer", "backup"])
+            assert.equal(after.findLast(e => e.type === "resolve")?.actor, "backup")
+            assert.equal(await fs.readFile(log, "utf8"), "probe\nrun\nbackup\n")
+          }
+        } finally {
+          await rmDir(tmpDir)
+        }
+      })
+  }
+
   it("lets a healthy backup finish the review after the assigned peer runs out of usage", async () => {
     const { tmpDir, baseSha } = await setupTwoReviewerRepo({ quota: true, healthyBackup: true })
     try {
@@ -1795,7 +1860,7 @@ const { spawnSync }`)
       assert.equal(handoff.code, 0, `${handoff.stdout}\n${handoff.stderr}`)
 
       const result = await runBtrain(
-        ["loop", "--repo", tmpDir, "--lane", "a", "--timeout", "20", "--max-rounds", "1"],
+        ["loop", "--repo", tmpDir, "--lane", "a", "--timeout", "20", "--max-rounds", "2"],
         tmpDir,
         { REVIEWER_ACTION: "noop" },
       )

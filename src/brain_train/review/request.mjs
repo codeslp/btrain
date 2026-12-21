@@ -100,7 +100,9 @@ export async function withReviewDispatch({
     }
     if (attempt && !lock.recoveredNonce && !expiredPickup(events, attempt, now())) return observe(latest, watching)
     if (!await lock.stillHeld()) return observe(latest, watching)
-    return await dispatch(lock)
+    // Explicit retries resume the assigned peer's interrupted work. The
+    // writer still verifies the deadline or prior lease under the handoff lock.
+    return await dispatch(lock, { recovering: Boolean(attempt) })
   } finally {
     await lock.release()
   }

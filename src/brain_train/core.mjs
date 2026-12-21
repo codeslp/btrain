@@ -11130,7 +11130,7 @@ async function runLoop({
       if (result) return result
     }
 
-    async function dispatchCliRound(reviewLock) {
+    async function dispatchCliRound(reviewLock, { recovering } = {}) {
       await traceDispatch()
       // Read before the dispatch: a reviewer that answers may submit the
       // verdict in the same run, and the verdict retires the fallback, so
@@ -11150,10 +11150,13 @@ async function runLoop({
         }
       }
       let dispatchResult
+      const singleReview = !dispatchedReview && resolvedMaxRounds === 1
+      // Keep interrupted reviews assigned unless a linked window must be checked.
+      const selectReviewer = dispatchedReview || (singleReview && (!recovering || before.prNumber))
       try {
-        // Committed foreground CLI reviews share one coordinator and lease.
+        // Committed foreground and single-round CLI reviews share a lease.
         // Only the original peer can contribute its own provider exit below.
-        if (dispatchedReview && reviewLock && /^[a-f0-9]{40}$/.test(before.reviewHead) &&
+        if (selectReviewer && reviewLock && /^[a-f0-9]{40}$/.test(before.reviewHead) &&
             process.platform !== "win32" && runner.peerReview && !runner.reviewReport &&
             !getReviewPolicy(config).errors.length && getRunnerEntry(path.basename(runner.command))) {
           let workerExit
@@ -11219,6 +11222,11 @@ async function runLoop({
                 round, ...selected, runnerType: "cli", status, exitCode: workerExit?.exitCode,
                 startedAt: workerExit?.startedAt, completedAt: workerExit?.completedAt, before, after: latest,
               })
+            }
+            if (singleReview && outcome.outcome === "verdict") {
+              emitLoopTransition(onEvent, before, latest)
+              current = latest
+              return
             }
             return finishRound(status, outcome.reason || workerExit?.error?.message || outcome.outcome, latest)
           }
@@ -11297,6 +11305,7 @@ async function runLoop({
             return false
           }
           const outage = await local.driveReviewerOutage(repoRoot, config, {
+            allowBackup: !singleReview,
             laneId,
             lane: before,
             agent: agentName,
