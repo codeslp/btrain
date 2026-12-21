@@ -10,7 +10,7 @@ import {
   buildReviewAttemptPrecondition,
   writeReviewDispatchAttempt,
 } from "../src/brain_train/review/dispatch-attempt.mjs"
-import { mkdtemp, readFile, rm } from "node:fs/promises"
+import { mkdtemp, readFile, rm, symlink } from "node:fs/promises"
 import { basename, join } from "node:path"
 import { tmpdir } from "node:os"
 import { setTimeout as delay } from "node:timers/promises"
@@ -667,6 +667,43 @@ describe("one automatic coordinator round", () => {
     assert.equal(events.at(-1).type, "review-attempt-ended")
   })
 
+  for (const capability of [{ reviewReport: true }, { type: "notify" }, { peerReview: false }, { command: "unknown" }]) {
+    it(`excludes ${JSON.stringify(capability)} without proving an outage`, async () => {
+      const { options, run, launches, events } = fixture([OWNER, A, same])
+      const resolve = options.resolveWorker
+      options.resolveWorker = name => name === A ? { ...resolve(name), ...capability } : resolve(name)
+      const probes = []
+      options.probe = async name => { probes.push(name); return name !== A }
+      assert.equal((await run()).outcome, "escalation")
+      assert.deepEqual(probes, [])
+      assert.equal(launches.length, 0)
+      assert.ok(!events.some(e => e.type === "review-attempt"))
+    })
+  }
+
+  it("skips report-only runners and still launches an eligible independent reviewer", async () => {
+    const { options, run, launches } = fixture()
+    const resolve = options.resolveWorker
+    options.resolveWorker = name => ({ ...resolve(name), reviewReport: name === A })
+    options.probe = async name => { assert.equal(name, B); return true }
+    assert.equal((await run()).outcome, "attempts-done")
+    assert.deepEqual(launches.map(item => item.reviewer), [B])
+  })
+
+  it("refuses stale failure evidence if the independent runner loses verdict capability", async () => {
+    const { options, run, launches, events } = fixture([OWNER, A, same])
+    const resolve = options.resolveWorker
+    let changed = false
+    options.resolveWorker = name => ({ ...resolve(name), reviewReport: changed && name === A })
+    options.probe = async name => {
+      if (name === same) changed = true
+      return name === same
+    }
+    await assert.rejects(run(), /changed/)
+    assert.equal(launches.length, 0)
+    assert.ok(!events.some(e => e.type === "review-attempt"))
+  })
+
   it("retains fallback proof across publication and selects the fresh same-lab worker", async () => {
     const { run, launches, events } = fixture([OWNER, A, same])
     assert.equal((await run()).outcome, "same-lab-ended")
@@ -963,8 +1000,11 @@ describe("one automatic coordinator round", () => {
     const world = fixture()
     const { options } = world
     options.lock = lock
-    options.config.agents.runners[B] = process.execPath
-    options.config.review = { signals: { [basename(process.execPath)]: { unavailable: ["quota-fixture"] } } }
+    const executable = join(dir, "gemini")
+    // Preserve a recognized CLI name while exercising a real offline child.
+    if (process.platform !== "win32") await symlink(process.execPath, executable)
+    options.config.agents.runners[B] = executable
+    options.config.review = { signals: { [basename(executable)]: { unavailable: ["quota-fixture"] } } }
     options.resolveWorker = name => ({ type: "cli", command: options.config.agents.runners[name],
       args: ["-e", source], peerReview: true })
     options.sleep = () => delay(25)
@@ -1067,7 +1107,7 @@ describe("one automatic coordinator round", () => {
 
   it("records pre-spawn refusal as a failed launch without a worker to quarantine", async t => {
     const world = await processFixture(t, "")
-    world.options.config.agents.runners[B] = join(tmpdir(), "no-review-executable-" + process.pid)
+    world.options.config.agents.runners[B] = join(tmpdir(), "no-review-executable-" + process.pid, "gemini")
     await world.run()
     assert.equal(world.events.at(-1).type, "review-attempt-ended")
     assert.equal(world.events.at(-1).details.detail, "launch-failed")

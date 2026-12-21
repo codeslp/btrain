@@ -589,6 +589,27 @@ describe("runReviewRequest", TIMEOUT, () => {
     assert.deepEqual(ended(world).slice(0, 2), [["failed", "exited without a verdict"], ["failed", "exited without a verdict"]])
   })
 
+  for (const answer of [undefined, null, 0, "false", { status: "excluded" }]) {
+    it(`never counts an inconclusive probe (${JSON.stringify(answer)}) as presence or outage`, async () => {
+      const world = createWorld({ clock: createFakeClock() })
+      const result = await run(world, { probe: async name => name === A ? answer : name === SAME, maxAttempts: 1 })
+      assert.deepEqual(world.dispatched, [])
+      assert.deepEqual(result, { outcome: "escalation", reason: "no-reviewer" })
+    })
+  }
+
+  it("discards a prior failure when a later probe is inconclusive", async () => {
+    const world = createWorld({ clock: createFakeClock() })
+    const probes = []
+    const probe = async name => {
+      probes.push(name)
+      return name === A && probes.length > 1 ? undefined : name === SAME
+    }
+    assert.deepEqual(await run(world, { probe }), { outcome: "escalation", reason: "no-reviewer" })
+    assert.ok(!probes.includes(SAME))
+    assert.deepEqual(world.dispatched, [])
+  })
+
   it("counts a failed probe as tried and records no attempt for it", async () => {
     const clock = createFakeClock()
     const world = createWorld({ clock, behaviors: { [B]: { pickupAtMs: 30_000, outputUntilMs: MIN, verdictAtMs: MIN } } })
