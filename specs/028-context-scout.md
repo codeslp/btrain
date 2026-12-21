@@ -150,7 +150,7 @@ Detect and combine generic Git, JavaScript/TypeScript, Python and spec-driven co
 
 ### FR-15 — Trace a change back to what it may affect
 
-Given a local comparison base, identify affected production code, callers, tests, requirements, documentation and locally evidenced incidents. Show each relation, source and uncertainty. Distinguish verified references from inferred relevance and historical association. Counts describe observed relationships only. Surface missing bases, partial analysis and stale graphs. Never interpret incomplete analysis as no risk. An impact report cannot run tests, grow locks, satisfy a gate or confer approval.
+Given a local comparison base, staged changes alone or a tracked file before editing, identify affected production code, callers, tests, requirements, documentation and locally evidenced incidents. Show each relation, source and uncertainty. Distinguish verified references from inferred relevance and historical association. Counts describe observed relationships only. Surface missing bases, partial analysis and stale graphs. Never interpret incomplete analysis as no risk. An impact report cannot run tests, grow locks, satisfy a gate or confer approval.
 
 ### FR-16 — Qualify retrieval, investigation and outcomes separately
 

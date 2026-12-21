@@ -1,0 +1,32 @@
+import test from "node:test"
+import assert from "node:assert/strict"
+import { execFileSync } from "node:child_process"
+import { join } from "node:path"
+import { fileURLToPath } from "node:url"
+import { fixture } from "./repo.mjs"
+import { example } from "./examples.mjs"
+import { guard } from "./guards.mjs"
+
+test("packed command finds tracked implementation in an unmanaged checkout without writes", t => {
+  const f = fixture(t, example)
+  const root = fileURLToPath(new URL("../../", import.meta.url))
+  const npm = (...args) => execFileSync("npm", [...args, "--ignore-scripts", "--offline", "--no-audit", "--no-fund"], {
+    cwd: f.base, env: { ...f.env, npm_config_update_notifier: "false" }, encoding: "utf8", timeout: 30000,
+  })
+  const [{ filename }] = JSON.parse(npm("pack", root, "--json"))
+  npm("install", "--prefix", f.base, join(f.base, filename))
+  const cli = join(f.base, "node_modules", ".bin", "context-scout")
+  const trip = guard(f)
+  const run = (...args) => execFileSync(cli, ["scout", "--task", "Where is a missed delivery retried?", ...args], {
+    cwd: f.repo, env: trip.env, encoding: "utf8", timeout: 5000,
+  })
+  const result = JSON.parse(run("--json"))
+  assert.equal(result.schemaVersion, 1)
+  assert.equal(result.persisted, false)
+  assert.equal(result.sources[0].path, "src/delivery.js")
+  assert.equal(result.sources[0].line, 2)
+  assert.match(run(), /src\/delivery\.js:2/)
+  const scoped = JSON.parse(run("--scope", "test", "--json"))
+  assert.deepEqual(scoped.sources.map(hit => hit.path), ["test/delivery.test.js"])
+  trip.verify()
+})

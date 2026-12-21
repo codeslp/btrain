@@ -18,7 +18,7 @@ Ship a read-only investigation of a Git checkout first. A developer with the ins
 | G | Recorded Pronto compatibility exercise | C, independent of F | FR-03, FR-06, FR-07 |
 | H | Optional MCP interface | E, independent of F and G | FR-05, FR-14, FR-15 |
 
-A–E including C2 are P1. Ship B as a preview after its independent checks. F, G and H do not gate local release. All commands and modules below are proposed.
+A–E including C2 are P1. Ship an Alpha 1 vertical slice of B before profile and history work. Follow the [review slices](028-context-scout-tasks.md#review-slices-and-milestones) for staged delivery. F, G and H do not gate local release. The [task list](028-context-scout-tasks.md) identifies the working Alpha 1 subset. Remaining commands and modules are proposed.
 
 ## Design evidence and constraints
 
@@ -63,6 +63,8 @@ context-scout scout --repo . --task "Which test covers delivery retry?" --save -
 read -r id  # Enter the ID from the saved result above
 context-scout ask "$id" "Which caller initiates that retry?"
 context-scout impact --repo . --base main --json
+context-scout impact --staged
+context-scout impact --file src/example.mjs
 context-scout show "$id" --repo . --detail sources
 context-scout gaps "$id" --repo .
 context-scout refresh "$id" --repo .
@@ -73,7 +75,7 @@ context-scout forget "$id"
 | --- | --- |
 | scout | Default to the current Git worktree, local mode and no persistence. Accept repeated path scopes and explicit criteria. Return an ID usable later only on successful save. |
 | ask | Add a question to an owned saved investigation. Revalidate first. Append only the new criteria and eligible observations atomically. A failed write leaves the previous revision intact. |
-| impact | Require a local base. Report the resolved comparison, changed paths, supported links, leads and gaps without persistence by default. |
+| impact | Require exactly one of --base, --staged and --file. Report the resolved comparison, changed paths, supported links, leads and gaps without persistence by default. |
 | show / gaps | Revalidate permitted references before display. Never launch new research. Offer briefing, sources and audit detail. |
 | refresh | Revisit changed or unresolved criteria only. Preserve valid independent evidence. Save a new revision atomically. |
 | forget | Remove private saved content and lookup entries for this owner. Repeat safely. Keep mandatory accounting independent of the record. |
@@ -85,6 +87,8 @@ Resolve the worktree from an explicit path or current directory. Reject bare rep
 Select an editable FR-09 question set from explicit kind or local task cues. Use identifiers, path matches and exact quotations first. Follow definitions, callers and test names into production and verification sources. Use scoped history and change searches for intent. Rank by criterion fit, exact match and source type with stable path and location tie breaks. A vague task gets a proposed question and an explicit gap. Distinguish suggestions from verified facts. No automatic test execution or index construction.
 
 ### B1 · Deterministic retrieval and agent reasoning
+
+Keep the source contract internal. Each source declares its identity, supported questions, availability, external access, cost, freshness basis and cancellation behavior. Return versioned local observations and explicit gaps. Never load repository-provided adapters. Alpha 1 uses one direct tracked-text source. Curate the held-out split independently of the synthetic development track.
 
 The caller supplies intent and decides what to ask next. The core never starts a model. Return each criterion with stable source IDs, ranked leads, verified support, contrary evidence and an optional next question. Keep caller interpretations distinct from source observations. For equivalent inputs and policy, CLI text and JSON must agree on references and gaps. Normalize only run metadata such as time and opaque IDs when testing determinism.
 
@@ -122,7 +126,7 @@ Store a parent question ID, new criteria and investigation revision per follow-u
 
 ## C2 · Reverse context-scout
 
-Start after ordinary discovery and receipt validation. Resolve the supplied base locally and pin its merge base with HEAD. Compare the merge base with the current tracked worktree, including staged and unstaged changes. Include committed branch changes, report exclusions such as untracked files, and skip binary or generated content with reasons. Preserve old and new paths on rename. Trace a deletion against the old snapshot and mark historical evidence. Missing or ambiguous merge bases give an explicit gap and no clean verdict.
+Start after ordinary discovery and receipt validation. Group explanations by direct dependencies, documented obligations, suggested verification and historical associations. In staged mode compare HEAD to the index, using staged blobs without working edits. On an unborn branch use the empty tree. In file mode trace a tracked path in its current state before any edits and label the output prospective. In base mode resolve the supplied base locally and pin its merge base with HEAD. Compare the merge base with the current tracked worktree, including staged and unstaged changes. Include committed branch changes, report exclusions such as untracked files, and skip binary or generated content with reasons. Preserve old and new paths on rename. Trace a deletion against the old snapshot and mark historical evidence. Missing or ambiguous merge bases give an explicit gap and no clean verdict.
 
 Seed B1 with affected paths, changed symbols and diff hunks. Follow direct callers and test references, then explicit links to requirements, documentation and incident records. Bound traversal to two hops with a visited set. Reuse fresh [cgraph evidence](../src/brain_train/cgraph_adapter.mjs) when eligible. Fall back to direct reads. Revalidate the diff before display. Flag concurrent changes and refuse to reuse dependent findings.
 

@@ -53,3 +53,10 @@ These checks assess the draft. The Pronto rehearsal tests synthetic evidence onl
 - [x] E1 separates performance targets, offline evaluation and authorized outcome comparisons.
 - [x] H preserves CLI permissions and evidence parity for optional MCP use.
 - [x] Task IDs, story labels, phase order and parallel batches identify a local preview and independent release gate.
+
+## Alpha 1 development evidence · 2026-12-21
+
+- The initial offline package test failed because npm had no context-scout executable. The next run exposed a guide repeating the question ahead of the handler. A separate failing test exposed silently skipped long lines. All six tests passed after the fixes with `node --import ./test/helpers/git-test-env.mjs --test test/context-scout/*.test.mjs`.
+- Packed into a temporary home and installed offline in the test. The isolated checkout retained its files and Git metadata. The provider, hook and network tripwires stayed quiet. A targeted run of local-init, Unblocked, review-checkpoint, harness-knowledge and Jev knowledge passed 51 tests.
+- Development smoke test on the working btrain checkout based on `3b9e4eb` with Alpha 1 staged. The reviewer-recovery question returned [readReviewerRecovery](../../src/brain_train/local_review.mjs#L832) and [restoreLateRecoveredReviewer](../../src/brain_train/review/continuity.mjs#L347) first. The first reads prior fallback state and the second restores a late assignment. Neither alone proves how every provider failure is handled. The tool reported an oversized input and also returned a task document repeating the question.
+- Ranking is lexical and heuristic. Only eligible tracked working files are searched. Hidden paths, binary inputs and selected generated or private paths are excluded. No persisted investigation, historical traversal, impact command, managed activation, independent benchmark score or release qualification is claimed.

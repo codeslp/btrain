@@ -5,7 +5,8 @@
   "bin": {
     "btrain": "./src/brain_train/cli.mjs",
     "btrain-chat": "./chat",
-    "bth": "./bth"
+    "bth": "./bth",
+    "context-scout": "./src/context_scout/cli.mjs"
   },
   "scripts": {
     "test": "env -u BTRAIN_AGENT -u BRAIN_TRAIN_AGENT -u BTRAIN_LANE -u BTRAIN_LANE_LOCKED -u BTRAIN_REPO -u BTRAIN_LOOP_ACTIVE -u BTRAIN_PEER_REVIEW -u BTRAIN_PEER_REVIEW_ROUND node --import ./test/helpers/git-test-env.mjs --test 'test/**/*.test.mjs'",
