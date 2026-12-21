@@ -13,7 +13,7 @@ const exec = promisify(execFile)
 // from ~/.ssh/config (`Host github-work` / `HostName github.com`). ssh reads
 // that file from the account's real home directory, not $HOME, so the test
 // puts a stand-in `ssh` first on PATH that answers `ssh -G` the same way.
-async function withFakeSsh(aliases, fn) {
+async function withFakeSsh(aliases, fn, { ghHosts = [] } = {}) {
   const binDir = await fs.mkdtemp(path.join(os.tmpdir(), "btrain-fake-ssh-"))
   const log = path.join(binDir, "calls.log")
   const cases = Object.entries(aliases)
@@ -29,12 +29,22 @@ ${cases}
     *) echo "hostname $host"; echo "port 22";;
 esac
 `, { mode: 0o755 })
-  const previous = process.env.PATH
-  process.env.PATH = `${binDir}${path.delimiter}${previous}`
+  // gh's logged-in hosts decide which hosts are kept as written; the test's
+  // own config directory keeps the developer's out of it.
+  const ghConfig = path.join(binDir, "gh-config")
+  await fs.mkdir(ghConfig)
+  await fs.writeFile(path.join(ghConfig, "hosts.yml"), (ghHosts || []).map((host) => `${host}:\n    user: test\n`).join(""))
+  const previous = { PATH: process.env.PATH, GH_CONFIG_DIR: process.env.GH_CONFIG_DIR, GH_HOST: process.env.GH_HOST }
+  process.env.PATH = `${binDir}${path.delimiter}${previous.PATH}`
+  process.env.GH_CONFIG_DIR = ghConfig
+  delete process.env.GH_HOST
   try {
     return await fn({ calls: async () => (await fs.readFile(log, "utf8").catch(() => "")).split("\n").filter(Boolean) })
   } finally {
-    process.env.PATH = previous
+    for (const [key, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[key]
+      else process.env[key] = value
+    }
     await fs.rm(binDir, { recursive: true, force: true })
   }
 }
@@ -97,8 +107,19 @@ describe("SSH host aliases in remote URLs", () => {
     })
   })
 
-  it("reads the real ssh -G output for a host with no alias", { skip: !REAL_SSH && "ssh is not installed" }, async () => {
-    assert.equal(await resolveSshRemoteUrl("git@btrain-test-no-such-alias:o/r.git"), "git@btrain-test-no-such-alias:o/r.git")
+  // Real ssh lowercases the host it prints, so only a parsed `hostname` line
+  // can turn the mixed-case host into the lowercase one.
+  it("reads the real ssh -G output", { skip: !REAL_SSH && "ssh is not installed" }, async () => {
+    assert.equal(await resolveSshRemoteUrl("git@BTRAIN-Test-No-Such-Alias:o/r.git"), "git@btrain-test-no-such-alias:o/r.git")
+  })
+
+  it("keeps a host gh is logged in to, or $GH_HOST, as written whatever its HostName", async () => {
+    await withFakeSsh({ "ghe.internal": "ssh.ghe.internal", "ghe.example": "ssh.ghe.example" }, async ({ calls }) => {
+      assert.equal(await resolveSshRemoteUrl("git@ghe.internal:acme/widgets.git"), "git@ghe.internal:acme/widgets.git")
+      process.env.GH_HOST = "ghe.example"
+      assert.equal(await resolveSshRemoteUrl("git@ghe.example:acme/widgets.git"), "git@ghe.example:acme/widgets.git")
+      assert.deepEqual(await calls(), [], "a known GitHub host is never looked up")
+    }, { ghHosts: ["ghe.internal"] })
   })
 
   it("matches a pushed head and its repository through an aliased remote", async () => {

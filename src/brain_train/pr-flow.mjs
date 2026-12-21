@@ -7,6 +7,7 @@
 import { execFile } from "node:child_process"
 import crypto from "node:crypto"
 import fs from "node:fs/promises"
+import os from "node:os"
 import path from "node:path"
 import { promisify } from "node:util"
 import { isIP } from "node:net"
@@ -94,19 +95,35 @@ function canonicalRepoIdentity(value) {
 
 // An SSH remote's host can be an alias from ~/.ssh/config (`Host github-work`
 // with `HostName github.com`). The alias picks a key, but it names no
-// repository host, so GitHub never answers to it. `ssh -G` prints the
-// configuration ssh would use for a host without connecting. Its `hostname`
-// is where ssh connects, which is not always the repository host: GitHub's
-// SSH-over-HTTPS setup connects to `ssh.github.com` for `github.com`, and a
-// `HostName` can be an IP address. So the connection host is mapped back to
-// its repository host, an IP keeps the host as written, and `github.com`
-// itself is never looked up. A host ssh cannot resolve, or one that looks
-// like an option, is also kept as written.
+// repository host, so GitHub never answers to it. A host that already names a
+// GitHub instance -- github.com, $GH_HOST, or a host gh is logged in to -- is
+// kept as written: its `HostName` is only where ssh connects, which for
+// GitHub's SSH-over-HTTPS setup or an enterprise SSH endpoint is not the
+// repository host. Any other host is looked up with `ssh -G`, which prints the
+// configuration ssh would use without connecting. Its `hostname` is mapped
+// back from a known SSH endpoint (`ssh.github.com` -> `github.com`); an IP
+// address names no repository, so the host is kept as written. A host ssh
+// cannot resolve, or one that looks like an option, is also kept as written.
 const SSH_ENDPOINT_REPOSITORY_HOSTS = new Map([["ssh.github.com", "github.com"]])
+
+// gh's own record of the hosts it is logged in to. Reading the file needs no
+// network, where `gh auth status` checks each token online.
+async function knownGitHubHosts() {
+  const hosts = new Set(["github.com"])
+  const ghHost = String(process.env.GH_HOST || "").trim().toLowerCase()
+  if (ghHost) hosts.add(ghHost)
+  const configDir = process.env.GH_CONFIG_DIR
+    || (process.env.XDG_CONFIG_HOME && path.join(process.env.XDG_CONFIG_HOME, "gh"))
+    || (process.platform === "win32" && process.env.AppData && path.join(process.env.AppData, "GitHub CLI"))
+    || path.join(os.homedir(), ".config", "gh")
+  const text = await fs.readFile(path.join(configDir, "hosts.yml"), "utf8").catch(() => "")
+  for (const match of text.matchAll(/^([^\s#:][^:\s]*):\s*$/gm)) hosts.add(match[1].toLowerCase())
+  return hosts
+}
 
 async function resolveSshHost(host) {
   const literal = String(host || "")
-  if (!literal || literal.startsWith("-") || literal.toLowerCase() === "github.com") return literal
+  if (!literal || literal.startsWith("-") || (await knownGitHubHosts()).has(literal.toLowerCase())) return literal
   let connected = ""
   try {
     const { stdout } = await execFileAsync("ssh", ["-G", "--", literal], { timeout: 5000, maxBuffer: GH_MAX_BUFFER })
