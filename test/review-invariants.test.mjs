@@ -415,7 +415,7 @@ describe("spec 023 invariants", () => {
     assert.notEqual(resolved.after.status, "needs-review")
   })
 
-  it("4. while a lane is needs-review with an open request, its recorded reviewer is the active attempt's reviewer", { skip: "WS5: the request loop (T028)" }, async () => { // btrain-allow: skipped-test
+  it("4. while a lane is needs-review with an open request, its recorded reviewer is the active attempt's reviewer", async () => {
     const repo = await createReviewRepo()
     const quota = await fs.readFile(path.join(SAMPLES, "codex-usage-limit.txt"), "utf8")
     await repo.scenario({
@@ -514,7 +514,7 @@ describe("spec 023 invariants", () => {
     assert.match(await repo.handoffFile(), /^Status: ready-for-pr$/m)
   })
 
-  it("8. a system reassignment changes the reviewer only, and the canonical actor after it is a lane agent", { skip: "WS5: the system reassignment (T024, T028)" }, async () => { // btrain-allow: skipped-test
+  it("8. a system reassignment changes the reviewer only, and the canonical actor after it is a lane agent", async () => {
     const repo = await createReviewRepo({ review: SHORT_REVIEW })
     const quota = await fs.readFile(path.join(SAMPLES, "codex-usage-limit.txt"), "utf8")
     await repo.scenario({
@@ -538,12 +538,12 @@ describe("spec 023 invariants", () => {
     }
 
     // A repair after the reassignment goes to the owner, not to a reviewer.
-    const repair = await repo.btrain(["handoff", "update", "--lane", "a", "--status", "repair-needed", "--reason-code", "spec-mismatch", "--actor", AGENTS.owner.name])
+    const repair = await repo.btrain(["handoff", "update", "--lane", "a", "--status", "repair-needed", "--reason-code", "state-conflict", "--actor", AGENTS.owner.name])
     assert.equal(repair.code, 0, `${repair.stdout}\n${repair.stderr}`)
     assert.match(await repo.handoffFile(), new RegExp(`^Repair Owner: ${AGENTS.owner.name}$`, "m"))
   })
 
-  it("9. an attempt that ends without a verdict leaves the status needs-review; a runner failure is never an approval", { skip: "WS5: the request loop (T028)" }, async () => { // btrain-allow: skipped-test
+  it("9. an attempt that ends without a verdict leaves the status needs-review; a runner failure is never an approval", async () => {
     const repo = await createReviewRepo({ reviewers: ["otherLabA"] , review: SHORT_REVIEW })
     const quota = await fs.readFile(path.join(SAMPLES, "codex-usage-limit.txt"), "utf8")
     await repo.scenario({ agents: { [AGENTS.otherLabA.name]: { invocations: [[{ do: "exit", code: 1, text: quota }], [{ do: "exit", code: 2, text: "boom" }]] } } })
@@ -562,6 +562,21 @@ describe("spec 023 invariants", () => {
     assert.ok(ended.slice(1).every((event) => event.details.outcome === "failed"), JSON.stringify(ended.map((event) => event.details.outcome)))
     // No same-lab candidate is configured, so the request ends in an escalation.
     assert.equal(events.filter((event) => event.type === "review-escalation").length, 1)
+  })
+
+  it("ends a foreground retry at its caller deadline without shortening the other-lab window", async () => {
+    const repo = await createReviewRepo({ reviewers: ["otherLabA", "sameLab"] })
+    const quota = await fs.readFile(path.join(SAMPLES, "codex-usage-limit.txt"), "utf8")
+    await repo.scenario({ agents: { [AGENTS.otherLabA.name]: [{ do: "exit", code: 1, text: quota }] } })
+    const args = needsReviewArgs()
+    args[args.indexOf("--timeout") + 1] = "2"
+    const result = await repo.btrain(args, { env: DISPATCH_ON })
+    assert.notEqual(result.code, 0)
+    assert.match(result.stderr, /Reviewer dispatch timed-out/)
+    const events = await repo.events()
+    assert.deepEqual(events.filter(e => e.type === "review-attempt").map(e => e.details.reviewer), [AGENTS.otherLabA.name])
+    assert.equal(events.findLast(e => e.type === "review-attempt-ended")?.details.outcome, "tool_unavailable")
+    assert.ok(!events.some(e => e.type === "resolve" || e.type === "review-escalation"))
   })
 
   describe("10. a same-lab review always has a recorded reason and the attempts that led to it, and shows its tier", () => {
