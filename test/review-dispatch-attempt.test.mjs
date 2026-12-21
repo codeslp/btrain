@@ -491,6 +491,10 @@ describe("one automatic coordinator round", () => {
     ["lost lease", ownerCommits, false],
     ["unknown exit", ownerCommits, false],
     ["failed launch", ownerCommits, false],
+    ["prelaunch owner", ownerCommits, false],
+    ["prelaunch mixed", [...ownerCommits, "fix\n\nBtrain-Agent: gem"], false],
+    ["reviewer drift", ownerCommits, false],
+    ["owner drift", ownerCommits, false],
     ["reviewer only", ["first\n\nBtrain-Agent: GEM", "second\n\nBtrain-Agent: gem"], true],
     ["mixed authors", ["owner\n\nBtrain-Agent: claude", "fix\n\nBtrain-Agent: gem"], false],
     ["missing trailer", ["fix"], false],
@@ -512,12 +516,26 @@ describe("one automatic coordinator round", () => {
       Object.assign(lane, { headBranch: "review", reviewHead: base })
       Object.assign(events[1].after, lane)
       const launch = options.launch
-      options.launch = args => {
+      const advance = () => {
         let tip = name === "unrelated history" ? "" : base
         for (const message of messages) {
           tip = git("commit-tree", tree, ...(tip ? ["-p", tip] : []), "-m", message)
         }
         git("update-ref", "refs/heads/review", tip)
+      }
+      const prelaunch = name.startsWith("prelaunch")
+      if (prelaunch) {
+        const publish = options.updateHandoff
+        options.updateHandoff = async (...args) => {
+          await publish(...args)
+          advance()
+        }
+      }
+      options.launch = args => {
+        assert.equal(prelaunch, false)
+        advance()
+        if (name === "reviewer drift") lane.reviewer = A
+        if (name === "owner drift") lane.owner = A
         if (name === "confirmed abort") {
           launches.push(args)
           return { exit: new Promise(resolve => args.signal.addEventListener("abort", () => {
@@ -536,15 +554,17 @@ describe("one automatic coordinator round", () => {
         assert.ok(!events.some(e => e.type === "review-attempt-ended"))
         return
       }
-      if (name === "owner only" || name === "confirmed abort") {
-        assert.equal((await run()).outcome, "attempts-done")
+      const failedLaunch = name === "failed launch" || name === "prelaunch owner"
+      if (failedLaunch || name === "owner only" || name === "confirmed abort") {
+        if (prelaunch) await assert.rejects(run(), /review head changed/)
+        else assert.equal((await run()).outcome, "attempts-done")
         assert.equal(lane.reviewHead, base)
-        assert.equal(launches.length, 1)
+        assert.equal(launches.length, failedLaunch ? 0 : 1)
         const end = events.at(-1)
         assert.equal(end.type, "review-attempt-ended")
-        assert.equal(end.details.attemptId, launches[0].attemptId)
-        assert.equal(end.details.outcome, "superseded")
-        assert.equal(end.details.detail, "new-head")
+        assert.equal(end.details.attemptId, events.at(-2).details.attemptId)
+        assert.equal(end.details.outcome, failedLaunch ? "failed" : "superseded")
+        assert.equal(end.details.detail, failedLaunch ? "launch-failed" : "new-head")
         await assert.rejects(run(), /review head changed/)
         const next = { ...lane, reviewHead: git("rev-parse", "review") }
         events.push({ type: "update", laneId: "a", actor: OWNER, before: lane, after: next,
@@ -555,8 +575,8 @@ describe("one automatic coordinator round", () => {
         assert.notEqual(request.details.requestId, events[2].details.requestId)
         return
       }
-      if (name === "failed launch" || name === "lost lease") {
-        await assert.rejects(run(), /changed/)
+      if (prelaunch || name.endsWith(" drift") || name === "lost lease") {
+        await assert.rejects(run(), name.endsWith(" drift") ? /publication is incomplete/ : /changed/)
         assert.equal(events.at(-1).type, "review-attempt")
         return
       }

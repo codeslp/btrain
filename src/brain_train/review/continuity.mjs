@@ -717,9 +717,9 @@ export async function runCoordinatorReviewRound({
           start.details.reviewer !== published.reviewer || start.details.by !== "btrain-system" ||
           (quarantine ? event.details.requestId !== requestId : active?.id !== published.attemptId) ||
           !await lock.stillHeld() || lock.nonce !== nonce) throw changed
-      // Only a confirmed dispatch can release an attempt on a moved branch.
+      // Only a confirmed exit or a known failure before spawn can release a moved attempt.
       // The owner still has to pin the new head to open the next window.
-      if (!quarantine && !launchError) {
+      if (!quarantine) {
         const tip = await branchTip(repoRoot, binding)
         if (tip !== binding.head) {
           await validateRequest(latest, history)
@@ -727,9 +727,10 @@ export async function runCoordinatorReviewRound({
               active.head !== binding.head || active.requestId !== requestId ||
               active.tier !== published.tier || start.actor !== latest.owner || start.details.head !== binding.head) throw changed
           const moved = new Error("The review head changed. Request review of the current revision.")
-          if (["launch-failed", "exit-unavailable"].includes(event.details.detail)) throw moved
+          if (event.details.detail === "exit-unavailable") throw moved
+          const failedLaunch = launchError || event.details.detail === "launch-failed"
           const ownerAdvance = await agentAdvance(repoRoot, binding, tip, latest.owner)
-          const reviewerFix = !ownerAdvance && published.tier === "other-lab" &&
+          const reviewerFix = !failedLaunch && !ownerAdvance && published.tier === "other-lab" &&
             await agentAdvance(repoRoot, binding, tip, published.reviewer)
           if (!ownerAdvance && !reviewerFix) throw moved
           if (await branchTip(repoRoot, binding) !== tip) throw changed
@@ -738,7 +739,10 @@ export async function runCoordinatorReviewRound({
             retained = { outcome: "fix-in-progress", attemptId: active.id }
             return
           }
-          event = { ...event, details: { ...event.details, requestId, outcome: "superseded", detail: "new-head" } }
+          // A failure before spawn remains a failure, never a completed dispatch.
+          if (!failedLaunch) {
+            event = { ...event, details: { ...event.details, requestId, outcome: "superseded", detail: "new-head" } }
+          }
         }
       }
     } else {
