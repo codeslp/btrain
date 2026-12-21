@@ -259,6 +259,78 @@ const poll = (repo, options) => runPrPoll(repo, { lane: "a", actor: "alpha", ...
 const noPeerReview = /needs a current local peer review/
 
 describe("local peer-review workflow", () => {
+  for (const mode of ["owner", "reviewer", "active", "unchanged", "unmarked", "stale", "mixed"]) {
+    it("checks idle review repin for " + mode, async () => {
+      await withRepo(async ({ repo, home, headA }) => {
+        await handOff(repo, home)
+        const peer = { cwd: repo, home, agent: "beta" }
+        const pickup = () => btrain(["handoff", "--lane", "a"], peer)
+        if (mode === "active") assert.equal((await pickup()).code, 0)
+        if (mode === "mixed") {
+          await commit(repo, "export const feature = 3\n")
+          await git(repo, "commit", "--amend", "-qm", "review fix\n\nBtrain-Agent: beta")
+        }
+        if (mode !== "unchanged") {
+          await commit(repo, "export const feature = 2\n")
+          if (mode !== "unmarked") {
+            const agent = mode === "reviewer" ? "beta" : "alpha"
+            await git(repo, "commit", "--amend", "-qm", "advance\n\nBtrain-Agent: " + agent)
+          }
+        }
+        const head = await git(repo, "rev-parse", "HEAD")
+        if (mode === "stale") await commit(repo, "export const feature = 4\n")
+        const update = await btrain(["handoff", "update", "--lane", "a", "--status", "needs-review",
+          "--head", head, "--actor", "alpha", "--base", "main", "--no-dispatch", ...REVIEW_CONTEXT], { cwd: repo, home })
+        if (mode === "owner" || mode === "unchanged") {
+          assert.equal(update.code, 0, update.stderr)
+        } else {
+          assert.notEqual(update.code, 0)
+          assert.match(update.stderr, /cannot replace the review request/i)
+          assert.equal((await laneA(repo)).reviewHead, headA)
+        }
+        const events = await readLaneEvents(repo, "a")
+        const requests = events.filter(e => e.type === "review-request")
+        assert.equal(requests.length, mode === "owner" ? 2 : 1)
+        assert.equal(requests[0].details.head, headA)
+        if (mode === "active") assert.equal(events.filter(e => e.type === "review-attempt").length, 1)
+        if (mode !== "owner") return
+        const fresh = requests[1].details
+        assert.equal(fresh.head, head)
+        assert.notEqual(fresh.requestId, requests[0].details.requestId)
+        assert.equal(fresh.requestedAt, events.findLast(e => e.type === "update").recordedAt)
+        assert.equal((await pickup()).code, 0)
+        const attempt = (await readLaneEvents(repo, "a")).findLast(e => e.type === "review-attempt")
+        assert.equal(attempt.details.requestId, fresh.requestId)
+        const verdict = await btrain(["handoff", "resolve", "--lane", "a", "--summary", "checked new head"], peer)
+        assert.equal(verdict.code, 0, verdict.stderr)
+      })
+    })
+  }
+
+  it("retries a stale idle review repin in a single-handoff repository", async () => {
+    await withRepo(async ({ repo, home, headA }) => {
+      const submit = (...args) => btrain(["handoff", "update", "--status", "needs-review",
+        "--base", "main", "--no-dispatch", ...REVIEW_CONTEXT, ...args], { cwd: repo, home })
+      assert.equal((await submit()).code, 0)
+      const advance = async n => {
+        await commit(repo, "export const feature = " + n + "\n")
+        await git(repo, "commit", "--amend", "-qm", "advance\n\nBtrain-Agent: alpha")
+        return git(repo, "rev-parse", "HEAD")
+      }
+      const stale = await advance(2)
+      const tip = await advance(3)
+      assert.notEqual((await submit("--head", stale)).code, 0)
+      assert.equal((await laneA(repo)).reviewHead, headA)
+      const retry = await submit("--head", tip)
+      assert.equal(retry.code, 0, retry.stderr)
+      const next = await advance(4)
+      const repeat = await submit("--head", next)
+      assert.equal(repeat.code, 0, repeat.stderr)
+      const requests = (await readLaneEvents(repo)).filter(e => e.type === "review-request")
+      assert.deepEqual(requests.map(e => e.details.head), [headA, tip, next])
+    }, { single: true })
+  })
+
   it("creates a PR after the assigned peer approves with a plain summary", async () => {
     await withRepo(async ({ repo, home, headA, baseSha }) => {
       await handOff(repo, home)

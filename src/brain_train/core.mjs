@@ -83,7 +83,7 @@ import { needsReviewGateScope } from "./needs_review_gate.mjs"
 import { withReviewDispatch } from "./review/request.mjs"
 import { exited as groupExited } from "./review/request-lock.mjs"
 import { assertReviewerPublication, checkReviewerWrite, isReviewerChange, writeReviewDispatchAttempt } from "./review/dispatch-attempt.mjs"
-import { runAssignedReview, transitionReviewRequest, verdictAttempt, verifyAttempt, verifyManualVerdict } from "./review/continuity.mjs"
+import { reviewIsIdle, runAssignedReview, transitionReviewRequest, verdictAttempt, verifyAttempt, verifyManualVerdict } from "./review/continuity.mjs"
 import { getReviewPolicy } from "./review/review-config.mjs"
 import { collectReviewDoctorFindings } from "./review/doctor.mjs"
 import { prepareSameLabPeerRunner, freshReviewParentEnv } from "./review/fresh-session.mjs"
@@ -6441,6 +6441,29 @@ async function updateHandoff(repoRoot, updates, options = {}) {
       )
     }
 
+    let repin = options.eventType === "update" && existingCurrent.status === "needs-review" &&
+      nextCurrent.status === "needs-review" && existingCurrent.reviewHead !== nextCurrent.reviewHead
+    if (repin) {
+      const laneId = options.laneId || nextCurrent._laneId || ""
+      // An empty report-only comparison has no reviewable patch. Preserve
+      // its existing retry path without publishing any new authority.
+      const policy = await readProjectConfig(repoRoot)
+      const events = await readWorkflowEvents(repoRoot, config, laneId)
+      const eligible = await transitionReviewRequest({
+        repoRoot, laneId, config: policy, events,
+        lane: parseCurrentSection(nextContent, { includeDelegation: true }),
+        transition: { type: "update", laneId, actor: options.actorLabel, before: existingCurrent, after: nextCurrent },
+      })
+      if (!eligible && existingCurrent.reviewBase && existingCurrent.reviewHead === existingCurrent.reviewBase &&
+          existingCurrent.reviewer === nextCurrent.reviewer &&
+          resolveLoopRunner(existingCurrent.reviewer, policy, repoRoot, { peerReview: true }).reviewReport &&
+          reviewIsIdle(events)) repin = false
+      if (repin && !eligible) throw new BtrainError({
+        message: "Cannot replace the review request with this head.",
+        fix: "Check for an active reviewer and verify the owner commits on the recorded branch.",
+      })
+    }
+
     // Only unarchive at publication. A later event-log failure must leave
     // the committed packet live, consistent with acquireLocks.
     // Single-handoff updates have no registry mutex. Revalidate under the
@@ -6470,13 +6493,17 @@ async function updateHandoff(repoRoot, updates, options = {}) {
         after: nextCurrent,
         details: options.eventDetails || {},
       })
-      if (options.eventType === "update" && existingCurrent.status !== "needs-review" &&
+      if (options.eventType === "update" &&
+          (existingCurrent.status !== "needs-review" || repin) &&
           nextCurrent.status === "needs-review" && nextCurrent.reviewHead) {
         const laneId = options.laneId || nextCurrent._laneId || ""
         const request = await transitionReviewRequest({
           repoRoot, laneId, config: await readProjectConfig(repoRoot),
           lane: parseCurrentSection(nextContent, { includeDelegation: true }),
           events: await readWorkflowEvents(repoRoot, config, laneId),
+        })
+        if (repin && !request) throw new BtrainError({
+          message: "Review changed during publication. Reopen review from in-progress.",
         })
         if (request) await appendWorkflowEvent(repoRoot, config, request)
       }

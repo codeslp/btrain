@@ -98,19 +98,41 @@ function reviewAuthors(lane, events) {
   return [...authors]
 }
 
-// The caller still holds the handoff lock after persisting the transition.
+export function reviewIsIdle(events) {
+  return !pendingShutdown(events) && !activeAttempt(foldReviewRecord(events))
+}
+
+// A same-status owner update can replace an idle request. Keep the old
+// window on any ambiguity about who moved the branch or what was reviewed.
+async function ownerRepin(repoRoot, config, lane, events, binding, { before, actor }) {
+  const { owner, laneId, head, branch } = binding
+  if (actor !== owner || before.owner !== owner || before.reviewer !== lane.reviewer ||
+      before.headBranch !== branch || before.reviewHead === head ||
+      !/^[a-f0-9]{40}$/.test(before.reviewHead)) return false
+  const history = eventsSinceLastClaim(events)
+  const prior = history.findLast(e => e.type === "review-request")
+  const round = history.findLastIndex(e => e.after?.status === "needs-review" && e.before?.status !== "needs-review")
+  if (round < 0 || history.lastIndexOf(prior) <= round) return false
+  const request = prior?.details
+  const expected = bindingFor(repoRoot, config, { ...lane, reviewHead: before.reviewHead }, events, laneId)
+  if (!request?.requestId || request.by !== "btrain-system" || prior.actor !== owner || prior.laneId !== laneId ||
+      Object.entries(expected).some(([field, value]) => request[field] !== value)) return false
+  return agentAdvance(repoRoot, expected, head, owner)
+}
+
+// Under the handoff lock, preflight a proposed repin before writing it.
+// Actual publication always uses the persisted transition and fresh events.
 // An assigned runner can resume this request, while a notify reviewer has no
 // dispatcher that could otherwise create it. Publication opens no attempt.
-export async function transitionReviewRequest({ repoRoot, config, laneId, lane, events }) {
-  const transition = events.at(-1)
+export async function transitionReviewRequest({ repoRoot, config, laneId, lane, events, transition = events.at(-1) }) {
   if (transition?.type !== "update" || transition.laneId !== laneId ||
-      transition.before?.status === "needs-review" || transition.after?.status !== "needs-review" ||
+      transition.after?.status !== "needs-review" ||
       transition.after.reviewHead !== lane.reviewHead || !lane.owner || !lane.reviewer ||
       !listConfiguredAgents(config).some(name => identity(name) === identity(lane.reviewer)) ||
       !reviewerContext(lane, events, config, lane.reviewer) ||
-      !/^[a-f0-9]{40}$/.test(lane.reviewHead) || pendingShutdown(events) ||
-      activeAttempt(foldReviewRecord(events))) return null
+      !/^[a-f0-9]{40}$/.test(lane.reviewHead) || !reviewIsIdle(events)) return null
   const binding = bindingFor(repoRoot, config, lane, events, laneId)
+  if (transition.before?.status === "needs-review" && !await ownerRepin(repoRoot, config, lane, events, binding, transition)) return null
   if (!await matchesHead(repoRoot, binding)) return null
   const { otherLab, sameLab } = orderCandidates(config, { owner: lane.owner, authorHistory: reviewAuthors(lane, events) })
   return { type: "review-request", actor: lane.owner, laneId, details: {
@@ -549,17 +571,17 @@ export function launchCoordinatorWorker(executeLoopCliRunner, {
   }
 }
 
-// Attribution only keeps an attempt open. Neither evidence nor verdicts
-// may follow a changed tip. Require one linear chain and one trailer per commit.
-async function reviewerAdvance(repoRoot, binding, tip, reviewer) {
-  if (!binding.branch || binding.branch === "HEAD" || !tip || !reviewer) return false
+// Require a linear chain and one matching trailer per commit. Attribution
+// never carries evidence or a verdict across a changed tip.
+async function agentAdvance(repoRoot, binding, tip, agent) {
+  if (!binding.branch || binding.branch === "HEAD" || !tip || !agent) return false
   const format = "%H%x00%P%x00%(trailers:key=Btrain-Agent,valueonly,separator=%x00)"
   const { stdout } = await exec("git", ["log", "--no-show-signature", "--format=" + format,
     binding.head + ".." + tip], { cwd: repoRoot })
   let expected = tip
   for (const line of stdout.trimEnd().split("\n")) {
     const fields = line.split("\0")
-    if (fields.length !== 3 || fields[0] !== expected || identity(fields[2]) !== identity(reviewer)) return false
+    if (fields.length !== 3 || fields[0] !== expected || identity(fields[2]) !== identity(agent)) return false
     expected = fields[1]
   }
   return expected === binding.head
@@ -704,7 +726,7 @@ export async function runCoordinatorReviewRound({
           if (published.tier !== "other-lab" || latest.reviewer !== published.reviewer ||
               active.head !== binding.head || active.requestId !== requestId ||
               active.tier !== published.tier || start.actor !== latest.owner || start.details.head !== binding.head ||
-              !await reviewerAdvance(repoRoot, binding, tip, published.reviewer)) {
+              !await agentAdvance(repoRoot, binding, tip, published.reviewer)) {
             throw new Error("The review head changed. Request review of the current revision.")
           }
           if (await branchTip(repoRoot, binding) !== tip) throw changed
