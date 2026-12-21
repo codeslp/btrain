@@ -91,6 +91,50 @@ function canonicalRepoIdentity(value) {
   return raw.includes("/") ? stripGitSuffix(raw).toLowerCase() : ""
 }
 
+// An SSH remote's host can be an alias from ~/.ssh/config (`Host github-work`
+// with `HostName github.com`). The alias picks a key, but it names no
+// repository host, so GitHub never answers to it. `ssh -G` prints the
+// configuration ssh would use for a host without connecting, so the real host
+// comes from the same place ssh reads it. A host ssh cannot resolve, or one
+// that looks like an option, is kept as written.
+async function resolveSshHost(host) {
+  if (!host || host.startsWith("-")) return host
+  try {
+    const { stdout } = await execFileAsync("ssh", ["-G", "--", host], { timeout: 5000, maxBuffer: GH_MAX_BUFFER })
+    const match = /^hostname\s+(\S+)\s*$/m.exec(stdout)
+    return match ? match[1] : host
+  } catch {
+    return host
+  }
+}
+
+// The remote URL with its SSH host alias, if any, replaced by the host ssh
+// connects to. Other remotes are returned unchanged.
+export async function resolveSshRemoteUrl(url) {
+  const raw = String(url || "").trim()
+  const scpLike = /^([^@/\s]+)@([^:/\s]+):(.+)$/.exec(raw)
+  if (scpLike) {
+    return `${scpLike[1]}@${await resolveSshHost(scpLike[2])}:${scpLike[3]}`
+  }
+  if (/^(?:ssh|git\+ssh|ssh\+git):\/\//i.test(raw)) {
+    let parsed
+    try {
+      parsed = new URL(raw)
+    } catch {
+      return raw
+    }
+    const host = await resolveSshHost(parsed.hostname)
+    if (host !== parsed.hostname) parsed.hostname = host
+    return parsed.toString()
+  }
+  return raw
+}
+
+// The repository a remote URL names, with SSH host aliases resolved.
+async function remoteRepoIdentity(url) {
+  return canonicalRepoIdentity(await resolveSshRemoteUrl(url))
+}
+
 function laneEventLogPath(repoRoot, laneId = "") {
   const { eventsDir } = getRepoPaths(repoRoot)
   return path.join(eventsDir, laneId ? `lane-${laneId}.jsonl` : "repo.jsonl")
@@ -1243,7 +1287,7 @@ export async function resolvePushedHeadSha(repoRoot, branchName, expectedHeadTar
       const remoteUrl = remoteName
         ? await gitText(["remote", "get-url", remoteName], repoRoot).catch(() => "")
         : ""
-      if (normalizeRemoteTarget(remoteUrl) !== expected) {
+      if (normalizeRemoteTarget(await resolveSshRemoteUrl(remoteUrl)) !== expected) {
         continue
       }
     }
@@ -1321,7 +1365,7 @@ export async function resolveTargetBase(repoRoot, remote, baseRef) {
     gitText(["remote", "get-url", remote], repoRoot).catch(() => ""),
     fetchRemoteBranchSha(repoRoot, remote, baseRef),
   ])
-  return normalizePrTarget({ repo: canonicalRepoIdentity(url || remote), ref: baseRef, sha: baseSha })
+  return normalizePrTarget({ repo: url ? await remoteRepoIdentity(url) : canonicalRepoIdentity(remote), ref: baseRef, sha: baseSha })
 }
 
 // `host/owner/repo` is what `gh --repo` accepts. A `path:` identity is a
@@ -1539,7 +1583,7 @@ export async function resolvePrRepository(
   // repository, and gh keeps its own default, exactly as before.
   const remote = await resolveBaseRemote(repoRoot).catch(() => "")
   const resolved = named
-    || canonicalRepoIdentity(
+    || await remoteRepoIdentity(
       remote ? await gitText(["remote", "get-url", remote], repoRoot).catch(() => "") : "",
     )
   if (resolved && laneScoped && linked) {
@@ -1659,7 +1703,7 @@ export async function resolveBranchHeadRepository(repoRoot, branch) {
   if (!remote) return ""
   const urls = await gitText(["remote", "get-url", "--push", "--all", remote], repoRoot).catch(() => "")
   for (const url of urls.split("\n").map((value) => value.trim()).filter(Boolean)) {
-    const identity = canonicalRepoIdentity(url)
+    const identity = await remoteRepoIdentity(url)
     if (identity) return identity
   }
   return ""
@@ -1675,7 +1719,9 @@ async function localBranchIsPrHead(repoRoot, branchName, headRepo, headRefName) 
     if (!remote || rest.join("/") !== headRefName) continue
     const urlArgs = destination === "push" ? ["--push", "--all"] : []
     const urls = await gitText(["remote", "get-url", ...urlArgs, remote], repoRoot).catch(() => "")
-    if (urls.split("\n").some((url) => canonicalRepoIdentity(url) === headRepo)) return true
+    for (const url of urls.split("\n")) {
+      if (await remoteRepoIdentity(url) === headRepo) return true
+    }
   }
   return false
 }
@@ -2276,7 +2322,7 @@ export async function runPrCreate(repoRoot, options = {}) {
   const repoFlag = ghRepoFlagFor(targetBase?.repo)
   // Where the branch was actually published: `--push` yields the push URL
   // when one is configured and the fetch URL otherwise.
-  const headIdentity = canonicalRepoIdentity(
+  const headIdentity = await remoteRepoIdentity(
     await gitText(["remote", "get-url", "--push", headRemote], repoRoot).catch(() => ""),
   )
   const head = repoFlag ? prCreateHeadSpec(branch, headIdentity, targetBase?.repo) : branch
