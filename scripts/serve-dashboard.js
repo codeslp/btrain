@@ -64,6 +64,9 @@ function normalizeParagraphLines(value) {
 // prints (formatReviewLine in src/brain_train/review/record.mjs, which this
 // CommonJS script cannot import).
 function formatReviewLine(review, now = Date.now()) {
+  if (review?.lastReviewer) {
+    return `review tier: ${review.tier} · last attempt by ${review.lastReviewer} · fallback ${review.fallbackReason}`;
+  }
   if (!review || (!review.reviewer && !review.since)) {
     return '';
   }

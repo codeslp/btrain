@@ -565,7 +565,7 @@ describe("spec 023 invariants", () => {
   })
 
   describe("10. a same-lab review always has a recorded reason and the attempts that led to it, and shows its tier", () => {
-    it("in btrain handoff and btrain status", { skip: "WS5: the request loop (T028)" }, async () => { // btrain-allow: skipped-test
+    it("in btrain handoff and btrain status", async () => {
       const repo = await createReviewRepo({ reviewers: ["sameLab"], review: SHORT_REVIEW })
       await repo.scenario({ agents: { [AGENTS.sameLab.name]: [{ do: "handoff" }, { do: "silent", ms: 200 }, { do: "exit", code: 0 }] } })
       const update = await repo.btrain(needsReviewArgs(), { env: DISPATCH_ON })

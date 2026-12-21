@@ -149,7 +149,8 @@ with a TLC run, then the gate.
 - [ ] T028 [WS5] Add `test/review-request.test.mjs` with the fake runner and the fake clock: every WS5 test the plan lists. Invariants 1, 2, 3 and 13 run. The idle-request test verifies that status, handoff and locks never dispatch or reassign an hour-old request. Remove the remaining skips from invariants 4, 8, 9 and 10 after live wiring.
 - [x] WS6 partial · Record an unresponsive other-lab attempt's moved verdict once, surface pending reviews in the CLI, guard PR creation before push and creation, and serialize owner acknowledgment. See `test/review-late.test.mjs`. Same-head recovery still depends on WS5 system reassignment and cancellation under the writer lock.
   - [x] Verify that an hour-old idle request remains unchanged under status, handoff and locks. A same-head owner update also launches no worker.
-  - [ ] Enable invariants 4, 8 and 9 with foreground retries and invariant 10 with visible same-lab history after a worker exits.
+  - [x] Enable invariant 10. Show the current request’s last same-lab attempt and fallback reason after exit without suggesting the reviewer is still active. Preserve the reason on an assigned retry of the same reviewer and head.
+  - [ ] Enable invariants 4, 8 and 9 with foreground retries.
 - [ ] T029 [WS6] Write `src/brain_train/review/late.mjs`: a verdict from an attempt that ended `unresponsive` is applied, with a reassignment back to that reviewer, when the lane is still `needs-review` at the attempt's head. Otherwise it is recorded as `late-review` and no transition is applied.
 - [ ] T030 [WS6] Refuse `btrain pr create` in `runPrCreate` while a late request for changes is unacknowledged. Add `btrain handoff update --lane <id> --ack-late-review`, owner only, refused with any other change. Show an unacknowledged late review in `btrain handoff` and `btrain doctor`. Test each case the plan lists for WS6. Starts when PR #112 has merged.
 
