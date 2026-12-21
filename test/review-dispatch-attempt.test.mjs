@@ -17,7 +17,7 @@ import { setTimeout as delay } from "node:timers/promises"
 import { acquireRequestLock, exited, requestLockPath } from "../src/brain_train/review/request-lock.mjs"
 import { loadRunner } from "./helpers/review-core.mjs"
 import { execFileSync } from "node:child_process"
-import { bindingFor, launchCoordinatorWorker, runCoordinatorReviewRound, transitionReviewRequest } from "../src/brain_train/review/continuity.mjs"
+import { bindingFor, launchCoordinatorWorker, runAssignedReview, runCoordinatorReviewRound, transitionReviewRequest } from "../src/brain_train/review/continuity.mjs"
 import { ESCALATION_REASONS, runReviewRequest } from "../src/brain_train/review/request.mjs"
 import { foldReviewRecord } from "../src/brain_train/review/record.mjs"
 
@@ -675,6 +675,56 @@ describe("one automatic coordinator round", () => {
     assert.equal(launches[0].reviewer, same)
     assert.equal(events.at(-2).details.reason, "other-lab-unavailable")
   })
+
+  async function fallbackRetry(t) {
+    const { options, events, run, lane } = await branchFixture(t, fixture([OWNER, A, same]))
+    assert.equal((await run()).outcome, "same-lab-ended")
+    const fallback = events.at(-2).details
+    assert.equal(fallback.reason, "other-lab-unavailable")
+    assert.equal(fallback.changesReviewer, true)
+    const lock = { ...options.lock, nonce: "retry" }
+    const retry = () => runAssignedReview({
+      ...options, lane, lock, agentName: same, runner: options.resolveWorker(same),
+      timeoutMs: 45 * 60_000, onEvent() {},
+      publishAttempt: (details, validate) => writeReviewDispatchAttempt({
+        repoRoot: options.repoRoot, config: options.config, laneId: "a", lock, details,
+        expectedLastUpdated: lane.lastUpdated,
+      }, { ...options, validate }),
+      launch: async (state, { sameLabReview }) => {
+        assert.equal(sameLabReview, true)
+        assert.equal(state.reviewer, same)
+        assert.notEqual(state.attemptId, fallback.attemptId)
+        return "launched"
+      },
+    })
+    return { retry, fallback, events, lane }
+  }
+
+  it("allows an assigned retry after a bound same-lab reassignment", async t => {
+    const { retry, fallback, events } = await fallbackRetry(t)
+    assert.equal(await retry(), "launched")
+    assert.equal(events.at(-2).details.requestId, fallback.requestId)
+    assert.equal(events.at(-2).details.changesReviewer, false)
+  })
+
+  for (const drift of ["stamp", "request", "replayed request", "scope", "later assignment", "reason"]) {
+    it("refuses an assigned retry after fallback drift in " + drift, async t => {
+      const { retry, events, lane, fallback } = await fallbackRetry(t)
+      if (drift === "stamp") lane.lastUpdated = "owner update"
+      if (drift === "reason") fallback.reason = "assigned"
+      if (drift === "scope") events.find(e => e.type === "review-request").details.scope = "stale"
+      if (drift === "replayed request") events.push(structuredClone(events.find(e => e.type === "review-request")))
+      if (drift === "request") {
+        const previous = events.find(e => e.type === "review-request")
+        events.push({ ...previous, details: { ...previous.details, requestId: "next" } })
+      }
+      if (drift === "later assignment") {
+        events.push({ type: "update", before: { reviewer: same }, after: { reviewer: A } },
+          { type: "update", before: { reviewer: A }, after: { reviewer: same } })
+      }
+      await assert.rejects(retry(), /same-lab-review|publication is incomplete|worker changed/)
+    })
+  }
 
   it("uses the same prior authors at selection and publication, including the outgoing owner", async () => {
     const { run, events, launches } = fixture()

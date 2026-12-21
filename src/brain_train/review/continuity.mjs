@@ -160,7 +160,7 @@ function authorizedAssignment(assignment, receipt, laneId, actor) {
     identity(initiator) === identity(receipt.actor)
 }
 
-function requirePickupPermission({ config, actor, authors, laneId, events, request }) {
+function requirePickupPermission({ config, actor, authors, laneId, events, request, assignedLane }) {
   const { allowed, otherLab } = checkReviewerLab(config, { reviewer: actor, authorHistory: authors })
   if (allowed) return
   // Claim records the consumed ID. A reassignment spends its receipt immediately
@@ -174,7 +174,9 @@ function requirePickupPermission({ config, actor, authors, laneId, events, reque
     prior.details.requestId === request.requestId && prior.details.head === request.head &&
     prior.details.by === "btrain-system" && prior.details.opened === "dispatch" &&
     prior.details.tier === "same-lab" && prior.details.reason === FALLBACK_REASONS.OTHER_LAB_UNAVAILABLE &&
-    identity(prior.details.reviewer) === identity(actor)
+    identity(prior.details.reviewer) === identity(actor) &&
+    (!assignedLane || (assertReviewerPublication(assignedLane, events, laneId) === prior &&
+      events.findLastIndex(e => e.type === "review-request") < index))
   if (!override && !fallback) {
     const refusal = sameLabReviewerRefusal({ reviewer: actor, otherLab, laneId, command: "handoff" })
     throw new Error([refusal.message, refusal.reason, refusal.fix].join(" "))
@@ -441,7 +443,12 @@ function selectedWorker({ policy, binding, lane, history, laneId, attemptId, age
     // Only this coordinator's successful locked publication supplies selection.
     // A retained reviewer may have no reviewer-changing event in this round.
     if (selection?.reason !== FALLBACK_REASONS.OTHER_LAB_UNAVAILABLE) {
-      requirePickupPermission({ config: policy, actor: name, authors: context.authors, laneId, events: history, request })
+      // The fold calls the ID "id". Match the original requestId against the
+      // exact row 20 assignment still stamped on this lane before retrying.
+      if (source.details.by !== "btrain-system" ||
+          Object.entries(binding).some(([field, value]) => source.details[field] !== value)) throw changed
+      requirePickupPermission({ config: policy, actor: name, authors: context.authors, laneId,
+        events: history, request: source.details, assignedLane: lane })
     }
   }
   const worker = resolveWorker(name, policy)

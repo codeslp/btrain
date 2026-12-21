@@ -49,6 +49,7 @@ export function assertReviewerPublication(lane, events, laneId) {
       change.after.lastUpdated !== lane.lastUpdated || reviewerStamp(change.details) !== lane.lastUpdated) {
     throw new Error("Reviewer assignment publication is incomplete. Stop review and have the owner enter repair-needed with reason state-conflict.")
   }
+  return change
 }
 
 // This does not authorize a repair. It leaves the existing row 13 gate
