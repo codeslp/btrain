@@ -93,6 +93,11 @@ function fakeClaudeSource() {
   return `#!/usr/bin/env node
 const fs = require("node:fs")
 const { spawnSync } = require("node:child_process")
+if (process.argv[2] === "--version") {
+  if (process.env.PROBE_MARK) fs.appendFileSync(process.env.PROBE_MARK, "probe\\n")
+  console.log("claude 1.0")
+  process.exit(0)
+}
 const action = process.env.REVIEWER_ACTION || "resolve"
 if (action === "checkpoint") {
   const root = process.env.PROOF_ROOT
@@ -204,6 +209,7 @@ const SIGNAL_SAMPLES = path.resolve(path.dirname(fileURLToPath(import.meta.url))
 // output would wrongly find proof in text an agent could have written.
 function fakeFailingRunnerSource({ events = "", stderr = "", stdout = "" }) {
   return `#!/usr/bin/env node
+if (process.argv[2] === "--version") { console.log("codex 1.0"); process.exit(0) }
 process.stdout.write(${JSON.stringify(stdout)})
 process.stdout.write(${JSON.stringify(events)})
 process.stderr.write(${JSON.stringify(stderr)})
@@ -1554,6 +1560,53 @@ describe("lane-scope stripping keeps pace with the runner env", () => {
 
   // The automatic backup has to be worth having: a healthy reviewer the lane
   // can name finishes the review, and no fallback is granted at all.
+  for (const action of ["resolve", "request-changes", "fail", "hang"]) {
+    it("supervises an available assigned foreground reviewer: " + action,
+      { skip: process.platform === "win32", timeout: 45000 }, async () => {
+        const { tmpDir } = await setupRepo()
+        try {
+          await exec("git", ["-C", tmpDir, "add", "src"])
+          await exec("git", ["-C", tmpDir, "commit", "-qm", "base"])
+          const args = needsReviewArgs(tmpDir, { base: "HEAD" })
+          if (action === "hang") args[args.indexOf("--timeout") + 1] = "2"
+          const mark = path.join(tmpDir, "probe")
+          const result = await runBtrain(args, tmpDir, { PROBE_MARK: mark, REVIEWER_ACTION: action })
+          assert.equal(await fs.readFile(mark, "utf8"), "probe\n")
+          const events = await readLaneEvents(tmpDir, "a")
+          const attempts = events.filter(event => event.type === "review-attempt")
+          assert.equal(attempts.length, 1, result.stderr)
+          assert.equal(attempts[0].details.reviewer, "claude")
+          assert.equal(attempts[0].details.changesReviewer, false)
+          if (action === "fail" || action === "hang") {
+            assert.notEqual(result.code, 0)
+            assert.match(result.stderr, action === "hang" ? /Reviewer dispatch timed-out/ : /Reviewer dispatch failed/)
+            assert.equal(events.some(event => event.type === "resolve"), false)
+            assert.ok(events.some(event => event.type === "review-attempt-ended"))
+          } else {
+            assert.equal(result.code, 0, result.stderr)
+            assert.equal(events.findLast(event => event.type === action)?.actor, "claude")
+          }
+        } finally {
+          await rmDir(tmpDir)
+        }
+      })
+  }
+
+  it("keeps a real provider quota exit eligible for the healthy foreground backup",
+    { skip: process.platform === "win32", timeout: 45000 }, async () => {
+      const { tmpDir, baseSha } = await setupTwoReviewerRepo({ healthyBackup: true })
+      try {
+        const result = await runBtrain(needsReviewArgs(tmpDir, { base: baseSha }), tmpDir)
+        assert.equal(result.code, 0, result.stderr)
+        const events = await readLaneEvents(tmpDir, "a")
+        assert.deepEqual(events.filter(e => e.type === "reviewer-unavailable").map(e => e.details.agent), ["reviewer"])
+        assert.equal(events.findLast(e => e.type === "resolve")?.actor, "backup")
+        assert.equal(events.some(e => e.type === "local-review-fallback"), false)
+      } finally {
+        await rmDir(tmpDir)
+      }
+    })
+
   for (const action of ["resolve", "fail", "timeout", "slow probe"]) {
     it("coordinates a committed foreground review with a missing assigned CLI: " + action,
       { skip: process.platform === "win32", timeout: 45000 }, async () => {

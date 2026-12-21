@@ -11140,12 +11140,11 @@ async function runLoop({
         : null
       let dispatchResult
       try {
-        // A missing assigned CLI cannot report provider quota. Let the request
-        // coordinator independently probe and publish a replacement under this
-        // lease. A working assigned peer keeps the existing outage/report path.
+        // Committed foreground CLI reviews share one coordinator and lease.
+        // Only the original peer can contribute its own provider exit below.
         if (dispatchedReview && reviewLock && /^[a-f0-9]{40}$/.test(before.reviewHead) && !before.prNumber &&
             process.platform !== "win32" && runner.peerReview && !runner.reviewReport &&
-            getRunnerEntry(path.basename(runner.command)) && !await isExecutableAvailable(runner.command)) {
+            getRunnerEntry(path.basename(runner.command))) {
           let workerExit
           let selected
           let initial = true
@@ -11196,22 +11195,31 @@ async function runLoop({
           const expired = !selected && Date.now() >= deadline
           const status = outcome.outcome === "verdict" ? "completed"
             : expired || outcome.outcome === "timed-out" || workerExit?.status === "timed-out" ? "timed-out" : "failed"
-          if (selected) {
-            history.push({
-              round, ...selected, runnerType: "cli", status, exitCode: workerExit?.exitCode,
-              startedAt: workerExit?.startedAt, completedAt: workerExit?.completedAt, before, after: latest,
-            })
+          if (outcome.assignedFailure && selected?.agentName === agentName &&
+              workerExit?.status === "failed" && !workerExit.aborted && !workerExit.error &&
+              serializeCurrentState(latest) === beforeFingerprint && await reviewLock.stillHeld()) {
+            // Preserve the runner's separate provider channels. Neither a
+            // failed probe nor a replacement is evidence about this peer.
+            dispatchResult = workerExit
+          } else {
+            if (selected) {
+              history.push({
+                round, ...selected, runnerType: "cli", status, exitCode: workerExit?.exitCode,
+                startedAt: workerExit?.startedAt, completedAt: workerExit?.completedAt, before, after: latest,
+              })
+            }
+            return finishRound(status, outcome.reason || workerExit?.error?.message || outcome.outcome, latest)
           }
-          return finishRound(status, outcome.reason || workerExit?.error?.message || outcome.outcome, latest)
+        } else {
+          dispatchResult = await executeLoopCliRunner(agentName, runner, {
+            repoRoot,
+            laneId,
+            timeoutMs,
+            onEvent,
+            reviewState: before,
+            reviewLock, config,
+          })
         }
-        dispatchResult = await executeLoopCliRunner(agentName, runner, {
-          repoRoot,
-          laneId,
-          timeoutMs,
-          onEvent,
-          reviewState: before,
-          reviewLock, config,
-        })
       } catch (error) {
         onEvent(`loop error: ${error.message}`)
         return finishRound("failed", error.message, before)

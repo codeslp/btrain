@@ -814,6 +814,7 @@ export async function runCoordinatorReviewRound({
     })
   }
   let retained
+  let assignedFailure = false
   const writeEvent = event => underLock(async () => {
     const latest = await current()
     const history = await readEvents()
@@ -860,6 +861,12 @@ export async function runCoordinatorReviewRound({
     }
     if (!await lock.stillHeld() || lock.nonce !== nonce) throw changed
     await append({ ...event, laneId })
+    if (event.type === "review-attempt-ended" && published.reviewer === lane.reviewer &&
+        ["failed", "tool_unavailable", "policy_blocked"].includes(event.details.outcome) &&
+        !["launch-failed", "exit-unavailable", "branch-restored"].includes(event.details.detail)) {
+      await validate(latest, history)
+      assignedFailure = true
+    }
   })
   let handle
   let launchError
@@ -939,5 +946,8 @@ export async function runCoordinatorReviewRound({
   })
   if (outcome.outcome === "verdict") await handle?.finishVerdict?.()
   if (launchError) throw launchError
+  if (assignedFailure && !retained && ["attempts-done", "same-lab-ended"].includes(outcome.outcome)) {
+    return { ...outcome, assignedFailure }
+  }
   return retained || outcome
 }
