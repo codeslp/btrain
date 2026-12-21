@@ -667,8 +667,8 @@ describe("one automatic coordinator round", () => {
       const script = body => "#!/bin/sh\n" + 'echo "$# $1" >> checked\n' + body + "\n"
       const body = {
         nonzero: "exit 2",
-        timeout: "exec sleep 30",
-        "excess output": "yes version | head -c 1048576",
+        timeout: "sleep 30 & echo $! > child.pid; wait",
+        "excess output": "sleep 30 & echo $! > child.pid; yes version | head -c 1048576; wait",
       }[scenario] || "echo codex 1.0"
       if (scenario === "missing interpreter") await writeFile(command, "#!/missing-fixture-interpreter\n", { mode: 0o700 })
       else if (scenario !== "missing") await writeFile(command, script(body), { mode: 0o700 })
@@ -677,6 +677,12 @@ describe("one automatic coordinator round", () => {
       options.resolveWorker = name => ({ type: "cli", peerReview: true, command: name === A ? primary : backup,
         args: ["review", "never-pass-to-probe"] })
       const result = await run()
+      if (scenario === "timeout" || scenario === "excess output") {
+        const pid = Number(await readFile(join(options.repoRoot, "child.pid"), "utf8"))
+        assert.ok(Number.isSafeInteger(pid) && pid > 1)
+        t.after(() => { if (!exited(pid)) process.kill(pid, "SIGKILL") })
+        assert.ok(exited(pid), "version probe left a running child")
+      }
       const expected = ["present", "relative"].includes(scenario) ? [A] : scenario === "missing" ? [same] : []
       assert.deepEqual(launches.map(item => item.reviewer), expected)
       if (!expected.length) assert.equal(result.outcome, "escalation")
