@@ -152,9 +152,14 @@ const lane = process.env.BTRAIN_LANE || "a"
 const args = action === "request-changes"
   ? ["handoff", "request-changes", "--lane", lane, "--summary", "Needs a test", "--reason-code", "spec-mismatch", "--actor", "claude"]
   : ["handoff", "resolve", "--lane", lane, "--summary", "Looks good", "--actor", "claude"]
+// slow-verdict: the verdict command keeps working after it publishes the
+// lane's new status (REVIEWER_SLOW_EXIT is a preload that holds its exit).
+const verdictEnv = action === "slow-verdict"
+  ? { ...process.env, NODE_OPTIONS: ((process.env.NODE_OPTIONS || "") + " --require " + process.env.REVIEWER_SLOW_EXIT).trim() }
+  : process.env
 const result = spawnSync(process.execPath, [cli, ...args], {
   cwd: process.cwd(),
-  env: process.env,
+  env: verdictEnv,
   encoding: "utf8",
 })
 if (result.status) {
@@ -1040,6 +1045,30 @@ describe("needs-review reviewer dispatch", () => {
       assert.match(result.stdout, /Stopped the reviewer after its verdict/)
       assert.doesNotMatch(result.stdout, /timed out/i)
       assert.match(await readLane(tmpDir), /Status: ready-for-pr/)
+    } finally {
+      await rmDir(tmpDir)
+    }
+  })
+
+  it("lets a verdict command finish its work after it publishes the new status", async () => {
+    const { tmpDir } = await setupRepo()
+    try {
+      // The verdict process is still running when the lane changes: it
+      // holds its exit for 2.5 seconds, then records that it finished.
+      const preload = path.join(tmpDir, "slow-exit.cjs")
+      await fs.writeFile(preload, [
+        "process.on(\"exit\", () => {",
+        "  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 2500)",
+        "  require(\"node:fs\").writeFileSync(__filename + \".finished\", \"done\")",
+        "})",
+      ].join("\n"))
+      const result = await runBtrain(needsReviewArgs(tmpDir), tmpDir, {
+        REVIEWER_ACTION: "slow-verdict", REVIEWER_SLOW_EXIT: preload,
+      })
+      assert.equal(result.code, 0, result.stdout + result.stderr)
+      assert.match(await readLane(tmpDir), /Status: resolved/)
+      assert.equal(await fs.readFile(preload + ".finished", "utf8").catch(() => ""), "done",
+        "the reviewer was stopped before its verdict command returned")
     } finally {
       await rmDir(tmpDir)
     }

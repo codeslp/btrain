@@ -50,6 +50,7 @@ import {
   appendWorkflowEvent,
   detectCurrentAgent,
 } from "./core.mjs"
+import { markVerdictReturnedAtExit } from "./review/verdict-return.mjs"
 import { activityKindFor, recordReviewActivity } from "./review/activity.mjs"
 import { acknowledge, lateDecision, lateWarnings } from "./review/late.mjs"
 import { reviewRound, verifyAttempt } from "./review/continuity.mjs"
@@ -2334,6 +2335,7 @@ async function run() {
         ...options,
         onEvent: (line) => console.log(line),
       })
+      markVerdictReturnedAtExit()
       if (process.env.BTRAIN_PEER_REVIEW === "1") {
         console.log("Peer approval recorded. Review complete.")
         return
@@ -2356,6 +2358,7 @@ async function run() {
         ...options,
         onEvent: (line) => console.log(line),
       })
+      markVerdictReturnedAtExit()
       if (process.env.BTRAIN_PEER_REVIEW === "1") {
         console.log("Changes requested. Review complete.")
         return

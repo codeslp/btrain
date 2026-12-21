@@ -43,6 +43,7 @@ const inherited = new Set([
 const dispatchKeys = new Set([
   "BTRAIN_AGENT", "BRAIN_TRAIN_AGENT", "BTRAIN_LOOP_ACTIVE", "BTRAIN_PEER_REVIEW",
   "BTRAIN_PEER_REVIEW_ROUND", "BTRAIN_LANE", "BTRAIN_LANE_LOCKED", "BTRAIN_REPO",
+  "BTRAIN_VERDICT_DONE_FILE",
 ])
 
 function names(list = []) {

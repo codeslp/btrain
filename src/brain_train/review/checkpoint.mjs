@@ -6,6 +6,7 @@ import { exited } from "./request-lock.mjs"
 import path from "node:path"
 import { promisify } from "node:util"
 import { digest } from "./continuity.mjs"
+import { VERDICT_DONE_FILE_ENV } from "./verdict-return.mjs"
 
 const exec = promisify(execFile)
 const schema = 1
@@ -156,6 +157,9 @@ export async function runCheck({ repoRoot, home, argv, actor, fresh, transaction
   const env = { ...process.env }
   let command = argv
   delete env.BTRAIN_PEER_REVIEW_ROUND
+  // Per-run, like the round: it would change every fingerprint, and a check
+  // command is not a verdict command.
+  delete env[VERDICT_DONE_FILE_ENV]
   delete env.NODE_TEST_CONTEXT
   env.BTRAIN_REPO = cwd
   // Match this project's npm test environment for individual Node files.
