@@ -1566,6 +1566,21 @@ describe("lane-scope stripping keeps pace with the runner env", () => {
 
   // The automatic backup has to be worth having: a healthy reviewer the lane
   // can name finishes the review, and no fallback is granted at all.
+  it("keeps assigned foreground review usable with a defaulted fix limit", async () => {
+    const { tmpDir } = await setupRepo()
+    try {
+      await exec("git", ["-C", tmpDir, "add", "src"])
+      await exec("git", ["-C", tmpDir, "commit", "-qm", "base"])
+      await fs.appendFile(path.join(tmpDir, ".btrain", "project.toml"), "\n[review.fixes]\nmax_files = 0\n")
+      const result = await runBtrain(needsReviewArgs(tmpDir, { base: "HEAD" }), tmpDir)
+      assert.equal(result.code, 0, result.stderr)
+      const events = await readLaneEvents(tmpDir, "a")
+      assert.equal(events.findLast(e => e.type === "resolve")?.actor, "claude")
+    } finally {
+      await rmDir(tmpDir)
+    }
+  })
+
   for (const action of ["resolve", "request-changes", "fail", "hang", "slow version"]) {
     it("supervises an available assigned foreground reviewer: " + action,
       { skip: process.platform === "win32", timeout: 45000 }, async () => {

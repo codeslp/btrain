@@ -229,7 +229,8 @@ export async function runReviewRequest({
   // authorize crossing labs, even after a prior failed probe.
   const excluded = new Set()
   const eligible = name => !excluded.has(keyOf(name))
-  const nextSameLab = () => sameLab.find(name => eligible(name) && !probeFailedAt.has(keyOf(name)))
+  const canProbeSameLab = name => eligible(name) && !probeFailedAt.has(keyOf(name))
+  const nextSameLab = () => sameLab.find(canProbeSameLab)
   let probeRequestId
   // The start of the current pass over the other-lab list. A candidate is
   // untried in this pass when its last attempt or failed probe is older. The
@@ -670,7 +671,11 @@ export async function runReviewRequest({
         if (record.sameLabChangeRequests >= SAME_LAB_CHANGE_REQUEST_LIMIT) {
           return escalateSameLab(lane, record, writeEvent)
         }
-        const reviewer = nextSameLab()
+        // With no independent tier, keep an eligible explicit assignment.
+        // Cross-lab fallback still uses the order in the publication proof.
+        const assignedPeer = !otherLab.length && sameLab.find(name =>
+          keyOf(name) === keyOf(lane.reviewer) && canProbeSameLab(name))
+        const reviewer = assignedPeer || nextSameLab()
         if (!reviewer) return escalate(lane, record, ESCALATION_REASONS.NO_REVIEWER)
         if (!await available(reviewer)) continue
         const reason = otherLab.length === 0

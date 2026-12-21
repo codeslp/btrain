@@ -11155,7 +11155,7 @@ async function runLoop({
         // Only the original peer can contribute its own provider exit below.
         if (dispatchedReview && reviewLock && /^[a-f0-9]{40}$/.test(before.reviewHead) && !before.prNumber &&
             process.platform !== "win32" && runner.peerReview && !runner.reviewReport &&
-            getRunnerEntry(path.basename(runner.command))) {
+            !getReviewPolicy(config).errors.length && getRunnerEntry(path.basename(runner.command))) {
           let workerExit
           let selected
           let initial = true
