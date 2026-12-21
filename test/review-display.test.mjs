@@ -25,6 +25,13 @@ const T0 = "2026-11-26T10:00:00.000Z"
 const ev = (type, details, recordedAt = T0) => ({ type, laneId: "a", actor: "alpha", recordedAt, details })
 const attempt = (overrides = {}) => ev("review-attempt", { attemptId: "t1", requestId: "r1", reviewer: "beta", previousReviewer: "", reason: "", tier: "other-lab", head: "h", opened: "dispatch", by: "btrain-system", startedAt: T0, ...overrides })
 
+const sameLabExit = [
+  ev("review-request", { requestId: "r1", head: "h" }),
+  attempt({ tier: "same-lab", reason: "other-lab-unavailable" }),
+  ev("review-attempt-ended", { attemptId: "t1", outcome: "failed" }),
+]
+const lastReview = "review tier: same-lab · last attempt by beta · fallback other-lab-unavailable"
+
 describe("reviewSummary and formatReviewLine (review/record.mjs)", () => {
   it("is dispatched until pickup, then in-review from the pickup", () => {
     const dispatched = reviewSummary([attempt()], { status: "needs-review" })
@@ -47,6 +54,40 @@ describe("reviewSummary and formatReviewLine (review/record.mjs)", () => {
     assert.equal(summary.display, "needs-review")
     assert.equal(summary.reviewer, "")
     assert.equal(summary.since, null)
+  })
+
+  it("shows the last same-lab attempt without indicating a live reviewer", () => {
+    const summary = reviewSummary(sameLabExit, { status: "needs-review" })
+    assert.equal(summary.display, "needs-review")
+    assert.equal(summary.reviewer, "")
+    assert.equal(summary.since, null)
+    assert.equal(formatReviewLine(summary), lastReview)
+    assert.equal(formatReviewLine(reviewSummary(sameLabExit, { status: "resolved" })), "")
+  })
+
+  it("keeps the fallback reason on a retry of the assigned reviewer only", () => {
+    const retry = reviewer => reviewSummary([
+      ...sameLabExit,
+      attempt({ attemptId: "t2", tier: "same-lab", reason: "assigned", reviewer }),
+      ev("review-attempt-ended", { attemptId: "t2", outcome: "unresponsive" }),
+    ], { status: "needs-review" })
+    assert.equal(formatReviewLine(retry("beta")), lastReview)
+    assert.equal(retry("gamma").fallbackReason, "assigned")
+  })
+
+  it("does not carry a same-lab exit across supersession, verdict, request, tier or claim", () => {
+    const [request, start] = sameLabExit
+    const end = (outcome, attemptId = "t1") => ev("review-attempt-ended", { attemptId, outcome })
+    for (const events of [
+      [request, start, end("superseded")],
+      [request, start, ev("resolve", { attemptId: "t1" })],
+      [...sameLabExit, ev("review-request", { requestId: "r2", head: "h" })],
+      [...sameLabExit, attempt({ attemptId: "t2" }), end("failed", "t2")],
+      [...sameLabExit, ev("claim", {})],
+      [ev("review-request", { requestId: "r1", head: "another" }), start, end("failed")],
+    ]) {
+      assert.equal(formatReviewLine(reviewSummary(events, { status: "needs-review" })), "")
+    }
   })
 
   it("ignores events from before the last claim, and has no line without a review", () => {
@@ -149,7 +190,7 @@ describe("the display in btrain status and btrain handoff (spec 023 T011)", () =
 describe("the display in the dashboard (spec 023 T011)", () => {
   // The dashboard with a fake `btrain` on PATH that prints this lane under
   // review, picked up four minutes ago, by a same-lab fallback.
-  async function startDashboard(t) {
+  async function startDashboard(t, summary) {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), "btrain-dashboard-display-"))
     roots.push(root)
     const bin = path.join(root, "bin")
@@ -158,7 +199,7 @@ describe("the display in the dashboard (spec 023 T011)", () => {
     const statusJson = JSON.stringify([{
       name: "repo", path: root, current: { status: "needs-review" },
       lanes: [{ _laneId: "a", status: "needs-review", task: "change", owner: "alpha", reviewer: "beta", lockPaths: [],
-        review: { display: "in-review", reviewer: "beta", since: { kind: "picked up", at: pickedUpAt }, tier: "same-lab", fallbackReason: "no-other-lab-configured" } }],
+        review: summary ?? { display: "in-review", reviewer: "beta", since: { kind: "picked up", at: pickedUpAt }, tier: "same-lab", fallbackReason: "no-other-lab-configured" } }],
     }])
     await fs.writeFile(path.join(bin, "btrain"), `#!/bin/sh\ncat <<'JSON'\n${statusJson}\nJSON\n`, { mode: 0o755 })
     const port = 40000 + Math.floor(Math.random() * 20000)
@@ -185,6 +226,14 @@ describe("the display in the dashboard (spec 023 T011)", () => {
     assert.equal(lane.display, "in-review")
     assert.match(lane.review, /^review: in-review · reviewer beta · picked up 4m ago · tier same-lab · fallback no-other-lab-configured$/)
     assert.match(lane.fullText, /^Review: in-review · reviewer beta · picked up 4m ago · tier same-lab · fallback no-other-lab-configured$/m)
+  })
+
+  it("matches the CLI after a same-lab exit without a verdict", async t => {
+    const { get } = await startDashboard(t, reviewSummary(sameLabExit, { status: "needs-review" }))
+    const lane = JSON.parse(await get("/api/status")).lanes[0]
+    assert.equal(lane.display, "needs-review")
+    assert.equal(lane.review, lastReview)
+    assert.ok(lane.fullText.includes("R" + lastReview.slice(1)))
   })
 
   it("renders the display state on the visible card and indicator (codex-reviewer on c6aaa44)", async (t) => {

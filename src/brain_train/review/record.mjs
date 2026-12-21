@@ -164,7 +164,13 @@ export function foldReviewRecord(events, { status } = {}) {
         // same-lab attempt that keeps the reviewer has an empty reason and
         // keeps it. An other-lab attempt clears it.
         if (attempt.tier === "same-lab") {
-          if (attempt.reason) record.fallbackReason = attempt.reason
+          // "assigned" describes a retry, not why fallback was allowed.
+          const prior = record.attempts.at(-2)
+          const retry = attempt.reason === "assigned" && record.fallbackReason &&
+            record.request?.id && attempt.requestId === record.request.id && prior?.requestId === attempt.requestId &&
+            prior.head === attempt.head && prior.reviewer === attempt.reviewer && prior.tier === attempt.tier &&
+            prior.outcome && !["superseded", "verdict"].includes(prior.outcome)
+          if (attempt.reason && !retry) record.fallbackReason = attempt.reason
         } else {
           record.fallbackReason = ""
         }
@@ -318,7 +324,8 @@ export function unacknowledgedLateReviews(record) {
  * lane's review (spec 023 T011): `{ display, reviewer, since, tier,
  * fallbackReason }`. `display` is the display state, else the stored status;
  * `since` is `{ kind, at }` for the active attempt's dispatch or pickup, or
- * null. The stored status itself is never changed.
+ * null. An ended same-lab attempt can name a lastReviewer without
+ * indicating an active reviewer. The stored status itself is never changed.
  */
 export function reviewSummary(events, { status = "" } = {}) {
   const record = foldReviewRecord(events, { status })
@@ -333,6 +340,17 @@ export function reviewSummary(events, { status = "" } = {}) {
       fallbackReason: record.fallbackReason,
     }
   }
+  // Only the most recent attempt can explain the current tier. Never
+  // resurrect an earlier same-lab fallback after a replacement or repin.
+  const last = record.attempts.at(-1)
+  if (status === "needs-review" && record.request?.id && last?.requestId === record.request.id &&
+      record.request.head && last.head === record.request.head && last.tier === "same-lab" &&
+      last.reviewer && last.outcome && !["verdict", "superseded"].includes(last.outcome) && record.fallbackReason) {
+    return {
+      display, reviewer: "", since: null, lastReviewer: last.reviewer,
+      tier: last.tier, fallbackReason: record.fallbackReason,
+    }
+  }
   if (record.display === DISPLAY_STATES.CONFIRMING_FIX && record.fix?.pickedUpAt) {
     return { display, reviewer: "", since: { kind: "picked up", at: record.fix.pickedUpAt }, tier: "", fallbackReason: "" }
   }
@@ -345,6 +363,9 @@ export function reviewSummary(events, { status = "" } = {}) {
  * with ` · fallback <reason>` for a same-lab fallback.
  */
 export function formatReviewLine(summary, { now = Date.now() } = {}) {
+  if (summary?.lastReviewer) {
+    return `review tier: ${summary.tier} · last attempt by ${summary.lastReviewer} · fallback ${summary.fallbackReason}`
+  }
   if (!summary || (!summary.reviewer && !summary.since)) return ""
   const parts = [`review: ${summary.display}`]
   if (summary.reviewer) parts.push(`reviewer ${summary.reviewer}`)
