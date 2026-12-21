@@ -106,6 +106,7 @@ function planReviewActivity({ kind, agentName, lane, events, now }) {
  */
 export async function recordReviewActivity({
   laneId,
+  singleHandoff = false,
   kind,
   identity,
   attemptId,
@@ -116,7 +117,7 @@ export async function recordReviewActivity({
   appendEvent,
   now = () => new Date(),
 } = {}) {
-  if (!laneId || (kind !== "pickup" && kind !== "progress")) return NOTHING
+  if ((singleHandoff ? laneId !== "" : !laneId) || (kind !== "pickup" && kind !== "progress")) return NOTHING
   // One identity rule for a dispatched runner (BTRAIN_AGENT) and a session
   // started by hand (runtime hints): only a verified agent writes.
   if (identity?.status !== "verified" || !keyOf(identity.agentName)) return NOTHING

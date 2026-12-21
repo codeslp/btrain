@@ -111,6 +111,7 @@ import {
   getFeatureMapFromConfig,
   getNewRepoFeatureBase,
   getStorageMode,
+  singleHandoffPath,
   hasFeaturesTable,
   isFeatureEnabled,
   localizeStateText,
@@ -771,16 +772,17 @@ const ACTIVITY_STATUSES = new Set(["needs-review", "fix-confirmation"])
 async function recordLaneActivity(repoRoot, options, command, subcommand) {
   const laneId = typeof options.lane === "string" ? options.lane.trim() : ""
   const kind = activityKindFor(command, subcommand || "")
-  if (!laneId || !kind) return
+  if (!kind) return
   try {
     const config = await readProjectConfig(repoRoot)
-    const laneConfig = (getLaneConfigs(config) || []).find((lane) => lane.id === laneId)
-    if (!laneConfig) return
-    // Only the selected lane is read, never the others (lane isolation): its
-    // handoff file's Current section, the lane's status, owner, and reviewer.
-    const handoffPath = path.isAbsolute(laneConfig.handoffPath)
-      ? laneConfig.handoffPath
-      : path.resolve(resolveStateRoot(repoRoot), laneConfig.handoffPath)
+    const selectedPath = policy => {
+      const lanes = getLaneConfigs(policy)
+      if (!lanes) return options.lane === undefined ? singleHandoffPath(policy) : undefined
+      return laneId ? lanes.find(lane => lane.id === laneId)?.handoffPath : undefined
+    }
+    const selected = selectedPath(config)
+    if (!selected) return
+    const handoffPath = path.resolve(resolveStateRoot(repoRoot), selected)
     const readLane = async () => {
       try {
         return parseCurrentSection(await fs.readFile(handoffPath, "utf8"), { includeDelegation: true })
@@ -795,7 +797,7 @@ async function recordLaneActivity(repoRoot, options, command, subcommand) {
     if (dispatched ? !attemptId : process.env.BTRAIN_PEER_REVIEW_ROUND) return
     const identity = detectCurrentAgent(config)
     await recordReviewActivity({
-      laneId,
+      laneId, singleHandoff: !laneId,
       kind,
       identity,
       attemptId,
@@ -804,9 +806,8 @@ async function recordLaneActivity(repoRoot, options, command, subcommand) {
         readConfig: async () => {
           const fresh = await readProjectConfig(repoRoot)
           const current = detectCurrentAgent(fresh)
-          const selected = getLaneConfigs(fresh)?.find(lane => lane.id === laneId)
           if (current.status !== "verified" || current.agentName !== identity.agentName ||
-              selected?.handoffPath !== laneConfig.handoffPath) return null
+              selectedPath(fresh) !== selected) return null
           return fresh
         },
       },
