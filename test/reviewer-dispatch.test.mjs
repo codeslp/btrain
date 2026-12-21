@@ -1554,6 +1554,54 @@ describe("lane-scope stripping keeps pace with the runner env", () => {
 
   // The automatic backup has to be worth having: a healthy reviewer the lane
   // can name finishes the review, and no fallback is granted at all.
+  for (const action of ["resolve", "fail", "timeout", "slow probe"]) {
+    it("coordinates a committed foreground review with a missing assigned CLI: " + action,
+      { skip: process.platform === "win32", timeout: 45000 }, async () => {
+        const { tmpDir, baseSha, codexBin } = await setupTwoReviewerRepo({ healthyBackup: true })
+        try {
+          await fs.rm(codexBin)
+          const backup = path.join(tmpDir, "bin", "backup", "codex")
+          const source = fakeResolvingRunnerSource().replace('const { spawnSync }', `
+if (process.argv[2] === "--version") {
+  if ("${action}" === "slow probe") Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1500)
+  console.log("codex 1.0")
+  process.exit(0)
+}
+if (process.env.BTRAIN_AGENT !== "backup" || !process.env.BTRAIN_PEER_REVIEW_ROUND) process.exit(9)
+if ("${action}" === "fail") process.exit(1)
+if ("${action}" === "timeout") { setInterval(() => {}, 1000); return }
+const { spawnSync }`)
+          await writeExecutable(backup, source)
+          const args = needsReviewArgs(tmpDir, { base: baseSha })
+          if (action === "timeout") args[args.indexOf("--timeout") + 1] = "2"
+          if (action === "slow probe") args[args.indexOf("--timeout") + 1] = "1"
+          const result = await runBtrain(args, tmpDir)
+          const events = await readLaneEvents(tmpDir, "a")
+          const attempts = events.filter(event => event.type === "review-attempt")
+          if (action === "slow probe") {
+            assert.deepEqual(attempts, [])
+            assert.match(result.stderr, /Reviewer dispatch timed-out/)
+            return
+          }
+          assert.deepEqual(attempts.map(event => event.details.reviewer), ["backup"], result.stderr)
+          assert.equal(attempts[0].details.changesReviewer, true)
+          assert.equal(attempts[0].details.tier, "other-lab")
+          assert.equal(events.filter(event => event.type === "review-request").length, 1)
+          if (action === "resolve") {
+            assert.equal(result.code, 0, result.stderr)
+            assert.equal(events.findLast(event => event.type === "resolve")?.actor, "backup")
+          } else {
+            assert.notEqual(result.code, 0)
+            assert.match(result.stderr, action === "timeout" ? /Reviewer dispatch timed-out for backup/ : /Reviewer dispatch failed for backup/)
+            assert.equal(events.some(event => event.type === "resolve"), false)
+            assert.ok(events.some(event => event.type === "review-attempt-ended"))
+          }
+        } finally {
+          await rmDir(tmpDir)
+        }
+      })
+  }
+
   it("lets a healthy backup finish the review after the assigned peer runs out of usage", async () => {
     const { tmpDir, baseSha } = await setupTwoReviewerRepo({ quota: true, healthyBackup: true })
     try {
