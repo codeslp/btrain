@@ -11153,7 +11153,7 @@ async function runLoop({
       try {
         // Committed foreground CLI reviews share one coordinator and lease.
         // Only the original peer can contribute its own provider exit below.
-        if (dispatchedReview && reviewLock && /^[a-f0-9]{40}$/.test(before.reviewHead) && !before.prNumber &&
+        if (dispatchedReview && reviewLock && /^[a-f0-9]{40}$/.test(before.reviewHead) &&
             process.platform !== "win32" && runner.peerReview && !runner.reviewReport &&
             !getReviewPolicy(config).errors.length && getRunnerEntry(path.basename(runner.command))) {
           let workerExit

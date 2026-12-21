@@ -1622,6 +1622,63 @@ describe("lane-scope stripping keeps pace with the runner env", () => {
       })
   }
 
+  for (const linked of [true, false]) {
+    it(linked ? "accepts the linked foreground peer's verdict" : "escalates a foreground request without an available CLI",
+      { skip: process.platform === "win32", timeout: 45000 }, async () => {
+        const { tmpDir, claudeBin } = await setupRepo()
+        try {
+          await exec("git", ["-C", tmpDir, "add", "src"])
+          await exec("git", ["-C", tmpDir, "commit", "-qm", "base"])
+          const args = needsReviewArgs(tmpDir, { base: "HEAD" })
+          if (linked) {
+            args.push("--pr", "42")
+          } else {
+            await fs.rm(claudeBin)
+            await fs.appendFile(path.join(tmpDir, ".btrain", "project.toml"), '\n[review]\nother_lab_window = "1ms"\n')
+          }
+          const result = await runBtrain(args, tmpDir)
+          const events = await readLaneEvents(tmpDir, "a")
+          if (linked) {
+            assert.equal(result.code, 0, result.stderr)
+            assert.equal(events.findLast(e => e.type === "resolve")?.actor, "claude")
+          } else {
+            assert.equal(events.findLast(e => e.type === "review-escalation")?.details.reason, "no-reviewer", result.stderr)
+            assert.ok(!events.some(e => e.type === "review-attempt"))
+          }
+        } finally {
+          await rmDir(tmpDir)
+        }
+      })
+  }
+
+  for (const expired of [false, true]) {
+    it("keeps linked foreground reviews assigned on " + (expired ? "window expiry" : "quota failure"),
+      { skip: process.platform === "win32", timeout: 45000 }, async () => {
+        const { tmpDir, baseSha } = await setupTwoReviewerRepo({ healthyBackup: true })
+        try {
+          const log = path.join(tmpDir, "quota-log")
+          if (expired) await fs.appendFile(path.join(tmpDir, ".btrain", "project.toml"), 'other_lab_window = "1ms"\n')
+          const args = [...needsReviewArgs(tmpDir, { base: baseSha }), "--pr", "42"]
+          const result = await runBtrain(args, tmpDir, { QUOTA_LOG: log })
+          const events = await readLaneEvents(tmpDir, "a")
+          assert.ok(events.some(e => e.type === "review-request"), result.stderr)
+          assert.deepEqual(events.filter(e => e.type === "review-attempt").map(e => e.details.reviewer),
+            expired ? [] : ["reviewer"], result.stderr)
+          if (expired) {
+            assert.equal(events.findLast(e => e.type === "review-escalation")?.details.reason, "pr-linked")
+            await assert.rejects(fs.access(log), { code: "ENOENT" })
+          } else {
+            assert.notEqual(result.code, 0)
+            assert.equal(await fs.readFile(log, "utf8"), "run\n")
+            assert.deepEqual(events.filter(e => e.type === "reviewer-unavailable").map(e => e.details.agent), ["reviewer"])
+          }
+          assert.ok(!events.some(e => ["resolve", "local-review-fallback"].includes(e.type)))
+        } finally {
+          await rmDir(tmpDir)
+        }
+      })
+  }
+
   it("keeps a real provider quota exit eligible for the healthy foreground backup",
     { skip: process.platform === "win32", timeout: 45000 }, async () => {
       const { tmpDir, baseSha } = await setupTwoReviewerRepo({ healthyBackup: true })
