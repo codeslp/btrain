@@ -43,3 +43,13 @@ These checks assess the draft. The Pronto rehearsal tests synthetic evidence onl
 - [x] D binds eligible evidence to one claim without relaxing lane or peer authority.
 - [x] E requires local qualification and rollback before expanding managed use.
 - [x] F and G keep provider simulations and Pronto comparisons outside the local release gate.
+
+## Task breakdown
+
+[Implementation tasks](../028-context-scout-tasks.md) · The checks below concern planning only.
+
+- [x] B1 covers deterministic retrieval, profiles and the optional co-change experiment.
+- [x] C1 and C2 specify scoped follow-ups and change impact with direct and inferred evidence separated.
+- [x] E1 separates performance targets, offline evaluation and authorized outcome comparisons.
+- [x] H preserves CLI permissions and evidence parity for optional MCP use.
+- [x] Task IDs, story labels, phase order and parallel batches identify a local preview and independent release gate.

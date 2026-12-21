@@ -1,6 +1,6 @@
 # 028 — Local-first context-scout and optional research providers
 
-**Draft · 2026-12-21** · [Implementation plan](028-context-scout-implementation-plan.md) · [Quality checklist](checklists/028-context-scout.md)
+**Draft · 2026-12-21** · [Implementation plan](028-context-scout-implementation-plan.md) · [Tasks](028-context-scout-tasks.md) · [Quality checklist](checklists/028-context-scout.md)
 
 ## Decision
 
@@ -27,6 +27,8 @@ The [semantic search trial](../research/zvec-grep-evaluation.md) found policy wh
 4. **P2 · Project owner.** Adopt one approved regression example. An eligible writer sees why it applies. A second project sees nothing. Withdraw it and repeat the first task. The withdrawn suggestion disappears, including from previously saved views.
 5. **P1 · Investigator.** In a clean repository with no btrain configuration, investigate a failure without altering the checkout. Save explicitly, reopen in another session, then edit the cited file and observe stale support. Attach the permitted findings to a matching claim. Opening the review shows the same supported conclusions and no second search. A different project cannot attach the investigation.
 6. **P2 · Budget owner.** Simulate an interrupted subscription during a deep investigation. Work continues locally. The owner sees the reason and next eligible retry. Repeated requests during suspension spend nothing.
+7. **P1 · Change author.** Starting with a proposed diff, discover a related requirement and an overlooked regression test. Inspect the path from the changed symbol to each finding. A file that merely changed alongside it remains a lead. Missing history leaves a visible gap.
+8. **P2 · Agent integrator.** Ask the same permitted question through the command and an optional agent interface. Compare the cited evidence and gaps. A denied path stays denied in both.
 
 ## Responsibilities
 
@@ -139,6 +141,20 @@ After confirmed quota exhaustion, suspend the affected provider account and oper
 ### FR-13 — Establish the baseline before rollout
 
 Run the same frozen tasks through today's local workflow and the candidate with network access disabled. Use pre-task evidence, independent expected answers and the same verification checks. Compare in shadow first, keeping candidate observations out of agent prompts. Then allow project opt-in and a return to the previous workflow. Preserve disabled features and existing explicit provider choices during migration. No upgrade may enable new external access or increase spending limits.
+
+### FR-14 — Investigate locally and accept follow-ups
+
+The core produces repeatable findings without a model. An agent may interpret them, ask a follow-up and inspect missing evidence under the existing scope and limits. Reuse eligible support, retain prior questions and identify new gaps. No automatic escalation to a model. A follow-up cannot widen access, discard a conflict or renew a budget.
+
+Detect and combine generic Git, JavaScript/TypeScript, Python and spec-driven conventions by directory. Allow explicit overrides. Btrain conventions apply only in an authorized managed context. Unknown layouts keep generic discovery. Configuration discovered in the repository is data, never executable. Return equivalent authorized findings through the CLI, structured output and a later optional MCP interface.
+
+### FR-15 — Trace a change back to what it may affect
+
+Given a local comparison base, identify affected production code, callers, tests, requirements, documentation and locally evidenced incidents. Show each relation, source and uncertainty. Distinguish verified references from inferred relevance and historical association. Counts describe observed relationships only. Surface missing bases, partial analysis and stale graphs. Never interpret incomplete analysis as no risk. An impact report cannot run tests, grow locks, satisfy a gate or confer approval.
+
+### FR-16 — Qualify retrieval, investigation and outcomes separately
+
+Measure discovery accuracy and latency, then completeness, freshness and effort across a whole investigation. Both must run offline. Evaluate independently verified engineering outcomes separately with fixed inputs, model and reviewer conditions. Record each provider's incremental benefit and cost only in authorized comparisons. No benchmark authorizes paid work.
 
 ### Initial benchmark
 
