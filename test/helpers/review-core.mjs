@@ -13,6 +13,15 @@ export async function loadRunner(t = test) {
   await cp(join(repoRoot, "src"), join(root, "src"), { recursive: true })
   await symlink(join(repoRoot, "node_modules"), join(root, "node_modules"), "junction")
   const file = join(root, "src", "brain_train", "core.mjs")
-  await appendFile(file, "\nexport { buildLoopRunnerEnv, executeLoopCliRunner, normalizeLoopCliRunner }\n")
+  // Import the coordinator and lease from the same module graph as the writers.
+  await appendFile(file, `
+export {
+  buildLoopRunnerEnv, executeLoopCliRunner, normalizeLoopCliRunner, updateHandoff,
+  authorHistorySinceClaim, getConfiguredAgentNames, normalizeAgentName, readLaneState,
+  getLaneHandoffPath, resolveLoopRunner,
+}
+export { acquireRequestLock, requestLockPath } from "./review/request-lock.mjs"
+export { runCoordinatorReviewRound, withRecoveredReviewVerdict } from "./review/continuity.mjs"
+`)
   return import(pathToFileURL(file).href)
 }
