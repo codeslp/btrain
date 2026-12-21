@@ -4,6 +4,7 @@ import { applyTransition, TransitionRejection } from "../transitions.mjs"
 import { checkReviewerLab, orderCandidates, resolveAgentLab } from "./labs.mjs"
 import { getReviewPolicy } from "./review-config.mjs"
 import { checkPendingFallback, ESCALATION_REASONS, FALLBACK_REASONS, pendingShutdown } from "./request.mjs"
+import { lateRecoverySourceConsumed } from "./late.mjs"
 import { activeAttempt, eventsSinceLastClaim, foldReviewRecord } from "./record.mjs"
 
 export const REVIEW_SYSTEM_ACTOR = "btrain-system"
@@ -99,22 +100,34 @@ export function buildReviewAttemptPrecondition({
       throw new ReviewAttemptRefused()
     }
     const fallback = details.reason === FALLBACK_REASONS.OTHER_LAB_UNAVAILABLE
-    if (!changes && !fallback) return
+    const recovered = details.recoveredFrom !== undefined
+    if (recovered && details.reason !== FALLBACK_REASONS.OTHER_LAB_RECOVERED) throw new ReviewAttemptRefused()
+    if (!changes && !fallback && !recovered) return
     // Legacy headless requests can retain the recorded reviewer only.
     if (!head || (details.previousReviewer !== undefined && details.previousReviewer !== lane.reviewer)
       || (laneId !== undefined && request.laneId !== laneId)) throw new ReviewAttemptRefused()
     const authors = authorHistorySinceClaim(events, lane)
-    if (fallback) {
+    if (fallback || recovered) {
       const policy = validated?.policy
       if (!policy || !isDeepStrictEqual(policy.agents, config.agents) || !isDeepStrictEqual(policy.review, config.review)
         || validated.binding?.laneId !== laneId || validated.binding?.owner !== lane.owner
         || validated.binding?.head !== head || validated.binding?.branch !== request.details.branch
-        || lane.prNumber || pendingShutdown(events) || details.tier !== "same-lab"
-        || !checkPendingFallback(details, {
-          lock, record, request: request.details, binding: validated.binding,
-          policy: getReviewPolicy(policy),
-          candidates: orderCandidates(policy, { owner: lane.owner, authorHistory: [...authors] }),
-        })) throw new ReviewAttemptRefused()
+        || lane.prNumber || pendingShutdown(events)) throw new ReviewAttemptRefused()
+      if (recovered) {
+        const confirmed = validated.recovery
+        const history = eventsSinceLastClaim(events)
+        if (!changes || details.tier !== "other-lab" || !details.recoveredFrom || !lock?.nonce ||
+            confirmed?.sourceAttemptId !== details.recoveredFrom || confirmed.requestId !== details.requestId ||
+            key(confirmed.reviewer) !== next || confirmed.head !== head ||
+            lateRecoverySourceConsumed(history, details.recoveredFrom) ||
+            history.some(event => event.type === "review-attempt" && event.details?.nonce === lock.nonce)) {
+          throw new ReviewAttemptRefused()
+        }
+      } else if (details.tier !== "same-lab" || !checkPendingFallback(details, {
+        lock, record, request: request.details, binding: validated.binding,
+        policy: getReviewPolicy(policy),
+        candidates: orderCandidates(policy, { owner: lane.owner, authorHistory: [...authors] }),
+      })) throw new ReviewAttemptRefused()
       if (!changes) return
     }
     const lab = checkReviewerLab(config, {

@@ -336,6 +336,57 @@ async function checkLateSource(options, replacement) {
   })
 }
 
+function verdictCommand(resolveWorker, name, policy) {
+  const worker = resolveWorker(name, policy)
+  if (worker?.type === "cli" && worker.peerReview === true && !worker.reviewReport && !worker.fallback &&
+      typeof worker.command === "string" && getRunnerEntry(basename(worker.command))) return worker.command
+}
+
+// FR-6. Publish only the restored assignment. The ordinary verdict checks
+// still require the new attempt, its nonce and the new handoff timestamp.
+export async function restoreLateRecoveredReviewer(options) {
+  const { repoRoot, laneId, handoffPath, lock, readPolicy, readEvents, updateHandoff, resolveWorker,
+    getConfiguredAgentNames, authorHistorySinceClaim, normalizeAgentName, actor, round, verdict } = options
+  const refused = { ok: false, reason: ESCALATION_REASONS.REASSIGNMENT_REFUSED }
+  const file = requestLockPath(join(resolveStateRoot(repoRoot), ".btrain", "reviews"), laneId)
+  if (!holdsDispatchLease(lock, file) || !await lock.stillHeld()) return refused
+  const ctx = await lateCancellationContext(options)
+  if (!ctx || activeAttempt(ctx.record) || !ctx.record.request?.id || !round?.id) return refused
+  const { config, lane, events } = ctx
+  const source = eventsSinceLastClaim(events).find(e =>
+    e.type === "review-attempt" && e.details?.attemptId === round.id)?.details
+  if (!source || identity(source.reviewer) !== identity(actor) ||
+      identity(source.reviewer) === identity(lane.reviewer)) return refused
+  const runner = verdictCommand(resolveWorker, source.reviewer, config)
+  if (!runner || runner !== source.runner) return refused
+
+  // updateHandoff owns the only writer lock. Never reuse an earlier probe.
+  const validate = async (latest, history) => {
+    const live = await lateCancellationContext({
+      repoRoot, laneId, readPolicy, readLane: async () => latest, readEvents: async () => history,
+    })
+    if (!live || !holdsDispatchLease(lock, file) ||
+        verdictCommand(resolveWorker, source.reviewer, live.config) !== runner) return null
+    const start = eventsSinceLastClaim(history).find(e =>
+      e.type === "review-attempt" && e.details?.attemptId === round.id)
+    if (!isDeepStrictEqual(start?.details, source)) return null
+    const recovery = await confirmLateCancellation({ ...live, signal: { actor, round, verdict } })
+    if (!recovery || !holdsDispatchLease(lock, file) || !await lock.stillHeld()) return null
+    return { policy: live.config, binding: bindingFor(repoRoot, live.config, latest, history, laneId), recovery }
+  }
+  const details = {
+    attemptId: randomUUID(), requestId: ctx.record.request.id, head: ctx.record.request.head,
+    reviewer: source.reviewer, previousReviewer: lane.reviewer, changesReviewer: true,
+    reason: FALLBACK_REASONS.OTHER_LAB_RECOVERED, tier: "other-lab",
+    recoveredFrom: round.id, startedAt: new Date().toISOString(),
+  }
+  const result = await writeReviewDispatchAttempt({
+    repoRoot, config, laneId, handoffPath, lock, expectedLastUpdated: lane.lastUpdated, details, runner,
+  }, { updateHandoff, readEvents, validate, getConfiguredAgentNames, authorHistorySinceClaim, normalizeAgentName })
+  if (!result.ok || !holdsDispatchLease(lock, file) || !await lock.stillHeld()) return refused
+  return { ok: true, attemptId: details.attemptId, reviewer: source.reviewer, sourceAttemptId: round.id }
+}
+
 async function manualPickupEligibility({ repoRoot, config, lane, laneId, events, actor, record }) {
   if (!repoRoot || !config || lane?.status !== "needs-review" || !lane.owner ||
       !actor || identity(actor) !== identity(lane.reviewer) ||
@@ -1004,14 +1055,9 @@ export async function runCoordinatorReviewRound({
   let launchError
   // A report or notification is not a failed independent verdict attempt.
   const probed = new Map()
-  const verdictCommand = (name, policy) => {
-    const worker = resolveWorker(name, policy)
-    if (worker?.type === "cli" && worker.peerReview === true && !worker.reviewReport && !worker.fallback &&
-        typeof worker.command === "string" && getRunnerEntry(basename(worker.command))) return worker.command
-  }
   const probeCandidate = async name => {
     const policy = await readPolicy()
-    const command = verdictCommand(name, policy)
+    const command = verdictCommand(resolveWorker, name, policy)
     if (!command) return
     probed.set(name, command)
     if (probe) return probe(name)
@@ -1039,7 +1085,7 @@ export async function runCoordinatorReviewRound({
         const checked = await validate(latest, history)
         if (now() >= selectionDeadline || latest.reviewer !== (published?.reviewer ?? lane.reviewer)) throw changed
         for (const [name, command] of probed) {
-          if (verdictCommand(name, checked.policy) !== command) throw changed
+          if (verdictCommand(resolveWorker, name, checked.policy) !== command) throw changed
         }
         const live = resolveWorker(details.reviewer, checked.policy)
         const group = details.tier === "other-lab" ? candidates.otherLab : candidates.sameLab
