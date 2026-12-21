@@ -6358,7 +6358,7 @@ async function updateHandoff(repoRoot, updates, options = {}) {
       && (existingCurrent.status === "needs-review" || options.expectedAttempt || process.env.BTRAIN_PEER_REVIEW === "1")) {
       const laneId = options.laneId || ""
       const events = await readWorkflowEvents(repoRoot, config, laneId)
-      const current = verdictAttempt(events, existingCurrent, options.actorLabel)
+      const current = verdictAttempt(events, existingCurrent, options.actorLabel, laneId)
       if (current?.id !== options.expectedAttempt?.id || current?.pickup !== options.expectedAttempt?.pickup
         || current?.matches === false) {
         throw new Error("Review attempt changed while publishing. Recheck the lane before continuing.")
@@ -7566,7 +7566,7 @@ async function requestChangesHandoff(repoRoot, options) {
       : await readCurrentState(repoRoot)
 
   const expectedAttempt = existingCurrent.status === "needs-review"
-    ? verdictAttempt(await readWorkflowEvents(repoRoot, config, laneId), existingCurrent, resolvedActor) : undefined
+    ? verdictAttempt(await readWorkflowEvents(repoRoot, config, laneId), existingCurrent, resolvedActor, laneId) : undefined
   const validateRequestChanges = (source) => {
     validateDispatchedVerdict(source, resolvedActor)
     if (source.status !== "needs-review") {
@@ -7592,7 +7592,7 @@ async function requestChangesHandoff(repoRoot, options) {
     // spec 023 WS3: L15 is retired. A request for changes with no recorded
     // reviewer or no verified actor is refused by the gate (TransitionRejection).
     applyTransition(source, "handoff request-changes", {
-      attemptMatches: expectedAttempt?.matches,
+      laneId, attemptMatches: expectedAttempt?.matches,
       to: "changes-requested",
       actor: resolvedActor,
       reasonCode: reasonMetadata.reasonCode,
@@ -7823,7 +7823,7 @@ async function resolveHandoff(repoRoot, options) {
   }
 
   const expectedAttempt = existingCurrent.status === "needs-review"
-    ? verdictAttempt(await readWorkflowEvents(repoRoot, config, laneId), existingCurrent, resolvedActor) : undefined
+    ? verdictAttempt(await readWorkflowEvents(repoRoot, config, laneId), existingCurrent, resolvedActor, laneId) : undefined
   validateDispatchedVerdict(existingCurrent, resolvedActor)
   if (prFlow.enabled && existingCurrent.status === "ready-to-merge") {
     requirePrOwner(config, existingCurrent, {
@@ -7922,7 +7922,7 @@ async function resolveHandoff(repoRoot, options) {
         })
       }
       applyTransition(latestCurrent, "handoff resolve", {
-        attemptMatches: expectedAttempt?.matches,
+        laneId, attemptMatches: expectedAttempt?.matches,
         to: "ready-for-pr",
         actor: resolveActor,
         prFlowEnabled: true,
@@ -7995,7 +7995,7 @@ async function resolveHandoff(repoRoot, options) {
     }
     const terminalEvent = options.viaPrOutcome === true ? "pr-poll" : "handoff resolve"
     const terminalTransition = applyTransition(latestCurrent, terminalEvent, {
-      attemptMatches: expectedAttempt?.matches,
+      laneId, attemptMatches: expectedAttempt?.matches,
       to: "resolved",
       actor: resolveActor,
       prFlowEnabled: prFlow.enabled,

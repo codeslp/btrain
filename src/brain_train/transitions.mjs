@@ -455,7 +455,7 @@ export function applyTransition(state, event, input = {}) {
       rowId: candidate.id,
       message: "Cannot publish a verdict for an unmatched review attempt.",
       reason: "The open attempt must match the reviewer and the lane head.",
-      fix: "Run `btrain handoff --lane <id>` to check the current review.",
+      fix: `Run \`btrain handoff --lane ${input.laneId || "<id>"}\` to check the current review.`,
     })
   }
   if (legacyRowEnforced(candidate, current, input)) {
