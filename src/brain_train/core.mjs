@@ -80,7 +80,7 @@ import {
   collectClaimUnblockedContext,
 } from "./unblocked/context.mjs"
 import { needsReviewGateScope } from "./needs_review_gate.mjs"
-import { withReviewDispatch } from "./review/request.mjs"
+import { ESCALATION_REASONS, withReviewDispatch } from "./review/request.mjs"
 import { exited as groupExited } from "./review/request-lock.mjs"
 import { assertReviewerPublication, checkReviewerWrite, isReviewerChange, writeReviewDispatchAttempt } from "./review/dispatch-attempt.mjs"
 import { getRunnerEntry } from "./review/runner-table.mjs"
@@ -10716,7 +10716,7 @@ function classifyNeedsReviewDispatch(result, previousStatus = "needs-review") {
   if (finalStatus && finalStatus !== "needs-review") {
     return { status: "completed", finalStatus }
   }
-  if (["review-reported", "noop"].includes(result.status)) {
+  if (["review-reported", "review-escalated", "same-lab-ended", "noop"].includes(result.status)) {
     return { status: "completed", finalStatus }
   }
   if (result.status === "failed" || result.status === "timed-out") {
@@ -11135,9 +11135,9 @@ async function runLoop({
       // Read before the dispatch: a reviewer that answers may submit the
       // verdict in the same run, and the verdict retires the fallback, so
       // afterwards the log no longer says one was standing.
-      const standingFallback = before.status === "needs-review"
-        ? await (await import("./local_review.mjs")).readLocalReviewFallback(repoRoot, { laneId })
-        : null
+      const { standingFallback, retryOutage } = before.status === "needs-review"
+        ? await (await import("./local_review.mjs")).readReviewerRecovery(repoRoot, laneId)
+        : {}
       const reportExit = async (actor, result) => {
         emitLoopOutput(onEvent, result.streamedStdout ? "agent stdout (unparsed):" : "agent stdout:", result.stdout)
         emitLoopOutput(onEvent, result.streamedStderr ? "agent stderr (unparsed):" : "agent stderr:", result.stderr)
@@ -11150,11 +11150,10 @@ async function runLoop({
         }
       }
       let dispatchResult
-      const singleReview = !dispatchedReview && resolvedMaxRounds === 1
       // Keep interrupted reviews assigned unless a linked window must be checked.
-      const selectReviewer = dispatchedReview || (singleReview && (!recovering || before.prNumber))
+      const selectReviewer = dispatchedReview || before.prNumber || !(recovering || retryOutage)
       try {
-        // Committed foreground and single-round CLI reviews share a lease.
+        // Committed foreground and explicit CLI reviews share a lease.
         // Only the original peer can contribute its own provider exit below.
         if (selectReviewer && reviewLock && /^[a-f0-9]{40}$/.test(before.reviewHead) &&
             process.platform !== "win32" && runner.peerReview && !runner.reviewReport &&
@@ -11207,8 +11206,17 @@ async function runLoop({
           })
           const latest = await readLoopState()
           const expired = !selected && Date.now() >= deadline
+          // Only a settled request from this dispatch can return without a
+          // verdict. Failed launches and uncertain shutdowns stay failures.
+          const escalated = dispatchedReview && outcome.outcome === "escalation" &&
+            [ESCALATION_REASONS.NO_REVIEWER, ESCALATION_REASONS.SAME_LAB_LIMIT, ESCALATION_REASONS.PR_LINKED].includes(outcome.reason)
           const status = outcome.outcome === "verdict" ? "completed"
-            : expired || outcome.outcome === "timed-out" || workerExit?.status === "timed-out" ? "timed-out" : "failed"
+            : expired || outcome.outcome === "timed-out" || workerExit?.status === "timed-out" ? "timed-out"
+            : escalated && (!selected || workerExit?.status === "completed") ? "review-escalated"
+            : dispatchedReview && outcome.outcome === "same-lab-ended" && workerExit?.status === "completed" ? "same-lab-ended"
+            : "failed"
+          if (status === "review-escalated") onEvent("review escalation: " + outcome.reason)
+          if (status === "same-lab-ended") onEvent("same-lab review ended without a verdict")
           if (outcome.assignedFailure && selected?.agentName === agentName &&
               workerExit?.status === "failed" && !workerExit.aborted && !workerExit.error &&
               serializeCurrentState(latest) === beforeFingerprint && await reviewLock.stillHeld()) {
@@ -11223,7 +11231,7 @@ async function runLoop({
                 startedAt: workerExit?.startedAt, completedAt: workerExit?.completedAt, before, after: latest,
               })
             }
-            if (singleReview && outcome.outcome === "verdict") {
+            if (!dispatchedReview && outcome.outcome === "verdict") {
               emitLoopTransition(onEvent, before, latest)
               current = latest
               return
@@ -11257,6 +11265,8 @@ async function runLoop({
       // A backup that ran without a report finishes as an ordinary completed
       // dispatch, not as the failure its assigned peer's runner returned.
       let backupRan = false
+      let worker = { agentName, command: runner.displayCommand, before }
+      let workerStarted = roundStartedAt
 
       let transitionHandledAfterTimeout = false
       if (dispatchResult.status !== "completed") {
@@ -11305,7 +11315,7 @@ async function runLoop({
             return false
           }
           const outage = await local.driveReviewerOutage(repoRoot, config, {
-            allowBackup: !singleReview,
+            backupBudget: dispatchedReview ? Infinity : resolvedMaxRounds - round,
             laneId,
             lane: before,
             agent: agentName,
@@ -11319,9 +11329,29 @@ async function runLoop({
               // A backup's output is printed the way the assigned reviewer's
               // is: a review that only exists in a dropped stdout is no review.
               execute: async (candidate, candidateRunner, options) => {
-                const attempt = await executeLoopCliRunner(candidate, candidateRunner, {
-                  repoRoot, laneId, timeoutMs, onEvent, ...options, reviewLock, config,
-                })
+                // In an explicit loop a backup spends its own round. Save
+                // the previous exit before switching attribution to the backup.
+                if (!dispatchedReview) {
+                  history.push({
+                    round, ...worker, runnerType: "cli", status: dispatchResult.status,
+                    exitCode: dispatchResult.exitCode, startedAt: dispatchResult.startedAt,
+                    completedAt: dispatchResult.completedAt, after: options.reviewState,
+                  })
+                  round += 1
+                  worker = { agentName: candidate, command: candidateRunner.displayCommand, before: options.reviewState }
+                  workerStarted = Date.now()
+                  onEvent(`round ${round}/${resolvedMaxRounds}: backup ${candidate}`)
+                }
+                let attempt
+                try {
+                  attempt = await executeLoopCliRunner(candidate, candidateRunner, {
+                    repoRoot, laneId, timeoutMs, onEvent, ...options, reviewLock, config,
+                  })
+                } catch (error) {
+                  if (!dispatchedReview) dispatchResult = { status: "failed", error }
+                  throw error
+                }
+                if (!dispatchedReview) dispatchResult = attempt
                 emitLoopOutput(onEvent, attempt.streamedStdout
                   ? `${candidate} stdout (unparsed):` : `${candidate} stdout:`, attempt.stdout)
                 emitLoopOutput(onEvent, attempt.streamedStderr
@@ -11336,18 +11366,16 @@ async function runLoop({
             onEvent,
           })
           if (outage.verdict) {
-            emitLoopTransition(onEvent, before, outage.verdict)
+            emitLoopTransition(onEvent, worker.before, outage.verdict)
             history.push({
               round,
-              agentName,
+              ...worker,
               runnerType: "cli",
-              command: runner.displayCommand,
               status: "completed",
               runnerStatus: dispatchResult.status,
               exitCode: dispatchResult.exitCode,
               startedAt: dispatchResult.startedAt,
               completedAt: dispatchResult.completedAt,
-              before,
               after: outage.verdict,
             })
             current = outage.verdict
@@ -11373,18 +11401,16 @@ async function runLoop({
           // this round's outcome, handled below.
         } else if (dispatchResult.status === "timed-out" && handoffChanged) {
           onEvent(`runner timed out after the handoff changed; accepting the observed transition`)
-          emitLoopTransition(onEvent, before, failedCurrent)
+          emitLoopTransition(onEvent, worker.before, failedCurrent)
           history.push({
             round,
-            agentName,
+            ...worker,
             runnerType: "cli",
-            command: runner.displayCommand,
             status: "completed",
             runnerStatus: "timed-out",
             exitCode: dispatchResult.exitCode,
             startedAt: dispatchResult.startedAt,
             completedAt: dispatchResult.completedAt,
-            before,
             after: failedCurrent,
           })
           current = failedCurrent
@@ -11392,14 +11418,12 @@ async function runLoop({
         } else {
           history.push({
             round,
-            agentName,
+            ...worker,
             runnerType: "cli",
-            command: runner.displayCommand,
             status: dispatchResult.status,
             exitCode: dispatchResult.exitCode,
             startedAt: dispatchResult.startedAt,
             completedAt: dispatchResult.completedAt,
-            before,
             after: failedCurrent,
           })
           return finish({
@@ -11408,8 +11432,8 @@ async function runLoop({
             status: dispatchResult.status,
             stopReason:
               dispatchResult.status === "timed-out"
-                ? `Timed out running ${agentName}.`
-                : [`Runner failed for ${agentName}.`, dispatchResult.reviewPreparationError].filter(Boolean).join(" "),
+                ? `Timed out running ${worker.agentName}.`
+                : [`Runner failed for ${worker.agentName}.`, dispatchResult.reviewPreparationError].filter(Boolean).join(" "),
             initialCurrent: history[0]?.before || before,
             finalCurrent: failedCurrent,
             history,
@@ -11428,7 +11452,7 @@ async function runLoop({
         history.push({
           round, agentName: reported.agentName, runnerType: "cli", command: reported.command,
           status: "review-reported", exitCode: reported.result.exitCode, startedAt: reported.result.startedAt,
-          completedAt: reported.result.completedAt, before, after,
+          completedAt: reported.result.completedAt, before: worker.before, after,
         })
         return finish({
           repoName, repoRoot, status: "review-reported", stopReason,
@@ -11439,13 +11463,13 @@ async function runLoop({
 
       if (!transitionHandledAfterTimeout) {
         let nextCurrent = await readLoopState()
-        if (serializeCurrentState(nextCurrent) === beforeFingerprint) {
-          const elapsedMs = Date.now() - roundStartedAt
+        if (serializeCurrentState(nextCurrent) === serializeCurrentState(worker.before)) {
+          const elapsedMs = Date.now() - workerStarted
           const remainingMs = Math.max(0, timeoutMs - elapsedMs)
           onEvent(
             `handoff unchanged after process exit; waiting up to ${formatLoopSeconds(remainingMs)} for an external update...`,
           )
-          const waitResult = await waitForHandoffChange(readLoopState, beforeFingerprint, {
+          const waitResult = await waitForHandoffChange(readLoopState, serializeCurrentState(worker.before), {
             timeoutMs: remainingMs,
             pollIntervalMs,
           })
@@ -11455,21 +11479,19 @@ async function runLoop({
             onEvent(`final observed handoff: ${formatLoopState(nextCurrent)}`)
             history.push({
               round,
-              agentName,
+              ...worker,
               runnerType: "cli",
-              command: runner.displayCommand,
               status: "timed-out",
               exitCode: dispatchResult.exitCode,
               startedAt: dispatchResult.startedAt,
               completedAt: formatIsoTimestamp(),
-              before,
               after: nextCurrent,
             })
             return finish({
               repoName,
               repoRoot,
               status: "timed-out",
-              stopReason: `Timed out waiting for ${agentName} to update the handoff.`,
+              stopReason: `Timed out waiting for ${worker.agentName} to update the handoff.`,
               initialCurrent: history[0]?.before || before,
               finalCurrent: nextCurrent,
               history,
@@ -11480,17 +11502,15 @@ async function runLoop({
           }
         }
 
-        emitLoopTransition(onEvent, before, nextCurrent)
+        emitLoopTransition(onEvent, worker.before, nextCurrent)
         history.push({
           round,
-          agentName,
+          ...worker,
           runnerType: "cli",
-          command: runner.displayCommand,
           status: "completed",
           exitCode: dispatchResult.exitCode,
           startedAt: dispatchResult.startedAt,
           completedAt: dispatchResult.completedAt,
-          before,
           after: nextCurrent,
         })
         current = nextCurrent
