@@ -11,6 +11,7 @@ import { resolveStateRoot } from "../worktree.mjs"
 import { activeAttempt, foldReviewRecord, eventsSinceLastClaim } from "./record.mjs"
 import { authorLabs, checkReviewerLab, listConfiguredAgents, orderCandidates, resolveAgentLab, sameLabReviewerRefusal, tierOf } from "./labs.mjs"
 import { assertReviewerPublication, writeReviewDispatchAttempt } from "./dispatch-attempt.mjs"
+import { freshReviewParentEnv } from "./fresh-session.mjs"
 import { getRunnerEntry } from "./runner-table.mjs"
 import { getReviewPolicy } from "./review-config.mjs"
 import { escalateSameLab, ESCALATION_REASONS, expiredPickup, FALLBACK_REASONS, pendingShutdown, runReviewRequest, SAME_LAB_CHANGE_REQUEST_LIMIT } from "./request.mjs"
@@ -614,10 +615,16 @@ async function confirmMissingRunner(repoRoot, command) {
 
 // Launchers may fork a worker that inherits the output pipes. Stop the
 // entire probe group on timeout or overflow, and verify exit before selection.
-async function probeRunnerPresence(repoRoot, command, timeoutMs) {
+async function probeRunnerPresence(repoRoot, command, timeoutMs, solo) {
   if (process.platform === "win32") return
   const { probeArgs } = getRunnerEntry(basename(command))
+  // Version checks need no provider credentials or writer session. Respect
+  // the same deny list as a fresh review, including for other-lab probes.
+  const { PATH, HOME, TMPDIR, LANG } = process.env
+  const env = freshReviewParentEnv({ PATH, HOME, TMPDIR, LANG }, solo || {})
+  if (!env.PATH && !command.includes("/")) return
   const child = spawn(command, probeArgs, {
+    env,
     cwd: repoRoot, detached: true, stdio: ["ignore", "pipe", "pipe"],
   })
   let stopped = false
@@ -878,7 +885,8 @@ export async function runCoordinatorReviewRound({
         typeof worker.command === "string" && getRunnerEntry(basename(worker.command))) return worker.command
   }
   const probeCandidate = async name => {
-    const command = verdictCommand(name, await readPolicy())
+    const policy = await readPolicy()
+    const command = verdictCommand(name, policy)
     if (!command) return
     probed.set(name, command)
     if (probe) return probe(name)
@@ -886,7 +894,7 @@ export async function runCoordinatorReviewRound({
     // Keep paths with spaces intact and never pass the review prompt to a probe.
     const remaining = selectionDeadline - now()
     if (remaining <= 0) return
-    return probeRunnerPresence(repoRoot, command, Math.min(5000, remaining))
+    return probeRunnerPresence(repoRoot, command, Math.min(5000, remaining), policy.solo)
   }
   const outcome = await runReviewRequest({
     binding, candidates, policy: limits, extraSignals: limits.signals, lock, now, sleep, probe: probeCandidate, maxAttempts: 1,

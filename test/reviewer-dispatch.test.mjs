@@ -94,8 +94,9 @@ function fakeClaudeSource() {
 const fs = require("node:fs")
 const { spawnSync } = require("node:child_process")
 if (process.argv[2] === "--version") {
-  if (process.env.REVIEWER_ACTION === "slow version") Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 3000)
-  if (process.env.PROBE_MARK) fs.appendFileSync(process.env.PROBE_MARK, "probe\\n")
+  if (fs.existsSync("slow-version")) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 3000)
+  const inherited = ["WRITER_SESSION", "BTRAIN_AGENT", "BTRAIN_LANE", "FIXTURE_API_TOKEN"].some(k => k in process.env)
+  fs.appendFileSync("probe", inherited ? "unexpected environment" : "probe\\n")
   console.log("claude 1.0")
   process.exit(0)
 }
@@ -210,7 +211,8 @@ const SIGNAL_SAMPLES = path.resolve(path.dirname(fileURLToPath(import.meta.url))
 // output would wrongly find proof in text an agent could have written.
 function fakeFailingRunnerSource({ events = "", stderr = "", stdout = "" }) {
   return `#!/usr/bin/env node
-if (process.env.QUOTA_LOG) require("node:fs").appendFileSync(process.env.QUOTA_LOG, process.argv[2] === "--version" ? "probe\\n" : "run\\n")
+if (process.argv[2] === "--version") require("node:fs").appendFileSync("quota-log", "probe\\n")
+else if (process.env.QUOTA_LOG) require("node:fs").appendFileSync(process.env.QUOTA_LOG, "run\\n")
 if (process.argv[2] === "--version") { console.log("codex 1.0"); process.exit(0) }
 process.stdout.write(${JSON.stringify(stdout)})
 process.stdout.write(${JSON.stringify(events)})
@@ -1574,7 +1576,10 @@ describe("lane-scope stripping keeps pace with the runner env", () => {
           const args = needsReviewArgs(tmpDir, { base: "HEAD" })
           if (action === "hang" || action === "slow version") args[args.indexOf("--timeout") + 1] = "2"
           const mark = path.join(tmpDir, "probe")
-          const result = await runBtrain(args, tmpDir, { PROBE_MARK: mark, REVIEWER_ACTION: action })
+          if (action === "slow version") await fs.writeFile(path.join(tmpDir, "slow-version"), "")
+          const result = await runBtrain(args, tmpDir, {
+            WRITER_SESSION: "fixture", FIXTURE_API_TOKEN: "fixture", REVIEWER_ACTION: action,
+          })
           if (action === "slow version") {
             await assert.rejects(fs.access(mark), { code: "ENOENT" })
             assert.match(result.stderr, /Reviewer dispatch timed-out/)
