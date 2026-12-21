@@ -19,6 +19,7 @@ import {
 import { freshReviewParentEnv } from "./fresh-session.mjs"
 import { classifyProviderQuota, getRunnerEntry } from "./runner-table.mjs"
 import { getReviewPolicy } from "./review-config.mjs"
+import { VERDICT_RETURN_GRACE_MS } from "./verdict-return.mjs"
 import { escalateSameLab, ESCALATION_REASONS, expiredPickup, FALLBACK_REASONS, pendingShutdown, runReviewRequest, SAME_LAB_CHANGE_REQUEST_LIMIT } from "./request.mjs"
 
 const sameLabWarning = "Review escalation required after two same-lab requests for changes. Ask another lab or a human to review."
@@ -824,8 +825,9 @@ export function launchCoordinatorWorker(executeLoopCliRunner, {
     lastOutputAt: () => coordinator.lastOutputAt,
     tail: () => stderr,
     async finishVerdict() {
-      // Let the verdict command return, then stop any lingering provider.
-      const timer = setTimeout(abort, 1000)
+      // A streaming runner stops itself once the verdict command returns
+      // (verdict-return.mjs). Abort only as a backstop after that window.
+      const timer = setTimeout(abort, VERDICT_RETURN_GRACE_MS + 2000)
       try { await exit } finally { clearTimeout(timer) }
     },
   }

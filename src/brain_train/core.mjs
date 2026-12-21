@@ -1,6 +1,6 @@
 import { execFile, spawn } from "node:child_process"
 import { createHash, randomUUID } from "node:crypto"
-import { realpathSync } from "node:fs"
+import { existsSync, realpathSync } from "node:fs"
 import fs from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
@@ -84,6 +84,7 @@ import { ESCALATION_REASONS, withReviewDispatch } from "./review/request.mjs"
 import { exited as groupExited } from "./review/request-lock.mjs"
 import { assertReviewerPublication, checkReviewerWrite, isReviewerChange, writeReviewDispatchAttempt } from "./review/dispatch-attempt.mjs"
 import { getRunnerEntry } from "./review/runner-table.mjs"
+import { VERDICT_DONE_FILE_ENV, VERDICT_RETURN_GRACE_MS } from "./review/verdict-return.mjs"
 import { launchCoordinatorWorker, reviewIsIdle, runAssignedReview, runCoordinatorReviewRound, transitionReviewRequest, verdictAttempt, verifyAttempt, verifyManualVerdict } from "./review/continuity.mjs"
 import { getReviewPolicy } from "./review/review-config.mjs"
 import { collectReviewDoctorFindings } from "./review/doctor.mjs"
@@ -10041,9 +10042,11 @@ async function executeLoopCliRunnerWithStreaming(
   await reviewLock?.setWorker("starting")
   if (abortSignal?.aborted) return cancelled()
   if (!buffered) onEvent(`[${startedAt}] dispatch ${agentName}: ${runner.displayCommand}`)
+  const verdictDoneFile = reviewHandoffPath ? path.join(os.tmpdir(), `btrain-verdict-${randomUUID()}`) : ""
+  const env = buffered?.env ?? buildLoopRunnerEnv(agentName, laneId, repoRoot, runner.peerReview ? reviewState : undefined, { parentEnv })
   const child = spawn(runner.command, runner.args, {
     cwd: buffered?.cwd ?? repoRoot,
-    env: buffered?.env ?? buildLoopRunnerEnv(agentName, laneId, repoRoot, runner.peerReview ? reviewState : undefined, { parentEnv }),
+    env: verdictDoneFile ? { ...env, [VERDICT_DONE_FILE_ENV]: verdictDoneFile } : env,
     stdio: ["ignore", "pipe", "pipe"],
     // New process group so timeout can signal descendants, not just this child.
     detached: process.platform !== "win32",
@@ -10147,9 +10150,18 @@ async function executeLoopCliRunnerWithStreaming(
   let reviewPollHandle
   let exited = false
   if (reviewHandoffPath) {
+    let verdictSeenAt = null
     reviewPollHandle = setInterval(async () => {
-      const current = await readText(reviewHandoffPath).then(parseCurrentSection, () => null)
-      if (exited || timedOut || aborted || reviewStopHandle || !current || current.status === "needs-review") return
+      if (exited || timedOut || aborted || reviewStopHandle) return
+      if (verdictSeenAt === null) {
+        const current = await readText(reviewHandoffPath).then(parseCurrentSection, () => null)
+        if (!current || current.status === "needs-review") return
+        verdictSeenAt = Date.now()
+      }
+      // The new status is published before the verdict command finishes its
+      // lock release and cleanup. Never stop the group while it still runs.
+      if (!existsSync(verdictDoneFile) && Date.now() - verdictSeenAt < VERDICT_RETURN_GRACE_MS) return
+      if (exited || timedOut || aborted || reviewStopHandle) return
       clearInterval(reviewPollHandle)
       // Give the verdict command time to return its confirmation.
       reviewStopHandle = setTimeout(() => {
@@ -10167,6 +10179,7 @@ async function executeLoopCliRunnerWithStreaming(
   }
 
   const exitCode = await childClosed
+  if (verdictDoneFile) await fs.rm(verdictDoneFile, { force: true })
 
   if (abortSignal) {
     abortSignal.removeEventListener("abort", onAbort)
