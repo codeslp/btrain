@@ -11,7 +11,7 @@ import { resolveStateRoot } from "../worktree.mjs"
 import { activeAttempt, foldReviewRecord, eventsSinceLastClaim } from "./record.mjs"
 import { authorLabs, checkReviewerLab, listConfiguredAgents, orderCandidates, resolveAgentLab, sameLabReviewerRefusal, tierOf } from "./labs.mjs"
 import { assertReviewerPublication, writeReviewDispatchAttempt } from "./dispatch-attempt.mjs"
-import { lateDecision } from "./late.mjs"
+import { lateDecision, lateRecoveryCancelRequestEvent } from "./late.mjs"
 import { freshReviewParentEnv } from "./fresh-session.mjs"
 import { classifyProviderQuota, getRunnerEntry } from "./runner-table.mjs"
 import { getReviewPolicy } from "./review-config.mjs"
@@ -239,6 +239,82 @@ export function verifyLateRecovery(options) {
   return checkLateSource(options)
 }
 
+// Shared FR-6 cancellation checks for staging a CLI request and for
+// coordinator consumption under the replacement dispatch lease.
+async function confirmLateCancellation({
+  repoRoot, laneId, config, lane, events, record, signal, replacement,
+}) {
+  if (!signal) return null
+  const { actor, round, verdict } = signal
+  const request = currentReviewRequest({ repoRoot, config, lane, laneId, events, record })
+  if (!request || typeof actor !== "string" || !round?.id) return null
+  const history = eventsSinceLastClaim(events)
+  const source = history.find(e => e.type === "review-attempt" && e.details?.attemptId === round.id)
+  if (!source || !round.nonce || !round.updated || source.details.nonce !== round.nonce ||
+      source.after?.lastUpdated !== round.updated ||
+      lateDecision({ events, actor, laneId, round, verdict, head: request.head, lane }) !== "recover") return null
+  const reviewer = source.details.reviewer
+  const active = activeAttempt(record)
+  if (replacement ? active?.id !== replacement.id : active) return null
+  const latest = history.findLast(e => e.type === "review-attempt")
+  const candidates = orderCandidates(config, { owner: lane.owner, authorHistory: reviewAuthors(lane, events) })
+  if (replacement) {
+    const raw = latest.details
+    if (signal.requestId !== request.requestId || signal.replacementAttemptId !== active.id ||
+        active.requestId !== request.requestId || active.head !== request.head || active.reviewer !== lane.reviewer ||
+        raw.attemptId !== active.id || raw.opened !== "dispatch" ||
+        raw.schema !== 1 || raw.by !== "btrain-system" || latest.actor !== lane.owner || latest.laneId !== laneId ||
+        raw.tier !== "same-lab" || raw.lab !== resolveAgentLab(config, active.reviewer) ||
+        !candidates.sameLab.includes(active.reviewer) ||
+        history.filter(e => e.type === "review-attempt" && e.details?.attemptId === active.id).length !== 1 ||
+        typeof raw.nonce !== "string" || !raw.nonce) return null
+  }
+  if (source.details.lab !== resolveAgentLab(config, reviewer) || latest.details.requestId !== request.requestId ||
+      latest.details.head !== request.head || latest.after?.reviewHead !== request.head ||
+      latest.details.reviewer !== lane.reviewer || latest.after?.lastUpdated !== lane.lastUpdated ||
+      !candidates.otherLab.includes(reviewer) || !isDeepStrictEqual(candidates.otherLab, request.otherLab) ||
+      !isDeepStrictEqual(candidates.sameLab, request.sameLab) || !await matchesHead(repoRoot, request)) return null
+  return { sourceAttemptId: round.id, requestId: request.requestId, reviewer, head: request.head }
+}
+
+async function lateCancellationContext(options) {
+  const { repoRoot, laneId, readPolicy, readLane, readEvents } = options
+  const config = await readPolicy()
+  const lane = await readLane()
+  const events = await readEvents()
+  if (!config || getReviewPolicy(config).errors.length || lane?.status !== "needs-review" ||
+      !lane.owner || !lane.headBranch || lane.headBranch === "HEAD") return null
+  assertReviewerPublication(lane, events, laneId)
+  return { repoRoot, laneId, config, lane, events, record: foldReviewRecord(events) }
+}
+
+// Authenticated staging for a late reviewer cancellation request. The caller supplies the
+// verified actor. Acquire only the handoff lock to append this event.
+export async function stageLateCancellationRequest({
+  repoRoot, laneId, underLock, readPolicy, readLane, readEvents, append,
+  actor, round, verdict, replacementAttemptId,
+}) {
+  return underLock(async () => {
+    const ctx = await lateCancellationContext({ repoRoot, laneId, readPolicy, readLane, readEvents })
+    if (!ctx) return null
+    const active = activeAttempt(ctx.record)
+    if (!active || active.id !== replacementAttemptId || active.tier !== "same-lab") return null
+    const history = eventsSinceLastClaim(ctx.events)
+    if (history.some(e => e.type === "late-recovery-cancel-request" &&
+        e.details?.replacementAttemptId === replacementAttemptId)) return null
+    const signal = { actor, round, verdict, replacementAttemptId, requestId: active.requestId }
+    const confirmed = await confirmLateCancellation({ ...ctx, signal, replacement: active })
+    if (!confirmed) return null
+    const event = lateRecoveryCancelRequestEvent({
+      actor, laneId, sourceAttemptId: round.id, replacementAttemptId,
+      requestId: confirmed.requestId, verdict,
+    })
+    if (!event) return null
+    await append(event)
+    return confirmed
+  })
+}
+
 // Only the coordinator holding the active replacement's lease may request
 // cancellation. The idle path still requires a fresh, unused lease.
 async function checkLateSource(options, replacement) {
@@ -246,45 +322,17 @@ async function checkLateSource(options, replacement) {
   const file = requestLockPath(join(resolveStateRoot(repoRoot), ".btrain", "reviews"), laneId)
   if (!holdsDispatchLease(lock, file) || !await lock.stillHeld()) return null
   return underLock(async () => {
-    const config = await readPolicy()
-    const lane = await readLane()
-    const events = await readEvents()
-    if (!config || getReviewPolicy(config).errors.length || lane?.status !== "needs-review" ||
-        !lane.owner || !lane.headBranch || lane.headBranch === "HEAD") return null
-    assertReviewerPublication(lane, events, laneId)
-    const record = foldReviewRecord(events)
-    const active = activeAttempt(record)
-    if (replacement ? active?.id !== replacement.id : active) return null
-    const signal = replacement ? await options.readCancellationSignal(events) : options
-    if (!signal) return null
-    const { actor, round, verdict } = signal
-    const request = currentReviewRequest({ repoRoot, config, lane, laneId, events, record })
-    if (!request || typeof actor !== "string" || !round?.id) return null
-    const history = eventsSinceLastClaim(events)
-    const source = history.find(e => e.type === "review-attempt" && e.details?.attemptId === round.id)
-    if (!source || !round.nonce || !round.updated || source.details.nonce !== round.nonce ||
-        source.after?.lastUpdated !== round.updated ||
-        lateDecision({ events, actor, laneId, round, verdict, head: request.head, lane }) !== "recover") return null
-    const reviewer = source.details.reviewer
-    const latest = history.findLast(e => e.type === "review-attempt")
-    const candidates = orderCandidates(config, { owner: lane.owner, authorHistory: reviewAuthors(lane, events) })
+    const ctx = await lateCancellationContext({ repoRoot, laneId, readPolicy, readLane, readEvents })
+    if (!ctx) return null
+    const history = eventsSinceLastClaim(ctx.events)
     if (replacement) {
-      const raw = latest.details
-      if (signal.requestId !== request.requestId || signal.replacementAttemptId !== active.id ||
-          active.requestId !== request.requestId || active.head !== request.head || active.reviewer !== lane.reviewer ||
-          raw.attemptId !== active.id || raw.nonce !== lock.nonce || raw.opened !== "dispatch" ||
-          raw.schema !== 1 || raw.by !== "btrain-system" || latest.actor !== lane.owner || latest.laneId !== laneId ||
-          raw.tier !== "same-lab" || raw.lab !== resolveAgentLab(config, active.reviewer) ||
-          !candidates.sameLab.includes(active.reviewer) ||
-          history.filter(e => e.type === "review-attempt" && e.details?.attemptId === active.id).length !== 1) return null
+      const start = history.findLast(e => e.type === "review-attempt")?.details
+      if (start?.attemptId !== replacement.id || start.nonce !== lock.nonce) return null
     } else if (history.some(e => e.type === "review-attempt" && e.details?.nonce === lock.nonce)) return null
-    if (source.details.lab !== resolveAgentLab(config, reviewer) || latest.details.requestId !== request.requestId ||
-        latest.details.head !== request.head || latest.after?.reviewHead !== request.head ||
-        latest.details.reviewer !== lane.reviewer || latest.after?.lastUpdated !== lane.lastUpdated ||
-        !candidates.otherLab.includes(reviewer) || !isDeepStrictEqual(candidates.otherLab, request.otherLab) ||
-        !isDeepStrictEqual(candidates.sameLab, request.sameLab) || !await matchesHead(repoRoot, request) ||
-        !holdsDispatchLease(lock, file) || !await lock.stillHeld()) return null
-    return { sourceAttemptId: round.id, requestId: request.requestId, reviewer, head: request.head }
+    const signal = replacement ? await options.readCancellationSignal(ctx.events) : options
+    const result = await confirmLateCancellation({ ...ctx, signal, replacement })
+    if (!holdsDispatchLease(lock, file) || !await lock.stillHeld()) return null
+    return result
   })
 }
 
