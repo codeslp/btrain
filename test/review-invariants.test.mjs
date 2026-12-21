@@ -623,13 +623,15 @@ describe("spec 023 invariants", () => {
       assert.doesNotMatch(render(events), /fallback/i)
     })
 
-    it("distinguishes a manual peer resolve with no recorded attempt", async () => {
+    it("renders the recorded tier after a manual peer pickup", async () => {
       const { buildPrBody } = await import("../src/brain_train/pr-flow.mjs")
       const repo = await createReviewRepo({ prFlow: true, reviewers: ["otherLabA"] })
       const head = await repo.head()
       const update = await repo.btrain([...needsReviewArgs({ dispatch: false }), "--head", head])
       assert.equal(update.code, 0, update.stderr)
       const agent = AGENTS.otherLabA.name
+      const pickup = await repo.btrain(["handoff", "--lane", "a"], { agent })
+      assert.equal(pickup.code, 0, pickup.stderr)
       const result = await repo.btrain(["handoff", "resolve", "--lane", "a", "--actor", agent,
         "--summary", "Checked the change"], { agent })
       assert.equal(result.code, 0, result.stderr)
@@ -637,7 +639,7 @@ describe("spec 023 invariants", () => {
       const lane = events.findLast(event => event.type === "resolve").after
       assert.equal(lane.status, "ready-for-pr")
       const body = buildPrBody(lane, { events, head })
-      assert.match(body, /review tier: unrecorded/i)
+      assert.match(body, /review tier: other-lab/i)
       assert.doesNotMatch(body, /fallback reason|reviewer fix/i)
     })
 

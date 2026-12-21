@@ -783,18 +783,33 @@ async function recordLaneActivity(repoRoot, options, command, subcommand) {
       : path.resolve(resolveStateRoot(repoRoot), laneConfig.handoffPath)
     const readLane = async () => {
       try {
-        return parseCurrentSection(await fs.readFile(handoffPath, "utf8"))
+        return parseCurrentSection(await fs.readFile(handoffPath, "utf8"), { includeDelegation: true })
       } catch (error) {
         if (error?.code === "ENOENT") return null
         throw error
       }
     }
     if (!ACTIVITY_STATUSES.has((await readLane())?.status)) return
+    const dispatched = process.env.BTRAIN_PEER_REVIEW === "1"
+    const attemptId = reviewRound().id
+    if (dispatched ? !attemptId : process.env.BTRAIN_PEER_REVIEW_ROUND) return
+    const identity = detectCurrentAgent(config)
     await recordReviewActivity({
       laneId,
       kind,
-      identity: detectCurrentAgent(config),
-      attemptId: reviewRound().id,
+      identity,
+      attemptId,
+      manualPickup: dispatched ? undefined : {
+        repoRoot,
+        readConfig: async () => {
+          const fresh = await readProjectConfig(repoRoot)
+          const current = detectCurrentAgent(fresh)
+          const selected = getLaneConfigs(fresh)?.find(lane => lane.id === laneId)
+          if (current.status !== "verified" || current.agentName !== identity.agentName ||
+              selected?.handoffPath !== laneConfig.handoffPath) return null
+          return fresh
+        },
+      },
       // The lane's handoff lock, the one updateHandoff takes.
       withLaneLock: (fn) => withFileLock(`${handoffPath}.lock`, fn),
       readLane,

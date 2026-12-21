@@ -347,16 +347,23 @@ async function readLane(tmpDir) {
 }
 
 describe("needs-review reviewer dispatch", () => {
-  async function manualPickup(tmpDir, config) {
-    const { appendWorkflowEvent, checkHandoff } = await import("../src/brain_train/core.mjs")
-    const { recordReviewActivity } = await import("../src/brain_train/review/activity.mjs")
-    const pickup = await recordReviewActivity({
-      laneId: "a", kind: "pickup", identity: { status: "verified", agentName: "claude" },
-      manualPickup: { repoRoot: tmpDir, config }, withLaneLock: fn => fn(),
-      readLane: async () => (await checkHandoff(tmpDir, { laneId: "a" })).current,
-      readEvents: () => readLaneEvents(tmpDir, "a"), appendEvent: event => appendWorkflowEvent(tmpDir, config, event),
-    })
-    assert.equal(pickup.written, "review-pickup")
+  async function manualPickup(tmpDir) {
+    const args = ["handoff", "--lane", "a"]
+    const env = { BTRAIN_AGENT: "claude", BRAIN_TRAIN_AGENT: "claude" }
+    const pickups = async () => (await readLaneEvents(tmpDir, "a")).filter(e =>
+      e.type === "review-attempt" && e.details.opened === "pickup")
+    for (const stale of [{ BTRAIN_PEER_REVIEW: "1" }, { BTRAIN_PEER_REVIEW_ROUND: "old" }, { BTRAIN_AGENT: "owner" }]) {
+      await runBtrain(args, tmpDir, { ...env, ...stale })
+      assert.equal((await pickups()).length, 0)
+    }
+    for (let i = 0; i < 2; i++) {
+      const pickup = await runBtrain(args, tmpDir, env)
+      assert.equal(pickup.code, 0, pickup.stderr)
+      assert.equal((await pickups()).length, 1, pickup.stderr)
+    }
+    const events = await readLaneEvents(tmpDir, "a")
+    const id = (await pickups())[0].details.attemptId
+    assert.equal(events.filter(e => e.type === "review-pickup" && e.details.attemptId === id).length, 1)
   }
 
   it("does not publish a manual request for a detached revision away from the checkout", async () => {
@@ -405,7 +412,7 @@ describe("needs-review reviewer dispatch", () => {
         assert.equal(events.some(e => e.type === "review-attempt"), false)
         const repeat = await runBtrain(args, tmpDir)
         assert.equal(repeat.code, 0, repeat.stderr)
-        await manualPickup(tmpDir, config)
+        await manualPickup(tmpDir)
         const changes = await runBtrain(["handoff", "request-changes", "--lane", "a", "--summary", "Needs tests",
           "--reason-code", "spec-mismatch", "--actor", "claude"], tmpDir, { BTRAIN_AGENT: "claude" })
         assert.equal(changes.code, 0, changes.stderr)
@@ -457,20 +464,21 @@ describe("needs-review reviewer dispatch", () => {
     it("binds " + command + " to the current manual pickup", async () => {
       const { tmpDir } = await setupRepo()
       try {
-        const { readProjectConfig } = await import("../src/brain_train/core.mjs")
         await exec("git", ["-C", tmpDir, "add", "src"])
         await exec("git", ["-C", tmpDir, "commit", "-qm", "base"])
         const first = await runBtrain(needsReviewArgs(tmpDir, { base: "HEAD" }), tmpDir, { REVIEWER_ACTION: "fail" })
         assert.notEqual(first.code, 0)
-        const config = await readProjectConfig(tmpDir)
         const readEvents = () => readLaneEvents(tmpDir, "a")
         assert.equal((await readEvents()).filter(e => e.type === "review-request").length, 1)
-        await manualPickup(tmpDir, config)
-        const attempt = (await readEvents()).findLast(e => e.type === "review-attempt").details
-        assert.equal(attempt.opened, "pickup")
         const args = ["handoff", command, "--lane", "a", "--summary", "manual review"]
         if (command === "request-changes") args.push("--reason-code", "spec-mismatch")
         const env = { BTRAIN_AGENT: "claude", BRAIN_TRAIN_AGENT: "claude" }
+        const missing = await runBtrain(args, tmpDir, env)
+        assert.notEqual(missing.code, 0)
+        assert.match(missing.stderr, /btrain handoff --lane/)
+        await manualPickup(tmpDir)
+        const attempt = (await readEvents()).findLast(e => e.type === "review-attempt").details
+        assert.equal(attempt.opened, "pickup")
         const stale = await runBtrain(args, tmpDir, { ...env, BTRAIN_PEER_REVIEW_ROUND: "old" })
         assert.notEqual(stale.code, 0)
         assert.match(stale.stderr, /attempt ended or its inputs changed/)
@@ -1028,17 +1036,22 @@ console.log("APPROVED")
       assert.equal(traces.code, 0, traces.stderr)
       assert.match(traces.stdout, /\[pass\]/)
 
-      // The configured reviewer submits a verdict through the normal handoff command.
-      const resolve = await runBtrain(["handoff", "resolve", "--lane", "a", "--summary", "Reviewed independently"], tmpDir, { BTRAIN_AGENT: "floord-app-dev" })
-      assert.equal(resolve.code, 0, resolve.stderr)
+      // Observation confers no approval, and the moved head cannot be picked up.
+      const peer = { BTRAIN_AGENT: "floord-app-dev" }
+      const pickup = await runBtrain(["handoff", "--lane", "a"], tmpDir, peer)
+      assert.equal(pickup.code, 0, pickup.stderr)
+      assert.match(pickup.stderr, /review head changed/)
+      const resolve = await runBtrain(["handoff", "resolve", "--lane", "a", "--summary", "Reviewed independently"], tmpDir, peer)
+      assert.notEqual(resolve.code, 0)
+      assert.match(resolve.stderr, /unmatched review attempt/)
 
       const writerClaim = await runBtrain(
         [
-          "handoff", "claim", "--repo", tmpDir, "--lane", "a",
+          "handoff", "claim", "--repo", tmpDir, "--lane", "b",
           "--task", "Cursor writer dispatch",
           "--owner", "floord-app-dev",
           "--reviewer", "owner",
-          "--files", "src/feature.ts",
+          "--files", "src/writer.ts",
         ],
         tmpDir,
         { BTRAIN_AGENT: "floord-app-dev" },
@@ -1046,7 +1059,7 @@ console.log("APPROVED")
       assert.equal(writerClaim.code, 0, writerClaim.stderr)
       await setRunnerConfig(tmpDir, [`"owner" = "notify"`, `"floord-app-dev" = "${agentBin} -p"`])
       const preview = await runBtrain(
-        ["loop", "--repo", tmpDir, "--lane", "a", "--dry-run"],
+        ["loop", "--repo", tmpDir, "--lane", "b", "--dry-run"],
         tmpDir,
         { BTRAIN_AGENT: "floord-app-dev" },
       )

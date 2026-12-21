@@ -213,6 +213,7 @@ describe("review activity from the CLI, guarded paths (codex-reviewer on 3a9f33e
 
   it("takes no lock for a lane that is not under review (M9)", async () => {
     await withReviewLane(async ({ repo, home, signals, handoffLock, run }) => {
+      assert.equal((await run(["handoff", "--lane", "a"], "beta")).code, 0)
       // Move the lane out of review: request changes as the reviewer.
       const changes = await run(["handoff", "request-changes", "--lane", "a", "--summary", "needs a test", "--reason-code", "missing-verification"], "beta")
       assert.equal(changes.code, 0, changes.stderr)

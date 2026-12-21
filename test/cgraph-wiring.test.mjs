@@ -276,7 +276,7 @@ describe("cgraph adapter wiring", () => {
     assert.match(status.stdout, /advisory: lock_overlap — 1 overlapping lane detected for the claimed lock set\./)
     assert.match(status.stdout, /graph mode: shared-working/)
 
-    const handoff = await runCli(["handoff", "--repo", tmpDir], tmpDir, { BTRAIN_AGENT: "claude" })
+    const handoff = await runCli(["handoff", "--lane", "a", "--repo", tmpDir], tmpDir, { BTRAIN_AGENT: "claude" })
     assert.equal(handoff.code, 0, handoff.stderr)
     assert.match(handoff.stdout, /review packet:/)
     assert.match(handoff.stdout, /audit:/)

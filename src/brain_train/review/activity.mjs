@@ -21,8 +21,7 @@
 // Only `cli.mjs` calls it. Code that calls `checkHandoff` from inside btrain,
 // such as the startup snapshot, writes nothing.
 //
-// WS5 step 6 is opt-in. Until the host connects manual verdict binding,
-// calls without manualPickup continue to signal only existing attempts.
+// Only a manual session may open an attempt. Recheck policy under the lane lock.
 
 import { assertReviewerPublication } from "./dispatch-attempt.mjs"
 import { expiredPickup } from "./request.mjs"
@@ -129,9 +128,12 @@ export async function recordReviewActivity({
     if (attemptId && activeAttempt(foldReviewRecord(events))?.id !== attemptId) return NOTHING
     const at = now()
     let planned = planReviewActivity({ kind, agentName: identity.agentName, lane, events, now: at })
-    if (!planned && manualPickup && kind === "pickup" && !attemptId) {
+    if (!planned && manualPickup && kind === "pickup" && !attemptId &&
+        lane?.status === "needs-review" && keyOf(identity.agentName) === keyOf(lane.reviewer)) {
+      const config = manualPickup.readConfig ? await manualPickup.readConfig() : manualPickup.config
+      if (!config) return NOTHING
       const { openManualAttempt } = await import("./continuity.mjs")
-      const details = await openManualAttempt({ ...manualPickup, lane, laneId, readEvents, appendEvent, actor: identity.agentName, now: at })
+      const details = await openManualAttempt({ repoRoot: manualPickup.repoRoot, config, lane, laneId, readEvents, appendEvent, actor: identity.agentName, now: at })
       if (!details) return NOTHING
       planned = { type: "review-pickup", details: { attemptId: details.attemptId, at: details.startedAt } }
     }

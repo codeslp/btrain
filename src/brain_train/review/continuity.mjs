@@ -197,12 +197,13 @@ async function manualPickupEligibility({ repoRoot, config, lane, laneId, events,
   const history = eventsSinceLastClaim(events)
   const requested = history.findLast(e => e.type === "review-request")
   const request = requested?.details
+  const round = history.findLastIndex(e => e.after?.status === "needs-review" && e.before?.status !== "needs-review")
   if (!request?.requestId || requested.laneId !== laneId || pendingShutdown(events) ||
+      history.lastIndexOf(requested) <= round || requested.actor !== lane.owner || request.by !== "btrain-system" ||
       events.findLast(e => e.type === "claim")?.laneId !== laneId ||
       record.attempts.some(a => a.requestId === request.requestId && a.verdict) ||
       !/^[a-f0-9]{40}$/.test(request.head) || request.head !== lane.reviewHead ||
-      request.branch !== (lane.headBranch || "") ||
-      request.key !== bindingFor(repoRoot, config, lane, events, laneId).key) return null
+      Object.entries(bindingFor(repoRoot, config, lane, events, laneId)).some(([key, value]) => request[key] !== value)) return null
   const reviewer = reviewerContext(lane, events, config, actor)
   if (!reviewer) return null
   const { tier, authors } = reviewer
@@ -249,8 +250,13 @@ export function verdictAttempt(events, lane, actor) {
   const roundId = dispatched && reviewRound().id
   const id = pickupId || roundId || active?.id
   if (!id) {
-    const last = dispatched && eventsSinceLastClaim(events).findLast(e => e.type === "review-attempt")
-    if (!last?.details?.nonce) return undefined
+    const history = eventsSinceLastClaim(events)
+    const last = dispatched && history.findLast(e => e.type === "review-attempt")
+    // Manual pickup requires an explicit lane. A single-handoff repository
+    // has no lane selector and keeps its legacy verdict path.
+    const bound = lane.status === "needs-review" &&
+      history.some(e => e.type === "review-request" && e.laneId && e.details?.head)
+    if (!bound && !last?.details?.nonce && !process.env.BTRAIN_PEER_REVIEW_ROUND) return undefined
   }
   const matches = Boolean(id && active?.id === id && (!roundId || roundId === id)
     && lane.status === "needs-review" && identity(actor) && identity(active.reviewer) === identity(actor)

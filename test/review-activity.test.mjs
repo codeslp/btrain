@@ -297,7 +297,7 @@ describe("manual pickup under the handoff lock", () => {
       runners: { writer: "codex", peer: "claude", local: "notify", unknown: "notify" },
       labs: { writer: "openai", peer: "anthropic", local: "openai" } } }
     const events = [ev("claim", { after: { owner: "writer", reviewer } })]
-    const request = () => events.push(ev("review-request", { details: {
+    const request = () => events.push(ev("review-request", { actor: lane.owner, details: { by: "btrain-system",
       ...bindingFor(repoRoot, config, lane, events, "e"), requestId: "r" + events.length,
     } }))
     request()
@@ -512,7 +512,8 @@ describe("manual pickup under the handoff lock", () => {
 
   it("tracks the active reviewer, head and request for verdict transitions", async t => {
     const { lane, events, run } = await fixture(t)
-    assert.equal(verdictAttempt(events, lane, "peer"), undefined)
+    assert.equal(verdictAttempt(events.slice(0, 1), lane, "peer"), undefined)
+    assert.equal(verdictAttempt(events, lane, "peer").matches, false)
     await run()
     const { attemptId } = events.at(-2).details
     const check = (history = events, current = lane, actor = "peer") => verdictAttempt(history, current, actor)
@@ -926,6 +927,39 @@ describe("manual pickup under the handoff lock", () => {
       const { startedAt, deadline } = events.at(-2).details
       assert.equal(Date.parse(deadline) - Date.parse(startedAt), minutes * 60_000)
     }
+  })
+
+  it("uses fresh policy inside the lock and refuses stale or incomplete requests", async t => {
+    const { repoRoot, lane, config, events, run } = await fixture(t)
+    let locked = false
+    let reads = 0
+    const manualPickup = { repoRoot, config, readConfig: async () => {
+      assert.equal(locked, true)
+      reads++
+      return { ...config, review: { attempt_max: "12m" } }
+    } }
+    const withLaneLock = async fn => {
+      locked = true
+      try { return await fn() } finally { locked = false }
+    }
+    assert.equal((await run({ manualPickup, withLaneLock })).written, "")
+    assert.equal(reads, 1)
+    assert.equal((await run({ manualPickup: { repoRoot, config, readConfig: () => null } })).written, "")
+    const request = events[1]
+    for (const mutate of [
+      e => { e.actor = "peer" },
+      e => { e.details.by = "peer" },
+      e => { e.details.scope = "old" },
+    ]) {
+      events[1] = structuredClone(request)
+      mutate(events[1])
+      assert.equal((await run()).written, "")
+    }
+    events[1] = request
+    events.push(ev("update", { before: { status: "in-progress" }, after: { ...lane } }))
+    assert.equal((await run()).written, "")
+    assert.equal(verdictAttempt(events, lane, "peer").matches, false)
+    assert.equal(events.length, 3)
   })
 
   it("invalidates a binding after a policy change or a new claim", async t => {

@@ -4324,7 +4324,7 @@ async function validateNeedsReviewTransition(repoRoot, { laneId = "", base, revi
   }
 }
 
-function parseCurrentSection(content) {
+function parseCurrentSection(content, { includeDelegation = false } = {}) {
   const bounds = findSectionBounds(content, "Current")
   if (!bounds) {
     return { ...DEFAULT_CURRENT }
@@ -4379,6 +4379,7 @@ function parseCurrentSection(content) {
     }
   }
 
+  if (includeDelegation) current.delegationPacket = parseDelegationPacketSection(content)
   return current
 }
 
@@ -6477,7 +6478,7 @@ async function updateHandoff(repoRoot, updates, options = {}) {
         const laneId = options.laneId || nextCurrent._laneId || ""
         const request = await transitionReviewRequest({
           repoRoot, laneId, config: await readProjectConfig(repoRoot),
-          lane: { ...parseCurrentSection(nextContent), delegationPacket: parseDelegationPacketSection(nextContent) },
+          lane: parseCurrentSection(nextContent, { includeDelegation: true }),
           events: await readWorkflowEvents(repoRoot, config, laneId),
         })
         if (request) await appendWorkflowEvent(repoRoot, config, request)
