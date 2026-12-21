@@ -17,7 +17,7 @@ import { setTimeout as delay } from "node:timers/promises"
 import { acquireRequestLock, exited, requestLockPath } from "../src/brain_train/review/request-lock.mjs"
 import { loadRunner } from "./helpers/review-core.mjs"
 import { execFileSync } from "node:child_process"
-import { bindingFor, launchCoordinatorWorker, runAssignedReview, runCoordinatorReviewRound, transitionReviewRequest } from "../src/brain_train/review/continuity.mjs"
+import { verifyLateRecovery, bindingFor, launchCoordinatorWorker, runAssignedReview, runCoordinatorReviewRound, transitionReviewRequest } from "../src/brain_train/review/continuity.mjs"
 import { ESCALATION_REASONS, runReviewRequest } from "../src/brain_train/review/request.mjs"
 import { foldReviewRecord } from "../src/brain_train/review/record.mjs"
 
@@ -507,6 +507,98 @@ describe("one automatic coordinator round", () => {
     }
     return { ...world, base, git, advance }
   }
+
+  async function lateFixture(t, fallback = false) {
+    const world = await branchFixture(t)
+    const { events, options, run } = world
+    events[0].laneId = "a"
+    options.launch = async ({ signal }) => ({
+      exit: new Promise(resolve => signal.addEventListener("abort", () => resolve({ exitCode: 1 }), { once: true })),
+    })
+    assert.equal((await run()).outcome, "attempts-done")
+    assert.equal(events.at(-1).details.outcome, "unresponsive")
+    const start = events.find(e => e.type === "review-attempt")
+    const round = { id: start.details.attemptId, nonce: start.details.nonce, updated: start.after.lastUpdated }
+    if (fallback) {
+      await options.sleep(16 * 60_000)
+      options.lock.nonce = "replacement"
+      options.launch = async () => ({ exit: Promise.resolve({ exitCode: 0 }) })
+      assert.equal((await run()).outcome, "same-lab-ended")
+      assert.equal(world.lane.reviewer, same)
+    }
+    const lease = async lane => {
+      const file = requestLockPath(join(options.repoRoot, ".btrain", "reviews"), lane)
+      const lock = await acquireRequestLock(file, { serialize: (_, fn) => fn(), guardReviewGroup: true })
+      assert.ok(lock.acquired)
+      t.after(() => lock.release())
+      return lock
+    }
+    const lock = await lease("a")
+    const check = overrides => verifyLateRecovery({ ...options, lock, round, actor: B, verdict: "resolve", ...overrides })
+    return { ...world, lock, lease, check, round }
+  }
+
+  it("checks a late verdict against the named branch and original request without granting approval", async t => {
+    const { events, lane, check, round, advance, base } = await lateFixture(t)
+    const snapshot = structuredClone({ events, lane })
+    for (const verdict of ["resolve", "request-changes"]) {
+      assert.deepEqual(await check({ verdict }), {
+        sourceAttemptId: round.id, requestId: events[2].details.requestId, reviewer: B, head: base,
+      })
+    }
+    assert.deepEqual({ events, lane }, snapshot)
+    advance(["different tip"])
+    assert.equal(await check(), null)
+  })
+
+  it("rechecks the original peer after a same-lab fallback exited without a verdict", async t => {
+    const { events, lane, check, round } = await lateFixture(t, true)
+    assert.equal((await check()).sourceAttemptId, round.id)
+    assert.equal(lane.reviewer, same)
+    assert.equal(await check({ actor: A }), null)
+    assert.equal(await check({ verdict: "confirm-fix" }), null)
+    events.pop()
+    assert.equal(await check(), null)
+  })
+
+  it("reads policy, authors, scope and worker state inside the late recovery lock", async t => {
+    const { check, events, lane, options, round } = await lateFixture(t)
+    for (const change of [
+      w => { w.lane.prNumber = "12" },
+      w => { w.lane.lockedFiles = ["other"] },
+      w => { w.lane.reviewBase = "other" },
+      w => { w.lane.headBranch = "other" },
+      w => { w.lane.delegationPacket = { acceptance: ["new"] } },
+      w => { w.config.agents.labs[B] = "anthropic" },
+      w => { w.config.review = { reviewer_order: [B] } },
+      w => { w.events.push({ type: "update", after: { owner: B } }) },
+      w => { w.events[2].details.otherLab.reverse() },
+      w => { w.events[3].details.lab = "other" },
+      w => { w.events.push({ type: "update", before: { status: "in-progress" }, after: { status: "needs-review" } }) },
+      w => { w.events.push({ type: "late-review", details: { attemptId: round.id, verdict: "resolve" } }) },
+      w => { w.events.push({ type: "review-escalation", details: {
+        requestId: events[2].details.requestId, attemptId: round.id, reason: ESCALATION_REASONS.STOP_UNCONFIRMED,
+      } }) },
+      ...["other-lab", "same-lab"].map(tier => w => w.events.push({ type: "review-attempt",
+        details: { ...events[3].details, attemptId: "replacement", changesReviewer: false, tier, reviewer: tier === "same-lab" ? same : A } })),
+    ]) {
+      const w = structuredClone({ config: options.config, events, lane })
+      assert.equal(await check({
+        underLock: fn => options.underLock(() => { change(w); return fn() }),
+        readPolicy: async () => w.config, readLane: async () => w.lane, readEvents: async () => w.events,
+      }), null, String(change))
+    }
+  })
+
+  it("rejects lost, copied or different-lane leases for late recovery", async t => {
+    const { check, lease, lock, options } = await lateFixture(t)
+    assert.equal(await check({ lock: { ...lock } }), null)
+    assert.equal(await check({ lock: await lease("b") }), null)
+    assert.equal(await check({ readPolicy: async () => {
+      await lock.release()
+      return options.config
+    } }), null)
+  })
 
   const ownerCommits = ["first\n\nBtrain-Agent: CLAUDE", "second\n\nBtrain-Agent: claude"]
   for (const scenario of ["owner", "reverted", "further advance", "concurrent verdict", "unconfirmed", "reviewer", "mixed"]) {
