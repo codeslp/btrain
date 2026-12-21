@@ -100,8 +100,7 @@ function reviewAuthors(lane, events) {
 
 // A same-status owner update can replace an idle request. Keep the old
 // window on any ambiguity about who moved the branch or what was reviewed.
-async function ownerRepin(repoRoot, config, lane, events, binding) {
-  const { before, actor } = events.at(-1)
+async function ownerRepin(repoRoot, config, lane, events, binding, { before, actor }) {
   const { owner, laneId, head, branch } = binding
   if (actor !== owner || before.owner !== owner || before.reviewer !== lane.reviewer ||
       before.headBranch !== branch || before.reviewHead === head ||
@@ -117,11 +116,11 @@ async function ownerRepin(repoRoot, config, lane, events, binding) {
   return agentAdvance(repoRoot, expected, head, owner)
 }
 
-// The caller still holds the handoff lock after persisting the transition.
+// Under the handoff lock, preflight a proposed repin before writing it.
+// Actual publication always uses the persisted transition and fresh events.
 // An assigned runner can resume this request, while a notify reviewer has no
 // dispatcher that could otherwise create it. Publication opens no attempt.
-export async function transitionReviewRequest({ repoRoot, config, laneId, lane, events }) {
-  const transition = events.at(-1)
+export async function transitionReviewRequest({ repoRoot, config, laneId, lane, events, transition = events.at(-1) }) {
   if (transition?.type !== "update" || transition.laneId !== laneId ||
       transition.after?.status !== "needs-review" ||
       transition.after.reviewHead !== lane.reviewHead || !lane.owner || !lane.reviewer ||
@@ -130,7 +129,7 @@ export async function transitionReviewRequest({ repoRoot, config, laneId, lane, 
       !/^[a-f0-9]{40}$/.test(lane.reviewHead) || pendingShutdown(events) ||
       activeAttempt(foldReviewRecord(events))) return null
   const binding = bindingFor(repoRoot, config, lane, events, laneId)
-  if (transition.before?.status === "needs-review" && !await ownerRepin(repoRoot, config, lane, events, binding)) return null
+  if (transition.before?.status === "needs-review" && !await ownerRepin(repoRoot, config, lane, events, binding, transition)) return null
   if (!await matchesHead(repoRoot, binding)) return null
   const { otherLab, sameLab } = orderCandidates(config, { owner: lane.owner, authorHistory: reviewAuthors(lane, events) })
   return { type: "review-request", actor: lane.owner, laneId, details: {

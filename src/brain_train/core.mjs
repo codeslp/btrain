@@ -6441,6 +6441,22 @@ async function updateHandoff(repoRoot, updates, options = {}) {
       )
     }
 
+    const repin = options.eventType === "update" && existingCurrent.status === "needs-review" &&
+      nextCurrent.status === "needs-review" && existingCurrent.reviewHead !== nextCurrent.reviewHead
+    if (repin) {
+      const laneId = options.laneId || nextCurrent._laneId || ""
+      const eligible = await transitionReviewRequest({
+        repoRoot, laneId, config: await readProjectConfig(repoRoot),
+        lane: parseCurrentSection(nextContent, { includeDelegation: true }),
+        events: await readWorkflowEvents(repoRoot, config, laneId),
+        transition: { type: "update", laneId, actor: options.actorLabel, before: existingCurrent, after: nextCurrent },
+      })
+      if (!eligible) throw new BtrainError({
+        message: "Cannot replace the review request with this head.",
+        fix: "Check for an active reviewer and verify the owner commits on the recorded branch.",
+      })
+    }
+
     // Only unarchive at publication. A later event-log failure must leave
     // the committed packet live, consistent with acquireLocks.
     // Single-handoff updates have no registry mutex. Revalidate under the
@@ -6471,13 +6487,16 @@ async function updateHandoff(repoRoot, updates, options = {}) {
         details: options.eventDetails || {},
       })
       if (options.eventType === "update" &&
-          (existingCurrent.status !== "needs-review" || options.explicitReviewHead) &&
+          (existingCurrent.status !== "needs-review" || repin) &&
           nextCurrent.status === "needs-review" && nextCurrent.reviewHead) {
         const laneId = options.laneId || nextCurrent._laneId || ""
         const request = await transitionReviewRequest({
           repoRoot, laneId, config: await readProjectConfig(repoRoot),
           lane: parseCurrentSection(nextContent, { includeDelegation: true }),
           events: await readWorkflowEvents(repoRoot, config, laneId),
+        })
+        if (repin && !request) throw new BtrainError({
+          message: "Review changed during publication. Reopen review from in-progress.",
         })
         if (request) await appendWorkflowEvent(repoRoot, config, request)
       }
@@ -7240,7 +7259,6 @@ async function patchHandoff(repoRoot, options) {
               })
             : undefined,
         contextSectionText,
-        explicitReviewHead: options.head !== undefined,
         eventType: "update",
         eventDetails: {
           requestedStatus: options.status,
@@ -7506,7 +7524,6 @@ async function patchHandoff(repoRoot, options) {
         : undefined,
     contextSectionText,
     config,
-    explicitReviewHead: options.head !== undefined,
     eventType: "update",
     eventDetails: {
       requestedStatus: options.status,

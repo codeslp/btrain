@@ -281,7 +281,13 @@ describe("local peer-review workflow", () => {
         if (mode === "stale") await commit(repo, "export const feature = 4\n")
         const update = await btrain(["handoff", "update", "--lane", "a", "--status", "needs-review",
           "--head", head, "--actor", "alpha", "--base", "main", "--no-dispatch", ...REVIEW_CONTEXT], { cwd: repo, home })
-        assert.equal(update.code, 0, update.stderr)
+        if (mode === "owner" || mode === "unchanged") {
+          assert.equal(update.code, 0, update.stderr)
+        } else {
+          assert.notEqual(update.code, 0)
+          assert.match(update.stderr, /cannot replace the review request/i)
+          assert.equal((await laneA(repo)).reviewHead, headA)
+        }
         const events = await readLaneEvents(repo, "a")
         const requests = events.filter(e => e.type === "review-request")
         assert.equal(requests.length, mode === "owner" ? 2 : 1)
@@ -300,6 +306,30 @@ describe("local peer-review workflow", () => {
       })
     })
   }
+
+  it("retries a stale idle review repin in a single-handoff repository", async () => {
+    await withRepo(async ({ repo, home, headA }) => {
+      const submit = (...args) => btrain(["handoff", "update", "--status", "needs-review",
+        "--base", "main", "--no-dispatch", ...REVIEW_CONTEXT, ...args], { cwd: repo, home })
+      assert.equal((await submit()).code, 0)
+      const advance = async n => {
+        await commit(repo, "export const feature = " + n + "\n")
+        await git(repo, "commit", "--amend", "-qm", "advance\n\nBtrain-Agent: alpha")
+        return git(repo, "rev-parse", "HEAD")
+      }
+      const stale = await advance(2)
+      const tip = await advance(3)
+      assert.notEqual((await submit("--head", stale)).code, 0)
+      assert.equal((await laneA(repo)).reviewHead, headA)
+      const retry = await submit("--head", tip)
+      assert.equal(retry.code, 0, retry.stderr)
+      const next = await advance(4)
+      const repeat = await submit("--head", next)
+      assert.equal(repeat.code, 0, repeat.stderr)
+      const requests = (await readLaneEvents(repo)).filter(e => e.type === "review-request")
+      assert.deepEqual(requests.map(e => e.details.head), [headA, tip, next])
+    }, { single: true })
+  })
 
   it("creates a PR after the assigned peer approves with a plain summary", async () => {
     await withRepo(async ({ repo, home, headA, baseSha }) => {
