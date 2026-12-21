@@ -80,3 +80,36 @@ Both versions placed all ten identifiers first. Natural-language discovery place
 Every repository's five-query median increased. The slowest new call took 6.625 seconds on ai_sales. Maximum observed process RSS rose from 97 to 115 MiB and median JSON size from 1,057 to 1,258 bytes. These are small, cache-sensitive samples with one timed pair per question. They establish neither a speedup nor a statistically reliable regression. Repeat warm and cold runs separately before tuning. Keep missing evidence visible and isolate scan cost from ranking quality.
 
 **Decision.** Hold at Alpha 1.1 for independent review. The exact and scoped controls improved. Natural-language retrieval and large-checkout performance remain open. No independent benchmark, subscription comparison or release approval follows from these development results.
+
+### Alpha 1.1 performance follow-up
+
+**Defer the disposable map.** The standalone CLI exits after each query. Even with a long-lived process, the map needed roughly 30 similar queries on an unchanged ai_sales checkout to repay its build cost over a simpler line filter. Prioritize testing the filter and early binary rejection in a standalone patch. These experiments used temporary copies. The shipped scanner, read budgets and Alpha 2 hold are unchanged.
+
+#### What made ai_sales slow?
+
+On macOS arm64 with Node 25.9, rerun the five pilot requests on ai_sales `89ea5ccb` in five passes. Each pass uses two known identifiers, two questions and one invented identifier. Alternate which version goes first within each pair. Time fresh CLI processes from launch through exit, instrument synchronous filesystem and Git calls, and separate the initial pass from the remaining 20 observations per version.
+
+- The first observed Alpha 1.1 call took 5,978 ms. Reads accounted for 5,255 ms (88%), Git for 385 ms and total process CPU for 378 ms. A separate scanner run spent 5,152 of 5,558 ms reading. Warm CLI reads took about 5 ms at the median. This points to first-touch I/O on this mounted checkout. Cache state was uncontrolled. The measurements cannot isolate the device, filesystem or cache responsible.
+- Warm CLI medians were 769 ms for Alpha 1 and 775 ms for Alpha 1.1. The original 808 → 1,375 ms difference did not repeat. The two identifier medians improved from 781 and 766 ms to 326 and 597 ms. Auto mode stops looking for suggestions after finding an exact hit. Both questions and the missing identifier continued to tokenize lines across the tree (780–799 ms).
+- With the current CLI, use `--mode exact` when suggestions have no value. The known identifiers took 158 and 155 ms. When only source matters, `--scope src` reduced the scan to 623 files and both questions to 425 ms each. These are five warm trials per request. Narrowing scope changes the evidence available.
+
+#### Would a map pay for itself?
+
+Run one Node process per variant and checkout, keeping the same inventory, path policy, read budgets and ranking. Omit CLI startup, output and cancellation polling. Exclude the first five requests and report warm median milliseconds. Use the same query mix with repository-specific terms. Each variant ran in a separate block, so small differences can reflect run order.
+
+| Checkout | Warm requests per variant | Direct | Line filter | Map | Filter + map | Initial build with filter | Peak RSS filter → filter + map |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| ai_sales `89ea5ccb` | 20 | 693 | 191 | 352 | 152 | 920 ms | 187 → 355 MiB |
+| btrain `fa165fc` | 15 | 482 | 142 | 466 | 143 | 618 ms | 151 → 268 MiB |
+
+Direct matching consumed a median 625 ms on warm ai_sales scans. The filter checks for possible term fragments before building a token set. For ASCII alphanumeric terms, use a case-insensitive union of normalized terms, trimming a final y when another character precedes it to allow inflections. Preserve literal checks and fall back to full tokenization for phrases, non-ASCII lines and unsupported terms. In separate fresh CLI blocks, warm medians were 776 ms direct and 262 ms filtered (20 each). All 40 development cases retained their recorded outcomes excluding time.
+
+The disposable map stored per-file normalized terms, identifiers, long-line status and a content digest in memory. Each query repeated Git inventory, eligibility checks and reads, then validated the digest before pruning. Validation alone took a median 20 ms on ai_sales. The map retained about 64 MiB more heap after garbage collection. Using **means** for cumulative cost, 920 / (182.6 − 151.8) ≈ 30 requests. This estimate assumes unchanged files and a reused process. On btrain the mean saving was about 1 ms. Revisit only if real workloads reuse a process enough to cover construction, updates and memory.
+
+All four variants agreed on fingerprints of ranked hits, visible alternatives and gap categories for all ten requests across both checkouts. In a synthetic two-file repository a same-size unstaged edit with the timestamp restored rebuilt just the changed entry. The old identifier disappeared, the new one appeared, and an unstaged then staged rename tracked direct results. This limited check does not qualify a metadata-only cache or establish freshness under concurrent writes.
+
+#### What did the byte limit hide?
+
+The scanner spent 15.9 MiB of its 32 MiB budget on files rejected after reading. Another 176 paths hit the byte limit. In a separate paired experiment, reading up to 8 KiB first and stopping on a NUL reduced rejected bytes to 1.8 MiB and total reads to 18.3 MiB. Text coverage rose from 1,278 to 1,365 files and zero paths hit the byte limit. Filtered warm medians were 198 and 195 ms. The benefit was coverage. All five top-five lists stayed identical, including the natural-language miss.
+
+Before adopting either optimization, test partial reads, changes during reads, late NULs, byte accounting, cancellation, Unicode, inflections and quoted queries against direct results. Preserve incomplete reporting and verify first-touch timings separately. The pilot used temporary instrumentation and private requests. It leaves the three-size performance evaluation (T087) and release decision (T091) open.
