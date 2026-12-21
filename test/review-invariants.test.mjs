@@ -380,34 +380,39 @@ describe("spec 023 invariants", () => {
     assert.deepEqual(await readFakeRunnerStarts(repo.logPath), [])
   })
 
-  it("3. a verdict changes the lane only from the reviewer of the active attempt at that attempt's head", { skip: "WS5: verdicts bound to attempts (T025, T028)" }, async () => { // btrain-allow: skipped-test
-    const repo = await createReviewRepo()
-    assert.equal((await repo.btrain(needsReviewArgs({ dispatch: false }))).code, 0)
+  it("3. a verdict changes the lane only from the reviewer of the active attempt at that attempt's head", async () => {
     const reviewer = AGENTS.otherLabA.name
-    const resolve = () => repo.btrain(["handoff", "resolve", "--lane", "a", "--summary", "Looks right", "--actor", reviewer], { agent: reviewer })
-    const firstHead = await repo.head()
+    const verdict = (repo, agent = reviewer) => repo.btrain(
+      ["handoff", "resolve", "--lane", "a", "--summary", "Looks right", "--actor", agent], { agent })
+    const repo = await createReviewRepo()
+    await repo.scenario({ agents: { [reviewer]: [{ do: "exit", code: 2 }] } })
+    await repo.btrain(needsReviewArgs(), { env: DISPATCH_ON })
+    assert.equal((await repo.events()).findLast(e => e.type === "review-attempt-ended")?.details.outcome, "failed")
+    assert.notEqual((await verdict(repo)).code, 0, "an ended attempt cannot approve")
 
-    // The recorded reviewer, whose attempt has ended: no active attempt is its.
-    // `failed`, not `unresponsive`: FR-6 applies a late verdict from an
-    // unresponsive other-lab attempt at the same head, by design.
-    await repo.appendEvents([
-      ...openAttemptEvents({ head: firstHead }),
-      { type: "review-attempt-ended", actor: AGENTS.owner.name, details: { attemptId: "t1", outcome: "failed", detail: "exit 2" } },
-    ])
-    await resolve()
-    assert.match(await repo.handoffFile(), /^Status: needs-review$/m, "a verdict from an ended attempt changes nothing")
+    const pickUp = async target => {
+      const result = await target.btrain(["handoff", "--lane", "a"], { agent: reviewer })
+      assert.equal(result.code, 0, result.stderr)
+      const record = await target.record()
+      assert.ok(record.activeAttemptId)
+      return record.activeAttemptId
+    }
+    await pickUp(repo)
+    assert.notEqual((await verdict(repo, AGENTS.otherLabB.name)).code, 0)
+    await repo.ownerCommit()
+    const stale = await verdict(repo)
+    assert.notEqual(stale.code, 0)
+    assert.match(stale.stderr, /review head changed/)
+    assert.equal((await repo.events()).some(e => e.type === "resolve"), false)
 
-    // The active attempt's reviewer, after the owner moved the head.
-    await repo.appendEvents(openAttemptEvents({ head: firstHead, attemptId: "t2", request: false }))
-    const newHead = await repo.ownerCommit()
-    await resolve()
-    assert.match(await repo.handoffFile(), /^Status: needs-review$/m, "a verdict at another head changes nothing")
-
-    // The active attempt's reviewer at that attempt's head: accepted.
-    await repo.appendEvents(openAttemptEvents({ head: newHead, attemptId: "t3", requestId: "r2" }))
-    const accepted = await resolve()
-    assert.equal(accepted.code, 0, `${accepted.stdout}\n${accepted.stderr}`)
-    assert.doesNotMatch(await repo.handoffFile(), /^Status: needs-review$/m, "the active attempt's verdict at its head is applied")
+    const fresh = await createReviewRepo()
+    assert.equal((await fresh.btrain(needsReviewArgs({ dispatch: false }))).code, 0)
+    const id = await pickUp(fresh)
+    const accepted = await verdict(fresh)
+    assert.equal(accepted.code, 0, accepted.stderr)
+    const resolved = (await fresh.events()).findLast(e => e.type === "resolve")
+    assert.equal(resolved.details.attemptId, id)
+    assert.notEqual(resolved.after.status, "needs-review")
   })
 
   it("4. while a lane is needs-review with an open request, its recorded reviewer is the active attempt's reviewer", { skip: "WS5: the request loop (T028)" }, async () => { // btrain-allow: skipped-test
@@ -735,7 +740,7 @@ describe("spec 023 invariants", () => {
     assert.equal(spans.find((span) => span.name === "runLoop").lines, runLoopPin)
   })
 
-  it("13. a verdict with no open attempt is refused; a recorded reviewer that was not dispatched gets an attempt at pickup, at the request's head", { skip: "WS5: verdicts bound to attempts (T025, T028)" }, async () => { // btrain-allow: skipped-test
+  it("13. a verdict with no open attempt is refused; a recorded reviewer that was not dispatched gets an attempt at pickup, at the request's head", async () => {
     const repo = await createReviewRepo()
     assert.equal((await repo.btrain(needsReviewArgs({ dispatch: false }))).code, 0)
     const requestHead = await repo.head()

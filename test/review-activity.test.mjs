@@ -512,7 +512,10 @@ describe("manual pickup under the handoff lock", () => {
 
   it("tracks the active reviewer, head and request for verdict transitions", async t => {
     const { lane, events, run } = await fixture(t)
-    assert.equal(verdictAttempt(events.slice(0, 1), lane, "peer"), undefined)
+    const interrupted = events.slice(0, 1)
+    assert.equal(verdictAttempt(interrupted, lane, "peer", "e").matches, false)
+    assert.equal(verdictAttempt(interrupted, { ...lane, reviewHead: "" }, "peer", "e"), undefined)
+    assert.equal(verdictAttempt(interrupted, lane, "peer", ""), undefined)
     assert.equal(verdictAttempt(events, lane, "peer").matches, false)
     await run()
     const { attemptId } = events.at(-2).details

@@ -366,6 +366,72 @@ describe("needs-review reviewer dispatch", () => {
     assert.equal(events.filter(e => e.type === "review-pickup" && e.details.attemptId === id).length, 1)
   }
 
+  it("replaces an expired manual pickup once and accepts only the new worker verdict", async () => {
+    const { tmpDir } = await setupRepo()
+    const waiting = path.join(tmpDir, "worker.json")
+    const release = path.join(tmpDir, "release")
+    const clock = path.join(tmpDir, "after-deadline.cjs")
+    const loop = ["loop", "--lane", "a", "--max-rounds", "1", "--timeout", "30"]
+    const read = () => readLaneEvents(tmpDir, "a")
+    let dispatch
+    try {
+      await exec("git", ["-C", tmpDir, "add", "src"])
+      await exec("git", ["-C", tmpDir, "commit", "-qm", "base"])
+      const ready = await runBtrain([...needsReviewArgs(tmpDir, { base: "HEAD" }), "--no-dispatch"], tmpDir)
+      assert.equal(ready.code, 0, ready.stderr)
+      await manualPickup(tmpDir)
+      const manual = (await read()).find(e => e.type === "review-attempt").details
+      const watching = await runBtrain(loop, tmpDir)
+      assert.match(watching.stdout, /review already in progress/i)
+      assert.equal((await read()).filter(e => e.type === "review-attempt").length, 1)
+
+      // Advance the loop process only. Neither the worker nor the repository
+      // needs a clock override, and no persisted event is edited.
+      await fs.writeFile(clock, `
+        const RealDate = Date
+        const offset = ${Date.parse(manual.deadline) + 1} - RealDate.now()
+        global.Date = class extends RealDate {
+          constructor(...args) { super(...(args.length ? args : [RealDate.now() + offset])) }
+          static now() { return RealDate.now() + offset }
+        }
+      `)
+      dispatch = runBtrain(loop, tmpDir, {
+        REVIEWER_ENV_PATH: waiting, REVIEWER_WAIT_FOR: release,
+      }, { nodeArgs: ["--require", clock] })
+      const deadline = Date.now() + 12000
+      while (Date.now() < deadline && !(await fs.stat(waiting).catch(() => null))) {
+        await new Promise(resolve => setTimeout(resolve, 30))
+      }
+      const env = JSON.parse(await fs.readFile(waiting, "utf8"))
+      const round = JSON.parse(env.BTRAIN_PEER_REVIEW_ROUND)
+      const events = await read()
+      const ended = events.find(e => e.type === "review-attempt-ended" && e.details.attemptId === manual.attemptId)
+      assert.equal(ended?.details.outcome, "stopped-at-max")
+      const worker = events.findLast(e => e.type === "review-attempt")
+      assert.ok(events.indexOf(ended) < events.indexOf(worker))
+      assert.equal(worker.details.opened, "dispatch")
+      assert.equal(worker.details.requestId, manual.requestId)
+      assert.equal(worker.details.attemptId, round.id)
+      assert.notEqual(round.id, manual.attemptId)
+      const peer = { BTRAIN_AGENT: "claude", BRAIN_TRAIN_AGENT: "claude" }
+      for (const stale of [peer, { ...env, BTRAIN_PEER_REVIEW_ROUND: JSON.stringify({ ...round, id: manual.attemptId }) }]) {
+        const rejected = await runBtrain(["handoff", "resolve", "--lane", "a", "--summary", "late"], tmpDir, stale)
+        assert.notEqual(rejected.code, 0)
+        assert.match(rejected.stderr, /attempt ended|unmatched review attempt/)
+      }
+      await fs.writeFile(release, "")
+      const done = await dispatch
+      assert.equal(done.code, 0, done.stderr + done.stdout)
+      const final = await read()
+      assert.equal(final.filter(e => e.type === "review-attempt").length, 2)
+      assert.deepEqual(final.filter(e => e.type === "resolve").map(e => e.details.attemptId), [round.id])
+    } finally {
+      await fs.writeFile(release, "")
+      await dispatch
+      await rmDir(tmpDir)
+    }
+  })
+
   it("does not publish a manual request for a detached revision away from the checkout", async () => {
     const { tmpDir } = await setupRepo()
     try {
@@ -375,6 +441,14 @@ describe("needs-review reviewer dispatch", () => {
       const result = await runBtrain([...needsReviewArgs(tmpDir, { base: "HEAD~1" }), "--no-dispatch", "--head", "HEAD~1"], tmpDir)
       assert.equal(result.code, 0, result.stderr)
       assert.equal((await readLaneEvents(tmpDir, "a")).some(e => e.type === "review-request"), false)
+      const peer = { BTRAIN_AGENT: "claude", BRAIN_TRAIN_AGENT: "claude" }
+      for (const command of ["resolve", "request-changes"]) {
+        const args = ["handoff", command, "--lane", "a", "--summary", "no request"]
+        if (command === "request-changes") args.push("--reason-code", "spec-mismatch")
+        const verdict = await runBtrain(args, tmpDir, peer)
+        assert.notEqual(verdict.code, 0)
+        assert.match(verdict.stderr, /unmatched review attempt/)
+      }
     } finally {
       await rmDir(tmpDir)
     }
