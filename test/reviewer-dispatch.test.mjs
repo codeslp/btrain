@@ -224,6 +224,8 @@ process.exit(1)
 function fakeResolvingRunnerSource() {
   return `#!/usr/bin/env node
 const { spawnSync } = require("node:child_process")
+if (process.argv[2] === "--version") { console.log("codex 1.0"); process.exit(0) }
+if (process.env.QUOTA_LOG) require("node:fs").appendFileSync(process.env.QUOTA_LOG, "backup\\n")
 const lane = process.env.BTRAIN_LANE || "a"
 const result = spawnSync(process.execPath, [
   process.env.BTRAIN_CLI, "handoff", "resolve", "--lane", lane, "--summary", "Backup reviewed the lane",
@@ -1606,7 +1608,7 @@ describe("lane-scope stripping keeps pace with the runner env", () => {
       try {
         const log = path.join(tmpDir, "quota-log")
         const result = await runBtrain(needsReviewArgs(tmpDir, { base: baseSha }), tmpDir, { QUOTA_LOG: log })
-        assert.equal(await fs.readFile(log, "utf8"), "probe\nrun\n")
+        assert.equal(await fs.readFile(log, "utf8"), "probe\nrun\nbackup\n")
         assert.equal(result.code, 0, result.stderr)
         const events = await readLaneEvents(tmpDir, "a")
         assert.equal(events.filter(e => e.type === "review-request").length, 1)
