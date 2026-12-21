@@ -1,3 +1,4 @@
+import { javascriptImport } from "./profiles/javascript.mjs"
 import { linkSpecs } from "./profiles/specs.mjs"
 
 // Join syntax seen in the same read pass. No directory traversal or module execution.
@@ -49,4 +50,57 @@ export function cite(sources, facts, profiles) {
     if (target && sources.includes(target)) h.relatedTo = target.id
   }
   if (profiles.active.includes("specs")) linkSpecs(sources, facts)
+}
+
+function isAssertion(entry) {
+  let asserted = false
+  for (let p = entry.parent; p; p = p.parent) {
+    const n = p.node
+    if (!asserted && /Function/.test(n.type)) return false
+    if (n.type !== "CallExpression") continue
+    const method = n.callee.type === "MemberExpression" && n.callee.property.name
+    if (method === "skip" || method === "todo") return false
+    const name = n.callee.type === "Identifier" ? n.callee.name : n.callee.object?.name
+    if (["test", "it", "describe"].includes(name) && n.arguments.some(arg =>
+      arg.type === "ObjectExpression" && arg.properties.some(prop => ["skip", "todo"].includes(prop.key?.name)))) return false
+    if (name === "assert" || (name === "expect" && p.parent?.node.type === "MemberExpression")) asserted = true
+  }
+  return asserted
+}
+
+// Require a named import of the selected definition and a direct call inside an
+// assertion. A file title, setup call or matching name in a different package is insufficient.
+export function assertionLead(hit, nodes, definitions, facts) {
+  const info = facts.get(hit)
+  const bindings = new Map()
+  for (const { node } of nodes) {
+    if (node.type !== "ImportDeclaration") continue
+    for (const spec of node.specifiers) {
+      if (spec.type !== "ImportSpecifier") continue
+      const name = spec.imported.name
+      const module = javascriptImport(hit.path, "from " + JSON.stringify(node.source.value))
+      if (!module) continue
+      const target = definitions.find(d => d.symbol === name && d.package === hit.package &&
+        d.path.replace(/\.[cm]?[jt]s$/, "").replace(/\/index$/, "") === module)
+      if (target) bindings.set(spec.local.name, target)
+    }
+  }
+  // A shadow anywhere in the file makes this shortcut too uncertain.
+  for (const { node } of nodes) {
+    if (node.type === "VariableDeclarator") bindings.delete(node.id.name)
+    if (node.type === "CatchClause") bindings.delete(node.param?.name)
+    if (node.params) for (const param of node.params) bindings.delete(param.name)
+  }
+  if (!bindings.size) return
+  for (const entry of nodes) {
+    const { node } = entry
+    if (node.type !== "CallExpression" || node.callee.type !== "Identifier") continue
+    const target = bindings.get(node.callee.name)
+    if (!target || !isAssertion(entry)) continue
+    info.target = target
+    hit.line = node.loc.start.line
+    hit.role = "assertion"
+    hit.matched = [target.symbol]
+    break
+  }
 }

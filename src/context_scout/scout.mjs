@@ -1,3 +1,4 @@
+import { shortlist } from "./syntax.mjs"
 import { createHash } from "node:crypto"
 import { setImmediate as yieldTurn } from "node:timers/promises"
 import { limits, schemaVersion, ScoutError, trackedText } from "./contract.mjs"
@@ -13,7 +14,7 @@ import { bestMatch, queryFor, rank } from "./search.mjs"
 
 export async function scout({ repo = ".", task, scope = [], limit = 5, signal,
   timeoutMs = limits.timeoutMs, mode = "auto", explain = false, profile = [], history = false,
-  kind, criterion = [], leads = [] }) {
+  kind, criterion = [], leads = [], syntax = true }) {
   checkStandalone(process.env)
   const query = queryFor(task, mode)
   query.facts = new WeakMap()
@@ -21,6 +22,7 @@ export async function scout({ repo = ".", task, scope = [], limit = 5, signal,
   history ||= criterion.includes("history")
   const scopes = scope.map(scopePath)
   const deadline = Date.now() + timeoutMs
+  const candidates = syntax ? shortlist(query) : null
   const hits = []
   const suggestions = []
   const gaps = new Set()
@@ -78,6 +80,7 @@ export async function scout({ repo = ".", task, scope = [], limit = 5, signal,
     }
     if (query.exact && !hit.exact) suggestions.push(hit)
     else {
+      candidates?.consider(hit, result)
       hits.push(hit)
       query.suggest = false
     }
@@ -85,6 +88,7 @@ export async function scout({ repo = ".", task, scope = [], limit = 5, signal,
   stop()
   const detected = profiles(files, profile)
   associate(hits, detected, query.facts)
+  candidates?.refine(stop)
   const sources = rank(hits, limit, !query.exact, query.facts, query.test)
   cite(sources, query.facts, detected)
   annotate(sources, leads)

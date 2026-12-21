@@ -2,13 +2,13 @@
 import { parseArgs } from "node:util"
 import { schemaVersion, ScoutError } from "./contract.mjs"
 import { scout } from "./scout.mjs"
-import { render } from "./render.mjs"
+import { compactResult, render } from "./render.mjs"
 
 const help = `context-scout scout --task "question" [--repo DIR] [--scope PATH]... [--limit 1-20]
   [--kind routine|feature|regression|migration|specification|review]
   [--criterion implementation|verification|callers|specification|history]...
-  [--history] [--profile generic|javascript|python|specs]...
-  [--mode auto|exact|discover] [--explain] [--timeout-ms 1-15000] [--json]
+  [--no-syntax] [--history] [--profile generic|javascript|python|specs]...
+  [--mode auto|exact|discover] [--explain | --compact] [--timeout-ms 1-15000] [--json]
 
 Search tracked working files in a local Git checkout. Scopes are root-relative.
 Auto matches a single identifier exactly and explores questions. Exact is case-sensitive.
@@ -25,19 +25,21 @@ async function main(args) {
     history: { type: "boolean" }, profile: { type: "string", multiple: true },
     mode: { type: "string", default: "auto" }, explain: { type: "boolean" },
     "timeout-ms": { type: "string" },
-    json: { type: "boolean" }, help: { type: "boolean", short: "h" },
+    "no-syntax": { type: "boolean" }, compact: { type: "boolean" }, json: { type: "boolean" }, help: { type: "boolean", short: "h" },
   } })
   if (values.help) return console.log(help)
   if (!values.task || !/^([1-9]|1[0-9]|20)$/.test(values.limit)) throw new ScoutError(help)
+  if (values.compact && values.explain) throw new ScoutError("Choose either compact or explain.")
   const timeoutMs = values["timeout-ms"] === undefined ? undefined : Number(values["timeout-ms"])
   if (timeoutMs !== undefined && (!Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 15000)) {
     throw new ScoutError("Use a timeout between 1 and 15000 milliseconds.")
   }
   const controller = new AbortController()
   process.once("SIGINT", () => controller.abort())
-  const result = await scout({ ...values, timeoutMs, signal: controller.signal, limit: Number(values.limit) })
+  const result = await scout({ ...values, syntax: !values["no-syntax"], timeoutMs, signal: controller.signal, limit: Number(values.limit) })
   if (controller.signal.aborted) process.exitCode = 130
-  console.log(values.json ? JSON.stringify(result) : render(result))
+  const output = values.compact ? compactResult(result) : result
+  console.log(values.json ? JSON.stringify(output) : render(output))
 }
 
 try {

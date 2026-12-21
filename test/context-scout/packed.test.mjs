@@ -8,7 +8,7 @@ import { example } from "./examples.mjs"
 import { guard } from "./guards.mjs"
 
 test("packed command finds tracked implementation in an unmanaged checkout without writes", t => {
-  const f = fixture(t, example)
+  const f = fixture(t, { ...example, "src/order.js": "function trackOrder(input) {\n  if (input.limit) return false\n}" })
   const root = fileURLToPath(new URL("../../", import.meta.url))
   const npm = (...args) => execFileSync("npm", [...args, "--ignore-scripts", "--offline", "--no-audit", "--no-fund"], {
     cwd: f.base, env: { ...f.env, npm_config_update_notifier: "false" }, encoding: "utf8", timeout: 30000,
@@ -34,5 +34,10 @@ test("packed command finds tracked implementation in an unmanaged checkout witho
   assert.match(explain, /definition · literal · retryDelivery/)
   assert.match(explain, /behavior unverified/)
   assert.match(explain, /candidate-test/)
+  const parsed = JSON.parse(execFileSync(cli, ["scout", "--repo", f.repo, "--task", "trackOrder limit", "--json"], {
+    cwd: f.base, env: trip.env, encoding: "utf8", timeout: 5000,
+  }))
+  assert.equal(parsed.sources[0].definitionLine, 1)
+  assert.equal(parsed.sources[0].line, 2)
   trip.verify()
 })

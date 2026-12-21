@@ -1,0 +1,141 @@
+import { createRequire } from "node:module"
+import { words } from "./search.mjs"
+import { limits } from "./contract.mjs"
+import { assertionLead } from "./verification.mjs"
+
+const require = createRequire(import.meta.url)
+const maxBytes = 64 * 1024
+const maxFiles = 3
+const maxNodes = 16000
+
+// Large modules get a single bounded top-level declaration, never a second read.
+// The parser must still accept the complete window before a location can move.
+function windowFor(hit, result) {
+  if (result.bytes <= maxBytes) return { text: result.text, offset: 0 }
+  if (hit.kind !== "source") return
+  let start = 0
+  for (let i = 1; i < hit.line; i++) start = result.text.indexOf("\n", start) + 1
+  const prefix = result.text.slice(start, start + maxBytes)
+  if (!/^(?:export |async |function |const )/.test(prefix)) return
+  const end = prefix.indexOf("\n}")
+  if (end < 0) return
+  const text = prefix.slice(0, end + 2)
+  if (Buffer.byteLength(text) <= maxBytes) return { text, offset: hit.line - 1 }
+}
+
+// Keep the highest lexical candidates during the existing scan. Never reopen a file.
+export function shortlist(query) {
+  if (query.exact || query.phrases.length) return
+  const buckets = { source: [], test: [] }
+  function consider(hit, result) {
+    const bucket = buckets[hit.kind]
+    if (!bucket || !/\.[cm]?[jt]s$/.test(hit.path)) return
+    if (hit.kind === "source" && !hit.symbol) return
+    if (bucket.length === maxFiles && hit.score <= bucket.at(-1).hit.score) return
+    const window = windowFor(hit, result)
+    if (!window) return
+    bucket.push({ hit, ...window })
+    bucket.sort((a, b) => b.hit.score - a.hit.score)
+    if (bucket.length > maxFiles) bucket.pop()
+  }
+  function refine(stop) {
+    const definitions = buckets.source.map(x => x.hit).filter(h => h.symbol && !h.ambiguous)
+    for (const { hit, text, offset } of [...buckets.source, ...buckets.test]) {
+      if (stop()) break
+      if (hit.kind === "test" && !definitions.length) continue
+      if (text.split("\n").some(line => line.length > limits.lineChars)) continue
+      const tree = parse(text, hit.path)
+      if (!tree) {
+        hit.syntax = "fallback"
+        continue
+      }
+      const nodes = walk(tree, stop)
+      if (!nodes) {
+        hit.syntax = "fallback"
+        continue
+      }
+      if (hit.kind === "test") assertionLead(hit, nodes, definitions, query.facts)
+      else statement(hit, nodes, text, query, offset)
+    }
+  }
+  return { consider, refine }
+}
+
+function parse(text, file) {
+  let parse
+  try { parse = require("acorn").parse } catch { return }
+  const options = { ecmaVersion: "latest", sourceType: "module", locations: true, allowReturnOutsideFunction: true }
+  try {
+    return parse(text, options)
+  } catch {
+    if (!file.endsWith("ts")) return
+    try {
+      const strip = require("node:module").stripTypeScriptTypes
+      if (strip) return parse(strip(text, { mode: "strip" }), options)
+    } catch {
+      // Unsupported TS syntax retains the original lexical candidate.
+    }
+  }
+}
+
+function walk(root, stop) {
+  const queue = [{ node: root }]
+  for (let i = 0; i < queue.length; i++) {
+    if (queue.length > maxNodes || (i % 128 === 0 && stop())) return
+    const parent = queue[i]
+    for (const value of Object.values(parent.node)) {
+      if (Array.isArray(value)) {
+        for (const node of value) if (node?.type) queue.push({ node, parent })
+      } else if (value?.type) queue.push({ node: value, parent })
+    }
+  }
+  return queue
+}
+
+function enclosing(entry) {
+  for (let p = entry.parent; p; p = p.parent) {
+    if (/^(?:ArrowFunctionExpression|FunctionDeclaration|FunctionExpression)$/.test(p.node.type)) return p
+  }
+}
+
+// A predicate controls its consequent. Do not borrow a stronger match from a
+// neighboring or nested function, or cite a declaration as an executed branch.
+function statement(hit, nodes, text, query, offset) {
+  if (!hit.symbol || hit.basis !== "definition") return
+  const fn = nodes.find(({ node, parent }) => node.loc.start.line + offset === hit.line &&
+    ((node.type === "FunctionDeclaration" && node.id?.name === hit.symbol) ||
+     (parent?.node.type === "VariableDeclarator" && parent.node.id.name === hit.symbol &&
+      ["ArrowFunctionExpression", "FunctionExpression"].includes(node.type))))
+  if (!fn) return
+  let best
+  for (const entry of nodes) {
+    const { node } = entry
+    const guard = ["IfStatement", "ConditionalExpression", "SwitchCase", "WhileStatement"].includes(node.type)
+    const action = node.type === "ExpressionStatement" && node.expression
+    let expr, role
+    if (guard) { expr = node.test; role = "guard" }
+    else if (node.type === "ThrowStatement") { expr = node.argument; role = "throw" }
+    else if (node.type === "ReturnStatement") { expr = node.argument; role = "return" }
+    else if (action.type === "AssignmentExpression") { expr = action.left; role = "write" }
+    else if (action.type === "CallExpression") { expr = action.callee; role = "call" }
+    if (!expr || node.loc.start.line + offset === hit.line || expr.end - expr.start > 512 || enclosing(entry) !== fn) continue
+    const tokens = new Set(words(text.slice(expr.start, expr.end)))
+    const matched = query.terms.filter(t => tokens.has(t) || tokens.has(query.aliases.get(t)))
+    if (!matched.length) continue
+    const score = matched.length * 3 + (guard ? 2 : 0)
+    const parent = entry.parent.node.type === "BlockStatement" ? entry.parent.parent?.node : entry.parent.node
+    const controlled = !guard && parent?.type === "IfStatement" &&
+      (parent.consequent === node || parent.consequent === entry.parent.node)
+    const line = controlled ? parent.loc.start.line : node.loc.start.line
+    if (!best || score > best.score || (score === best.score && line < best.line)) {
+      best = { line, score, matched, effect: controlled && node.loc.start.line, role: controlled ? "guard" : role }
+    }
+  }
+  if (!best) return
+  if (best.effect && best.effect !== best.line) hit.effectLine = best.effect + offset
+  hit.definitionLine = hit.line
+  hit.line = best.line + offset
+  hit.basis = "statement"
+  hit.role = best.role
+  hit.matched = best.matched
+}

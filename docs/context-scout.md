@@ -1,10 +1,10 @@
-# Context-scout · Alpha 1.4
+# Context-scout · Alpha 1.5
 
 Search tracked working files from a local Git checkout with Node and Git. No btrain initialization, account, optional index or service is needed. The command reads current files, including uncommitted edits. It reports leads without executing the project. Only `scout` is implemented.
 
 ## Try it
 
-From the btrain checkout, run the executable directly or pack the current branch and install it in an isolated prefix. These examples assume a POSIX shell.
+From the btrain checkout, run the executable directly or pack the current branch and install it in an isolated prefix. These examples assume a POSIX shell. Before packing, install the locked dependencies with `npm ci --offline --ignore-scripts` using a populated npm cache. The tarball bundles Acorn 8.19.0 for offline use.
 
 ```sh
 ./src/context_scout/cli.mjs scout --task "How does btrain recover a failed reviewer?" --explain
@@ -27,6 +27,14 @@ Use `--repo` with any permitted checkout or nested directory. Each `--scope` is 
 | `discover` | Split identifiers and rank lexical overlap with the line, path and declaration. Double-quoted fragments remain required. A reference may be more relevant than the top definition. |
 
 Use `--explain` for the lexical basis, terms and verification limits. A definition is a syntactic hint. A reference can occur in a comment. Documentation can describe an obsolete rule. A candidate test has not been run. Read the cited file and line before using a result.
+
+### Inspecting statements and assertions
+
+For unquoted discovery, scout retains up to three JavaScript or TypeScript source candidates and three tests from the same scan. It parses up to 64 KiB per candidate, using a single declaration window for large source files. Traversal stops above 16,000 nodes. TypeScript that requires stripping depends on Node's optional type stripper, which can emit an experimental warning. Other languages keep lexical results. A parse failure preserves the lead with `syntax: "fallback"`. Use `--no-syntax` to skip refinement.
+
+A `statement` lead keeps `definitionLine` and moves the citation to a matching condition, exit, assignment or call inside the function. A controlling branch can also carry an `effectLine`. An `assertion` lead points at a call through a named import inside an apparent assertion. It receives preference within reserved test slots. Aliases, mocks, shadowing and callback structure can defeat these heuristics. Inspect the actual condition and test expectation. Neither label establishes execution or coverage.
+
+Use `--compact --json` to refer to sources and commits as `s1`, `h1` and so on within one response. Keep the response with its citations. The handles expire with it. Compact mode retains paths, lines, commit hashes, gaps and verification status, omits ranking details and cannot be combined with `--explain`.
 
 ### Questions and criteria
 
@@ -283,3 +291,44 @@ The table compares `7b49053` with the corrected candidate. The first request alw
 Each pair stayed stable. Pronto advanced between pilot runs. In the final run both arms retained 19/20 first, 20/20 in five and zero primary hits on all five absent identifiers. One mech_ai question fell from second to third. Scanned files and bytes were unchanged within pairs. Four checkouts reported partial coverage. The pooled repeated median increased from 191 to 215.5 ms, p95 from 360 to 384 ms and median JSON size from 1,303 to 1,841 bytes. The new briefing repeats source IDs across criteria. Do not infer a first-touch speedup from run order.
 
 **Decision.** Hold Alpha 2. Keep the standalone changes under review. Prioritize selecting an executable statement inside the right file, then measuring branch-specific verification and the cost of returning criteria. Use new families for future claims. The independent retrieval score is separate from peer approval.
+
+## Alpha 1.5 · standalone results
+
+### Independent retrieval
+
+The curator froze 30 fresh cases before tuning. Ten used direct parents of later changes and 20 were synthetic controls. Five questions measured discovery, four tested reachable history and one tested shallow history. The reader received no answer key. The harness withheld a revoked case before dispatch. Network access was denied during replay. Native search ranked whole-word ripgrep hits by distinct matching terms and used local Git history. Both Alpha arms requested history only for history cases. All scores here measure retrieval. No project tests were executed by scout.
+
+In the first run (reader `46764437`), an assertion bonus displaced one correct production file from first place. The test gained first place. Neither top-five count improved against Alpha 1.4 (`b3c4a7e`). Against native search each Alpha gained one production file and lost another in the top five. Four statement leads and one assertion lead appeared among the 25 candidate results. None matched the designated lines.
+
+The correction limits assertion preference to test selection and adds assignment targets and direct calls to statement selection. The curator froze five replacement discovery questions before the correction. The other 25 cases stayed fixed. Interpret each discovery set separately. One question changes a rate by 20 percentage points.
+
+| Discovery set and arm | File first | File in five | Test in five | File + test in five | Decisive line in five | Assertion in five |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Initial · native | 1 | 4 | 3 | 3 | 0 | 0 |
+| Initial · 1.4 | 4 | 4 | 4 | 3 | 0 | 0 |
+| Initial · 1.5 before correction | 3 | 4 | 4 | 3 | 0 | 0 |
+| Confirmation `e1776a8a` · native | 2 | 4 | 2 | 2 | 0 | 1 |
+| Confirmation · 1.4 | 3 | 4 | 5 | 4 | 1 | 1 |
+| Confirmation · corrected 1.5 | 3 | 4 | 5 | 4 | 1 | 1 |
+
+The corrected build tied 1.4 case by case on confirmation. It also recovered the initial lost first place on diagnostic replay. On confirmation, both Alphas found three additional tests compared with native search and lost one first-place test. The production file in five changed once in each direction against native. The single decisive line ranked first, but its question lacked the designated assertion. Neither Alpha returned both pieces of evidence together on either set. The registered scoring helper agreed with the curator on discovery and reachable origins.
+
+All arms found all four reachable origins first. Both Alphas identified the shallow gap, native missed it. Control scores held. Neither Alpha skipped any of the five routine tasks. Finding a source gives no credit for access decisions or provider actions. On the older `d785` diagnostic set, corrected 1.5 kept all five production files, increased tests in five from three to four and decisive lines from zero to one, with no paired losses. The older set lacks assertion labels. These gains did not repeat on the fresh sets.
+
+### Development and checkout pilots
+
+Both versions passed all 40 development cases. Each of two pilot runs compared five requests per checkout over five passes, alternating arm order (250 timed CLI invocations per run). Each also compared 25 full and compact response pairs separately. The initial run preserved ranks, with pooled repeated median 204.5 → 246.5 ms and p95 383 → 423 ms. The table below covers the corrected build. First requests always ran 1.4 first with uncontrolled cache state. Repeated timings exclude the first pass, leaving 20 observations per arm per checkout. P95 uses nearest rank.
+
+| Checkout | First ms | Repeated median ms | Repeated p95 ms | Peak RSS MiB | Repeated text / skipped |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| btrain `fa165fc3` | 358 → 219 | 280 → 307.5 | 521 → 452 | 102 → 104 | 641 / 14 |
+| Pronto `c663dd36` | 1,409 → 184 | 117.5 → 116 | 123 → 123 | 63 → 64 | 189 / 2 |
+| Calliebrain `e583381e` | 3,997 → 261 | 359.5 → 335 | 457 → 498 | 105 → 104 | 1,168 / 7 |
+| ai_sales `89ea5ccb` | 15,087 → 13,673 | 345 → 356 | 411 → 475 | 91 → 123 | 1,365 / 242 |
+| mech_ai `c40ff950` | 15,090 → 15,076 | 194 → 197.5 | 203 → 261 | 73 → 98 | 774 / 115 |
+
+The first ai_sales request timed out on 1.4, missing the expected file after 537 text files. The first mech_ai request timed out on both arms after 696 and 511 text files respectively, retaining the expected file. These were exact searches with parsing bypassed. Run order prevents attributing first-touch differences to the build. All five checkout fingerprints stayed stable within pairs. Four checkouts still reported incomplete coverage on repeated requests.
+
+On repeated searches both arms ranked 19/20 expected files first and 20/20 within five. All five absent identifiers had zero primary hits. Pooled median latency rose from 254 to 259.5 ms and p95 from 435 to 475 ms. The corrected build returned four statement leads, zero assertion leads and two marked syntax fallbacks per 25 requests. Median full JSON stayed at 1,841 bytes. Compact mode reduced that to 1,467 bytes (20.3% smaller) with identical ranked locations and gaps in all 25 comparisons.
+
+**Decision.** Hold Alpha 2. The development target and confirmation test-file target passed. The production target (5/5), decisive evidence, response time and review gates remain open. Keep compact output available. Before making syntax refinement standard beyond the preview, compare it with `--no-syntax` on more independently labeled questions. Separate missed files from wrong lines inside retrieved files, measure which assertions check the requested behavior and isolate first-touch file access from parser cost. A persistent repository map remains outside this experiment.

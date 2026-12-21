@@ -137,6 +137,8 @@ export function rank(hits, limit, split = false, facts = new Map(), preferTests 
   // Guarantee one verification lead when available. Extra seats need a direct link,
   // executable test syntax, or an explicit request for more verification.
   const tests = ordered.filter(h => h.kind === "test")
+    // Prefer assertions within the test quota without changing overall file scores.
+    .sort((a, b) => Number(b.role === "assertion") - Number(a.role === "assertion"))
     .filter((h, i) => !i || preferTests || facts.get(h)?.target || ["test", "call", "caller"].includes(h.role))
     .slice(0, Math.floor(limit / 2))
   const rest = ordered.filter(h => h.kind !== "test")

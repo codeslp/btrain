@@ -4,7 +4,7 @@
 
 **Start with T001–T003 and T013.** Establish a controlled checkout and a failing installed-command test before writing the executable. Alpha 1 exercises a thin vertical slice of the preview. T035 finishes the broader discovery preview. A curator can prepare the frozen comparison separately. Keep all results unscored until the split is frozen. No task authorizes a live provider, paid evaluation, public release or project enrollment.
 
-**Alpha 1.4 · [Usage and pilot report](../docs/context-scout.md) · independent review pending.** Run `./src/context_scout/cli.mjs scout --task "How does btrain recover a failed reviewer?"` from this checkout, or use the installed `context-scout` command from a newly packed copy. Optional flags include `--kind`, repeatable `--criterion`, `--history`, repeated `--profile`, `--mode auto|exact|discover`, `--explain`, `--timeout-ms`, `--repo`, repeatable `--scope`, `--limit` and `--json`. Only the scout operation is available. A ranked lead does not verify behavior. T009 and T019 remain open for the broader record and resource contracts. See slice 2d for the new evidence gate.
+**Alpha 1.5 · [Usage and pilot report](../docs/context-scout.md) · independent review pending.** Run `./src/context_scout/cli.mjs scout --task "How does btrain recover a failed reviewer?"` from this checkout, or use the installed `context-scout` command from a newly packed copy. Optional flags include `--kind`, repeatable `--criterion`, `--history`, repeated `--profile`, `--mode auto|exact|discover`, `--explain`, `--compact`, `--no-syntax`, `--timeout-ms`, `--repo`, repeatable `--scope`, `--limit` and `--json`. Only the scout operation is available. A ranked lead does not verify behavior. T009 and T019 remain open for the broader record and resource contracts. See slice 2e for the new evidence gate.
 
 ## Review slices and milestones
 
@@ -18,6 +18,7 @@ Use these slices for review. Task IDs remain stable. A partial implementation le
 | 2b | Alpha 1.2 · scan cost, coverage and ranking | T147–T153 after T145. Keep T146 open through review. |
 | 2c | Alpha 1.3 · standalone retrieval and evaluation | T154–T163, advancing slices 3–4. Review T146 and T153 before Alpha 2. |
 | 2d | Alpha 1.4 · adaptive selection, direct links and criteria | T164–T171 after the Alpha 1.3 comparison. Keep Alpha 2 on hold. |
+| 2e | Alpha 1.5 · statement and assertion leads, compact citations | T172–T179 after Alpha 1.4. Review both frozen comparisons before promotion. |
 | 3 | Profiles and terminology | After 2, T016, T020–026, T126. |
 | 4 | Structure and history | After 2, T015, T027–030, T127–128. Run alongside 3 using separate modules. Join for T031–035 and finish deferred preview checks. |
 | 5 | Alpha 2 · implementation, test and coverage discovery | After 3–4, T036, T039–040, T047 briefing and T129. |
@@ -312,3 +313,18 @@ Compare against 7b49053 without changing prior examples. Keep fresh cases isolat
 [Alpha 1.4 evidence](../docs/context-scout.md#alpha-14--standalone-results) covers the first freeze, the diagnostic comparisons and the separate discovery confirmation. Preserve first-run losses. Only discovery gets replacement cases. Keep the remaining 25 controls in the regression set. Do not combine the discovery denominators.
 
 The completed profile and criterion items cover direct syntax, selected in-scope candidates, named criterion overrides and unresolved questions. Dynamic module resolution, executed verification, receipt persistence and managed activation remain outside this preview. T146, T153 and T163 are still pending.
+
+## 18 · Alpha 1.5 standalone evidence
+
+Keep Alpha 1.4 at b3c4a7e as the paired baseline. Use no runtime downloads, project execution, map, private key access by the reader or changes to other projects. Do not begin Alpha 2.
+
+- [x] T172 Freeze disjoint private cases with an independent curator before tuning. Retain earlier subjects only for diagnostic replay.
+- [x] T173 Reproduce declarations hiding guards, incidental test mentions and duplicate citations in `test/context-scout/syntax.test.mjs`.
+- [x] T174 Bound a parser shortlist from the same working bytes. Preserve exact and quoted matching, cancellation, limits and fallback in `src/context_scout/syntax.mjs`.
+- [x] T175 Link direct production calls to assertion expressions, distinguishing static evidence from execution in `src/context_scout/verification.mjs`.
+- [x] T176 Add compact citation references and retain detailed output compatibility in `src/context_scout/render.mjs`.
+- [x] T177 Check offline packed installation, source isolation, malformed files and deterministic output.
+- [x] T178 Measure retrieval, evidence size and resource tradeoffs on the development set, five paired repository pilots and independent replay in `docs/context-scout.md`.
+- [ ] T179 Hold Alpha 2 pending peer review, verification relevance and decisive-line results. Report paired losses and retain the five-file and four-test targets.
+
+[Alpha 1.5 evidence](../docs/context-scout.md#alpha-15--standalone-results) records the initial regression, correction, five replacement questions, checkout timeouts and compact output. T179 remains open alongside T146, T153, T163 and T171.

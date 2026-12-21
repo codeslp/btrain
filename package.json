@@ -22,5 +22,11 @@
   },
   "devDependencies": {
     "fast-check": "^4.11.0"
-  }
+  },
+  "dependencies": {
+    "acorn": "8.19.0"
+  },
+  "bundleDependencies": [
+    "acorn"
+  ]
 }
