@@ -622,6 +622,29 @@ describe("the lane's PR repository is pinned, not re-derived", () => {
     })
   })
 
+  // A lane pinned from an aliased SSH remote before aliases were resolved
+  // recorded the alias (git@github-work:o/r.git -> github-work/o/r).
+  it("reads an association pinned to an SSH host alias as the real repository", async () => {
+    await withRepo(async ({ repo, home }) => {
+      await addGitHubBaseRemote(repo)
+      await linkPr(repo, home)
+      await resolvePrRepository(repo, { laneId: "a", prNumber: "7", linked: true })
+      const [file] = await prAssociationFiles(repo)
+      const record = JSON.parse(await fs.readFile(file, "utf8"))
+      await fs.writeFile(file, JSON.stringify({ ...record, repo: "gh-alias/o/r" }))
+
+      const binDir = await fs.mkdtemp(path.join(os.tmpdir(), "btrain-fake-ssh-"))
+      try {
+        await fs.writeFile(path.join(binDir, "ssh"), '#!/bin/sh\n[ "$3" = gh-alias ] && echo "hostname github.com" || echo "hostname $3"\n', { mode: 0o755 })
+        await withPath(binDir, async () => {
+          assert.equal(await resolvePrRepository(repo, { laneId: "a", prNumber: "7", linked: true }), "github.com/o/r")
+        })
+      } finally {
+        await fs.rm(binDir, { recursive: true, force: true })
+      }
+    })
+  })
+
   it("reports an unreadable association instead of quietly re-deriving one", async () => {
     await withRepo(async ({ repo, home, headA, base }) => {
       await addGitHubBaseRemote(repo)

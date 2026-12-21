@@ -9,6 +9,7 @@ import crypto from "node:crypto"
 import fs from "node:fs/promises"
 import path from "node:path"
 import { promisify } from "node:util"
+import { isIP } from "node:net"
 import {
   BtrainError,
   checkHandoff,
@@ -94,18 +95,40 @@ function canonicalRepoIdentity(value) {
 // An SSH remote's host can be an alias from ~/.ssh/config (`Host github-work`
 // with `HostName github.com`). The alias picks a key, but it names no
 // repository host, so GitHub never answers to it. `ssh -G` prints the
-// configuration ssh would use for a host without connecting, so the real host
-// comes from the same place ssh reads it. A host ssh cannot resolve, or one
-// that looks like an option, is kept as written.
+// configuration ssh would use for a host without connecting. Its `hostname`
+// is where ssh connects, which is not always the repository host: GitHub's
+// SSH-over-HTTPS setup connects to `ssh.github.com` for `github.com`, and a
+// `HostName` can be an IP address. So the connection host is mapped back to
+// its repository host, an IP keeps the host as written, and `github.com`
+// itself is never looked up. A host ssh cannot resolve, or one that looks
+// like an option, is also kept as written.
+const SSH_ENDPOINT_REPOSITORY_HOSTS = new Map([["ssh.github.com", "github.com"]])
+
 async function resolveSshHost(host) {
-  if (!host || host.startsWith("-")) return host
+  const literal = String(host || "")
+  if (!literal || literal.startsWith("-") || literal.toLowerCase() === "github.com") return literal
+  let connected = ""
   try {
-    const { stdout } = await execFileAsync("ssh", ["-G", "--", host], { timeout: 5000, maxBuffer: GH_MAX_BUFFER })
-    const match = /^hostname\s+(\S+)\s*$/m.exec(stdout)
-    return match ? match[1] : host
+    const { stdout } = await execFileAsync("ssh", ["-G", "--", literal], { timeout: 5000, maxBuffer: GH_MAX_BUFFER })
+    connected = (/^hostname\s+(\S+)\s*$/m.exec(stdout)?.[1] || "").toLowerCase()
   } catch {
-    return host
+    return literal
   }
+  if (!connected || isIP(connected.replace(/^\[|\]$/g, ""))) return literal
+  return SSH_ENDPOINT_REPOSITORY_HOSTS.get(connected) || connected
+}
+
+// A `host/owner/repo` identity with its host resolved the same way. A lane
+// that pinned its PR repository from an aliased remote before aliases were
+// resolved recorded the alias; reading the pin through this names the
+// repository GitHub knows.
+async function resolveIdentityHost(identity) {
+  const value = String(identity || "")
+  if (!value || value.startsWith("path:")) return value
+  const [host, ...rest] = value.split("/")
+  if (rest.length === 0) return value
+  const resolved = (await resolveSshHost(host)).toLowerCase()
+  return resolved === host ? value : [resolved, ...rest].join("/")
 }
 
 // The remote URL with its SSH host alias, if any, replaced by the host ssh
@@ -1484,7 +1507,7 @@ async function readPrAssociation(repoRoot, laneId, prNumber, claim) {
   if (parsed?.version !== PR_ASSOCIATION_VERSION) {
     throw corruptAssociation(file, `unsupported record version ${JSON.stringify(parsed?.version)}`)
   }
-  const repo = canonicalRepoIdentity(parsed?.repo)
+  const repo = await resolveIdentityHost(canonicalRepoIdentity(parsed?.repo))
   if (!repo) throw corruptAssociation(file, `no repository in ${JSON.stringify(parsed?.repo)}`)
   return { ...parsed, repo }
 }
