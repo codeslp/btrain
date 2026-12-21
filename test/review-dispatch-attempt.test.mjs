@@ -17,7 +17,11 @@ import { setTimeout as delay } from "node:timers/promises"
 import { acquireRequestLock, exited, requestLockPath } from "../src/brain_train/review/request-lock.mjs"
 import { loadRunner } from "./helpers/review-core.mjs"
 import { execFileSync } from "node:child_process"
-import { verifyLateRecovery, bindingFor, launchCoordinatorWorker, runAssignedReview, runCoordinatorReviewRound, transitionReviewRequest } from "../src/brain_train/review/continuity.mjs"
+import {
+  verifyLateRecovery, bindingFor, launchCoordinatorWorker, runAssignedReview, runCoordinatorReviewRound,
+  stageLateCancellationRequest, transitionReviewRequest,
+} from "../src/brain_train/review/continuity.mjs"
+import { readCancellationSignal, LATE_RECOVERY_CANCEL_SCHEMA } from "../src/brain_train/review/late.mjs"
 import { ESCALATION_REASONS, runReviewRequest } from "../src/brain_train/review/request.mjs"
 import { foldReviewRecord } from "../src/brain_train/review/record.mjs"
 
@@ -598,6 +602,134 @@ describe("one automatic coordinator round", () => {
       await lock.release()
       return options.config
     } }), null)
+  })
+
+  it("stages a bounded cancellation request and consumes it from the event log", async t => {
+    const { events, options, round, run, lock, lane } = await lateFixture(t)
+    await options.sleep(16 * 60_000)
+    options.lock = lock
+    let staged
+    options.readCancellationSignal = readCancellationSignal
+    options.launch = async ({ signal, attemptId, reviewer }) => {
+      assert.equal(reviewer, same)
+      staged = await stageLateCancellationRequest({
+        repoRoot: options.repoRoot, laneId: "a", underLock: options.underLock,
+        readPolicy: options.readPolicy, readLane: options.readLane, readEvents: options.readEvents,
+        append: options.append, actor: B, round, verdict: "request-changes", replacementAttemptId: attemptId,
+      })
+      assert.ok(staged)
+      assert.deepEqual(readCancellationSignal(events), {
+        actor: B, verdict: "request-changes", requestId: events[2].details.requestId,
+        replacementAttemptId: attemptId, round,
+      })
+      return { exit: new Promise(resolve => signal.addEventListener("abort", () => resolve({ exitCode: 1 }), { once: true })) }
+    }
+    const outcome = await run()
+    const cancel = events.find(e => e.type === "late-recovery-cancel-request")
+    assert.ok(cancel)
+    assert.equal(cancel.actor, B)
+    assert.deepEqual(Object.keys(cancel.details).sort(), [
+      "replacementAttemptId", "requestId", "schema", "sourceAttemptId", "verdict",
+    ])
+    assert.equal(cancel.details.schema, LATE_RECOVERY_CANCEL_SCHEMA)
+    assert.notEqual(cancel.details.sourceAttemptId, cancel.details.replacementAttemptId)
+    assert.equal(outcome.outcome, "same-lab-ended")
+    const ends = events.filter(e => e.type === "review-attempt-ended" &&
+      e.details.attemptId === cancel.details.replacementAttemptId)
+    assert.equal(ends.length, 1)
+    assert.equal(ends[0].details.detail, "other-lab-recovered")
+    assert.equal(lane.reviewer, same)
+    assert.equal(await stageLateCancellationRequest({
+      repoRoot: options.repoRoot, laneId: "a", underLock: options.underLock,
+      readPolicy: options.readPolicy, readLane: options.readLane, readEvents: options.readEvents,
+      append: options.append, actor: B, round, verdict: "resolve", replacementAttemptId: cancel.details.replacementAttemptId,
+    }), null)
+  })
+
+  it("readCancellationSignal on an active replacement enforces lane, post-start scope, and uniqueness", async t => {
+    const { events, options, round, run, lock } = await lateFixture(t)
+    await options.sleep(16 * 60_000)
+    options.lock = lock
+    options.readCancellationSignal = readCancellationSignal
+    let replacementAttemptId
+    let activeEvents, activeSignal
+    options.launch = async ({ signal, attemptId, reviewer }) => {
+      assert.equal(reviewer, same)
+      replacementAttemptId = attemptId
+      assert.ok(await stageLateCancellationRequest({
+        repoRoot: options.repoRoot, laneId: "a", underLock: options.underLock,
+        readPolicy: options.readPolicy, readLane: options.readLane, readEvents: options.readEvents,
+        append: options.append, actor: B, round, verdict: "resolve", replacementAttemptId,
+      }))
+      activeEvents = structuredClone(events)
+      activeSignal = readCancellationSignal(activeEvents)
+      assert.deepEqual(activeSignal, {
+        actor: B, verdict: "resolve", requestId: events[2].details.requestId,
+        replacementAttemptId, round,
+      })
+      return { exit: new Promise(resolve => signal.addEventListener("abort", () => resolve({ exitCode: 1 }), { once: true })) }
+    }
+    await run()
+    assert.equal(events.at(-1).details.detail, "other-lab-recovered")
+    const cancel = activeEvents.find(e => e.type === "late-recovery-cancel-request")
+    const replacementStart = activeEvents.findLast(e => e.type === "review-attempt" && e.details.attemptId === replacementAttemptId)
+    const staleOtherReplacement = structuredClone(activeEvents)
+    staleOtherReplacement.splice(activeEvents.indexOf(replacementStart), 0, {
+      type: "late-recovery-cancel-request", actor: B, laneId: "a", details: {
+        schema: LATE_RECOVERY_CANCEL_SCHEMA, sourceAttemptId: round.id, replacementAttemptId: "prior-replacement",
+        requestId: activeEvents[2].details.requestId, verdict: "resolve",
+      },
+    })
+    assert.deepEqual(readCancellationSignal(staleOtherReplacement), activeSignal)
+    const wrongLane = structuredClone(activeEvents)
+    wrongLane.find(e => e.type === "late-recovery-cancel-request").laneId = "b"
+    assert.equal(readCancellationSignal(wrongLane), null)
+    const extraField = structuredClone(activeEvents)
+    extraField.find(e => e.type === "late-recovery-cancel-request").details.summary = "unexpected"
+    assert.equal(readCancellationSignal(extraField), null)
+    const duplicate = structuredClone(activeEvents)
+    duplicate.push({ ...structuredClone(cancel), recordedAt: "2026-01-02T00:00:00.000Z" })
+    assert.equal(readCancellationSignal(duplicate), null)
+    const preStart = structuredClone(activeEvents)
+    const cancelIdx = preStart.findIndex(e => e.type === "late-recovery-cancel-request")
+    const onlyPreStart = structuredClone(cancel)
+    preStart.splice(cancelIdx, 1)
+    preStart.splice(activeEvents.indexOf(replacementStart), 0, onlyPreStart)
+    assert.equal(readCancellationSignal(preStart), null)
+  })
+
+  it("rejects staged cancellation with mismatched scope, actor, or replayed replacement", async t => {
+    const { events, options, round, lane, run, lock } = await lateFixture(t)
+    await options.sleep(16 * 60_000)
+    options.lock = lock
+    options.readCancellationSignal = readCancellationSignal
+    let replacement
+    const stage = (attemptId, overrides) => stageLateCancellationRequest({
+      repoRoot: options.repoRoot, laneId: "a", underLock: options.underLock,
+      readPolicy: options.readPolicy, readLane: options.readLane, readEvents: options.readEvents,
+      append: options.append, actor: B, round, verdict: "resolve", replacementAttemptId: attemptId,
+      ...overrides,
+    })
+    options.launch = async ({ signal, attemptId, reviewer }) => {
+      assert.equal(reviewer, same)
+      replacement = attemptId
+      assert.equal(await stage(attemptId, { actor: A }), null)
+      assert.equal(await stage(attemptId, { round: { ...round, nonce: "other" } }), null)
+      const drifted = structuredClone(lane)
+      drifted.lockedFiles = ["other"]
+      assert.equal(await stage(attemptId, { readLane: async () => drifted }), null)
+      assert.ok(await stage(attemptId))
+      assert.equal(await stage(attemptId), null)
+      return { exit: new Promise(resolve => signal.addEventListener("abort", () => resolve({ exitCode: 1 }), { once: true })) }
+    }
+    await run()
+    assert.equal(events.at(-1).details.detail, "other-lab-recovered")
+    assert.equal(events.filter(e => e.type === "late-recovery-cancel-request").length, 1)
+    events.push({ type: "late-recovery-cancel-request", actor: B, laneId: "a", details: {
+      schema: LATE_RECOVERY_CANCEL_SCHEMA, sourceAttemptId: round.id, replacementAttemptId: replacement,
+      requestId: "other", verdict: "resolve",
+    } })
+    assert.equal(readCancellationSignal(events), null)
   })
 
   for (const scenario of ["confirmed", "unconfirmed", "concurrent verdict", "stale signals"]) {

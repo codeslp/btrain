@@ -1,5 +1,75 @@
 import { activeAttempt, eventsSinceLastClaim, foldReviewRecord, unacknowledgedLateReviews } from "./record.mjs"
 
+const identity = name => String(name || "").trim().toLowerCase()
+
+export const LATE_RECOVERY_CANCEL_SCHEMA = 1
+const CANCEL_REQUEST_TYPE = "late-recovery-cancel-request"
+const CANCEL_DETAIL_KEYS = new Set([
+  "schema", "sourceAttemptId", "replacementAttemptId", "requestId", "verdict",
+])
+
+function cancelEventSignal(event, history) {
+  if (event?.type !== CANCEL_REQUEST_TYPE || event.laneId == null) return null
+  const details = event.details
+  if (!details || details.schema !== LATE_RECOVERY_CANCEL_SCHEMA) return null
+  if (Object.keys(details).some(key => !CANCEL_DETAIL_KEYS.has(key))) return null
+  const { sourceAttemptId, replacementAttemptId, requestId, verdict } = details
+  if (!sourceAttemptId || !replacementAttemptId || !requestId) return null
+  if (!["resolve", "request-changes"].includes(verdict)) return null
+  if (typeof event.actor !== "string" || !event.actor) return null
+  const source = history.find(e => e.type === "review-attempt" && e.details?.attemptId === sourceAttemptId)
+  if (!source || identity(source.details?.reviewer) !== identity(event.actor)) return null
+  const nonce = source.details?.nonce
+  const updated = source.after?.lastUpdated
+  if (typeof nonce !== "string" || !nonce || typeof updated !== "string" || !updated) return null
+  return {
+    actor: event.actor,
+    verdict,
+    requestId,
+    replacementAttemptId,
+    round: { id: sourceAttemptId, nonce, updated },
+  }
+}
+
+// Coordinator consumption: derive a trusted cancellation signal from staged
+// events. Nonce and timestamps come from the verified source dispatch only.
+export function readCancellationSignal(events) {
+  const claim = events.findLast(e => e.type === "claim")
+  const claimLane = claim?.laneId
+  if (claimLane == null) return null
+  const history = eventsSinceLastClaim(events)
+  const requestEvent = history.findLast(e => e.type === "review-request")
+  const request = requestEvent?.details
+  const active = activeAttempt(foldReviewRecord(events))
+  if (!request?.requestId || !active || active.tier !== "same-lab") return null
+  const replacement = history.findLast(e =>
+    e.type === "review-attempt" && e.details?.attemptId === active.id)
+  if (!replacement || replacement.details?.opened !== "dispatch") return null
+  if (requestEvent.laneId !== claimLane || replacement.laneId !== claimLane) return null
+  const startIdx = history.indexOf(replacement)
+  const matches = history.slice(startIdx + 1).filter(e =>
+    e.type === CANCEL_REQUEST_TYPE && e.laneId === claimLane &&
+    e.details?.replacementAttemptId === active.id && e.details?.requestId === request.requestId)
+  return matches.length === 1 ? cancelEventSignal(matches[0], history) : null
+}
+
+export function lateRecoveryCancelRequestEvent({ actor, laneId, sourceAttemptId, replacementAttemptId, requestId, verdict }) {
+  if (!actor || !laneId || !sourceAttemptId || !replacementAttemptId || !requestId) return null
+  if (!["resolve", "request-changes"].includes(verdict)) return null
+  return {
+    type: CANCEL_REQUEST_TYPE,
+    actor,
+    laneId,
+    details: {
+      schema: LATE_RECOVERY_CANCEL_SCHEMA,
+      sourceAttemptId,
+      replacementAttemptId,
+      requestId,
+      verdict,
+    },
+  }
+}
+
 // A moved verdict can block publication. Verify the historical dispatch
 // against its own snapshot, never the replacement reviewer or today's pin.
 function matchesDispatch(history, laneId, round, attempt) {
