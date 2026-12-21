@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url"
 import test from "node:test"
 import { loadRunner } from "./helpers/review-core.mjs"
 
-import { exited } from "../src/brain_train/review/request-lock.mjs"
+import { acquireRequestLock, exited } from "../src/brain_train/review/request-lock.mjs"
 import { findRejectedRunnerArgs } from "../src/brain_train/review/runner-table.mjs"
 
 const here = dirname(fileURLToPath(import.meta.url))
@@ -252,6 +252,52 @@ test("AbortSignal SIGKILLs a SIGTERM-proof descendant after the leader exits", {
   }
   assert.equal(pidAlive(survivorPid), false)
   assert.ok(Date.now() - startedAt < 10_000)
+})
+
+// A provider can leave a helper (Cursor's worker-server) in the reviewer's
+// group after a normal exit. The review lock tracks that group, so the
+// helper would keep the lease retired and block every later pickup.
+test("a tracked review run stops its leftover group after a normal exit and frees the lock", { skip: process.platform === "win32" }, async t => {
+  const { leader } = await installLeaderExitProbe()
+  t.after(() => rm(dirname(leader), { recursive: true, force: true }))
+  const dir = await mkdtemp(join(tmpdir(), "bt-leader-probe-run-"))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const readyFile = join(dir, "ready")
+  const pidFile = join(dir, "survivor.pid")
+  setEnv(t, "BTRAIN_RUNNER_PROBE_READY_FILE", readyFile)
+  setEnv(t, "BTRAIN_RUNNER_PROBE_PID_FILE", pidFile)
+  setEnv(t, "BTRAIN_RUNNER_PROBE_SURVIVOR_STDIO", "ignore")
+  const lockPath = join(dir, "reviews", "lane-a.lock")
+  const reviewLock = await acquireRequestLock(lockPath, { guardReviewGroup: true, heartbeatMs: 0 })
+  assert.equal(reviewLock.acquired, true)
+  let survivorPid
+  t.after(() => {
+    try { if (survivorPid) process.kill(survivorPid, "SIGKILL") } catch {}
+  })
+  const runner = {
+    type: "cli",
+    command: process.execPath,
+    args: [leader],
+    displayCommand: "leader-exit probe",
+    peerReview: false,
+    streamMode: "claude-stream-json",
+  }
+  const result = await executeLoopCliRunner("probe", runner, {
+    repoRoot,
+    laneId: "a",
+    timeoutMs: 60_000,
+    onEvent: () => {},
+    reviewState: { attemptId: "probe-attempt", reviewer: "probe" },
+    reviewLock,
+    abortSignal: new AbortController().signal,
+  })
+  assert.equal(result.exitCode, 0)
+  assert.notEqual(result.aborted, true)
+  await waitForPath(pidFile)
+  survivorPid = Number.parseInt(await readFile(pidFile, "utf8"), 10)
+  assert.equal(pidAlive(survivorPid), false, "the leftover group member was still running")
+  await reviewLock.release()
+  await assert.rejects(access(lockPath), { code: "ENOENT" }, "the lock was retired instead of released")
 })
 
 for (const [name, flag] of [["codex", "--ephemeral"], ["gemini", "--session-id"], ["ordinary", null]]) {

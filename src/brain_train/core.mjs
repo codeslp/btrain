@@ -10180,7 +10180,10 @@ async function executeLoopCliRunnerWithStreaming(
   // A closed leader does not prove its detached group is empty. A child
   // may have closed its pipes and ignored SIGTERM. Never confirm exit to
   // the coordinator while that child could still publish a verdict.
-  if ((forceKillHandle || coordinator) && child.pid > 1 && process.platform !== "win32") {
+  // A review lock tracks this group too: a provider helper left behind
+  // after a normal exit (Cursor's worker-server) would keep the lease
+  // retired and block every later dispatch or pickup (spec 026 T08).
+  if ((forceKillHandle || coordinator || reviewLock) && child.pid > 1 && process.platform !== "win32") {
     const deadline = Date.now() + 1500
     if (!groupExited(-child.pid)) signalProcessTree(child, "SIGKILL")
     while (!groupExited(-child.pid)) {
