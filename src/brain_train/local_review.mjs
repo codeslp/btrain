@@ -1089,6 +1089,11 @@ export async function driveReviewerOutage(repoRoot, config, {
   onEvent(`reviewer unavailable: ${agent} (${first.evidence.kind} on ${first.evidence.channel}): ${first.evidence.excerpt}`)
 
   const originalReviewer = String(lane.reviewer || "").trim()
+  // Keep the assigned provider's evidence, but a linked PR cannot rotate
+  // reviewers or open a new outage fallback from this failure.
+  if (lane.prNumber) {
+    return { evidence: true, activated: false, reason: "pr-linked", reassigned: false, originalReviewer }
+  }
   let reassigned = false
 
   /**

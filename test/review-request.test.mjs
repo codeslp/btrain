@@ -488,6 +488,16 @@ describe("runReviewRequest", TIMEOUT, () => {
     assert.equal(foldReviewRecord(world.events).fallbackReason, "no-other-lab-configured")
   })
 
+  it("escalates a linked window expiring during the only permitted attempt", async () => {
+    const world = createWorld({ clock: createFakeClock(), prNumber: "42" })
+    const result = await run(world, {
+      maxAttempts: 1, policy: { ...POLICY, otherLabWindowMs: POLICY.silenceLimitMs },
+    })
+    assert.deepEqual(result, { outcome: "escalation", reason: "pr-linked" })
+    assert.deepEqual(world.dispatched.map(item => item.reviewer), [A])
+    assert.deepEqual(world.events.slice(-2).map(e => e.type), ["review-attempt-ended", "review-escalation"])
+  })
+
   it("with a linked PR, dispatches only the recorded reviewer, again at each silence limit, and escalates at the window's end", async () => {
     const clock = createFakeClock()
     const world = createWorld({ clock, prNumber: "42" })

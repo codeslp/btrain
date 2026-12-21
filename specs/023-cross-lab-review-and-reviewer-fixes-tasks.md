@@ -140,7 +140,8 @@ with a TLC run, then the gate.
   - [ ] Complete the reviewer fix exit with WS7.
 - [ ] T026 [WS5] Write `review-escalation` when no reviewer is available at any tier, when the lane already has two same-lab requests for changes (the fallback rule is then skipped, so no third same-lab round starts), and when a linked PR blocks reassignment at the window's end.
   - [x] Stop a third same-lab round on assigned dispatch and manual pickup. Both paths warn the caller and record the same escalation once per request. An other-lab reviewer remains eligible.
-  - [ ] Verify the no-candidate and linked-PR cases through the live selection loop after T024.
+  - [x] Exercise the committed POSIX foreground selection loop with no available CLI and with a linked PR. Keep linked reviews assigned, retain quota evidence without launching a backup, and escalate on window expiry including at the one-attempt limit.
+  - [ ] Verify the explicit loop path after T027.
 - [ ] T027 [WS5] Make a `needs-review` round of `runLoop` ask the request loop for one attempt, so `btrain loop --max-rounds 1` is still one dispatch, and update the pinned line count in `test/decomposition_inventory.test.mjs`, stating the old and new numbers in the handoff. Map the request outcome in `finishPatchWithReviewerDispatch`.
 - [ ] T028 [WS5] Add `test/review-request.test.mjs` with the fake runner and the fake clock: every WS5 test the plan lists. Invariants 1, 2, 3 and 13 run. The idle-request test verifies that status, handoff and locks never dispatch or reassign an hour-old request. Remove the remaining skips from invariants 4, 8, 9 and 10 after live wiring.
 - [x] WS6 partial · Record an unresponsive other-lab attempt's moved verdict once, surface pending reviews in the CLI, guard PR creation before push and creation, and serialize owner acknowledgment. See `test/review-late.test.mjs`. Same-head recovery still depends on WS5 system reassignment and cancellation under the writer lock.

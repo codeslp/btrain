@@ -563,6 +563,18 @@ export async function runReviewRequest({
         if (result?.ended === stopUnconfirmed) return stopUnconfirmed
         if (result?.ended === null) continue
         if (result?.ended) {
+          // A linked worker can outlive the window. After confirmed exit,
+          // record escalation before the one-attempt budget ends the round.
+          const requestedAt = toMs(record.request.requestedAt)
+          if (lane.prNumber && result.ended.mine && requestedAt !== null && now() - requestedAt >= limits.otherLabWindowMs) {
+            // The coordinator can retain a reviewer fix or supersede the
+            // request on owner advance instead of recording a failure.
+            const fresh = foldReviewRecord(await readEvents())
+            const last = attemptsForCurrentRequest(fresh).at(-1)
+            if (last?.id === open.id && last.outcome && last.outcome !== "superseded") {
+              return escalate(lane, record, ESCALATION_REASONS.PR_LINKED)
+            }
+          }
           if (result.ended.mine && result.ended.tier === "same-lab") return { outcome: "same-lab-ended" }
           if (result.ended.mine && started >= maxAttempts) return { outcome: "attempts-done" }
           continue
