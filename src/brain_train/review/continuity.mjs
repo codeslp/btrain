@@ -11,6 +11,7 @@ import { resolveStateRoot } from "../worktree.mjs"
 import { activeAttempt, foldReviewRecord, eventsSinceLastClaim } from "./record.mjs"
 import { authorLabs, checkReviewerLab, listConfiguredAgents, orderCandidates, resolveAgentLab, sameLabReviewerRefusal, tierOf } from "./labs.mjs"
 import { assertReviewerPublication, writeReviewDispatchAttempt } from "./dispatch-attempt.mjs"
+import { lateDecision } from "./late.mjs"
 import { freshReviewParentEnv } from "./fresh-session.mjs"
 import { classifyProviderQuota, getRunnerEntry } from "./runner-table.mjs"
 import { getReviewPolicy } from "./review-config.mjs"
@@ -217,10 +218,7 @@ export async function openManualAttempt({ repoRoot, laneId, readEvents, appendEv
   }
 }
 
-async function manualPickupEligibility({ repoRoot, config, lane, laneId, events, actor, record }) {
-  if (!repoRoot || !config || lane?.status !== "needs-review" || !lane.owner ||
-      !actor || identity(actor) !== identity(lane.reviewer) ||
-      !listConfiguredAgents(config).some(name => identity(name) === identity(actor))) return null
+function currentReviewRequest({ repoRoot, config, lane, laneId, events, record }) {
   const history = eventsSinceLastClaim(events)
   const requested = history.findLast(e => e.type === "review-request")
   const request = requested?.details
@@ -231,6 +229,51 @@ async function manualPickupEligibility({ repoRoot, config, lane, laneId, events,
       record.attempts.some(a => a.requestId === request.requestId && a.verdict) ||
       !/^[a-f0-9]{40}$/.test(request.head) || request.head !== lane.reviewHead ||
       Object.entries(bindingFor(repoRoot, config, lane, events, laneId)).some(([key, value]) => request[key] !== value)) return null
+  return request
+}
+
+// Read-only prerequisite for FR-6. The caller owns a new dispatch lease
+// before entering the handoff lock. An active replacement must be stopped
+// and reconciled separately. This result cannot authorize a verdict.
+export async function verifyLateRecovery({
+  repoRoot, laneId, lock, underLock, readPolicy, readLane, readEvents, actor, round, verdict,
+}) {
+  const file = requestLockPath(join(resolveStateRoot(repoRoot), ".btrain", "reviews"), laneId)
+  if (!holdsDispatchLease(lock, file) || !await lock.stillHeld()) return null
+  return underLock(async () => {
+    const config = await readPolicy()
+    const lane = await readLane()
+    const events = await readEvents()
+    if (!config || getReviewPolicy(config).errors.length || lane?.status !== "needs-review" ||
+        !lane.owner || !lane.headBranch || lane.headBranch === "HEAD") return null
+    assertReviewerPublication(lane, events, laneId)
+    const record = foldReviewRecord(events)
+    if (activeAttempt(record)) return null
+    const request = currentReviewRequest({ repoRoot, config, lane, laneId, events, record })
+    if (!request || lateDecision({ events, actor, laneId, round, verdict, head: request.head, lane }) !== "recover") return null
+
+    const history = eventsSinceLastClaim(events)
+    const source = history.find(e => e.type === "review-attempt" && e.details?.attemptId === round.id)
+    const reviewer = source.details.reviewer
+    const latest = history.findLast(e => e.type === "review-attempt")
+    const candidates = orderCandidates(config, { owner: lane.owner, authorHistory: reviewAuthors(lane, events) })
+    if (history.some(e => e.type === "review-attempt" && e.details?.nonce === lock.nonce) ||
+        source.details.lab !== resolveAgentLab(config, reviewer) || latest.details.requestId !== request.requestId ||
+        latest.details.head !== request.head || latest.after?.reviewHead !== request.head ||
+        latest.details.reviewer !== lane.reviewer || latest.after?.lastUpdated !== lane.lastUpdated ||
+        !candidates.otherLab.includes(reviewer) || !isDeepStrictEqual(candidates.otherLab, request.otherLab) ||
+        !isDeepStrictEqual(candidates.sameLab, request.sameLab) || !await matchesHead(repoRoot, request) ||
+        !holdsDispatchLease(lock, file) || !await lock.stillHeld()) return null
+    return { sourceAttemptId: round.id, requestId: request.requestId, reviewer, head: request.head }
+  })
+}
+
+async function manualPickupEligibility({ repoRoot, config, lane, laneId, events, actor, record }) {
+  if (!repoRoot || !config || lane?.status !== "needs-review" || !lane.owner ||
+      !actor || identity(actor) !== identity(lane.reviewer) ||
+      !listConfiguredAgents(config).some(name => identity(name) === identity(actor))) return null
+  const request = currentReviewRequest({ repoRoot, config, lane, laneId, events, record })
+  if (!request) return null
   const reviewer = reviewerContext(lane, events, config, actor)
   if (!reviewer) return null
   const { tier, authors } = reviewer
