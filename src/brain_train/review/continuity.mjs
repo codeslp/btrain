@@ -12,7 +12,7 @@ import { activeAttempt, foldReviewRecord, eventsSinceLastClaim } from "./record.
 import { authorLabs, checkReviewerLab, listConfiguredAgents, orderCandidates, resolveAgentLab, sameLabReviewerRefusal, tierOf } from "./labs.mjs"
 import { assertReviewerPublication, writeReviewDispatchAttempt } from "./dispatch-attempt.mjs"
 import { freshReviewParentEnv } from "./fresh-session.mjs"
-import { getRunnerEntry } from "./runner-table.mjs"
+import { classifyProviderQuota, getRunnerEntry } from "./runner-table.mjs"
 import { getReviewPolicy } from "./review-config.mjs"
 import { escalateSameLab, ESCALATION_REASONS, expiredPickup, FALLBACK_REASONS, pendingShutdown, runReviewRequest, SAME_LAB_CHANGE_REQUEST_LIMIT } from "./request.mjs"
 
@@ -666,7 +666,7 @@ async function probeRunnerPresence(repoRoot, command, timeoutMs, solo) {
 export async function runCoordinatorReviewRound({
   repoRoot, config, laneId, handoffPath, lock, readLane, readEvents, readPolicy, underLock,
   append, updateHandoff, getConfiguredAgentNames, authorHistorySinceClaim, normalizeAgentName,
-  probe, resolveWorker, launch, now = Date.now, sleep, onEvent, selectionDeadline = Infinity,
+  probe, resolveWorker, launch, now = Date.now, sleep, onEvent, selectionDeadline = Infinity, retryUnavailable = false,
 }) {
   const changed = new Error("The coordinator review changed before dispatch.")
   const nonce = lock?.nonce
@@ -695,6 +695,9 @@ export async function runCoordinatorReviewRound({
   const superseded = previous && events.indexOf(previous) < events.indexOf(round)
   let requestId = superseded ? undefined : previous?.details?.requestId
   let published
+  let expectedLastUpdated = lane.lastUpdated
+  let retrying = false
+  let retrySafe = false
   const validateRequest = async (latest, history) => {
     assertReviewerPublication(latest, history, laneId)
     const policy = await readPolicy()
@@ -868,11 +871,15 @@ export async function runCoordinatorReviewRound({
     }
     if (!await lock.stillHeld() || lock.nonce !== nonce) throw changed
     await append({ ...event, laneId })
-    if (event.type === "review-attempt-ended" && published.reviewer === lane.reviewer &&
+    if (event.type === "review-attempt-ended" &&
         ["failed", "tool_unavailable", "policy_blocked"].includes(event.details.outcome) &&
         !["launch-failed", "exit-unavailable", "branch-restored"].includes(event.details.detail)) {
       await validate(latest, history)
-      assignedFailure = true
+      assignedFailure = published.reviewer === lane.reviewer
+      // Only classified unavailability opens the foreground retry loop.
+      // A plain crash on the first dispatch remains a failed dispatch.
+      retrying ||= retryUnavailable && !lane.prNumber && event.details.outcome === "tool_unavailable"
+      retrySafe = retrying && !launchError
     }
   })
   let handle
@@ -897,12 +904,22 @@ export async function runCoordinatorReviewRound({
     return probeRunnerPresence(repoRoot, command, Math.min(5000, remaining), policy.solo)
   }
   const outcome = await runReviewRequest({
-    binding, candidates, policy: limits, extraSignals: limits.signals, lock, now, sleep, probe: probeCandidate, maxAttempts: 1,
+    binding, candidates, policy: limits, extraSignals: limits.signals, lock, now, sleep, probe: probeCandidate,
+    selectionDeadline,
+    continueAfterExit: exit => {
+      if (!retrySafe || retained || !exit || exit.error || exit.aborted) return false
+      // The provider chain owns authenticated outage evidence for the assigned
+      // worker. Never replace those channels with a later worker’s result.
+      return !assignedFailure || !classifyProviderQuota({ ...exit, executable: basename(published.runner) })
+    },
     readLane: current, readEvents, writeEvent, shouldStopForOwnerAdvance,
     startAttempt: async details => {
+      assignedFailure = false
+      retrySafe = false
       const worker = resolveWorker(details.reviewer, config)
       const checkSelection = async (latest, history) => {
         const checked = await validate(latest, history)
+        if (now() >= selectionDeadline || latest.reviewer !== (published?.reviewer ?? lane.reviewer)) throw changed
         for (const [name, command] of probed) {
           if (verdictCommand(name, checked.policy) !== command) throw changed
         }
@@ -917,7 +934,7 @@ export async function runCoordinatorReviewRound({
         return checked
       }
       const result = await writeReviewDispatchAttempt({
-        repoRoot, config, laneId, handoffPath, lock, details, runner: worker.command, expectedLastUpdated: lane.lastUpdated,
+        repoRoot, config, laneId, handoffPath, lock, details, runner: worker.command, expectedLastUpdated,
       }, { updateHandoff, readEvents, validate: checkSelection, getConfiguredAgentNames, authorHistorySinceClaim: authors, normalizeAgentName })
       if (result.ok) published = { ...details, runner: worker.command }
       return result
@@ -934,7 +951,8 @@ export async function runCoordinatorReviewRound({
             agentName: args.reviewer, tier: args.tier, lock, now, resolveWorker, selection: published })
           if (selected.command !== published.runner || !selected.peerReview || selected.reviewReport) throw changed
           const start = history.findLast(e => e.type === "review-attempt").details
-          const timeoutMs = Date.parse(start.deadline) - now()
+          expectedLastUpdated = latest.lastUpdated
+          const timeoutMs = Math.min(Date.parse(start.deadline), selectionDeadline) - now()
           if (!(timeoutMs > 0)) throw changed
           return {
             worker: selected, config: policy, timeoutMs,
@@ -954,6 +972,7 @@ export async function runCoordinatorReviewRound({
   })
   if (outcome.outcome === "verdict") await handle?.finishVerdict?.()
   if (launchError) throw launchError
+  if (retrySafe && outcome.outcome === "escalation") return { ...outcome, exhaustedRetries: true }
   if (assignedFailure && !retained && ["attempts-done", "same-lab-ended"].includes(outcome.outcome)) {
     return { ...outcome, assignedFailure }
   }

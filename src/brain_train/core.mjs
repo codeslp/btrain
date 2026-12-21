@@ -11185,10 +11185,10 @@ async function runLoop({
           const deadline = roundStartedAt + timeoutMs
           const selectionTimeout = new Error("Reviewer selection timed out.")
           const checkBudget = () => {
-            if (!selected && Date.now() >= deadline) throw selectionTimeout
+            if ((!selected || workerExit) && Date.now() >= deadline) throw selectionTimeout
           }
           const outcome = await runCoordinatorReviewRound({
-            repoRoot, laneId, config, handoffPath, lock: reviewLock, onEvent, selectionDeadline: deadline,
+            repoRoot, laneId, config, handoffPath, lock: reviewLock, onEvent, selectionDeadline: deadline, retryUnavailable: Boolean(dispatchedReview),
             readPolicy: () => readProjectConfig(repoRoot),
             readLane: async () => {
               const latest = await readLoopState()
@@ -11209,10 +11209,11 @@ async function runLoop({
               })
             },
             sleep: ms => {
-              checkBudget()
+              if (!selected) checkBudget()
               return delay(Math.min(ms, pollIntervalMs, selected ? Infinity : deadline - Date.now()))
             },
             launch: args => {
+              workerExit = undefined
               selected = { agentName: args.reviewer, command: args.worker.displayCommand }
               onEvent("coordinator selected " + args.reviewer)
               const handle = launchCoordinatorWorker(executeLoopCliRunner, {
@@ -11233,7 +11234,7 @@ async function runLoop({
             [ESCALATION_REASONS.NO_REVIEWER, ESCALATION_REASONS.SAME_LAB_LIMIT, ESCALATION_REASONS.PR_LINKED].includes(outcome.reason)
           const status = outcome.outcome === "verdict" ? "completed"
             : expired || outcome.outcome === "timed-out" || workerExit?.status === "timed-out" ? "timed-out"
-            : escalated && (!selected || workerExit?.status === "completed") ? "review-escalated"
+            : escalated && (!selected || workerExit?.status === "completed" || outcome.exhaustedRetries) ? "review-escalated"
             : dispatchedReview && outcome.outcome === "same-lab-ended" && workerExit?.status === "completed" ? "same-lab-ended"
             : "failed"
           if (status === "review-escalated") onEvent("review escalation: " + outcome.reason)

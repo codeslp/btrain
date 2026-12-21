@@ -213,7 +213,7 @@ export async function runReviewRequest({
   newId = randomUUID,
   executableOf = () => "",
   extraSignals = {},
-  maxAttempts = Infinity,
+  maxAttempts = Infinity, continueAfterExit = () => true, selectionDeadline = Infinity,
   pollIntervalMs = DEFAULT_POLL_INTERVAL_MS,
 } = {}) {
   const limits = { ...getReviewPolicy({}), ...(policy || {}) }
@@ -298,7 +298,7 @@ export async function runReviewRequest({
     if (entry === stopUnconfirmed) return stopUnconfirmed
     if (entry && !assigned && (await readLane()).status !== "needs-review") return null
     await writeEvent(systemEvent(lane, "review-attempt-ended", { attemptId: attempt.id, outcome, detail }))
-    return { mine: Boolean(entry), tier: attempt.tier }
+    return { mine: Boolean(entry), tier: attempt.tier, exit: entry?.exited }
   }
 
   // The reviewer whose verdict ended the request: its runner may still be
@@ -578,7 +578,9 @@ export async function runReviewRequest({
             }
           }
           if (result.ended.mine && result.ended.tier === "same-lab") return { outcome: "same-lab-ended" }
-          if (result.ended.mine && started >= maxAttempts) return { outcome: "attempts-done" }
+          if (result.ended.mine && (started >= maxAttempts || !continueAfterExit(result.ended.exit))) {
+            return { outcome: "attempts-done" }
+          }
           continue
         }
         await sleep(pollIntervalMs)
@@ -587,6 +589,7 @@ export async function runReviewRequest({
       if (started >= maxAttempts) return { outcome: "attempts-done" }
 
       const t = now()
+      if (t >= selectionDeadline) return { outcome: "timed-out" }
       // A new request can also arrive from another writer during a probe.
       // Never count failures or re-probe passes from the previous request.
       if (probeRequestId !== record.request.id) {
@@ -717,7 +720,7 @@ export async function runReviewRequest({
       }
 
       // Rule 8: wait.
-      await sleep(pollIntervalMs)
+      await sleep(Math.min(pollIntervalMs, Math.max(0, selectionDeadline - now())))
     }
   } finally {
     // Nobody watches a runner after the request returns, so every runner

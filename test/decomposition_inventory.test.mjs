@@ -107,7 +107,7 @@ describe("decomposition inventory, function spans", () => {
     // large, stable functions, not that they never change.
     // WS5 threads a per-update publication receipt through both handoff paths.
     assert.equal(spans.find((f) => f.name === "patchHandoff").lines, 706)
-    assert.equal(spans.find((f) => f.name === "runLoop").lines, 688)
+    assert.equal(spans.find((f) => f.name === "runLoop").lines, 689)
     assert.ok(spans.length >= 352, `expected at least the 352 functions the plan measured, got ${spans.length}`)
     const inFunctions = spans.reduce((a, f) => a + f.lines, 0)
     assert.ok(inFunctions > fileLines * 0.8, "most of the file should be inside top-level functions")
