@@ -44,18 +44,18 @@ export function shortlist(query) {
       if (stop()) break
       if (hit.kind === "test" && !definitions.length) continue
       if (text.split("\n").some(line => line.length > limits.lineChars)) continue
-      const tree = parse(text, hit.path)
-      if (!tree) {
+      const parsed = parse(text, hit.path)
+      if (!parsed) {
         hit.syntax = "fallback"
         continue
       }
-      const nodes = walk(tree, stop)
+      const nodes = walk(parsed.tree, stop)
       if (!nodes) {
         hit.syntax = "fallback"
         continue
       }
-      if (hit.kind === "test") assertionLead(hit, nodes, definitions, query.facts)
-      else statement(hit, nodes, text, query, offset)
+      if (hit.kind === "test") assertionLead(hit, nodes, definitions, query, parsed.code)
+      else statement(hit, nodes, parsed.code, query, offset)
     }
   }
   return { consider, refine }
@@ -65,13 +65,24 @@ function parse(text, file) {
   let parse
   try { parse = require("acorn").parse } catch { return }
   const options = { ecmaVersion: "latest", sourceType: "module", locations: true, allowReturnOutsideFunction: true }
+  // Keep offsets and newlines intact. Never score words in comments or stripped types.
+  function parseCode(source) {
+    const comments = []
+    const tree = parse(source, { ...options, onComment: comments })
+    if (!comments.length) return { tree, code: source }
+    const chars = source.split("")
+    for (const { start, end } of comments) {
+      for (let i = start; i < end; i++) if (chars[i] !== "\n" && chars[i] !== "\r") chars[i] = " "
+    }
+    return { tree, code: chars.join("") }
+  }
   try {
-    return parse(text, options)
+    return parseCode(text)
   } catch {
     if (!file.endsWith("ts")) return
     try {
       const strip = require("node:module").stripTypeScriptTypes
-      if (strip) return parse(strip(text, { mode: "strip" }), options)
+      if (strip) return parseCode(strip(text, { mode: "strip" }))
     } catch {
       // Unsupported TS syntax retains the original lexical candidate.
     }
@@ -107,6 +118,8 @@ function statement(hit, nodes, text, query, offset) {
      (parent?.node.type === "VariableDeclarator" && parent.node.id.name === hit.symbol &&
       ["ArrowFunctionExpression", "FunctionExpression"].includes(node.type))))
   if (!fn) return
+  const name = new Set(words(hit.symbol))
+  const weight = terms => terms.reduce((sum, t) => sum + (name.has(t) ? 1 : 3), 0)
   let best
   for (const entry of nodes) {
     const { node } = entry
@@ -116,17 +129,26 @@ function statement(hit, nodes, text, query, offset) {
     if (guard) { expr = node.test; role = "guard" }
     else if (node.type === "ThrowStatement") { expr = node.argument; role = "throw" }
     else if (node.type === "ReturnStatement") { expr = node.argument; role = "return" }
-    else if (action.type === "AssignmentExpression") { expr = action.left; role = "write" }
+    else if (node.type === "VariableDeclarator" && node.init && !/Function/.test(node.init.type)) {
+      expr = node.init
+      role = "initializer"
+    } else if (action.type === "AssignmentExpression") { expr = action.left; role = "write" }
     else if (action.type === "CallExpression") { expr = action.callee; role = "call" }
     if (!expr || node.loc.start.line + offset === hit.line || expr.end - expr.start > 512 || enclosing(entry) !== fn) continue
-    const tokens = new Set(words(text.slice(expr.start, expr.end)))
-    const matched = query.terms.filter(t => tokens.has(t) || tokens.has(query.aliases.get(t)))
+    // Repeating the declaration name is weaker than matching the requested behavior.
+    const lines = text.slice(expr.start, expr.end).split("\n")
+    const matches = lines.map(line => {
+      const tokens = new Set(words(line))
+      return query.terms.filter(t => tokens.has(t) || tokens.has(query.aliases.get(t)))
+    })
+    const matched = [...new Set(matches.flat())]
     if (!matched.length) continue
-    const score = matched.length * 3 + (guard ? 2 : 0)
+    const score = weight(matched) + (guard ? 2 : 0)
+    const strongest = matches.reduce((i, terms, j) => weight(terms) > weight(matches[i]) ? j : i, 0)
     const parent = entry.parent.node.type === "BlockStatement" ? entry.parent.parent?.node : entry.parent.node
     const controlled = !guard && parent?.type === "IfStatement" &&
       (parent.consequent === node || parent.consequent === entry.parent.node)
-    const line = controlled ? parent.loc.start.line : node.loc.start.line
+    const line = controlled ? parent.loc.start.line : expr.loc.start.line + strongest
     if (!best || score > best.score || (score === best.score && line < best.line)) {
       best = { line, score, matched, effect: controlled && node.loc.start.line, role: controlled ? "guard" : role }
     }

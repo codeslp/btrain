@@ -178,3 +178,123 @@ test("identify relevant writes and direct dispatch inside the matched function",
     assert.equal(r.sources[0].definitionLine, 1)
   }
 })
+
+test("prefer the computation over a guard repeating the function name", async t => {
+  const { repo } = fixture(t, { "src/delivery.js": [
+    "function scheduleDelivery(input) {",
+    "  if (input.scheduleDelivery) return null",
+    "  const wait = computeBackoff(input.retryCount)",
+    "  return wait",
+    "}",
+  ].join("\n") })
+  const options = { repo, task: "Where does scheduleDelivery calculate retry backoff?" }
+  const result = await scout(options)
+  assert.equal(result.sources[0].line, 3)
+  assert.equal(result.sources[0].role, "initializer")
+  assert.equal((await scout({ ...options, syntax: false })).sources[0].line, 1)
+})
+
+test("locate the relevant operand inside a multiline condition", async t => {
+  const { repo } = fixture(t, { "src/transfer.js": [
+    "function approveTransfer(input) {",
+    "  if (input.invalid ||",
+    "      input.amount > input.limit) return false",
+    "  return true",
+    "}",
+  ].join("\n") })
+  const r = await scout({ repo, task })
+  assert.equal(r.sources[0].line, 3)
+  assert.equal(r.sources[0].definitionLine, 1)
+})
+
+const imported = "import { approveTransfer as approve } from '../src/transfer.js'\n"
+
+async function checkAssertion(t, body) {
+  const { repo } = fixture(t, { "src/transfer.js": code, "test/transfer.test.js": imported + body })
+  const r = await scout({ repo, task })
+  assert.equal(r.verified, false)
+  const hit = r.sources.find(h => h.kind === "test")
+  assert.ok(hit)
+  return hit
+}
+
+test("trace an awaited const result to the assertion checking the requested property", async t => {
+  const h = await checkAssertion(t, [
+    "test('approveTransfer check amount limit', async () => {",
+    "  const response = await approve(input)",
+    "  assert.ok(response.id)",
+    "  assert.equal(response.amountLimit, 42)",
+    "})",
+  ].join("\n"))
+  assert.equal(h.role, "assertion")
+  assert.equal(h.line, 5)
+  assert.equal(h.callLine, 3)
+  assert.match(h.relatedTo, /transfer.js:/)
+})
+
+test("prefer the relevant assertion over the first direct call", async t => {
+  const h = await checkAssertion(t, [
+    "assert.ok(approve(input).id)",
+    "expect(approve(input).amountLimit).toBe(42)",
+  ].join("\n"))
+  assert.equal(h.role, "assertion")
+  assert.equal(h.line, 3)
+})
+
+test("ignore messages, expected values, noncalled matchers and out-of-scope results", async t => {
+  for (const body of [
+    "assert.equal(actual, expected, approve(input))",
+    "assert.equal(actual, approve(input))",
+    "expect(approve(input)).toBe",
+    "test('a', () => { const value = approve(input) }); test('b', () => assert.ok(value))",
+    "const value = approve(input); assert.ok(other.value)",
+    "let value = approve(input); value = other(); assert.ok(value)",
+    "const value = approve(input); test.skip('off', () => assert.ok(value))",
+  ]) assert.notEqual((await checkAssertion(t, body)).role, "assertion", body)
+})
+
+test("a diagnostic message cannot outweigh the property actually checked", async t => {
+  const h = await checkAssertion(t, [
+    "assert.equal(approve(input).id, 1, 'amount limit')",
+    "assert.ok(approve(input).amountLimit)",
+  ].join("\n"))
+  assert.equal(h.line, 3)
+})
+
+test("comment text inside a guard is not a decisive operand", async t => {
+  const { repo } = fixture(t, { "src/transfer.js": [
+    "function approveTransfer(input) {",
+    "  if (input.invalid ||",
+    "      /* amount limit */",
+    "      input.amount > input.limit) return false",
+    "  return true",
+    "}",
+  ].join("\n") })
+  assert.equal((await scout({ repo, task })).sources[0].line, 4)
+})
+
+test("prefer a direct check over a one-hop lead in a different test", async t => {
+  const h = await checkAssertion(t, [
+    "test('declined', () => assert.equal(approve(input), false))",
+    "test('metrics', () => {",
+    "  const stats = approve(otherInput)",
+    "  assert.ok(stats.amountLimit)",
+    "})",
+  ].join("\n"))
+  assert.equal(h.role, "assertion")
+  assert.equal(h.line, 2)
+})
+
+test("multiline assertions cite the actual operand and retain the matcher location", async t => {
+  const h = await checkAssertion(t, [
+    "const result = approve(input)",
+    "assert.equal(",
+    "  result.amountLimit,",
+    "  42",
+    ")",
+  ].join("\n"))
+  assert.equal(h.role, "assertion")
+  assert.equal(h.line, 4)
+  assert.equal(h.assertionLine, 3)
+  assert.equal(h.callLine, 2)
+})

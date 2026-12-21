@@ -1,4 +1,5 @@
 import { javascriptImport } from "./profiles/javascript.mjs"
+import { words } from "./search.mjs"
 import { linkSpecs } from "./profiles/specs.mjs"
 
 // Join syntax seen in the same read pass. No directory traversal or module execution.
@@ -52,26 +53,51 @@ export function cite(sources, facts, profiles) {
   if (profiles.active.includes("specs")) linkSpecs(sources, facts)
 }
 
-function isAssertion(entry) {
-  let asserted = false
+function disabled(entry) {
   for (let p = entry.parent; p; p = p.parent) {
     const n = p.node
-    if (!asserted && /Function/.test(n.type)) return false
     if (n.type !== "CallExpression") continue
     const method = n.callee.type === "MemberExpression" && n.callee.property.name
-    if (method === "skip" || method === "todo") return false
+    if (method === "skip" || method === "todo") return true
     const name = n.callee.type === "Identifier" ? n.callee.name : n.callee.object?.name
     if (["test", "it", "describe"].includes(name) && n.arguments.some(arg =>
-      arg.type === "ObjectExpression" && arg.properties.some(prop => ["skip", "todo"].includes(prop.key?.name)))) return false
-    if (name === "assert" || (name === "expect" && p.parent?.node.type === "MemberExpression")) asserted = true
+      arg.type === "ObjectExpression" && arg.properties.some(prop => ["skip", "todo"].includes(prop.key?.name)))) return true
   }
-  return asserted
+  return false
 }
 
-// Require a named import of the selected definition and a direct call inside an
-// assertion. A file title, setup call or matching name in a different package is insufficient.
-export function assertionLead(hit, nodes, definitions, facts) {
-  const info = facts.get(hit)
+// Only the actual operand supplies evidence. Messages and expected values are incidental.
+function assertion(entry) {
+  const { node, parent } = entry
+  if (node.type !== "CallExpression" || !node.arguments.length) return
+  const callee = node.callee
+  if (callee.name === "assert" || (callee.object?.name === "assert" && !callee.computed &&
+    /^(?:ok|equal|strictEqual|deepEqual|deepStrictEqual|notEqual|notStrictEqual|match)$/.test(callee.property.name))) return node
+  if (callee.name !== "expect") return
+  let matcher = parent
+  while (matcher?.node.type === "MemberExpression" && !matcher.node.computed) {
+    if (/^to[A-Z]/.test(matcher.node.property.name) && matcher.parent?.node.callee === matcher.node) return matcher.parent.node
+    matcher = matcher.parent
+  }
+}
+
+function unwrap(node) {
+  while (node?.type === "AwaitExpression" || node?.type === "ChainExpression" || node?.type === "MemberExpression") {
+    node = node.argument ?? node.expression ?? node.object
+  }
+  return node
+}
+
+// Restrict result tracking to a preceding const in the very same statement list.
+function statementList(entry) {
+  for (let p = entry.parent; p; p = p.parent) {
+    if (/Function/.test(p.node.type)) return
+    if (p.node.type === "BlockStatement" || p.node.type === "Program") return p.node
+  }
+}
+
+export function assertionLead(hit, nodes, definitions, query, text) {
+  const info = query.facts.get(hit)
   const bindings = new Map()
   for (const { node } of nodes) {
     if (node.type !== "ImportDeclaration") continue
@@ -92,15 +118,43 @@ export function assertionLead(hit, nodes, definitions, facts) {
     if (node.params) for (const param of node.params) bindings.delete(param.name)
   }
   if (!bindings.size) return
+  const results = new Map()
   for (const entry of nodes) {
-    const { node } = entry
-    if (node.type !== "CallExpression" || node.callee.type !== "Identifier") continue
-    const target = bindings.get(node.callee.name)
-    if (!target || !isAssertion(entry)) continue
-    info.target = target
-    hit.line = node.loc.start.line
-    hit.role = "assertion"
-    hit.matched = [target.symbol]
-    break
+    const { node, parent } = entry
+    if (node.type !== "VariableDeclarator" || parent.node.kind !== "const" || !node.id.name) continue
+    const call = node.init?.type === "AwaitExpression" ? node.init.argument : node.init
+    if (call?.type !== "CallExpression" || !bindings.has(call.callee.name)) continue
+    const block = statementList(entry)
+    if (!block || parent.parent.node !== block) continue
+    if (!results.has(block)) results.set(block, new Map())
+    results.get(block).set(node.id.name, call)
   }
+  let best
+  for (const entry of nodes) {
+    const check = assertion(entry)
+    if (!check || disabled(entry)) continue
+    const operand = entry.node.arguments[0]
+    const actual = unwrap(operand)
+    const call = actual.type === "Identifier" ? results.get(statementList(entry))?.get(actual.name) : actual
+    if (call?.type !== "CallExpression" || call.start > actual.start) continue
+    const target = bindings.get(call.callee.name)
+    if (!target) continue
+    const terms = new Set(words(text.slice(operand.start, Math.min(operand.end, operand.start + 512))))
+    const name = new Set(words(target.symbol))
+    const score = query.terms.filter(t => !name.has(t) && (terms.has(t) || terms.has(query.aliases.get(t)))).length
+    // Direct checks have a stronger binding than following a local result.
+    const direct = actual === call
+    if (best?.direct && !direct) continue
+    if (!best || direct !== best.direct || score > best.score ||
+      (score === best.score && check.start < best.check.start)) {
+      best = { target, check, call, score, direct, operand }
+    }
+  }
+  if (!best) return
+  info.target = best.target
+  hit.line = best.operand.loc.start.line
+  if (best.check.loc.start.line !== hit.line) hit.assertionLine = best.check.loc.start.line
+  if (best.call.loc.start.line !== hit.line) hit.callLine = best.call.loc.start.line
+  hit.role = "assertion"
+  hit.matched = [best.target.symbol]
 }

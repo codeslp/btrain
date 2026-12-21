@@ -71,3 +71,14 @@ test("prepare preserves the reader digest and refuses later or missing base refe
   pins.bases[cases[5].id] = "b".repeat(40)
   assert.throws(() => scoutScenario.prepare(raw, pins))
 })
+
+test("larger discovery freeze needs an explicit size and preserves all five controls per group", () => {
+  const cases = fixture()
+  for (let i = 5; i < 20; i++) cases.push({ ...cases[5], id: "extra" + i, family: "fresh" + i })
+  assert.throws(() => freeze(cases))
+  assert.throws(() => freeze(cases, { discoveryCount: 19 }))
+  assert.throws(() => freeze(fixture(), { discoveryCount: 20 }))
+  assert.equal(freeze(cases, { discoveryCount: 20 }).length, 45)
+  cases[0].group = "discovery"
+  assert.throws(() => freeze(cases, { discoveryCount: 20 }))
+})

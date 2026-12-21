@@ -17,12 +17,13 @@ function checkObservations(value) {
 }
 
 // The independent scorer holds the key. Only digests enter the reader.
-export function validate(raw, { readerDigest, keyDigest, scorerDigest, excludedFamilies, allowedBase, policy }) {
+export function validate(raw, { readerDigest, keyDigest, scorerDigest, excludedFamilies, allowedBase, policy, discoveryCount = 5 }) {
   for (const digest of [readerDigest, keyDigest, scorerDigest]) requirePin(/^[a-f0-9]{64}$/.test(digest))
   requirePin(new Set([readerDigest, keyDigest, scorerDigest]).size === 3)
   requirePin(createHash("sha256").update(raw).digest("hex") === readerDigest)
   const cases = JSON.parse(raw)
-  requirePin(Array.isArray(cases) && cases.length === 30 && Array.isArray(excludedFamilies) && nonempty(policy))
+  requirePin(discoveryCount === 5 || discoveryCount === 20)
+  requirePin(Array.isArray(cases) && cases.length === 25 + discoveryCount && Array.isArray(excludedFamilies) && nonempty(policy))
   const ids = new Set()
   const families = new Set(excludedFamilies)
   for (const c of cases) {
@@ -44,6 +45,9 @@ export function validate(raw, { readerDigest, keyDigest, scorerDigest, excludedF
       }
     }
   }
-  for (const group of groups) requirePin(cases.filter(c => c.group === group).length === 5)
+  for (const group of groups) {
+    const count = group === "discovery" ? discoveryCount : 5
+    requirePin(cases.filter(c => c.group === group).length === count)
+  }
   return cases
 }
