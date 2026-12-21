@@ -7,8 +7,10 @@
 import { execFile } from "node:child_process"
 import crypto from "node:crypto"
 import fs from "node:fs/promises"
+import os from "node:os"
 import path from "node:path"
 import { promisify } from "node:util"
+import { isIP } from "node:net"
 import {
   BtrainError,
   checkHandoff,
@@ -89,6 +91,88 @@ function canonicalRepoIdentity(value) {
   // repository — a remote name like `origin` means nothing outside one
   // checkout — so it is not an identity.
   return raw.includes("/") ? stripGitSuffix(raw).toLowerCase() : ""
+}
+
+// An SSH remote's host can be an alias from ~/.ssh/config (`Host github-work`
+// with `HostName github.com`). The alias picks a key, but it names no
+// repository host, so GitHub never answers to it. A host that already names a
+// GitHub instance -- github.com, $GH_HOST, or a host gh is logged in to -- is
+// kept as written: its `HostName` is only where ssh connects, which for
+// GitHub's SSH-over-HTTPS setup or an enterprise SSH endpoint is not the
+// repository host. Any other host is looked up with `ssh -G`, which prints the
+// configuration ssh would use without connecting. Its `hostname` is mapped
+// back from a known SSH endpoint (`ssh.github.com` -> `github.com`); an IP
+// address names no repository, so the host is kept as written. A host ssh
+// cannot resolve, or one that looks like an option, is also kept as written.
+const SSH_ENDPOINT_REPOSITORY_HOSTS = new Map([["ssh.github.com", "github.com"]])
+
+// gh's own record of the hosts it is logged in to. Reading the file needs no
+// network, where `gh auth status` checks each token online.
+async function knownGitHubHosts() {
+  const hosts = new Set(["github.com"])
+  const ghHost = String(process.env.GH_HOST || "").trim().toLowerCase()
+  if (ghHost) hosts.add(ghHost)
+  const configDir = process.env.GH_CONFIG_DIR
+    || (process.env.XDG_CONFIG_HOME && path.join(process.env.XDG_CONFIG_HOME, "gh"))
+    || (process.platform === "win32" && process.env.AppData && path.join(process.env.AppData, "GitHub CLI"))
+    || path.join(os.homedir(), ".config", "gh")
+  const text = await fs.readFile(path.join(configDir, "hosts.yml"), "utf8").catch(() => "")
+  for (const match of text.matchAll(/^([^\s#:][^:\s]*):\s*$/gm)) hosts.add(match[1].toLowerCase())
+  return hosts
+}
+
+async function resolveSshHost(host) {
+  const literal = String(host || "")
+  if (!literal || literal.startsWith("-") || (await knownGitHubHosts()).has(literal.toLowerCase())) return literal
+  let connected = ""
+  try {
+    const { stdout } = await execFileAsync("ssh", ["-G", "--", literal], { timeout: 5000, maxBuffer: GH_MAX_BUFFER })
+    connected = (/^hostname\s+(\S+)\s*$/m.exec(stdout)?.[1] || "").toLowerCase()
+  } catch {
+    return literal
+  }
+  if (!connected || isIP(connected.replace(/^\[|\]$/g, ""))) return literal
+  return SSH_ENDPOINT_REPOSITORY_HOSTS.get(connected) || connected
+}
+
+// A `host/owner/repo` identity with its host resolved the same way. A lane
+// that pinned its PR repository from an aliased remote before aliases were
+// resolved recorded the alias; reading the pin through this names the
+// repository GitHub knows.
+async function resolveIdentityHost(identity) {
+  const value = String(identity || "")
+  if (!value || value.startsWith("path:")) return value
+  const [host, ...rest] = value.split("/")
+  if (rest.length === 0) return value
+  const resolved = (await resolveSshHost(host)).toLowerCase()
+  return resolved === host ? value : [resolved, ...rest].join("/")
+}
+
+// The remote URL with its SSH host alias, if any, replaced by the host ssh
+// connects to. Other remotes are returned unchanged.
+export async function resolveSshRemoteUrl(url) {
+  const raw = String(url || "").trim()
+  const scpLike = /^([^@/\s]+)@([^:/\s]+):(.+)$/.exec(raw)
+  if (scpLike) {
+    return `${scpLike[1]}@${await resolveSshHost(scpLike[2])}:${scpLike[3]}`
+  }
+  if (/^(?:ssh|git\+ssh|ssh\+git):\/\//i.test(raw)) {
+    let parsed
+    try {
+      parsed = new URL(raw)
+    } catch {
+      return raw
+    }
+    const host = await resolveSshHost(parsed.hostname)
+    if (host !== parsed.hostname) parsed.hostname = host
+    return parsed.toString()
+  }
+  return raw
+}
+
+// The repository a remote URL names, with SSH host aliases resolved.
+async function remoteRepoIdentity(url) {
+  return canonicalRepoIdentity(await resolveSshRemoteUrl(url))
 }
 
 function laneEventLogPath(repoRoot, laneId = "") {
@@ -1243,7 +1327,7 @@ export async function resolvePushedHeadSha(repoRoot, branchName, expectedHeadTar
       const remoteUrl = remoteName
         ? await gitText(["remote", "get-url", remoteName], repoRoot).catch(() => "")
         : ""
-      if (normalizeRemoteTarget(remoteUrl) !== expected) {
+      if (normalizeRemoteTarget(await resolveSshRemoteUrl(remoteUrl)) !== expected) {
         continue
       }
     }
@@ -1321,7 +1405,7 @@ export async function resolveTargetBase(repoRoot, remote, baseRef) {
     gitText(["remote", "get-url", remote], repoRoot).catch(() => ""),
     fetchRemoteBranchSha(repoRoot, remote, baseRef),
   ])
-  return normalizePrTarget({ repo: canonicalRepoIdentity(url || remote), ref: baseRef, sha: baseSha })
+  return normalizePrTarget({ repo: url ? await remoteRepoIdentity(url) : canonicalRepoIdentity(remote), ref: baseRef, sha: baseSha })
 }
 
 // `host/owner/repo` is what `gh --repo` accepts. A `path:` identity is a
@@ -1440,7 +1524,7 @@ async function readPrAssociation(repoRoot, laneId, prNumber, claim) {
   if (parsed?.version !== PR_ASSOCIATION_VERSION) {
     throw corruptAssociation(file, `unsupported record version ${JSON.stringify(parsed?.version)}`)
   }
-  const repo = canonicalRepoIdentity(parsed?.repo)
+  const repo = await resolveIdentityHost(canonicalRepoIdentity(parsed?.repo))
   if (!repo) throw corruptAssociation(file, `no repository in ${JSON.stringify(parsed?.repo)}`)
   return { ...parsed, repo }
 }
@@ -1539,7 +1623,7 @@ export async function resolvePrRepository(
   // repository, and gh keeps its own default, exactly as before.
   const remote = await resolveBaseRemote(repoRoot).catch(() => "")
   const resolved = named
-    || canonicalRepoIdentity(
+    || await remoteRepoIdentity(
       remote ? await gitText(["remote", "get-url", remote], repoRoot).catch(() => "") : "",
     )
   if (resolved && laneScoped && linked) {
@@ -1659,7 +1743,7 @@ export async function resolveBranchHeadRepository(repoRoot, branch) {
   if (!remote) return ""
   const urls = await gitText(["remote", "get-url", "--push", "--all", remote], repoRoot).catch(() => "")
   for (const url of urls.split("\n").map((value) => value.trim()).filter(Boolean)) {
-    const identity = canonicalRepoIdentity(url)
+    const identity = await remoteRepoIdentity(url)
     if (identity) return identity
   }
   return ""
@@ -1675,7 +1759,9 @@ async function localBranchIsPrHead(repoRoot, branchName, headRepo, headRefName) 
     if (!remote || rest.join("/") !== headRefName) continue
     const urlArgs = destination === "push" ? ["--push", "--all"] : []
     const urls = await gitText(["remote", "get-url", ...urlArgs, remote], repoRoot).catch(() => "")
-    if (urls.split("\n").some((url) => canonicalRepoIdentity(url) === headRepo)) return true
+    for (const url of urls.split("\n")) {
+      if (await remoteRepoIdentity(url) === headRepo) return true
+    }
   }
   return false
 }
@@ -2276,7 +2362,7 @@ export async function runPrCreate(repoRoot, options = {}) {
   const repoFlag = ghRepoFlagFor(targetBase?.repo)
   // Where the branch was actually published: `--push` yields the push URL
   // when one is configured and the fetch URL otherwise.
-  const headIdentity = canonicalRepoIdentity(
+  const headIdentity = await remoteRepoIdentity(
     await gitText(["remote", "get-url", "--push", headRemote], repoRoot).catch(() => ""),
   )
   const head = repoFlag ? prCreateHeadSpec(branch, headIdentity, targetBase?.repo) : branch

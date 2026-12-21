@@ -139,6 +139,7 @@ prev=""
 for arg in "$@"; do
   case "$prev" in
     --repo) repo="$arg"; line="$line --repo $arg" ;;
+    --head) line="$line --head $arg" ;;
     --hostname) line="$line --hostname $arg" ;;
   esac
   prev="$arg"
@@ -484,6 +485,59 @@ JS
   })
 })
 
+// A remote such as git@github-work:o/r.git names an SSH host alias. The fake
+// ssh answers `ssh -G` for the alias and otherwise carries git's own traffic
+// to the test's bare repository, so pushes and ls-remote go through the alias.
+async function installAliasSsh(binDir, bare) {
+  const sshRoot = path.join(path.dirname(bare), "ssh-repos")
+  await fs.mkdir(path.join(sshRoot, "o"), { recursive: true })
+  await fs.symlink(bare, path.join(sshRoot, "o", "r.git"))
+  await fs.writeFile(path.join(binDir, "ssh"), `#!/bin/sh
+if [ "$1" = "-G" ]; then
+  if [ "$3" = "gh-alias" ]; then echo "hostname github.com"; else echo "hostname $3"; fi
+  exit 0
+fi
+for arg; do last="$arg"; done
+cd ${JSON.stringify(sshRoot)} && exec sh -c "$last"
+`, { mode: 0o755 })
+  await fs.writeFile(path.join(binDir, "hosts.yml"), "github.com:\n    user: t\n")
+}
+
+describe("SSH host alias remotes", () => {
+  it("opens the PR on the real repository and holds the checkout to its head", async () => {
+    await withRepo(async ({ repo, home, headA, base, bare }) => {
+      const root = path.dirname(repo)
+      const gh = await installFakeGh(root, prOn(base, headA))
+      await installAliasSsh(gh.binDir, bare)
+      await git(repo, "remote", "set-url", "origin", "git@gh-alias:o/r.git")
+      const aliasBase = { ...base, repo: "github.com/o/r" }
+
+      await withEnv({ GH_CONFIG_DIR: gh.binDir }, () => withPath(gh.binDir, async () => {
+        await handOff(repo, home)
+        await finishPeerReview(repo, home)
+        await runPrCreate(repo, { lane: "a", actor: "alpha", bots: "none" })
+        assert.ok(
+          (await gh.invocations()).includes("pr create --head feat/gate --repo github.com/o/r"),
+          `the base and head both resolve through the alias: ${JSON.stringify(await gh.invocations())}`,
+        )
+        assert.equal(await git(bare, "rev-parse", "refs/heads/feat/gate"), headA, "the push went through the alias")
+
+        // This checkout's feat/gate is the PR's own head branch only when its
+        // aliased remote is the PR's head repository.
+        await git(repo, "update-ref", "refs/remotes/origin/feat/gate", headA)
+        await git(repo, "branch", "--set-upstream-to=origin/feat/gate", "feat/gate")
+        const ghHead = "c".repeat(40)
+        await gh.setPr({ ...prOn(aliasBase, ghHead), headRepository: { name: "r" }, headRepositoryOwner: { login: "o" } })
+        await assert.rejects(
+          runPrRequestReview(repo, { lane: "a", bots: "all" }),
+          new RegExp(`GitHub has PR #7 at ${ghHead}`),
+        )
+      }))
+      assert.equal(await gh.posted(), "")
+    })
+  })
+})
+
 describe("Head validation", () => {
   it("holds the checkout to GitHub's head only for the PR's own head repository", async () => {
     await withRepo(async ({ repo, home, headA, base }) => {
@@ -621,6 +675,34 @@ describe("the lane's PR repository is pinned, not re-derived", () => {
       // Whichever won, the file it published was complete when it appeared.
       assert.equal(record.version, 1)
       assert.equal(record.pr, "7")
+    })
+  })
+
+  // A lane pinned from an aliased SSH remote before aliases were resolved
+  // recorded the alias (git@github-work:o/r.git -> github-work/o/r).
+  it("reads an association pinned to an SSH host alias as the real repository", async () => {
+    await withRepo(async ({ repo, home }) => {
+      await addGitHubBaseRemote(repo)
+      await linkPr(repo, home)
+      await resolvePrRepository(repo, { laneId: "a", prNumber: "7", linked: true })
+      const [file] = await prAssociationFiles(repo)
+      const record = JSON.parse(await fs.readFile(file, "utf8"))
+      await fs.writeFile(file, JSON.stringify({ ...record, repo: "gh-alias/o/r" }))
+
+      const binDir = await fs.mkdtemp(path.join(os.tmpdir(), "btrain-fake-ssh-"))
+      try {
+        await fs.writeFile(path.join(binDir, "ssh"), '#!/bin/sh\ncase "$3" in gh-alias) echo "hostname github.com";; ghe.internal) echo "hostname ssh.ghe.internal";; *) echo "hostname $3";; esac\n', { mode: 0o755 })
+        await fs.writeFile(path.join(binDir, "hosts.yml"), "github.com:\n    user: t\nghe.internal:\n    user: t\n")
+        await withEnv({ GH_CONFIG_DIR: binDir }, () => withPath(binDir, async () => {
+          assert.equal(await resolvePrRepository(repo, { laneId: "a", prNumber: "7", linked: true }), "github.com/o/r")
+          // A pin that already names a GitHub host gh knows stays as it is,
+          // whatever ssh would connect to for that host.
+          await fs.writeFile(file, JSON.stringify({ ...record, repo: "ghe.internal/o/r" }))
+          assert.equal(await resolvePrRepository(repo, { laneId: "a", prNumber: "7", linked: true }), "ghe.internal/o/r")
+        }))
+      } finally {
+        await fs.rm(binDir, { recursive: true, force: true })
+      }
     })
   })
 
