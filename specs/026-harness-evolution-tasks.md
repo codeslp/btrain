@@ -63,9 +63,9 @@ The CLI reinitialization test checks the dashboard’s status JSON, handoff outp
 
 ### Proposed local workflow
 
-- [ ] T25 · FR-15 · Implement local eligibility, separate opt-ins, the advisory `pre-handoff` prompt and `reflect` follow-up. Test disabled, unattached, unauthorized, skipped, reviewer-only and concurrent worktree cases. Verify identical review gates.
-- [ ] T26 · FR-15 · Bind nominations to verified outcomes and FR-8 independent verification. Test duplicate reports, reused lanes, changed revisions, missing evidence, conflicting evidence and withdrawal. Reject self-verification and approval by merge alone.
-- [ ] T27 · FR-16 · Implement on-demand reconciliation with stable IDs, an atomic checkpoint and explicit coverage. Seed a missed external change and a dismissal. Test interrupted and duplicate scans, a gap older than seven days, rewritten history, changed filters and unknown identities.
+- [ ] T25 · FR-15 · Implement local eligibility, separate opt-ins, the advisory `pre-handoff` prompt and `reflect` follow-up. Test all four switch combinations, missing permissions, unattached operation, skipped prompts, concurrent worktrees and crashes before and after reservation. Compare both passing and failing hook results with the feature off.
+- [ ] T26 · FR-15 · Bind nominations to verified outcomes and FR-8 independent verification. Test reviewer nominations, duplicate reports, reused lanes, changed revisions, missing or conflicting evidence and withdrawal after disable. Reject self-verification and approval by merge alone.
+- [ ] T27 · FR-16 · Implement on-demand reconciliation with stable IDs, an atomic checkpoint and explicit coverage. Seed a missed external change and a dismissal. Test interrupted and duplicate scans, a gap older than seven days, rewritten history, changed filters, alias attachment and unknown identities.
 - [ ] T28 · FR-16 · Render authorized counts, stale assignments, local follow-up and optional noise measures. Check isolated clones and claims. Verify zero private markers in external surfaces, including diagnostics. Confirm disabled reporting performs no scans or writes.
 - [ ] T29 · FR-15 and FR-16 · Run the [offline rehearsal](026-harness-evolution-implementation-plan.md#local-lesson-prompts-and-missed-lessons-fr-15-and-fr-16) before enabling hooks. Test both constant controls, retry receipts, rejected sharing, changed content or destination, expiration and correction. Record stop conditions and second-workload evidence separately from a promotion decision.
 
