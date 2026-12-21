@@ -22,6 +22,7 @@ Use these slices for review. Task IDs remain stable. A partial implementation le
 | 2f | Alpha 1.6 · evidence selection and cost | T180–T187 after Alpha 1.5. Keep Alpha 2 on hold. |
 | 2g | Alpha 1.7 · block selection, bounded evidence and read budget | T188–T195 after 1.6. Keep Alpha 2 on hold. |
 | 2h | Alpha 1.8 · decisive statements, complementary tests and progressive retrieval | T196–T203 after 1.7. Keep Alpha 2 on hold. |
+| 2i | Isolated experiments after 1.8 | T204–T208. No runtime changes or promotion. |
 | 3 | Profiles and terminology | After 2, T016, T020–026, T126. |
 | 4 | Structure and history | After 2, T015, T027–030, T127–128. Run alongside 3 using separate modules. Join for T031–035 and finish deferred preview checks. |
 | 5 | Alpha 2 · implementation, test and coverage discovery | After 3–4, T036, T039–040, T047 briefing and T129. |
@@ -376,3 +377,15 @@ Pair with 8367e28. Freeze before tuning. Require ten fresh discovery questions f
 - [ ] T203 Hold Alpha 2 for peer review and open gates. Retain 50/50 production and 40/50 test files in five, inspect exact pairs and account for every paired loss.
 
 [Alpha 1.8 evidence](../docs/context-scout.md#alpha-18--standalone-multi-repository-evaluation) records the independent comparison, two Pronto test losses, prior diagnostic, equal-width ranges and progressive response tradeoffs. T203 remains open alongside T146, T153, T163, T171, T179, T187 and T195.
+
+## 22 · Standalone experiments after Alpha 1.8
+
+Keep 545b260 and the frozen 9a0a18c5 discovery set fixed. These are development comparisons on previously scored questions. Keep all new code in the test harness. No pilot changes the installed command, enrolls repositories, installs dependencies or grants new access. Use network-denied local models and disposable data within the approved snapshot scope.
+
+- [x] T204 Verify the frozen comparison, unchanged runtime, independent labels and available local models. Retain baseline and all misses.
+- [x] T205 Compare a disposable declaration and dependency map, local code embeddings and hybrid rank fusion. Measure first build and repeated routing separately. Restrict routed reads to at most 32 eligible paths.
+- [x] T206 Hold file lists fixed to compare a rule-based statement selector and a local neural reranker over the same candidates. Preserve fallback on unavailable observations.
+- [x] T207 Test filtering, ranking, fallback and isolation. Score all 50 questions independently. Separate paired gains, losses, per-project variation and resource costs.
+- [ ] T208 Keep activation and Alpha 2 on hold. Require fresh validation before promoting a winning experiment. Record the decision in `docs/context-scout.md`.
+
+[Experiment report](../docs/context-scout.md#offline-experiments-after-alpha-18) covers the path control, map, embeddings, hybrid and fixed-file reranking. T208 and the earlier review gates remain open.

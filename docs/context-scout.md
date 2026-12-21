@@ -567,3 +567,71 @@ All five checkout fingerprints stayed stable within the pilot. All 375 calls com
 For positive requests, the preview arrived at median 114.5 ms and p95 203 ms. It hit the expected file on 32/80 repeats. These repeated pilot tasks include exact identifiers, whereas the independent discovery questions are different and more difficult. Do not infer independent accuracy from pilot preview timing.
 
 **Decision.** Hold Alpha 2. Test-file retrieval passed the 40/50 floor, but 44/50 production files fell short of 50/50. Keep progressive output opt-in. Wait for the final result before relying on a citation. Preserve block boundaries for now. Prioritize test tie-breaking, missed production files and line selection within the correct function. Assess any future preview policy on time to the first correct lead as well as time to the first output. Peer review and earlier preview gates remain open.
+
+## Offline experiments after Alpha 1.8
+
+### Scope and method
+
+These experiments use the 50 discovery questions from reader `9a0a18c5` and the unchanged Alpha 1.8 runtime at `545b260`. The labels stayed with the independent curator. The previously reported outcomes were known before the comparison. Treat this as a diagnostic replay. It is not a new holdout. The 25 unrelated controls are outside the denominator. All 50 baseline lists reproduced the archived paths and lines before running the experiments.
+
+Each question used a temporary historical checkout with only eligible tracked files in the permitted scope. The reader verified the manifest digest and reused the pinned reconstruction procedure. Network access was denied. Model weights and runtimes were already installed locally. No project code ran. There was no external provider, live checkout index or persistent embedding store. The offline runner and per-case results remain private. The [experimental helpers](../test/context-scout/experiments.mjs) and [synthetic tests](../test/context-scout/experiments.test.mjs) are outside the CLI.
+
+- **Path control.** Run the existing `--read-limit 32` on the same inputs. This control ran separately after the other arms.
+- **Disposable map.** Scan permitted working bytes within the ordinary file and byte caps. Extract path, declaration and test-title terms. Weight matching terms by inverse file frequency. Add 40% of the strongest directly linked file score using relative JavaScript imports or calls with a unique declaration name. This is a heuristic, not module resolution.
+- **Embeddings.** Use the cached Potion Code 16M v2 tokenizer and weights through zvec-grep 0.2.1. Embed the path and first 24 declaration names or test headings per file. Compare normalized 256-dimensional vectors by dot product, with a 256-token limit. This evaluates compact file descriptions, not embeddings of every passage.
+- **Hybrid.** Combine map and vector rankings by summing reciprocal ranks with a constant of 20 and equal weight. Each routing arm reserves up to 20 source or other files and 12 test files, then fills remaining positions to 32. Run unchanged scout on the selected paths. This rereads the files and can still miss semantically related text without lexical matches.
+- **Evidence reranking.** Keep the five original files in order, or fewer when fewer were returned. Retain the anchor plus up to two alternative lines in its block, or within 12 lines on either side when no block is known. The rule scores two points per distinct matching term, one for a branch or exit and three for an assertion in a test. The local Qwen3 reranker (0.6B, Q8, Metal, node-llama-cpp 3.20.0) independently ranks the same choices using the question, file path and single-line code. It does not execute the code or generate a proof. Keep the original on missing or invalid scores.
+
+The local model input checks reject long, ambiguous or sensitive-looking payloads, including apparent URLs, email addresses and credential markers. Only the approved snapshots entered this experiment. The checks confer no disclosure authority. Of 7,779 file observations, 1,621 file descriptions were withheld from embedding, including 1,063 of 2,213 in Calliebrain. The embedding-only arm cannot recover those through vector similarity. Hybrid can still use the local lexical map. The line model compared 615 candidates for 213 of 243 leads. The remaining 30 kept their anchors. The rule changed 28 anchors and the model changed 57.
+
+### Cost of routing and reranking
+
+Timings are milliseconds within a long-lived local Node process on temporary checkouts. They exclude snapshot reconstruction and process startup. For the full, map, embedding and hybrid arms, average two lookups per question in opposite orders before taking the median or nearest-rank p95 across questions. Each routed lookup includes scout's file selection and reading. Setup adds the measured extraction and encoding times per question. The full baseline also ran before map creation, so these are warm-cache comparisons. The path control uses its second call.
+
+| Search | Files scanned, mean | Reuse median ms | Reuse p95 ms | Median with setup ms |
+| --- | ---: | ---: | ---: | ---: |
+| Full 1.8 | 155.6 | 54.4 | 127.6 | 54.4 |
+| Path limit | 29.1 | 32.2 | 52.1 | 32.2 |
+| Map | 29.1 | 37.2 | 76.8 | 92.5 |
+| Embeddings | 28.5 | 33.4 | 47.9 | 103.9 |
+| Hybrid | 29.1 | 36.3 | 68.6 | 107.8 |
+
+The table counts files read by scout after routing. Building the disposable map required a full pass over the authorized scope first. Median build time was 55.8 ms. Encoding added a median 8.5 ms. Hybrid route selection itself took 0.5 ms at the median. Initial model load, excluded from the table, added 51 ms for the tokenizer and embeddings and 1.36 seconds for the neural reranker in the measured process. These are local measurements, sensitive to cache and hardware. Combined process RSS sampled after each case peaked at 1,148 MiB with both models loaded. This does not isolate either model's memory.
+
+No map-based arm recovered its build cost on the first lookup in any of the 50 comparisons. Hybrid saved 1,052 ms summed across one warm lookup for each question, versus 3,652 ms summed for construction and encoding. At those rates it would take about four similar lookups against the same unchanged scope to break even in aggregate. Only 25 of 50 cases would individually come out ahead at four lookups. This extrapolates from repeated queries. It excludes freshness checks, invalidation and startup. A one-shot CLI cannot reuse this in-memory state across invocations.
+
+The rule pass took 0.22 ms at the median given the text in memory. Neural scoring alone added a median 833 ms and p95 1,021 ms. Adding the measured scoring time to the mean warm full search per question gave a median 891 ms. This excludes building the candidate lines. These measurements are separate from the fresh-process pilots above.
+
+### Paired discovery results
+
+Counts are out of 50. A pair requires the two designated items in one top-five response. The independent scorer and registered helper agreed. The path-only control returned one empty result, counted as a miss.
+
+| Arm | Production file | Test file | Both files | Exact line | Assertion | Exact pair | Span pair |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Full 1.8 | 44 | 46 | 41 | 16 | 26 | 11 | 19 |
+| Path limit | 39 | 33 | 29 | 13 | 19 | 6 | 13 |
+| Map | 42 | 45 | 38 | 16 | 25 | 10 | 18 |
+| Embeddings | 42 | 30 | 26 | 14 | 17 | 9 | 15 |
+| Hybrid | 44 | 46 | 41 | 16 | 26 | 11 | 19 |
+| Rule | 44 | 46 | 41 | 18 | 24 | 9 | 21 |
+| Neural | 44 | 46 | 41 | 20 | 16 | 6 | 20 |
+
+Hybrid preserved all designated top-five outcomes case by case. It changed 29 of the baseline's 243 file slots by membership. It ranked 30 correct production files first, up from 29. The map alone lost three file pairs and one exact pair without gains. The path control gained two file pairs but lost 14. Embeddings gained one file pair and lost 16. They found zero designated Calliebrain test files. Compact descriptions, withheld inputs and lexical filtering after routing all limit what this experiment says about embeddings in general.
+
+With fixed files, the rule gained three implementation lines and lost one. It gained two assertions and lost four. It gained one exact pair and lost three, while gaining two span pairs without losses. Neural scoring gained four lines without losses but gained three assertions and lost 13. It lost one exact pair in every project, with no gains. A model ranking an isolated line can choose a nearby assertion about a different branch.
+
+| Project, ten questions each | Full and hybrid exact pairs | Map | Embeddings | Rule | Neural | Full → hybrid warm median ms |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| btrain | 1 | 0 | 1 | 2 | 0 | 94.8 → 54.6 |
+| Pronto | 3 | 3 | 2 | 2 | 2 | 23.1 → 23.2 |
+| Calliebrain | 1 | 1 | 0 | 1 | 0 | 77.9 → 42.5 |
+| ai_sales | 4 | 4 | 4 | 3 | 3 | 56.2 → 36.1 |
+| mech_ai | 2 | 2 | 2 | 1 | 1 | 37.1 → 32.1 |
+
+### Follow-up diagnostics and decision
+
+After seeing the assertion losses, the curator scored two additional variants using the existing predictions. Both kept Alpha 1.8 test anchors unchanged. Production-only neural scoring reached 13 exact pairs (+2, no losses) and 20 span pairs (+1, no losses). Production-only rule scoring reached 12 exact pairs (+2, −1) and 20 span pairs (+1, no losses). All paired changes were in mech_ai. Neither variant has an independent timing measurement or a fresh validation set.
+
+Even choosing the right candidate with the private answers separately for every slot would cap this fixed-file experiment at 25 implementation lines, 31 assertions and 17 exact pairs. This is an upper bound on the offered choices. It would still miss 33 pairs. Improving the candidate pool deserves priority over changing rerankers.
+
+**Keep the standalone default unchanged.** Hybrid routing is worth a fresh trial for batches of related questions on the same authorized, immutable snapshot. Test actual batches, uncommitted edits, scope changes and invalidation costs before considering reuse in a working tree. For evidence quality, generate alternatives from several plausible functions and test blocks, and measure whether the correct pair is available before ranking. Keep source-only reranking as a control. Do not introduce a persistent index, model dependency or Alpha 2 activation on these results.
