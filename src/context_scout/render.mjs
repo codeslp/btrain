@@ -1,7 +1,7 @@
 // Do not echo whole source lines or the caller's raw question.
 function formatHit(hit, explain) {
   const label = hit.symbol ? " · " + hit.symbol : ""
-  const detail = [hit.package, hit.role, hit.effectLine && "exit line " + hit.effectLine,
+  const detail = [hit.span && "lines " + hit.span.start + "–" + hit.span.end, hit.package, hit.role, hit.effectLine && "exit line " + hit.effectLine,
     hit.definitionLine && "definition line " + hit.definitionLine, hit.syntax && "lexical fallback", hit.ambiguous && "ambiguous"].filter(Boolean).join(" · ")
   const location = `${hit.path}:${hit.line}  [${hit.kind}]${label}` + (detail ? " · " + detail : "")
   if (!explain) return location

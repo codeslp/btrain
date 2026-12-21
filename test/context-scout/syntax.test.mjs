@@ -298,3 +298,98 @@ test("multiline assertions cite the actual operand and retain the matcher locati
   assert.equal(h.assertionLine, 3)
   assert.equal(h.callLine, 2)
 })
+
+test("select a behavior-specific test block before its assertion", async t => {
+  const h = await checkAssertion(t, [
+    "test('normal transfer', () => assert.ok(approve(data)))",
+    "test('amount above limit', () => {",
+    "  const result = approve(large)",
+    "  assert.equal(result, false)",
+    "})",
+  ].join("\n"))
+  assert.equal(h.line, 5)
+  assert.deepEqual(h.block, { kind: "test", start: 3, end: 6 })
+  assert.deepEqual(h.span, { start: 3, end: 6 })
+  assert.equal(h.callLine, 4)
+})
+
+test("bounded spans stop at the function boundary and keep the original anchor", async t => {
+  const { repo } = fixture(t, { "src/transfer.js": code + "\nfunction unrelated() {}" })
+  const [h] = (await scout({ repo, task })).sources
+  assert.equal(h.line, 4)
+  assert.deepEqual(h.block, { kind: "function", start: 1, end: 8 })
+  assert.ok(h.span.start <= 4 && h.span.end >= 5 && h.span.end <= 8)
+  assert.ok(h.span.end - h.span.start < 7)
+  for (const opts of [{ syntax: false }, { task: "approveTransfer" }, { task: '"approveTransfer"' }]) {
+    assert.equal((await scout({ repo, task, ...opts })).sources[0].span, undefined)
+  }
+})
+
+test("separate Python test functions and cite the matching assertion", async t => {
+  const { repo } = fixture(t, { "test/test_transfer.py": [
+    "def test_approve_transfer():",
+    "    assert approve(ordinary)",
+    "",
+    "def test_approve_transfer_amount_limit():",
+    "    large = make_amount()",
+    "    assert not approve(large)",
+  ].join("\n") })
+  const [h] = (await scout({ repo, task })).sources
+  assert.equal(h.line, 6)
+  assert.deepEqual(h.block, { kind: "test", start: 4, end: 6 })
+  assert.equal(h.span.start, 4)
+  assert.notEqual(h.role, "assertion")
+})
+
+test("resolve a generic declaration match using behavior in a sibling function", async t => {
+  const { repo } = fixture(t, { "src/transfer.js": [
+    "function approveTransferDraft() { return true }",
+    "function approveTransferFinal(input) {",
+    "  if (input.amount > input.limit) return false",
+    "  return true",
+    "}",
+  ].join("\n") })
+  const [h] = (await scout({ repo, task })).sources
+  assert.equal(h.line, 3)
+  assert.equal(h.symbol, "approveTransferFinal")
+  assert.equal(h.definitionLine, 2)
+  assert.equal(h.block.start, 2)
+})
+
+test("a long block keeps a compact, bounded citation near its end", async t => {
+  const f = fixture(t, { "src/transfer.js": code.replace("  if (!input)", "\n".repeat(30) + "  if (!input)") })
+  const r = await scout({ repo: f.repo, task })
+  const h = r.sources[0]
+  assert.equal(h.line, 34)
+  assert.ok(h.span.start <= h.line && h.line <= h.span.end)
+  assert.ok(h.span.end <= h.block.end && h.span.end - h.span.start < 7)
+  const { compactResult, render } = await import("../../src/context_scout/render.mjs")
+  assert.deepEqual(compactResult(r).sources[0].span, h.span)
+  assert.ok(render(r).includes("lines " + h.span.start + "–" + h.span.end))
+  assert.ok(!JSON.stringify(r).includes("return false"))
+})
+
+test("an unrelated sibling cannot replace an explicit function name", async t => {
+  const { repo } = fixture(t, { "src/transfer.js": [
+    "function approveTransfer() { return true }",
+    "function approveTransferDraft(input) {",
+    "  if (input.amount > input.limit) return false",
+    "}",
+  ].join("\n") })
+  const [h] = (await scout({ repo, task })).sources
+  assert.equal(h.symbol, "approveTransfer")
+  assert.equal(h.line, 1)
+})
+
+test("Python block refinement skips a decorated disabled check", async t => {
+  const { repo } = fixture(t, { "test/test_transfer.py": [
+    "def test_approve_transfer():",
+    "    assert approve(ordinary)",
+    "",
+    "@pytest.mark.skip(reason='pending')",
+    "def test_approve_transfer_amount_limit():",
+    "    assert not approve(large)",
+  ].join("\n") })
+  const [h] = (await scout({ repo, task })).sources
+  assert.equal(h.line, 2)
+})

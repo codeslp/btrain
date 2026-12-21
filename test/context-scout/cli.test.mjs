@@ -183,3 +183,23 @@ test("a matching action outranks a generic declaration for a past-tense question
   assert.equal(r.sources[0].path, "billing/z.js")
   assert.equal(invoke(f, ["--task", "calculated", "--mode", "exact"]).sources.length, 0)
 })
+
+test("selective reads prioritize scoped paths, count omissions and never imply absence", t => {
+  const f = fixture(t, {
+    "src/a.js": "function refundInvoice() {}",
+    "src/refund_invoice.js": "function placeholder() {}",
+    "outside/refund_invoice.js": "function refundInvoice() {}",
+    ".env": "refundInvoice",
+  })
+  const args = ["--task", "refundInvoice", "--scope", "src"]
+  const limited = invoke(f, [...args, "--read-limit", "1"])
+  assert.equal(limited.counts.scanned, 1)
+  assert.equal(limited.counts.omitted, 1)
+  assert.equal(limited.sources.length, 0)
+  assert.equal(limited.partial, true)
+  assert.ok(limited.gaps.some(g => /read limit/i.test(g)))
+  assert.deepEqual(invoke(f, args).sources.map(h => h.path), ["src/a.js"])
+  assert.equal(invoke(f, [...args, "--read-limit", "3"]).partial, false)
+  invoke(f, [...args, "--read-limit", "1", "--history"], 2)
+  for (const n of ["0", "1.5", "10001"]) invoke(f, [...args, "--read-limit", n], 2)
+})

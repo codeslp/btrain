@@ -1,3 +1,4 @@
+import { testBlockAt } from "./blocks.mjs"
 import { javascriptImport } from "./profiles/javascript.mjs"
 import { words } from "./search.mjs"
 import { linkSpecs } from "./profiles/specs.mjs"
@@ -7,7 +8,7 @@ export function associate(hits, profiles, facts) {
   const symbols = new Map()
   for (const h of hits) {
     profiles.describe(h)
-    if (h.basis !== "definition" || !h.symbol) continue
+    if ((!h.definitionLine && h.basis !== "definition") || !h.symbol) continue
     if (!symbols.has(h.symbol)) symbols.set(h.symbol, [])
     symbols.get(h.symbol).push(h)
   }
@@ -16,7 +17,7 @@ export function associate(hits, profiles, facts) {
   }
   for (const h of hits) {
     const info = facts.get(h)
-    if (!info || h.basis === "definition") continue
+    if (!info || h.definitionLine || h.basis === "definition") continue
     const candidates = new Set()
     for (const name of info.names) {
       for (const def of symbols.get(name) ?? []) {
@@ -96,7 +97,7 @@ function statementList(entry) {
   }
 }
 
-export function assertionLead(hit, nodes, definitions, query, text) {
+export function assertionLead(hit, nodes, definitions, query, text, blocks) {
   const info = query.facts.get(hit)
   const bindings = new Map()
   for (const { node } of nodes) {
@@ -142,12 +143,15 @@ export function assertionLead(hit, nodes, definitions, query, text) {
     const terms = new Set(words(text.slice(operand.start, Math.min(operand.end, operand.start + 512))))
     const name = new Set(words(target.symbol))
     const score = query.terms.filter(t => !name.has(t) && (terms.has(t) || terms.has(query.aliases.get(t)))).length
-    // Direct checks have a stronger binding than following a local result.
+    // A specific test title can disambiguate two checks of the same import.
+    const title = testBlockAt(blocks, check.loc.start.line)?.score ?? 0
+    const priority = title >= 2 ? title : 0
     const direct = actual === call
-    if (best?.direct && !direct) continue
-    if (!best || direct !== best.direct || score > best.score ||
+    if (best && priority < best.priority) continue
+    if (best && priority === best.priority && best.direct && !direct) continue
+    if (!best || priority > best.priority || direct !== best.direct || score > best.score ||
       (score === best.score && check.start < best.check.start)) {
-      best = { target, check, call, score, direct, operand }
+      best = { target, check, call, score, direct, operand, priority }
     }
   }
   if (!best) return

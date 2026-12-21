@@ -1,0 +1,115 @@
+import { words } from "./search.mjs"
+
+function overlap(text, query) {
+  const tokens = new Set(words(text))
+  return query.terms.filter(t => tokens.has(t) || tokens.has(query.aliases.get(t))).length
+}
+
+const contains = (range, line) => range.start <= line && line <= range.end
+
+// A block is navigation metadata. Only the short span counts as cited evidence.
+export function citeBlock(hit, block) {
+  if (!block || !contains(block, hit.line)) return
+  const { kind, start, end } = block
+  hit.block = { kind, start, end }
+  const first = Math.max(start, Math.min(hit.line - 3, end - 6))
+  hit.span = { start: first, end: Math.min(first + 6, end) }
+}
+
+function choose(blocks, hit) {
+  const current = blocks.find(b => contains(b, hit.line))
+  let best = current
+  for (const block of blocks) {
+    if (block.score >= 2 && (!best || block.score > best.score)) best = block
+  }
+  return best
+}
+
+export function sourceBlock(hit, nodes, text, query, offset) {
+  const blocks = []
+  const original = new Set(hit.symbol ? words(hit.symbol) : [])
+  const required = query.terms.filter(t => original.has(t))
+  const explicit = query.literal.split(/[^\w$]+/).includes(hit.symbol)
+  for (const { node, parent } of nodes) {
+    let name, owner
+    if (node.type === "FunctionDeclaration") {
+      name = node.id?.name
+      owner = parent
+    } else if (parent?.node.type === "VariableDeclarator" && /FunctionExpression$/.test(node.type)) {
+      name = parent.node.id.name
+      owner = parent.parent.parent
+    }
+    if (!name || !["Program", "ExportNamedDeclaration", "ExportDefaultDeclaration"].includes(owner?.node.type)) continue
+    const start = node.loc.start.line + offset
+    const end = node.loc.end.line + offset
+    // Only substitute a sibling sharing the original name's query terms.
+    const sameBlock = start <= hit.line && hit.line <= end
+    if (!sameBlock) {
+      if (explicit || hit.basis !== "definition" || !required.length) continue
+      const tokens = new Set(words(name))
+      if (!required.every(t => tokens.has(t))) continue
+    }
+    const score = overlap(name, query)
+    blocks.push({ kind: "function", start, end, name,
+      score: score * 2 + overlap(text.slice(node.start, node.end), query) })
+  }
+  const block = choose(blocks, hit)
+  if (block && hit.basis === "definition" && !contains(block, hit.line)) {
+    hit.line = block.start
+    hit.symbol = block.name
+  }
+  return block
+}
+
+export function testBlocks(nodes, query) {
+  const blocks = []
+  for (const { node } of nodes) {
+    if (node.type !== "CallExpression" || !["it", "test"].includes(node.callee.name)) continue
+    const [title, options] = node.arguments
+    if (typeof title?.value !== "string" || options?.properties?.some(p => ["skip", "todo"].includes(p.key?.name))) continue
+    blocks.push({ kind: "test", start: node.loc.start.line, end: node.loc.end.line,
+      score: overlap(title.value, query) })
+  }
+  return blocks
+}
+
+export function testBlockAt(blocks, line) {
+  return blocks.find(b => contains(b, line))
+}
+
+// Python support is deliberately lexical. Never infer an imported assertion binding.
+export function pythonBlock(hit, text, query) {
+  const lines = text.split("\n")
+  const blocks = []
+  for (let i = 0; i < lines.length; i++) {
+    const header = /^( *)(?:async )?def (\w+)\s*\(/.exec(lines[i])
+    if (!header || (hit.kind === "test" && !header[2].startsWith("test"))) continue
+    let disabled = false
+    for (let j = i - 1; j >= 0 && lines[j].trim().startsWith("@"); j--) {
+      if (/\bskip(?:if|unless)?\b/i.test(lines[j])) disabled = true
+    }
+    if (disabled) continue
+    let end = i + 1
+    while (end < lines.length && (!lines[end].trim() || lines[end].search(/\S/) > header[1].length)) end++
+    while (end > i + 1 && !lines[end - 1].trim()) end--
+    blocks.push({ start: i + 1, end, kind: hit.kind === "test" ? "test" : "function",
+      score: overlap(header[2], query) })
+    i = end - 1
+  }
+  const block = hit.kind === "test" ? choose(blocks, hit) : blocks.find(b => contains(b, hit.line))
+  if (!block) return
+  if (hit.kind === "test") {
+    let best = -1
+    for (let line = block.start + 1; line <= block.end; line++) {
+      const body = lines[line - 1].trim()
+      if (!/^(?:assert\b|self\.assert\w+\()/.test(body)) continue
+      const score = overlap(body, query)
+      if (score > best) {
+        best = score
+        hit.line = line
+        hit.role = "check"
+      }
+    }
+  }
+  citeBlock(hit, block)
+}

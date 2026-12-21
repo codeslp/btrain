@@ -82,3 +82,43 @@ test("larger discovery freeze needs an explicit size and preserves all five cont
   cases[0].group = "discovery"
   assert.throws(() => freeze(cases, { discoveryCount: 20 }))
 })
+
+test("cross-project discovery binds each case to an explicit repository pin", () => {
+  const cases = fixture()
+  const repositories = {}
+  for (const c of cases.filter(c => c.group === "discovery")) repositories[c.id] = c.repo = "project-a"
+  assert.throws(() => freeze(cases))
+  assert.equal(freeze(cases, { repositories }).length, 30)
+  cases[5].repo = "project-b"
+  assert.throws(() => freeze(cases, { repositories }))
+  delete cases[5].repo
+  assert.throws(() => freeze(cases, { repositories }))
+  cases[5].repo = repositories[cases[5].id] = "../other"
+  assert.throws(() => freeze(cases, { repositories }))
+})
+
+test("score block, exact line and bounded span independently", () => {
+  const cases = [{ id: "a", group: "discovery" }]
+  const key = [{ id: "a", criteria: {
+    exact: [{ path: "file", line: 9 }], block: [{ path: "file", start: 7, end: 10 }],
+    covered: [{ path: "file", line: 9, span: true }],
+  } }]
+  const score = (line, span) => scoutScenario.score(cases, [], [
+    { id: "a", sources: [{ path: "file", line, span }] },
+  ], key).discovery
+  const result = score(8, { start: 6, end: 12 })
+  assert.equal(result.exact.candidate, 0)
+  assert.equal(result.block.candidate, 1)
+  assert.equal(result.covered.candidate, 1)
+  assert.equal(score(9).covered.candidate, 1)
+  assert.equal(score(3).block.candidate, 0)
+  assert.equal(score(3, { start: 8, end: 9 }).covered.candidate, 0)
+  assert.equal(score(8, { start: 5, end: 12 }).covered.candidate, 0)
+})
+
+test("native output cannot move across repositories with identical bases", () => {
+  const plan = { id: "a", base: "b", repo: "project", scopes: [], command: [], limit: 5 }
+  const row = { base: "b", repo: "other", command: [], sources: [] }
+  assert.throws(() => scoutScenario.record(plan, row))
+  assert.equal(scoutScenario.record(plan, { ...row, repo: "project" }).repo, "project")
+})

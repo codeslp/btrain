@@ -1,9 +1,22 @@
 // Run separately from the reader. Absent or interrupted results count as misses.
+function location(source, target) {
+  if (source.path !== target.path) return false
+  if (target.start !== undefined || target.end !== undefined) {
+    return Number.isInteger(target.start) && Number.isInteger(target.end) &&
+      target.start <= source.line && source.line <= target.end
+  }
+  if (target.line === undefined || source.line === target.line) return true
+  if (!target.span || !source.span) return false
+  const { start, end } = source.span
+  return Number.isInteger(start) && Number.isInteger(end) && start >= 1 && end - start < 7 &&
+    start <= source.line && source.line <= end && start <= target.line && target.line <= end
+}
+
 function hit(row, targets) {
   if (!row || row.error) return false
   return targets.some(t => t.sha
     ? row.commits?.slice(0, 5).some(c => c.sha === t.sha)
-    : row.sources?.slice(0, 5).some(s => s.path === t.path && (t.line === undefined || s.line === t.line)))
+    : row.sources?.slice(0, 5).some(s => location(s, t)))
 }
 
 export function score(cases, baseline, candidate, key) {

@@ -10,16 +10,40 @@ import { associate, cite } from "./verification.mjs"
 import { profiles } from "./profiles.mjs"
 import { historyLeads } from "./history.mjs"
 import { readText } from "./reads.mjs"
-import { bestMatch, queryFor, rank } from "./search.mjs"
+import { bestMatch, queryFor, rank, words } from "./search.mjs"
+
+// Path scoring is optional. Filter permissions before spending any of the read budget.
+function selectFiles(files, scopes, query, limit, counts, gaps, stop) {
+  const ranked = []
+  for (const file of files) {
+    if (stop()) break
+    if (!eligible(file, scopes)) {
+      counts.excluded++
+      continue
+    }
+    const tokens = new Set(words(file))
+    const score = query.terms.filter(t => tokens.has(t) || tokens.has(query.aliases.get(t))).length
+    ranked.push({ file, score })
+  }
+  counts.omitted = Math.max(0, ranked.length - limit)
+  if (counts.omitted) {
+    gaps.add("Read limit omitted " + counts.omitted + " eligible files")
+    ranked.sort((a, b) => b.score - a.score)
+  }
+  return ranked.slice(0, limit).map(row => row.file)
+}
 
 export async function scout({ repo = ".", task, scope = [], limit = 5, signal,
   timeoutMs = limits.timeoutMs, mode = "auto", explain = false, profile = [], history = false,
-  kind, criterion = [], leads = [], syntax = true }) {
+  kind, criterion = [], leads = [], syntax = true, readLimit }) {
   checkStandalone(process.env)
   const query = queryFor(task, mode)
   query.facts = new WeakMap()
   const plan = questions(task, kind, criterion, history, mode)
   history ||= criterion.includes("history")
+  if (readLimit !== undefined && (!Number.isInteger(readLimit) || readLimit < 1 || readLimit > 10000 || history)) {
+    throw new ScoutError("Use a read limit of 1–10000 files without history.")
+  }
   const scopes = scope.map(scopePath)
   const deadline = Date.now() + timeoutMs
   const candidates = syntax ? shortlist(query) : null
@@ -53,7 +77,9 @@ export async function scout({ repo = ".", task, scope = [], limit = 5, signal,
   let nextYield = performance.now() + 20
   const files = []
   const blobs = new Map()
-  for (const file of listing?.files ?? []) {
+  const tracked = listing?.files ?? []
+  const selected = readLimit ? selectFiles(tracked, scopes, query, readLimit, counts, gaps, stop) : tracked
+  for (const file of selected) {
     if (performance.now() >= nextYield) {
       await yieldTurn()
       nextYield = performance.now() + 20
@@ -87,8 +113,9 @@ export async function scout({ repo = ".", task, scope = [], limit = 5, signal,
   }
   stop()
   const detected = profiles(files, profile)
+  candidates?.refine("source", stop)
   associate(hits, detected, query.facts)
-  candidates?.refine(stop)
+  candidates?.refine("test", stop)
   const sources = rank(hits, limit, !query.exact, query.facts, query.test)
   cite(sources, query.facts, detected)
   annotate(sources, leads)

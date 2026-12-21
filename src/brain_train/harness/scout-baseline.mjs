@@ -17,9 +17,9 @@ export function baseline({ task, observations }) {
 }
 
 // Only the private evaluator retains passages. Never add them to the scenario registry.
-export function record(plan, { base, command, sources, commits = [], error }) {
+export function record(plan, { base, repo, command, sources, commits = [], error }) {
   if (plan.withheld) return { id: plan.id, withheld: true, sources: [], commits: [] }
-  if (base !== plan.base || JSON.stringify(command) !== JSON.stringify(plan.command)) {
+  if (repo !== plan.repo || base !== plan.base || JSON.stringify(command) !== JSON.stringify(plan.command)) {
     throw new Error("Native replay differs from the pinned plan")
   }
   if (!Array.isArray(sources) || sources.length > plan.limit || sources.some(hit =>
@@ -28,7 +28,7 @@ export function record(plan, { base, command, sources, commits = [], error }) {
     typeof hit.text !== "string" || hit.text.length > 8192)) throw new Error("Invalid native passage")
   if (!Array.isArray(commits) || commits.length > plan.limit || commits.some(c =>
     !plan.history.length || !/^[a-f0-9]{40}$/.test(c.sha))) throw new Error("Invalid native revision")
-  return { id: plan.id, base, command, scopes: plan.scopes, history: plan.history,
+  return { id: plan.id, ...(repo && { repo }), base, command, scopes: plan.scopes, history: plan.history,
     sources: sources.map(({ path, line, text }) => ({ path, line, text })),
     commits: commits.map(({ sha }) => ({ sha })), ...(error && { error: true }) }
 }

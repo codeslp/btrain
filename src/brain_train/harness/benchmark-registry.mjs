@@ -261,7 +261,7 @@ function prepare(raw, pins) {
     const args = ["scout", "--json", "--task", c.task]
     for (const scope of c.scopes) args.push("--scope", scope)
     if (c.group === "history") args.push("--history")
-    return { id: c.id, base: c.base, scopes: c.scopes, ...native, args }
+    return { id: c.id, ...(c.repo && { repo: c.repo }), base: c.base, scopes: c.scopes, ...native, args }
   })
 }
 

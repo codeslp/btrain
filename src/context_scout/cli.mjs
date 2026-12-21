@@ -7,7 +7,7 @@ import { compactResult, render } from "./render.mjs"
 const help = `context-scout scout --task "question" [--repo DIR] [--scope PATH]... [--limit 1-20]
   [--kind routine|feature|regression|migration|specification|review]
   [--criterion implementation|verification|callers|specification|history]...
-  [--no-syntax] [--history] [--profile generic|javascript|python|specs]...
+  [--read-limit 1-10000] [--no-syntax] [--history] [--profile generic|javascript|python|specs]...
   [--mode auto|exact|discover] [--explain | --compact] [--timeout-ms 1-15000] [--json]
 
 Search tracked working files in a local Git checkout. Scopes are root-relative.
@@ -24,7 +24,7 @@ async function main(args) {
     kind: { type: "string" }, criterion: { type: "string", multiple: true },
     history: { type: "boolean" }, profile: { type: "string", multiple: true },
     mode: { type: "string", default: "auto" }, explain: { type: "boolean" },
-    "timeout-ms": { type: "string" },
+    "timeout-ms": { type: "string" }, "read-limit": { type: "string" },
     "no-syntax": { type: "boolean" }, compact: { type: "boolean" }, json: { type: "boolean" }, help: { type: "boolean", short: "h" },
   } })
   if (values.help) return console.log(help)
@@ -34,9 +34,10 @@ async function main(args) {
   if (timeoutMs !== undefined && (!Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 15000)) {
     throw new ScoutError("Use a timeout between 1 and 15000 milliseconds.")
   }
+  const readLimit = values["read-limit"] === undefined ? undefined : Number(values["read-limit"])
   const controller = new AbortController()
   process.once("SIGINT", () => controller.abort())
-  const result = await scout({ ...values, syntax: !values["no-syntax"], timeoutMs, signal: controller.signal, limit: Number(values.limit) })
+  const result = await scout({ ...values, readLimit, syntax: !values["no-syntax"], timeoutMs, signal: controller.signal, limit: Number(values.limit) })
   if (controller.signal.aborted) process.exitCode = 130
   const output = values.compact ? compactResult(result) : result
   console.log(values.json ? JSON.stringify(output) : render(output))

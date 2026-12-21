@@ -1,3 +1,4 @@
+import { citeBlock, sourceBlock, testBlocks, testBlockAt, pythonBlock } from "./blocks.mjs"
 import { createRequire } from "node:module"
 import { words } from "./search.mjs"
 import { limits } from "./contract.mjs"
@@ -12,7 +13,7 @@ const maxNodes = 16000
 // The parser must still accept the complete window before a location can move.
 function windowFor(hit, result) {
   if (result.bytes <= maxBytes) return { text: result.text, offset: 0 }
-  if (hit.kind !== "source") return
+  if (hit.kind !== "source" || hit.path.endsWith(".py")) return
   let start = 0
   for (let i = 1; i < hit.line; i++) start = result.text.indexOf("\n", start) + 1
   const prefix = result.text.slice(start, start + maxBytes)
@@ -29,8 +30,7 @@ export function shortlist(query) {
   const buckets = { source: [], test: [] }
   function consider(hit, result) {
     const bucket = buckets[hit.kind]
-    if (!bucket || !/\.[cm]?[jt]s$/.test(hit.path)) return
-    if (hit.kind === "source" && !hit.symbol) return
+    if (!bucket || !/\.(?:[cm]?[jt]s|py)$/.test(hit.path)) return
     if (bucket.length === maxFiles && hit.score <= bucket.at(-1).hit.score) return
     const window = windowFor(hit, result)
     if (!window) return
@@ -38,12 +38,15 @@ export function shortlist(query) {
     bucket.sort((a, b) => b.hit.score - a.hit.score)
     if (bucket.length > maxFiles) bucket.pop()
   }
-  function refine(stop) {
-    const definitions = buckets.source.map(x => x.hit).filter(h => h.symbol && !h.ambiguous)
-    for (const { hit, text, offset } of [...buckets.source, ...buckets.test]) {
+  function refine(kind, stop) {
+    const definitions = buckets.source.map(x => x.hit).filter(h => h.symbol && !h.ambiguous && !h.path.endsWith(".py"))
+    for (const { hit, text, offset } of buckets[kind]) {
       if (stop()) break
-      if (hit.kind === "test" && !definitions.length) continue
       if (text.split("\n").some(line => line.length > limits.lineChars)) continue
+      if (hit.path.endsWith(".py")) {
+        pythonBlock(hit, text, query)
+        continue
+      }
       const parsed = parse(text, hit.path)
       if (!parsed) {
         hit.syntax = "fallback"
@@ -54,8 +57,15 @@ export function shortlist(query) {
         hit.syntax = "fallback"
         continue
       }
-      if (hit.kind === "test") assertionLead(hit, nodes, definitions, query, parsed.code)
-      else statement(hit, nodes, parsed.code, query, offset)
+      if (kind === "test") {
+        const blocks = testBlocks(nodes, query)
+        if (definitions.length) assertionLead(hit, nodes, definitions, query, parsed.code, blocks)
+        citeBlock(hit, testBlockAt(blocks, hit.line))
+      } else {
+        const block = sourceBlock(hit, nodes, parsed.code, query, offset)
+        statement(hit, nodes, parsed.code, query, offset)
+        citeBlock(hit, block)
+      }
     }
   }
   return { consider, refine }

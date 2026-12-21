@@ -1,4 +1,4 @@
-# Context-scout · Alpha 1.6
+# Context-scout · Alpha 1.7
 
 Search tracked working files from a local Git checkout with Node and Git. No btrain initialization, account, optional index or service is needed. The command reads current files, including uncommitted edits. It reports leads without executing the project. Only `scout` is implemented.
 
@@ -18,7 +18,9 @@ scout="$prefix/node_modules/.bin/context-scout"
 "$scout" scout --task '"context-scout"' --scope .agents/skills --explain
 ```
 
-Use `--repo` with any permitted checkout or nested directory. Each `--scope` is relative to the worktree root. Multiple scopes form a union. Omit them for the full eligible tree. The default limit is five files, configurable from 1 to 20. Each file contributes its best matching line.
+Use `--repo` with any permitted checkout or nested directory. Each `--scope` is relative to the worktree root. Multiple scopes form a union. Omit them for the full eligible tree. The default limit is five files, configurable from 1 to 20. Each file contributes one primary line.
+
+For a quick partial search, try `--read-limit 128`. This limits file opens after applying eligibility and scope checks. When the eligible set exceeds the limit, scout orders paths by distinct matching terms, preserving inventory order on ties. It still lists the repository. Skipped binary and oversized files consume slots. Check `counts.omitted`, `partial` and the reported gaps. A missing hit in a partial scan leaves the question open. Omit the flag to search the full eligible set under the normal time and byte limits. The range is 1–10,000 and history requires a full scan.
 
 | Search mode | Behavior |
 | --- | --- |
@@ -30,11 +32,13 @@ Use `--explain` for the lexical basis, terms and verification limits. A definiti
 
 ### Inspecting statements and assertions
 
-For unquoted discovery, scout retains up to three JavaScript or TypeScript source candidates and three tests from the same scan. It parses up to 64 KiB per candidate, using a single declaration window for large source files. Traversal stops above 16,000 nodes. TypeScript that requires stripping depends on Node's optional type stripper, which can emit an experimental warning. Other languages keep lexical results. A parse failure preserves the lead with `syntax: "fallback"`. Use `--no-syntax` to skip refinement.
+For unquoted discovery, scout retains up to three source candidates and three tests from the same scan across JavaScript, TypeScript and Python. It examines up to 64 KiB per candidate, using a single declaration window for large JavaScript or TypeScript source files. Traversal stops above 16,000 nodes. TypeScript that requires stripping depends on Node's optional type stripper, which can emit an experimental warning. Python uses indentation and naming conventions for function and test boundaries. A Python `check` indicates assertion-like text only. Other languages keep lexical results. A parse failure preserves the lead with `syntax: "fallback"`. Use `--no-syntax` to skip refinement.
 
 A `statement` lead keeps `definitionLine` and moves the citation to a matching condition, exit, initializer, assignment or call inside the function. Words beyond the function name receive more weight. A multiline expression can point to the strongest operand line. Parsed comments are masked before scoring. A controlling branch can also carry an `effectLine`.
 
-An `assertion` lead points to the actual operand of a supported assertion on a named import’s return value. If the check begins on a different line, `assertionLine` preserves that location. Direct checks take priority over checks reached through a variable. Scout can trace one direct or awaited call through a preceding `const` in the same block. When the call and assertion span different lines, `callLine` records the call. Scout ranks the actual operand by question terms, ignoring diagnostic messages. It recognizes selected Node assert forms and called expect matchers. It receives preference within reserved test slots. Aliases, mocks, shadowing and callback structure can defeat these heuristics. Inspect the actual condition and test expectation. Neither label establishes execution or coverage.
+An `assertion` lead points to the actual operand of a supported assertion on a named import’s return value. If the check begins on a different line, `assertionLine` preserves that location. A test title matching at least two question terms helps choose between blocks. Within equally relevant blocks, direct checks take priority over checks reached through a variable. Scout can trace one direct or awaited call through a preceding `const` in the same block. When the call and assertion span different lines, `callLine` records the call. Scout ranks the actual operand by question terms, ignoring diagnostic messages. It recognizes selected Node assert forms and called expect matchers. It receives preference within reserved test slots. Aliases, mocks, shadowing and callback structure can defeat these heuristics. Inspect the actual condition and test expectation. Neither label establishes execution or coverage.
+
+Where possible, `block` identifies a function or test by kind and inclusive start and end lines. A sibling function sharing the matched name terms can win on body evidence. Explicitly naming the original function prevents that switch. `span` cites up to seven contiguous lines inside the block around the primary line. These are coordinates only. Use the original path and line as the stable citation within the result. Exact and quoted requests bypass refinement. Nested functions, dynamic tests, decorators, large files and unusual formatting may leave only a lexical lead.
 
 Use `--compact --json` to refer to sources and commits as `s1`, `h1` and so on within one response. Keep the response with its citations. The handles expire with it. Compact mode retains paths, lines, commit hashes, gaps and verification status, omits ranking details and cannot be combined with `--explain`.
 
@@ -419,3 +423,73 @@ Both builds passed all 40 development cases. The final run compared 1.5 → 1.6 
 All checkout fingerprints stayed stable within pairs. Both arms kept 19/20 expected files first, 20/20 in five and zero primary hits on the five absent identifiers. No pilot timed out. Four checkouts still reported partial coverage. Pooled repeated median moved from 254.5 to 252 ms and p95 from 476 to 424 ms. For discovery alone median rose from 311 to 321.5 ms. On ai_sales the repeated median rose 41 ms while p95 fell 101 ms. These runs show substantial variability. They do not establish a speedup. Median JSON was unchanged at 1,841 bytes.
 
 **Decision.** Hold Alpha 2. The 40/40 development and 16/20 test targets passed. Production retrieval missed the 20/20 target on each set. The confirmation showed no advantage over 1.5, and one designated assertion remains lost in the first set. Keep the standalone work in review. Before another ranking change, measure selection of the correct test block separately from the assertion inside it, and distinguish finding the correct function from selecting a line. Retain the syntax-off comparison and collect independent labels outside btrain before claiming generalization.
+
+## Alpha 1.7 · standalone multi-repository evaluation
+
+### Protocol
+
+Use Alpha 1.6 (`9e683fa`) as the paired baseline. Compare whole-word native search, 1.6, 1.7, 1.7 without syntax and 1.7 with a 128-file discovery budget. Use the normal history path for history controls. Keep the earlier 25 controls separate from the fresh discovery questions. The private evaluator reconstructs eligible tracked files from historical Git objects inside temporary repositories. Repository keys bind questions to locally permitted checkouts. A manifest cannot supply checkout paths or expand permissions. The curator retains the labels.
+
+Count the first five leads, with at most one lead per file. Report the following measures separately.
+
+- A file hit matches the designated path.
+- A block hit places the primary line inside a labeled function or test interval.
+- An exact hit matches a designated implementation line or assertion.
+- A span hit includes a designated line within at most seven contiguous lines, including the primary line. A single anchor counts as a one-line span when no range is available.
+
+A span can include a target by proximity. It does not earn exact-line credit. A pair requires both pieces on the same question. No result establishes that a test ran or that the behavior was verified.
+
+### Independent results
+
+The curator froze reader `9ae673a9` before tuning. Four new direct-parent discovery cases came from each of five repositories. One earlier pilot file recurs for a different behavior. Scopes varied from 10 text files to 301, so these small repository samples are descriptive. All arms completed without execution errors, timeouts or external calls. The registered scoring helper agreed with the independent scorer. The 25 controls from the prior comparison were retained by group, including one revoked case withheld before dispatch.
+
+Each cell counts questions out of 20 with a hit in five. “Both blocks” means the correct function and test. “Exact pair” and “span pair” require both implementation and assertion evidence.
+
+| Arm | Production file | Function | Exact line | Test file | Test block | Exact assertion | Both blocks | Exact pair |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Native | 18 | 5 | 4 | 11 | 6 | 1 | 3 | 1 |
+| 1.6 | 19 | 14 | 6 | 19 | 10 | 0 | 7 | 0 |
+| 1.7 without syntax | 19 | 14 | 3 | 19 | 12 | 0 | 9 | 0 |
+| 1.7 full | 19 | 14 | 6 | 18 | 13 | 6 | 11 | 1 |
+| 1.7 limited | 19 | 14 | 6 | 15 | 11 | 5 | 10 | 1 |
+
+Compared with 1.6, full 1.7 retained every production outcome, gained six exact assertions and gained four test blocks while losing one. One test file fell out of five, taking the file pair from 18 to 17. Both versions ranked 13 production files first. The exact pair improved by one. Against native, 1.7 gained three and lost one exact line, gained six and lost one exact assertion, and exchanged one exact pair for another. Against syntax-off it gained three lines, six assertions and one exact pair but lost a test file. Questions and labels remained frozen after scoring.
+
+| Full 1.7 by repository, out of four | File | Function | Exact line | Span line | Test | Block | Exact assertion | Span assertion | Span pair |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| btrain | 4 | 1 | 0 | 0 | 4 | 2 | 1 | 1 | 0 |
+| Pronto | 4 | 3 | 2 | 2 | 2 | 1 | 0 | 1 | 0 |
+| Calliebrain | 3 | 2 | 0 | 1 | 4 | 3 | 3 | 3 | 1 |
+| ai_sales | 4 | 4 | 1 | 3 | 4 | 3 | 1 | 2 | 1 |
+| mech_ai | 4 | 4 | 3 | 4 | 4 | 4 | 1 | 3 | 3 |
+| Total | 19 | 14 | 6 | 10 | 18 | 13 | 6 | 10 | 5 |
+
+Full 1.7 attached ranges to 59 of 93 hits. Reading every cited location would cover 382 lines compared with 93 single lines for 1.6, counting repeated citations. Three of five span pairs came from mech_ai. No pair was found in btrain or Pronto. The 128-file cap actually omitted files in ten questions. It lost three test files, two test blocks, one exact assertion and one span pair with no compensating gains. It kept all production hits. The other ten scopes fit within the cap.
+
+Native found all four reachable origins in five and scout found three. Only scout detected shallow history. The retained controls do not measure live integrations. Neither Pronto services nor Unblocked participated.
+
+### What the additional lines buy
+
+The curator also checked distance to the nearest label within three lines on either side of each top-five anchor, without clipping at block boundaries. On 1.6 this covered 11 implementation lines, four assertions and three pairs. On 1.7 it covered 11 implementation lines, ten assertions and six pairs. These are hypothetical proximity counts only. Compared with this simple baseline, the displayed 1.7 ranges covered one fewer pair. The strongest measured improvement came from choosing better assertion anchors. Wider citations alone did not establish better precision.
+
+In the lost test-file case, the returned set went from two candidate tests to one, with an extra terminology lead. The older test hit the right block but missed the assertion. The ranking change needs investigation. All scout arms searched on the five routine controls, leaving automatic skips unresolved.
+
+### Checkout pilots
+
+Both versions passed all 40 development cases. The five pilot requests per checkout comprise two exact identifiers, two discovery questions and one absent identifier. Five passes rotated the starting arm across four builds or configurations, for 500 CLI processes. The first request always ran 1.6 first. Repeated medians and nearest-rank p95 exclude pass one, leaving 20 observations per checkout per arm. Cache state was uncontrolled. Pilot ranks measure expected file retrieval and do not substitute for the independent benchmark.
+
+Arrows compare full 1.6 → full 1.7. Peak RSS covers all passes. The limited column uses 1.7 with a budget of 128 files. Text counts vary by query when selected files are skipped.
+
+| Checkout | Median ms | p95 ms | Peak RSS MiB | Limited median ms | Full / limited text files |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| btrain `fa165fc3` | 269 → 268 | 332 → 327 | 119 → 118 | 137 | 641 / 126–128 |
+| Pronto `6debe3f9` | 117.5 → 115.5 | 123 → 125 | 63 → 63 | 112.5 | 192 / 126 |
+| Calliebrain `e583381e` | 343.5 → 363 | 476 → 416 | 113 → 120 | 123 | 1,168 / 128 |
+| ai_sales `89ea5ccb` | 371.5 → 360 | 459 → 429 | 126 → 117 | 128.5 | 1,365 / 111–128 |
+| mech_ai `c40ff950` | 219.5 → 199.5 | 448 → 399 | 103 → 101 | 108.5 | 781 / 82–100 |
+
+All five checkout fingerprints were stable within the run. No timeouts occurred. The full arms, including syntax-off, ranked 19/20 files first, all 20 within five, and returned zero primary hits on all five absent identifiers. Four checkouts reported partial coverage even without the file limit. Limited search kept 12/20 expected files in five. It missed all four on btrain, three on Calliebrain and one on mech_ai. It preserved all four on ai_sales and Pronto. The first ai_sales request took 8,583 ms on 1.6 and 6,988 ms on full 1.7. Run order rules out a cold-start speed claim.
+
+Pooled repeated median moved from 252.5 to 257 ms and p95 from 448 to 424 ms. The limited median was 123.5 ms. For discovery alone, full 1.7 took 326.5 ms at the median versus 285 ms with syntax off. Median discovery JSON increased from 2,126 to 2,313.5 bytes between versions.
+
+**Decision.** Hold Alpha 2. Test retrieval passed the 16/20 floor but production retrieval missed 20/20. Keep full scans as the default. The limited mode is a partial preview only. Before promotion, investigate loss of the second test slot, distinguish wrong functions from wrong statements, compare citation strategies under an equal line budget and test whether a selective first pass can fall back without losing verification leads. Repeat with more than four questions per repository. Keep peer review and the earlier preview gates open.
