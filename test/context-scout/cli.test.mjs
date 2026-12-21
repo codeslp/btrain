@@ -69,3 +69,96 @@ test("a quoted stop word can be located in a tracked file", t => {
   const result = invoke(f, ["--task", '"where"'])
   assert.equal(result.sources[0].path, "code.js")
 })
+
+test("auto distinguishes a whole identifier from an absent or longer name", t => {
+  const f = fixture(t, { ...example, "src/also.js": "function retryDeliveryLater() {}" })
+  const exact = invoke(f, ["--task", "retryDelivery"])
+  assert.equal(exact.searchMode, "exact")
+  assert.deepEqual(exact.sources.map(s => s.path), ["src/delivery.js", "test/delivery.test.js"])
+  const miss = invoke(f, ["--task", "retryDeliveryMissing"])
+  assert.deepEqual(miss.sources, [])
+  assert.match(miss.gaps.join(" "), /no exact/i)
+  assert.ok(miss.alternatives.length > 0)
+  assert.equal(miss.coverage, "unknown")
+  const forced = invoke(f, ["--mode", "exact", "--task", "retryDeliveryMissing"])
+  assert.deepEqual(forced.alternatives, [])
+  assert.deepEqual(forced.sources, [])
+  assert.ok(invoke(f, ["--mode", "discover", "--task", "retryDeliveryMissing"]).sources.length)
+  invoke(f, ["--mode", "invented", "--task", "retry"], 2)
+})
+
+test("exact mode treats punctuation literally and preserves case", t => {
+  const f = fixture(t, { "src/x.js": "const ready = 'Queue [v1].*'" })
+  for (const [value, count] of [["Queue [v1].*", 1], ["queue [v1].*", 0], ["Queue .*", 0]]) {
+    assert.equal(invoke(f, ["--mode", "exact", "--task", value]).sources.length, count)
+  }
+})
+
+test("specific tracked guidance is readable but scope never opens protected files", t => {
+  const allowed = [".agents/skills/demo/SKILL.md", ".claude/skills/demo/SKILL.md",
+    ".github/workflows/ci.yml", ".specify/templates/spec-template.md", ".specify/memory/constitution.md",
+    "AGENTS.md", "CLAUDE.md"]
+  const denied = [".agents/skills/demo/private.md", ".claude/settings.json", ".claude/collab/private.md",
+    ".btrain/private.md", ".github/workflows/secrets.yml", ".specify/templates/.env",
+    ".specify/templates/credentials.md", ".agents/skills/.internal/SKILL.md", "src/.env", "src/id_rsa"]
+  const f = fixture(t, Object.fromEntries([...allowed, ...denied].map(name => [name, "guidanceMarker"])))
+  const args = ["--task", "guidanceMarker", "--limit", "20"]
+  const hits = invoke(f, args).sources.map(s => s.path).sort()
+  assert.deepEqual(hits, allowed.sort())
+  assert.deepEqual(invoke(f, [...args, ...denied.flatMap(path => ["--scope", path])]).sources, [])
+})
+
+test("explanations identify syntax, references and test leads without citing execution", t => {
+  const f = fixture(t, { ...example, "src/use.js": "retryDelivery()", "docs/a.md": "retryDelivery" })
+  const summary = invoke(f, ["--task", "retryDelivery", "--explain"])
+  assert.deepEqual(new Set(summary.sources.map(s => s.basis)), new Set(["definition", "reference", "documentation", "candidate-test"]))
+  assert.equal(summary.verified, false)
+  assert.equal(summary.sources[0].symbol, "retryDelivery")
+})
+
+test("reads a nested directory in a linked worktree without changing the main checkout", t => {
+  const f = fixture(t, example)
+  const linked = join(f.base, "linked")
+  f.git("worktree", "add", "--quiet", "--detach", linked)
+  f.write("src/delivery.js", "mainOnly()")
+  const result = invoke(f, ["--repo", join(linked, "src"), "--task", "retryDelivery"])
+  assert.equal(result.sources[0].path, "src/delivery.js")
+  assert.equal(invoke(f, ["--task", "mainOnly"]).sources.length, 1)
+})
+
+test("cancelled and expired scans cannot imply a complete miss", async t => {
+  const { scout } = await import("../../src/context_scout/scout.mjs")
+  const f = fixture(t, example)
+  for (const options of [{ signal: AbortSignal.abort() }, { timeoutMs: 0 }]) {
+    const result = await scout({ repo: f.repo, task: "retryDelivery", ...options })
+    assert.equal(result.partial, true)
+    assert.equal(result.counts.scanned, 0)
+    assert.match(result.gaps.join(" "), /cancel|time/i)
+    assert.doesNotMatch(result.gaps.join(" "), /no exact/i)
+  }
+})
+
+test("unscanned files and incomplete results are visible at the byte limit", t => {
+  const files = { "a.js": "function marker() {}", "z.js": "function marker() {}" }
+  const chunk = "/*" + " ".repeat(2044) + "*/"
+  for (let i = 0; i < 17; i++) files["m" + i + ".js"] = chunk.repeat(1024)
+  const f = fixture(t, files)
+  const result = invoke(f, ["--task", "marker", "--mode", "exact"])
+  assert.ok(result.partial)
+  assert.ok(result.gaps.includes("Skipped input: byte limit"))
+  assert.ok(result.counts.skipped >= 2)
+  assert.ok(result.counts.bytes <= result.limits.totalBytes)
+  assert.equal(result.sources[0].path, "a.js")
+})
+
+test("a minified input and a deleted path cannot produce a definitive negative", t => {
+  const f = fixture(t, { "min.js": "a".repeat(9000), "deleted.js": "target" })
+  unlinkSync(join(f.repo, "deleted.js"))
+  const result = invoke(f, ["--task", "target"])
+  assert.equal(result.partial, true)
+  assert.deepEqual(result.sources, [])
+  assert.equal(result.counts.skipped, 1)
+  assert.ok(result.gaps.includes("Skipped long lines"))
+  assert.doesNotMatch(result.gaps.join(" "), /no exact/i)
+  invoke(f, ["--task", "target", "--timeout-ms", "0"], 2)
+})

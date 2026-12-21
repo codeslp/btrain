@@ -28,5 +28,11 @@ test("packed command finds tracked implementation in an unmanaged checkout witho
   assert.match(run(), /src\/delivery\.js:2/)
   const scoped = JSON.parse(run("--scope", "test", "--json"))
   assert.deepEqual(scoped.sources.map(hit => hit.path), ["test/delivery.test.js"])
+  const explain = execFileSync(cli, ["scout", "--repo", f.repo, "--task", "retryDelivery", "--explain"], {
+    cwd: f.base, env: trip.env, encoding: "utf8", timeout: 5000,
+  })
+  assert.match(explain, /definition · literal · retryDelivery/)
+  assert.match(explain, /behavior unverified/)
+  assert.match(explain, /candidate-test/)
   trip.verify()
 })

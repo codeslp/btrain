@@ -60,3 +60,13 @@ These checks assess the draft. The Pronto rehearsal tests synthetic evidence onl
 - Packed into a temporary home and installed offline in the test. The isolated checkout retained its files and Git metadata. The provider, hook and network tripwires stayed quiet. A targeted run of local-init, Unblocked, review-checkpoint, harness-knowledge and Jev knowledge passed 51 tests.
 - Development smoke test on the working btrain checkout based on `3b9e4eb` with Alpha 1 staged. The reviewer-recovery question returned [readReviewerRecovery](../../src/brain_train/local_review.mjs#L832) and [restoreLateRecoveredReviewer](../../src/brain_train/review/continuity.mjs#L347) first. The first reads prior fallback state and the second restores a late assignment. Neither alone proves how every provider failure is handled. The tool reported an oversized input and also returned a task document repeating the question.
 - Ranking is lexical and heuristic. Only eligible tracked working files are searched. Hidden paths, binary inputs and selected generated or private paths are excluded. No persisted investigation, historical traversal, impact command, managed activation, independent benchmark score or release qualification is claimed.
+
+## Alpha 1.1 · Development checks
+
+[Usage, comparison method and results](../../docs/context-scout.md)
+
+- [x] Reproduced missing identifier, literal, guidance, explanation and cancellation failures before changing the command.
+- [x] All 14 standalone tests and 51 related tests passed, including the installed binary in a temporary unmanaged repository. No full repository suite or independent release benchmark was run.
+- [x] An in-flight SIGINT returned exit 130 with partial JSON and a cancellation gap. A 1 ms deadline returned an incomplete scan. Linked checkout and nested-directory controls passed.
+- [x] Fixed 40-case suite and five read-only repository comparisons completed. The original 30 held-out cases remain separate. No external provider or model was needed for the pilot.
+- [ ] T146 requires an independent verdict before Alpha 2. Review the exact-hit boundary, protected exclusions and incomplete coverage, especially the ai_sales resource limit. Graph audit unavailable.

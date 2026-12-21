@@ -4,7 +4,7 @@
 
 **Start with T001–T003 and T013.** Establish a controlled checkout and a failing installed-command test before writing the executable. Alpha 1 exercises a thin vertical slice of the preview. T035 finishes the broader discovery preview. A curator can prepare the frozen comparison separately. Keep all results unscored until the split is frozen. No task authorizes a live provider, paid evaluation, public release or project enrollment.
 
-**Alpha 1 · implemented locally.** Run `./src/context_scout/cli.mjs scout --task "How does btrain recover a failed reviewer?"` from this checkout, or use the installed `context-scout` command from a newly packed copy. Optional flags include `--repo`, repeatable `--scope`, `--limit` and `--json`. Only the scout operation is available. A ranked lead does not verify behavior. T009, T014–016, T019, T025–026, T031 and T033 remain open for their broader contracts.
+**Alpha 1.1 · [Usage and pilot report](../docs/context-scout.md) · independent review pending.** Run `./src/context_scout/cli.mjs scout --task "How does btrain recover a failed reviewer?"` from this checkout, or use the installed `context-scout` command from a newly packed copy. Optional flags include `--mode auto|exact|discover`, `--explain`, `--timeout-ms`, `--repo`, repeatable `--scope`, `--limit` and `--json`. Only the scout operation is available. A ranked lead does not verify behavior. T009, T014–016, T019, T025–026, T031 and T033 remain open for their broader contracts.
 
 ## Review slices and milestones
 
@@ -14,6 +14,7 @@ Use these slices for review. Task IDs remain stable. A partial implementation le
 | --- | --- | --- |
 | 1 | Development fixtures and local boundaries | T001–003, T009–010, T013. Run T004–008 and T011–012 as a separate curator track. Freeze before tuning or scoring. |
 | 2 | Alpha 1 · ask, search and inspect ranked citations | After 1's development track, T123–125 and the local subset of T014–019, T025–026, T031–034. No profiles, model, network or persistent state required. |
+| 2a | Alpha 1.1 · correctness and pilot comparison | T136–T146 after Alpha 1. Hold Alpha 2 for review. |
 | 3 | Profiles and terminology | After 2, T016, T020–026, T126. |
 | 4 | Structure and history | After 2, T015, T027–030, T127–128. Run alongside 3 using separate modules. Join for T031–035 and finish deferred preview checks. |
 | 5 | Alpha 2 · implementation, test and coverage discovery | After 3–4, T036, T039–040, T047 briefing and T129. |
@@ -242,6 +243,22 @@ Apply relevant checks to each increment. Keep live comparisons separately author
 - [ ] T130 [US7] Test three mutually exclusive impact modes, unrelated co-changes and four distinct result groups in `test/context-scout/impact-cli.test.mjs`.
 - [ ] T131 [US7] Compare the index alone to HEAD for --staged and trace an unchanged tracked --file without a diff in `src/context_scout/diff.mjs`.
 - [ ] T132 [US7] Render direct dependencies, obligations, suggested verification and historical leads with provenance in `src/context_scout/impact.mjs`.
-- [ ] T133 Capture only aggregate results of permitted, read-only btrain and Pronto pilots in `docs/context-scout.md`.
-- [ ] T134 Run equivalent Python, application and domain vocabulary pilots on permitted Calliebrain, ai_sales and mech_ai checkouts, recording unavailable pilots separately in `docs/context-scout.md`.
+- [x] T133 Capture only aggregate results of permitted, read-only btrain and Pronto pilots in `docs/context-scout.md`.
+- [x] T134 Run equivalent Python, application and domain vocabulary pilots on permitted Calliebrain, ai_sales and mech_ai checkouts, recording unavailable pilots separately in `docs/context-scout.md`.
 - [ ] T135 Add a synthetic regression fixture for each confirmed retrieval failure without publishing private inputs in `test/context-scout/regressions.test.mjs`.
+
+## 14 · Alpha 1.1 hardening before Alpha 2
+
+Run after Alpha 1 and before slices 3–5. Retain every existing ID. Freeze the public development cases and private pilot questions before changing retrieval. Only aggregate results leave the pilot checkouts. Keep all examples out of the independent 30-case evaluation.
+
+- [x] T136 [US1] Pin 40 synthetic cases in six groups and run the original packed behavior in `test/context-scout/development.mjs`.
+- [x] T137 [US1] Reproduce absent identifiers, prefix collisions and hidden guidance omissions in `test/context-scout/cli.test.mjs`.
+- [x] T138 [US1] Separate auto, case-sensitive exact and explicit discovery with distinct alternatives in `src/context_scout/search.mjs`.
+- [x] T139 [US1] Allow only selected tracked skill, workflow and template documents subject to protected exclusions in `src/context_scout/policy.mjs`.
+- [x] T140 [US1] Explain lexical matches, source kinds and verification limits consistently in `src/context_scout/render.mjs`.
+- [x] T141 [US1] Preserve partial results and expose interruption, byte, file and line limits in `src/context_scout/scout.mjs`.
+- [x] T142 [US1] Exercise linked worktrees, nested paths, cancellation, protected scopes and resource limits in `test/context-scout/cli.test.mjs`.
+- [x] T143 [US1] Verify installed usage, no configuration, no provider dispatch and no checkout mutations in `test/context-scout/packed.test.mjs`.
+- [x] T144 [US1] Compare both versions on the fixed public development cases and five permitted repositories, recording counts, time, memory and misses in `docs/context-scout.md`.
+- [x] T145 [US1] Document installation, modes, explanations, exclusions and coverage boundaries in `docs/context-scout.md`.
+- [ ] T146 [US1] Record independent review and resolve any Alpha 1.1 blockers before starting Alpha 2 in `specs/checklists/028-context-scout.md`.

@@ -14,9 +14,20 @@ export function scopePath(input) {
   return path.normalize(input).replace(/\/$/, "")
 }
 
-const excluded = /^(?:\.|node_modules$|vendor$|dist$|build$|coverage$|__pycache__$|HANDOFF_|secrets?(?:\.|$)|credentials?(?:\.|$)|id_(?:rsa|ed25519)|.*\.(?:key|pem|p12|pfx|jks|env)$)/i
+const excluded = /^(?:node_modules$|vendor$|dist$|build$|coverage$|__pycache__$|HANDOFF_|secrets?(?:\.|$)|credentials?(?:\.|$)|id_(?:rsa|ed25519)|.*\.(?:key|pem|p12|pfx|jks|env)$)/i
+
+// Exception for tracked guidance only. Protected names win over a matching scope.
+const guidance = [
+  /^\.(?:agents|claude)\/skills\/[\w-]+\/SKILL\.md$/,
+  /^\.github\/workflows\/[\w.-]+\.ya?ml$/,
+  /^\.specify\/(?:templates\/[\w.-]+\.md|memory\/constitution\.md)$/,
+]
 
 export function eligible(file, scopes) {
-  if (/[\x00-\x1f\x7f\uFFFD]/.test(file) || file.split("/").some(part => excluded.test(part))) return false
+  if (/[\x00-\x1f\x7f\uFFFD]/.test(file)) return false
+  const parts = file.split("/")
+  if (parts.some(part => excluded.test(part))) return false
+  if (parts.slice(1).some(part => part.startsWith("."))) return false
+  if (parts[0].startsWith(".") && !guidance.some(pattern => pattern.test(file))) return false
   return !scopes.length || scopes.some(s => s === "." || file === s || file.startsWith(s + "/"))
 }
