@@ -1,12 +1,15 @@
+import { createHash } from "node:crypto"
 import { setImmediate as yieldTurn } from "node:timers/promises"
 import { limits, schemaVersion, ScoutError, trackedText } from "./contract.mjs"
 import { checkStandalone, eligible, scopePath } from "./policy.mjs"
 import { inventory } from "./git.mjs"
+import { profiles } from "./profiles.mjs"
+import { historyLeads } from "./history.mjs"
 import { readText } from "./reads.mjs"
 import { bestMatch, queryFor, rank } from "./search.mjs"
 
 export async function scout({ repo = ".", task, scope = [], limit = 5, signal,
-  timeoutMs = limits.timeoutMs, mode = "auto", explain = false }) {
+  timeoutMs = limits.timeoutMs, mode = "auto", explain = false, profile = [], history = false }) {
   checkStandalone(process.env)
   const query = queryFor(task, mode)
   const scopes = scope.map(scopePath)
@@ -15,6 +18,7 @@ export async function scout({ repo = ".", task, scope = [], limit = 5, signal,
   const suggestions = []
   const gaps = new Set()
   const counts = { scanned: 0, skipped: 0, excluded: 0, bytes: 0, matches: 0, externalCalls: 0 }
+  if (query.narrowed) gaps.add("Limited search terms")
   function stop() {
     if (signal?.aborted) gaps.add("Search cancelled")
     else if (Date.now() >= deadline) gaps.add("Search timed out")
@@ -31,6 +35,8 @@ export async function scout({ repo = ".", task, scope = [], limit = 5, signal,
   }
   if (listing?.conflicts) gaps.add("Unmerged entries skipped")
   let nextYield = performance.now() + 20
+  const files = []
+  const blobs = new Map()
   for (const file of listing?.files ?? []) {
     if (performance.now() >= nextYield) {
       await yieldTurn()
@@ -41,6 +47,7 @@ export async function scout({ repo = ".", task, scope = [], limit = 5, signal,
       counts.excluded++
       continue
     }
+    files.push(file)
     const result = readText(listing.root, file, limits, limits.totalBytes - counts.bytes)
     counts.bytes += result.bytes || 0
     if (result.gap) gaps.add("Skipped input: " + result.gap)
@@ -51,6 +58,10 @@ export async function scout({ repo = ".", task, scope = [], limit = 5, signal,
     counts.scanned++
     const hit = bestMatch(file, result.text, query, gaps, stop)
     if (!hit) continue
+    if (history && hit.kind === "source") {
+      const header = "blob " + result.bytes + "\0"
+      blobs.set(file, createHash("sha1").update(header).update(result.text).digest("hex"))
+    }
     if (query.exact && !hit.exact) suggestions.push(hit)
     else {
       hits.push(hit)
@@ -58,8 +69,17 @@ export async function scout({ repo = ".", task, scope = [], limit = 5, signal,
     }
   }
   stop()
+  const detected = profiles(files, profile)
+  const sources = rank(hits, limit, !query.exact)
+  const definitions = hits.filter(h => h.exact && h.basis === "definition")
+  for (const hit of sources) {
+    detected.describe(hit)
+    if (definitions.length > 1 && definitions.includes(hit)) hit.ambiguous = true
+  }
+  const commits = history && listing && !stop()
+    ? historyLeads(listing.root, files, query, sources, deadline, gaps, stop, scopes.length > 0, blobs) : []
+  stop()
   const partial = gaps.size > 0
-  const sources = rank(hits, limit)
   const alternatives = !hits.length ? rank(suggestions, limit) : []
   counts.matches = hits.length
   if (!sources.length) {
@@ -70,8 +90,8 @@ export async function scout({ repo = ".", task, scope = [], limit = 5, signal,
   return {
     schemaVersion, operation: "scout", mode: "local", persisted: false, source: trackedText.id,
     searchMode: query.exact ? "exact" : "discover", partial, verified: false,
-    scope: scopes, limits: { ...limits, timeoutMs, results: limit }, counts,
+    scope: scopes, profiles: detected.active, ...(history && { commits }), limits: { ...limits, timeoutMs, results: limit }, counts,
     coverage: sources.length ? "leads" : "unknown", sources, alternatives, gaps: [...gaps],
-    ...(explain && { explanation: "Lexical matches in tracked working files. Definition matches are syntactic. No execution or history checks." }),
+    ...(explain && { explanation: "Lexical matches in tracked working files. Definition matches are syntactic. No execution. History leads cannot establish intent." }),
   }
 }

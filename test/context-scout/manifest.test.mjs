@@ -1,0 +1,73 @@
+import test from "node:test"
+import assert from "node:assert/strict"
+import { createHash } from "node:crypto"
+import { scoutScenario } from "../../src/brain_train/harness/benchmark-registry.mjs"
+
+function fixture() {
+  return ["routine", "discovery", "history", "evidence", "reuse", "provider"].flatMap(group =>
+    Array.from({ length: 5 }, (_, i) => {
+      const historical = ["discovery", "history"].includes(group)
+      return {
+        id: group + i, family: "f-" + group + i, task: "locate " + group + i, group,
+        base: historical ? "a".repeat(40) : null, scopes: ["src"],
+        files: historical ? null : { "src/a.js": "one" },
+        observations: { clock: "2026-12-01T00:00:00Z", policy: "local", history: group === "history" ? "reachable" : "none" },
+      }
+    }))
+}
+
+function freeze(cases, options = {}) {
+  const raw = JSON.stringify(cases)
+  return scoutScenario.validate(raw, {
+    readerDigest: createHash("sha256").update(raw).digest("hex"),
+    keyDigest: "c".repeat(64), scorerDigest: "d".repeat(64), policy: "local",
+    allowedBase: sha => sha === "a".repeat(40), excludedFamilies: ["tuned"], ...options,
+  })
+}
+
+test("freeze demands independent pins, six groups, permissions and disjoint families", () => {
+  assert.equal(freeze(fixture()).length, 30)
+  for (const change of [
+    c => c.pop(), c => c[0].id = c[1].id, c => c[0].family = "tuned",
+    c => c[0].family = c[1].family, c => c[5].base = "b".repeat(40),
+    c => c[1].observations.expected = true, c => c[0].answer = "yes",
+    c => c[0].observations.history = "reachable", c => c[3].scopes = ["../other"],
+    c => c[0].observations.policy = "different", c => c[0].group = "provider",
+  ]) {
+    const cases = fixture()
+    change(cases)
+    assert.throws(() => freeze(cases))
+  }
+  assert.throws(() => freeze(fixture(), { readerDigest: "0".repeat(64) }))
+  assert.throws(() => freeze(fixture(), { keyDigest: null }))
+})
+
+test("native commands are literal and failed and withheld cases stay in totals", () => {
+  const [first, second] = freeze(fixture())
+  assert.equal(scoutScenario.baseline({ ...first, observations: { currentAccess: "revoked" } }), null)
+  assert.equal(scoutScenario.baseline(first).command[0], "rg")
+  const scores = scoutScenario.score([first, second],
+    [{ id: first.id, sources: [{ path: "a", line: 5 }] }],
+    [{ id: first.id, sources: [{ path: "a", line: 6 }] }],
+    [{ id: first.id, criteria: { file: [{ path: "a" }], line: [{ path: "a", line: 5 }] } },
+      { id: second.id, criteria: { file: [{ path: "b" }] } }])
+  assert.deepEqual(scores.routine.file, { total: 2, baseline: 1, candidate: 1, losses: 0, gains: 0 })
+  assert.equal(scores.routine.line.losses, 1)
+})
+
+test("prepare preserves the reader digest and refuses later or missing base references", () => {
+  const cases = fixture()
+  const raw = JSON.stringify(cases)
+  const pins = {
+    readerDigest: createHash("sha256").update(raw).digest("hex"),
+    keyDigest: "1".repeat(64), scorerDigest: "2".repeat(64), policy: "local",
+    excludedFamilies: [], bases: Object.fromEntries(cases.filter(c => c.base).map(c => [c.id, c.base])),
+  }
+  const plans = scoutScenario.prepare(raw, pins)
+  assert.equal(plans.length, 30)
+  assert.equal(plans[10].history.at(-1), "HEAD")
+  assert.equal(plans[10].id, cases[10].id)
+  assert.ok(!("files" in plans[0]))
+  pins.bases[cases[5].id] = "b".repeat(40)
+  assert.throws(() => scoutScenario.prepare(raw, pins))
+})

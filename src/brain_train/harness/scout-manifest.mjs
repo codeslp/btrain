@@ -1,0 +1,49 @@
+import { createHash } from "node:crypto"
+import { eligible, scopePath } from "../../context_scout/policy.mjs"
+
+const groups = ["routine", "discovery", "history", "evidence", "reuse", "provider"]
+const fields = new Set(["id", "family", "task", "group", "base", "scopes", "files", "observations"])
+const nonempty = x => typeof x === "string" && x.trim().length > 0
+function requirePin(ok) {
+  if (!ok) throw new Error("Invalid frozen scout input or comparison pin")
+}
+
+function checkObservations(value) {
+  if (!value || typeof value !== "object") return
+  for (const [key, child] of Object.entries(value)) {
+    requirePin(!/^(?:expected.*|answer.*|solution.*|labels?|gold.*|score.*)$/i.test(key))
+    checkObservations(child)
+  }
+}
+
+// The independent scorer holds the key. Only digests enter the reader.
+export function validate(raw, { readerDigest, keyDigest, scorerDigest, excludedFamilies, allowedBase, policy }) {
+  for (const digest of [readerDigest, keyDigest, scorerDigest]) requirePin(/^[a-f0-9]{64}$/.test(digest))
+  requirePin(new Set([readerDigest, keyDigest, scorerDigest]).size === 3)
+  requirePin(createHash("sha256").update(raw).digest("hex") === readerDigest)
+  const cases = JSON.parse(raw)
+  requirePin(Array.isArray(cases) && cases.length === 30 && Array.isArray(excludedFamilies) && nonempty(policy))
+  const ids = new Set()
+  const families = new Set(excludedFamilies)
+  for (const c of cases) {
+    requirePin(Object.keys(c).every(k => fields.has(k)) && nonempty(c.id) && nonempty(c.task) && nonempty(c.family))
+    requirePin(!ids.has(c.id) && !families.has(c.family))
+    ids.add(c.id)
+    families.add(c.family)
+    const obs = c.observations
+    checkObservations(obs)
+    requirePin(obs?.policy === policy && Number.isFinite(Date.parse(obs.clock)))
+    requirePin(Array.isArray(c.scopes) && c.scopes.every(s => scopePath(s) === s && !s.includes("\\")))
+    requirePin(c.group === "history" ? ["reachable", "depth=1"].includes(obs.history) : obs.history === "none")
+    if (["history", "discovery"].includes(c.group)) {
+      requirePin(!c.files && /^[0-9a-f]{40}$/.test(c.base) && allowedBase(c.base, c.id) === true)
+    } else {
+      requirePin(!c.base && c.files && typeof c.files === "object" && !Array.isArray(c.files))
+      for (const [file, text] of Object.entries(c.files)) {
+        requirePin(scopePath(file) === file && !file.includes("\\") && eligible(file, c.scopes) && typeof text === "string")
+      }
+    }
+  }
+  for (const group of groups) requirePin(cases.filter(c => c.group === group).length === 5)
+  return cases
+}

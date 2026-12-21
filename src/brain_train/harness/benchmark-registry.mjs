@@ -1,3 +1,6 @@
+import { validate } from "./scout-manifest.mjs"
+import { baseline, record } from "./scout-baseline.mjs"
+import { score } from "./scout-score.mjs"
 import fs from "node:fs/promises"
 import path from "node:path"
 import { resolveStateRoot } from "../worktree.mjs"
@@ -248,3 +251,18 @@ export async function inspectBenchmarkScenario({ repoRoot = "", scenarioId } = {
 
   return { ...registry, scenario }
 }
+
+// Private retrieval comparisons do not participate in workflow scenario scores.
+function prepare(raw, pins) {
+  const cases = validate(raw, { ...pins, allowedBase: (sha, id) => pins.bases?.[id] === sha })
+  return cases.map(c => {
+    const native = baseline(c)
+    if (!native) return { id: c.id, withheld: true }
+    const args = ["scout", "--json", "--task", c.task]
+    for (const scope of c.scopes) args.push("--scope", scope)
+    if (c.group === "history") args.push("--history")
+    return { id: c.id, base: c.base, scopes: c.scopes, ...native, args }
+  })
+}
+
+export const scoutScenario = Object.freeze({ type: "context-scout", version: 1, validate, prepare, baseline, record, score })

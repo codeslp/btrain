@@ -3,8 +3,8 @@ import { devNull } from "node:os"
 import { realpathSync } from "node:fs"
 import { ScoutError } from "./contract.mjs"
 
-function git(cwd, args, deadline) {
-  return execFileSync("git", ["--no-optional-locks", "-c", "core.fsmonitor=false",
+export function git(cwd, args, deadline) {
+  return execFileSync("git", ["--literal-pathspecs", "--no-optional-locks", "-c", "core.fsmonitor=false",
     "-c", `core.hooksPath=${devNull}`, ...args], {
     cwd, encoding: "utf8", maxBuffer: 32 * 1024 * 1024,
     timeout: Math.max(1, deadline - Date.now()), stdio: ["ignore", "pipe", "pipe"],

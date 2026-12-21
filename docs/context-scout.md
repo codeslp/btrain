@@ -1,4 +1,4 @@
-# Context-scout · Alpha 1.2
+# Context-scout · Alpha 1.3
 
 Search tracked working files from a local Git checkout with Node and Git. No btrain initialization, account, optional index or service is needed. The command reads current files, including uncommitted edits. It reports leads without executing the project. Only `scout` is implemented.
 
@@ -27,6 +27,19 @@ Use `--repo` with any permitted checkout or nested directory. Each `--scope` is 
 | `discover` | Split identifiers and rank lexical overlap with the line, path and declaration. Double-quoted fragments remain required. A reference may be more relevant than the top definition. |
 
 Use `--explain` for the lexical basis, terms and verification limits. A definition is a syntactic hint. A reference can occur in a comment. Documentation can describe an obsolete rule. A candidate test has not been run. Read the cited file and line before using a result.
+
+### Profiles, verification and history
+
+```sh
+"$scout" scout --task "Where is delivery retried?" --profile javascript --profile specs --explain
+"$scout" scout --task readReviewerRecovery --scope src --history --json
+```
+
+Profiles are inferred from eligible filenames. Use repeated `--profile` with `javascript`, `python` or `specs` to choose the metadata you want. Use `generic` alone to suppress detection. Profile selection does not alter read permissions. No package code or configuration is executed. Results may include the nearest package directory, a numbered spec, a direct import or caller hint, and an ambiguity marker on repeated exact definitions. These are syntax and path hints. They do not resolve a module graph.
+
+Discovery keeps up to 32 terms and quoted phrases from a question of at most 1,000 characters. On overflow, it preserves quoted constraints, favors terms from both ends and longer terms, and reports a partial result. More than 32 phrases is an error. An inflected query word can add one silent-e variant. Literal comparisons remain case-sensitive. When discovery exceeds five slots at the default limit, the scanner selects up to three source files and two test files from a single pass, then fills unused slots by rank. At other limits, up to half the slots are reserved for tests. Exact and single-result searches retain ordinary ordering.
+
+`--history` adds up to five local commit leads. It searches subjects for eligible paths, checks attribution on the first source lead against committed bytes, and looks for changes in the symbol count when a symbol is available. It follows file renames for unscoped change searches. It does not infer a renamed symbol or prove why a change occurred. Limits include 512 log rows, 96,000 bytes of path arguments, five symbol changes, and the shared deadline. Dirty or unavailable attribution, shallow history and truncation are gaps. The current content comparison uses Git SHA-1 blob IDs. Other object formats conservatively skip attribution.
 
 ## Reading JSON and incomplete scans
 
@@ -143,3 +156,59 @@ Each pair of values shows Alpha 1.1 → 1.2. First is the first observed identif
 Across 100 repeated calls per version, median elapsed time fell from 513.5 to 196.5 ms and p95 from 873 to 375 ms. Median JSON size moved from 1,258 to 1,266 bytes. Peak RSS increased on Calliebrain. The ai_sales scan reached 87 additional text files and cleared the byte-limit gap. Other text counts were unchanged.
 
 Four repositories still reported gaps. Oversized files affected btrain and ai_sales, long lines affected Calliebrain, ai_sales and mech_ai, and mech_ai also reported unavailable inputs. A miss remains inconclusive. Hold Alpha 2 pending independent review. T087 and T091 remain open for release qualification.
+
+## Alpha 1.3 · standalone results
+
+**Hold Alpha 2.** More questions now return a production file together with a designated test. The fixed allocation displaced a correct fourth-ranked production file in one fresh case. Decisive-line selection is still the largest discovery gap.
+
+### Development and paired pilots
+
+Against Alpha 1.2 at `042706a`, the fixed development set went from 38/40 to 40/40. Request tracing and event decoding now rank first. The controls for absent identifiers and protected paths stayed clear. The five-repository comparison used the Alpha 1.2 protocol, with 250 fresh-process calls, five first-pass requests per version per checkout and 20 repeated observations per version. No history flag was used for these timing comparisons. All five checkouts were stable within their pairs. Pronto advanced before this comparison.
+
+| Checkout | First ms, 1.2 → 1.3 | Repeated median ms | Repeated p95 ms | Peak RSS MiB | Text / skipped |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| btrain `fa165fc3` | 273 → 162 | 237.5 → 242.5 | 285 → 296 | 99 → 97 | 641 / 14 |
+| Pronto `00998781` | 1,186 → 114 | 106.5 → 112 | 113 → 121 | 58 → 63 | 169 / 2 |
+| Calliebrain `e583381e` | 1,079 → 236 | 300 → 307 | 364 → 393 | 115 → 124 | 1,168 / 7 |
+| ai_sales `89ea5ccb` | 6,651 → 6,565 | 293 → 306 | 343 → 346 | 88 → 91 | 1,365 / 242 |
+| mech_ai `c40ff950` | 5,552 → 2,762 | 182.5 → 185 | 202 → 202 | 71 → 73 | 774 / 115 |
+
+Both versions ranked 19/20 positive requests first and 20/20 in the top five. One mech_ai question stayed second. All five fabricated identifiers returned zero primary leads. File counts, bytes and gaps stayed the same within pairs. Four repositories still had partial coverage. First calls always ran Alpha 1.2 first with uncontrolled caches. Every checkout's repeated median rose by 2.5–13 ms. The pooled median of 100 calls per version moved from 204 to 200 ms, p95 from 353 to 368 ms and median output from 1,266 to 1,303 bytes. The pooled median masks the per-repository increases.
+
+### Independent retrieval benchmark
+
+A separate curator froze six groups of five before tuning and held the scoring key outside the checkout. Ten retrospective btrain questions used the direct parents of later changes. Twenty controls used synthetic inputs. Exclusions included earlier case subjects, public development examples, the supplied btrain pilot topics and all 12 historical proxy topics. The curator could not inspect every private cross-project prompt. Contention represented worker retry and a restoration represented revert.
+
+The [registry](../src/brain_train/harness/benchmark-registry.mjs) exposes `scoutScenario` version 1 separately from existing workflow scores. The host supplies private pins, raw reader bytes and independently approved pre-task bases to `prepare`. It reconstructs permitted snapshots and runs the returned argument vectors offline. Keep the key with the independent scorer. `score` compares ranked path, line or commit targets per criterion and counts missing observations as misses. The host must verify curator provenance and history bounds. A digest alone cannot establish independence.
+
+The replay denied network access, checked the frozen inputs, used identical permitted snapshots and ran native search, Alpha 1.2 and Alpha 1.3. Native search used ripgrep whole words ranked by distinct line matches and Git subject overlap for history. Only Alpha 1.3 supports `--history`. The curator independently scored all three arms and cross-checked discovery counts and paired changes with the registered scorer. The shallow fixture was rerun with its full tip tree and no ancestors after detecting a missing tree in the first reconstruction. It retained the shallow gap. No answer keys or private tasks are bundled.
+
+| Five discovery questions | Native | Alpha 1.2 | Alpha 1.3 |
+| --- | ---: | ---: | ---: |
+| Production file first | 2 | 3 | 3 |
+| Production file in five | 3 | 4 | 3 |
+| Decisive line in five | 0 | 1 | 1 |
+| Designated test in five | 3 | 2 | 3 |
+| Production file and test in five | 2 | 2 | 3 |
+| Decisive line and test in five | 0 | 1 | 1 |
+
+Against Alpha 1.2, the new allocation gained one test and one file-plus-test pair, with one production-file loss. Against native search it gained and lost one file and one test each. Native matched incidental usage and nearby test setup where Alpha chose related implementation or generic command terms elsewhere. A designated test is a curator-selected verification file. It has not been executed. The 5/5 production and 4/5 test targets remain unmet.
+
+On the **25 local cases**, the remaining groups showed these limits.
+
+- History recovered 3/4 pinned origins, matching native search and improving on 0/4 in Alpha 1.2. Alpha 1.3 flagged insufficient shallow history on the fifth. Finding an origin does not verify intent.
+- Routine search located the designated file in 3/5 on every arm. None supplied a reasoned skip.
+- Evidence produced leads on 2/5 per arm. The harness withheld one revoked case before dispatch. Neither access enforcement by the candidate nor resolution of contradictory evidence was demonstrated.
+- Reuse produced a lead on 1/5 for each Alpha and 0/5 for native. No saved investigation or selective refresh exists.
+
+On the **five simulated provider cases**, native search returned local leads on five and the Alphas on zero. No arm processed provider state or verified retry decisions. External calls were zero. No workflow completion, cost per success or release score can be claimed.
+
+As a separate regression check, the previous discovery set retained 4/5 production files and 2/5 decisive lines. Designated tests and file-plus-test pairs improved from 0/5 to 3/5. History recovered 3/4 origins and flagged the shallow gap. These cases informed design and are excluded from fresh results.
+
+Frozen SHA256 references for the private replay
+
+- Reader `c398a534eeffed3c66f9e2eb3a15c6466525317c78b265e00830bfad571549c3`
+- Key `9723bdff50a3c8df3c36c9711da00ddac073388898e554ecb2fe7838af5f6f5e`
+- Scorer `f70da8dc69072431bc884183a2a51d5de861be875abfe20f6cdd760a97b189f7`
+
+Before promotion, compare adaptive test allocation with the fixed split on fresh families, improve decisive-line evidence and complete the outstanding profile, relationship, criterion and review tasks. Keep the map deferred.

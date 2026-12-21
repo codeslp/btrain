@@ -5,6 +5,7 @@ import { scout } from "./scout.mjs"
 import { render } from "./render.mjs"
 
 const help = `context-scout scout --task "question" [--repo DIR] [--scope PATH]... [--limit 1-20]
+  [--history] [--profile generic|javascript|python|specs]...
   [--mode auto|exact|discover] [--explain] [--timeout-ms 1-15000] [--json]
 
 Search tracked working files in a local Git checkout. Scopes are root-relative.
@@ -18,6 +19,7 @@ async function main(args) {
   const { values } = parseArgs({ args: args.slice(1), options: {
     task: { type: "string" }, repo: { type: "string" },
     scope: { type: "string", multiple: true }, limit: { type: "string", default: "5" },
+    history: { type: "boolean" }, profile: { type: "string", multiple: true },
     mode: { type: "string", default: "auto" }, explain: { type: "boolean" },
     "timeout-ms": { type: "string" },
     json: { type: "boolean" }, help: { type: "boolean", short: "h" },

@@ -1,7 +1,8 @@
 // Do not echo whole source lines or the caller's raw question.
 function formatHit(hit, explain) {
   const label = hit.symbol ? " · " + hit.symbol : ""
-  const location = `${hit.path}:${hit.line}  [${hit.kind}]${label}`
+  const detail = [hit.package, hit.role, hit.ambiguous && "ambiguous"].filter(Boolean).join(" · ")
+  const location = `${hit.path}:${hit.line}  [${hit.kind}]${label}` + (detail ? " · " + detail : "")
   if (!explain) return location
   return location + `\n  ${hit.basis} · ${hit.exact ? "literal" : "related terms"} · ${hit.matched.join(", ")}`
 }
@@ -14,6 +15,7 @@ export function render(result) {
   if (counts.matches > result.sources.length) {
     lines.push(`Showing ${result.sources.length} of ${counts.matches} matching files`)
   }
+  for (const c of result.commits ?? []) lines.push("History lead " + c.sha + " · " + c.basis.join(", "))
   for (const gap of result.gaps) lines.push("Gap: " + gap)
   if (result.alternatives.length) {
     lines.push("Related alternatives only (no exact hit observed)")
