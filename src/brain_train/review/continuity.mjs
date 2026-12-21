@@ -98,6 +98,10 @@ function reviewAuthors(lane, events) {
   return [...authors]
 }
 
+export function reviewIsIdle(events) {
+  return !pendingShutdown(events) && !activeAttempt(foldReviewRecord(events))
+}
+
 // A same-status owner update can replace an idle request. Keep the old
 // window on any ambiguity about who moved the branch or what was reviewed.
 async function ownerRepin(repoRoot, config, lane, events, binding, { before, actor }) {
@@ -126,8 +130,7 @@ export async function transitionReviewRequest({ repoRoot, config, laneId, lane, 
       transition.after.reviewHead !== lane.reviewHead || !lane.owner || !lane.reviewer ||
       !listConfiguredAgents(config).some(name => identity(name) === identity(lane.reviewer)) ||
       !reviewerContext(lane, events, config, lane.reviewer) ||
-      !/^[a-f0-9]{40}$/.test(lane.reviewHead) || pendingShutdown(events) ||
-      activeAttempt(foldReviewRecord(events))) return null
+      !/^[a-f0-9]{40}$/.test(lane.reviewHead) || !reviewIsIdle(events)) return null
   const binding = bindingFor(repoRoot, config, lane, events, laneId)
   if (transition.before?.status === "needs-review" && !await ownerRepin(repoRoot, config, lane, events, binding, transition)) return null
   if (!await matchesHead(repoRoot, binding)) return null
