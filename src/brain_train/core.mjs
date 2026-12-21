@@ -8788,9 +8788,10 @@ function normalizePrBotConfig(id, value = {}) {
 function getPrFlowConfig(config) {
   const prFlow = config?.pr_flow && typeof config.pr_flow === "object" ? config.pr_flow : {}
   const rawBots = prFlow.bots && typeof prFlow.bots === "object" ? prFlow.bots : {}
-  // An explicit empty list means no bot gates the merge (spec 017 OQ-1
-  // Option A: the operator edits required_bots by hand). Only a missing key
-  // falls back to the default bots.
+  // An explicit empty list means no bot is required (spec 017 OQ-1 Option A:
+  // the operator edits required_bots by hand). A configured outside-lab bot
+  // still gates the merge (spec 023 FR-9). Only a missing key falls back to
+  // the default bots.
   const requiredBots = Array.isArray(prFlow.required_bots)
     ? prFlow.required_bots.map((item) => String(item).trim()).filter(Boolean)
     : ["codex", "unblocked"]
