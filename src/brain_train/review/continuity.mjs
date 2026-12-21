@@ -10,7 +10,7 @@ import { resolveStateRoot } from "../worktree.mjs"
 import { activeAttempt, foldReviewRecord, eventsSinceLastClaim } from "./record.mjs"
 import { authorLabs, checkReviewerLab, listConfiguredAgents, orderCandidates, resolveAgentLab, sameLabReviewerRefusal, tierOf } from "./labs.mjs"
 import { assertReviewerPublication, writeReviewDispatchAttempt } from "./dispatch-attempt.mjs"
-import { getRunnerEntry, runnerExecutable } from "./runner-table.mjs"
+import { getRunnerEntry } from "./runner-table.mjs"
 import { getReviewPolicy } from "./review-config.mjs"
 import { escalateSameLab, ESCALATION_REASONS, expiredPickup, FALLBACK_REASONS, pendingShutdown, runReviewRequest, SAME_LAB_CHANGE_REQUEST_LIMIT } from "./request.mjs"
 
@@ -604,7 +604,7 @@ export async function runCoordinatorReviewRound({
 }) {
   const changed = new Error("The coordinator review changed before dispatch.")
   const nonce = lock?.nonce
-  if (!nonce || !probe || !sleep || process.env.BTRAIN_PEER_REVIEW === "1") throw changed
+  if (!nonce || (probe !== undefined && typeof probe !== "function") || !sleep || process.env.BTRAIN_PEER_REVIEW === "1") throw changed
   const lane = { ...await readLane() }
   const events = await readEvents()
   const binding = bindingFor(repoRoot, config, lane, events, laneId)
@@ -809,13 +809,26 @@ export async function runCoordinatorReviewRound({
   const verdictCommand = (name, policy) => {
     const worker = resolveWorker(name, policy)
     if (worker?.type === "cli" && worker.peerReview === true && !worker.reviewReport && !worker.fallback &&
-        getRunnerEntry(runnerExecutable(worker.command))) return worker.command
+        typeof worker.command === "string" && getRunnerEntry(basename(worker.command))) return worker.command
   }
   const probeCandidate = async name => {
     const command = verdictCommand(name, await readPolicy())
     if (!command) return
     probed.set(name, command)
-    return probe(name)
+    if (probe) return probe(name)
+    // The resolver already separated the executable from the review arguments.
+    // Keep paths with spaces intact and never pass the review prompt to a probe.
+    const { probeArgs } = getRunnerEntry(basename(command))
+    try {
+      await exec(command, probeArgs, {
+        cwd: repoRoot, timeout: 5000, killSignal: "SIGKILL", maxBuffer: 64 * 1024,
+      })
+      return true
+    } catch (error) {
+      // Only a missing executable proves absence. A tool error, signal,
+      // timeout or excessive output cannot authorize same-lab fallback.
+      return error.code === "ENOENT" ? false : undefined
+    }
   }
   const outcome = await runReviewRequest({
     binding, candidates, policy: limits, extraSignals: limits.signals, lock, now, sleep, probe: probeCandidate, maxAttempts: 1,
