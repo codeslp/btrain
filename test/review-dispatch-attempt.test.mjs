@@ -10,7 +10,7 @@ import {
   buildReviewAttemptPrecondition,
   writeReviewDispatchAttempt,
 } from "../src/brain_train/review/dispatch-attempt.mjs"
-import { mkdtemp, readFile, rm, symlink } from "node:fs/promises"
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises"
 import { basename, join } from "node:path"
 import { tmpdir } from "node:os"
 import { setTimeout as delay } from "node:timers/promises"
@@ -467,7 +467,7 @@ describe("one automatic coordinator round", () => {
       now: () => time, sleep: async ms => { time += ms }, underLock,
       append: async event => { assert.ok(locked); events.push({ ...event, recordedAt: new Date(time).toISOString() }) },
       probe: async name => name !== A,
-      resolveWorker: name => ({ type: "cli", peerReview: true, command: config.agents.runners[name] }),
+      resolveWorker: name => ({ type: "cli", peerReview: true, command: config.agents.runners[name].split(" ")[0] }),
       launch: async args => {
         assert.equal(locked, false)
         launches.push(args)
@@ -653,6 +653,42 @@ describe("one automatic coordinator round", () => {
       assert.deepEqual(events.slice(2).map(e => e.type), ["review-request", "review-attempt"])
       assert.equal(events.at(-1).details.head, base)
       assert.equal(lane.reviewHead, base)
+    })
+  }
+
+  for (const scenario of ["present", "relative", "missing", "missing interpreter", "nonzero", "timeout", "excess output", "unknown"]) {
+    it("checks exact runner presence in the repo: " + scenario, { skip: process.platform === "win32", timeout: 15_000 }, async t => {
+      const { options, launches, run } = await branchFixture(t, fixture([OWNER, A, same]))
+      delete options.probe
+      const dir = join(options.repoRoot, "runner tools")
+      await mkdir(dir)
+      const command = join(dir, scenario === "unknown" ? "custom" : "codex")
+      const backup = join(dir, "claude")
+      const script = body => "#!/bin/sh\n" + 'echo "$# $1" >> checked\n' + body + "\n"
+      const body = {
+        nonzero: "exit 2",
+        timeout: "sleep 30 & echo $! > child.pid; wait",
+        "excess output": "sleep 30 & echo $! > child.pid; yes version | head -c 1048576; wait",
+      }[scenario] || "echo codex 1.0"
+      if (scenario === "missing interpreter") await writeFile(command, "#!/missing-fixture-interpreter\n", { mode: 0o700 })
+      else if (scenario !== "missing") await writeFile(command, script(body), { mode: 0o700 })
+      await writeFile(backup, script("echo claude 1.0"), { mode: 0o700 })
+      const primary = scenario === "relative" ? join("runner tools", "codex") : command
+      options.resolveWorker = name => ({ type: "cli", peerReview: true, command: name === A ? primary : backup,
+        args: ["review", "never-pass-to-probe"] })
+      const result = await run()
+      if (scenario === "timeout" || scenario === "excess output") {
+        const pid = Number(await readFile(join(options.repoRoot, "child.pid"), "utf8"))
+        assert.ok(Number.isSafeInteger(pid) && pid > 1)
+        t.after(() => { if (!exited(pid)) process.kill(pid, "SIGKILL") })
+        assert.ok(exited(pid), "version probe left a running child")
+      }
+      const expected = ["present", "relative"].includes(scenario) ? [A] : scenario === "missing" ? [same] : []
+      assert.deepEqual(launches.map(item => item.reviewer), expected)
+      if (!expected.length) assert.equal(result.outcome, "escalation")
+      const log = readFile(join(options.repoRoot, "checked"), "utf8")
+      if (["unknown", "missing interpreter"].includes(scenario)) await assert.rejects(log, { code: "ENOENT" })
+      else assert.equal(await log, "1 --version\n")
     })
   }
 
@@ -1005,7 +1041,7 @@ describe("one automatic coordinator round", () => {
     if (process.platform !== "win32") await symlink(process.execPath, executable)
     options.config.agents.runners[B] = executable
     options.config.review = { signals: { [basename(executable)]: { unavailable: ["quota-fixture"] } } }
-    options.resolveWorker = name => ({ type: "cli", command: options.config.agents.runners[name],
+    options.resolveWorker = name => ({ type: "cli", command: name === B ? options.config.agents.runners[B] : "codex",
       args: ["-e", source], peerReview: true })
     options.sleep = () => delay(25)
     options.now = Date.now

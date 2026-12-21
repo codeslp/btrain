@@ -1,16 +1,17 @@
-import { basename, join } from "node:path"
-import { acquireRequestLock, holdsDispatchLease, recoveredDispatch, requestLockPath } from "./request-lock.mjs"
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
+import { basename, delimiter, join, resolve } from "node:path"
+import { acquireRequestLock, exited, holdsDispatchLease, recoveredDispatch, requestLockPath } from "./request-lock.mjs"
+import { lstat, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises"
+import { setTimeout as delay } from "node:timers/promises"
 import { tmpdir } from "node:os"
 import { realpathSync } from "node:fs"
 import { createHash, randomUUID } from "node:crypto"
-import { execFile } from "node:child_process"
+import { execFile, spawn } from "node:child_process"
 import { isDeepStrictEqual, promisify } from "node:util"
 import { resolveStateRoot } from "../worktree.mjs"
 import { activeAttempt, foldReviewRecord, eventsSinceLastClaim } from "./record.mjs"
 import { authorLabs, checkReviewerLab, listConfiguredAgents, orderCandidates, resolveAgentLab, sameLabReviewerRefusal, tierOf } from "./labs.mjs"
 import { assertReviewerPublication, writeReviewDispatchAttempt } from "./dispatch-attempt.mjs"
-import { getRunnerEntry, runnerExecutable } from "./runner-table.mjs"
+import { getRunnerEntry } from "./runner-table.mjs"
 import { getReviewPolicy } from "./review-config.mjs"
 import { escalateSameLab, ESCALATION_REASONS, expiredPickup, FALLBACK_REASONS, pendingShutdown, runReviewRequest, SAME_LAB_CHANGE_REQUEST_LIMIT } from "./request.mjs"
 
@@ -595,6 +596,64 @@ async function agentAdvance(repoRoot, binding, tip, agent) {
   return expected === binding.head
 }
 
+// Spawn also reports ENOENT for a missing cwd or script interpreter. Only
+// count absence when lookup can be reproduced and no candidate exists.
+async function confirmMissingRunner(repoRoot, command) {
+  const dirs = command.includes("/") ? [""] : process.env.PATH?.split(delimiter)
+  if (!dirs || !await stat(repoRoot).then(info => info.isDirectory(), () => false)) return
+  for (const dir of dirs) {
+    try {
+      await lstat(resolve(repoRoot, dir, command))
+      return
+    } catch (error) {
+      if (error.code !== "ENOENT" && error.code !== "ENOTDIR") return
+    }
+  }
+  return false
+}
+
+// Launchers may fork a worker that inherits the output pipes. Stop the
+// entire probe group on timeout or overflow, and verify exit before selection.
+async function probeRunnerPresence(repoRoot, command) {
+  if (process.platform === "win32") return
+  const { probeArgs } = getRunnerEntry(basename(command))
+  const child = spawn(command, probeArgs, {
+    cwd: repoRoot, detached: true, stdio: ["ignore", "pipe", "pipe"],
+  })
+  let stopped = false
+  let bytes = 0
+  const stop = () => {
+    if (stopped || !child.pid) return
+    stopped = true
+    try {
+      process.kill(-child.pid, "SIGKILL")
+    } catch (error) {
+      if (error.code !== "ESRCH") child.kill("SIGKILL")
+    }
+    child.stdout.destroy()
+    child.stderr.destroy()
+  }
+  const count = chunk => {
+    bytes += chunk.length
+    if (bytes > 64 * 1024) stop()
+  }
+  const timer = setTimeout(stop, 5000)
+  let failure
+  const code = await new Promise(done => {
+    child.once("error", error => { failure = error })
+    child.once("close", done)
+    for (const pipe of [child.stdout, child.stderr]) pipe.on("error", stop).on("data", count)
+  })
+  clearTimeout(timer)
+  if (!child.pid && failure?.code === "ENOENT") return confirmMissingRunner(repoRoot, command)
+  if (child.pid && !exited(-child.pid)) {
+    stop()
+    for (let n = 0; n < 50 && !exited(-child.pid); n++) await delay(20)
+    if (!exited(-child.pid)) throw new Error("Runner presence check could not confirm process group exit.")
+  }
+  if (!stopped && !failure && code === 0) return true
+}
+
 // The host owns the dispatch lease. This adapter owns one foreground round,
 // including request publication, but never acquires a second request lock.
 export async function runCoordinatorReviewRound({
@@ -604,7 +663,7 @@ export async function runCoordinatorReviewRound({
 }) {
   const changed = new Error("The coordinator review changed before dispatch.")
   const nonce = lock?.nonce
-  if (!nonce || !probe || !sleep || process.env.BTRAIN_PEER_REVIEW === "1") throw changed
+  if (!nonce || (probe !== undefined && typeof probe !== "function") || !sleep || process.env.BTRAIN_PEER_REVIEW === "1") throw changed
   const lane = { ...await readLane() }
   const events = await readEvents()
   const binding = bindingFor(repoRoot, config, lane, events, laneId)
@@ -809,13 +868,16 @@ export async function runCoordinatorReviewRound({
   const verdictCommand = (name, policy) => {
     const worker = resolveWorker(name, policy)
     if (worker?.type === "cli" && worker.peerReview === true && !worker.reviewReport && !worker.fallback &&
-        getRunnerEntry(runnerExecutable(worker.command))) return worker.command
+        typeof worker.command === "string" && getRunnerEntry(basename(worker.command))) return worker.command
   }
   const probeCandidate = async name => {
     const command = verdictCommand(name, await readPolicy())
     if (!command) return
     probed.set(name, command)
-    return probe(name)
+    if (probe) return probe(name)
+    // The resolver already separated the executable from the review arguments.
+    // Keep paths with spaces intact and never pass the review prompt to a probe.
+    return probeRunnerPresence(repoRoot, command)
   }
   const outcome = await runReviewRequest({
     binding, candidates, policy: limits, extraSignals: limits.signals, lock, now, sleep, probe: probeCandidate, maxAttempts: 1,
