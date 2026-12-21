@@ -6470,7 +6470,8 @@ async function updateHandoff(repoRoot, updates, options = {}) {
         after: nextCurrent,
         details: options.eventDetails || {},
       })
-      if (options.eventType === "update" && existingCurrent.status !== "needs-review" &&
+      if (options.eventType === "update" &&
+          (existingCurrent.status !== "needs-review" || options.explicitReviewHead) &&
           nextCurrent.status === "needs-review" && nextCurrent.reviewHead) {
         const laneId = options.laneId || nextCurrent._laneId || ""
         const request = await transitionReviewRequest({
@@ -7239,6 +7240,7 @@ async function patchHandoff(repoRoot, options) {
               })
             : undefined,
         contextSectionText,
+        explicitReviewHead: options.head !== undefined,
         eventType: "update",
         eventDetails: {
           requestedStatus: options.status,
@@ -7504,6 +7506,7 @@ async function patchHandoff(repoRoot, options) {
         : undefined,
     contextSectionText,
     config,
+    explicitReviewHead: options.head !== undefined,
     eventType: "update",
     eventDetails: {
       requestedStatus: options.status,
