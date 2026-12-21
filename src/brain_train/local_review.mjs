@@ -1061,6 +1061,7 @@ async function dispatchCandidate(candidate, candidateLane, { laneId, runners, on
 }
 
 export async function driveReviewerOutage(repoRoot, config, {
+  allowBackup = true,
   laneId = "",
   lane,
   agent,
@@ -1117,6 +1118,10 @@ export async function driveReviewerOutage(repoRoot, config, {
     // have replaced with fresh evidence.
     const covered = new Set((await observations()).map((item) => String(item.agent || "").trim().toLowerCase()))
     if (covered.has(candidate)) continue
+    if (!allowBackup) {
+      onEvent("Single review round used. Run the loop again to try another reviewer.")
+      return { evidence: true, activated: false, reason: "round-limit", reassigned, originalReviewer }
+    }
 
     // Walking the chain takes time, and the assigned peer can finish the
     // review inside it — its own runner failing is not the peer giving up.
