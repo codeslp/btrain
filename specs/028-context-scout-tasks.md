@@ -4,7 +4,7 @@
 
 **Start with T001–T003 and T013.** Establish a controlled checkout and a failing installed-command test before writing the executable. Alpha 1 exercises a thin vertical slice of the preview. T035 finishes the broader discovery preview. A curator can prepare the frozen comparison separately. Keep all results unscored until the split is frozen. No task authorizes a live provider, paid evaluation, public release or project enrollment.
 
-**Alpha 1.1 · [Usage and pilot report](../docs/context-scout.md) · independent review pending.** Run `./src/context_scout/cli.mjs scout --task "How does btrain recover a failed reviewer?"` from this checkout, or use the installed `context-scout` command from a newly packed copy. Optional flags include `--mode auto|exact|discover`, `--explain`, `--timeout-ms`, `--repo`, repeatable `--scope`, `--limit` and `--json`. Only the scout operation is available. A ranked lead does not verify behavior. T009, T014–016, T019, T025–026, T031 and T033 remain open for their broader contracts.
+**Alpha 1.2 · [Usage and pilot report](../docs/context-scout.md) · independent review pending.** Run `./src/context_scout/cli.mjs scout --task "How does btrain recover a failed reviewer?"` from this checkout, or use the installed `context-scout` command from a newly packed copy. Optional flags include `--mode auto|exact|discover`, `--explain`, `--timeout-ms`, `--repo`, repeatable `--scope`, `--limit` and `--json`. Only the scout operation is available. A ranked lead does not verify behavior. T009, T014–016, T019, T025–026, T031 and T033 remain open for their broader contracts.
 
 ## Review slices and milestones
 
@@ -15,6 +15,7 @@ Use these slices for review. Task IDs remain stable. A partial implementation le
 | 1 | Development fixtures and local boundaries | T001–003, T009–010, T013. Run T004–008 and T011–012 as a separate curator track. Freeze before tuning or scoring. |
 | 2 | Alpha 1 · ask, search and inspect ranked citations | After 1's development track, T123–125 and the local subset of T014–019, T025–026, T031–034. No profiles, model, network or persistent state required. |
 | 2a | Alpha 1.1 · correctness and pilot comparison | T136–T146 after Alpha 1. Hold Alpha 2 for review. |
+| 2b | Alpha 1.2 · scan cost, coverage and ranking | T147–T153 after T145. Keep T146 open through review. |
 | 3 | Profiles and terminology | After 2, T016, T020–026, T126. |
 | 4 | Structure and history | After 2, T015, T027–030, T127–128. Run alongside 3 using separate modules. Join for T031–035 and finish deferred preview checks. |
 | 5 | Alpha 2 · implementation, test and coverage discovery | After 3–4, T036, T039–040, T047 briefing and T129. |
@@ -262,3 +263,15 @@ Run after Alpha 1 and before slices 3–5. Retain every existing ID. Freeze the 
 - [x] T144 [US1] Compare both versions on the fixed public development cases and five permitted repositories, recording counts, time, memory and misses in `docs/context-scout.md`.
 - [x] T145 [US1] Document installation, modes, explanations, exclusions and coverage boundaries in `docs/context-scout.md`.
 - [ ] T146 [US1] Record independent review and resolve any Alpha 1.1 blockers before starting Alpha 2 in `specs/checklists/028-context-scout.md`.
+
+## 15 · Alpha 1.2 standalone performance and coverage
+
+Keep the Alpha 1.1 development cases and five pilot question sets fixed. Separate first observations from repeated measurements. Do not build a map or start Alpha 2.
+
+- [x] T147 [US1] Preserve the Alpha 1.1 baseline and diagnose the ranking miss separately from byte truncation in `docs/context-scout.md`.
+- [x] T148 [US1] Reproduce early and late binary rejection, read accounting, and inflected discovery ranking in `test/context-scout/cli.test.mjs`.
+- [x] T149 [US1] Bound binary probes, preserve read consistency checks and account for partial reads in `src/context_scout/reads.mjs`.
+- [x] T150 [US1] Skip impossible lines before tokenization and align regular inflections while preserving exact, quoted and Unicode behavior in `src/context_scout/search.mjs`.
+- [x] T151 [US1] Check filter equivalence, interrupted reads and repeatable performance observations in `test/context-scout/performance.test.mjs`.
+- [x] T152 [US1] Compare development cases and five read-only pilots with Alpha 1.1, including first observations, repeated latency, memory, coverage, misses and negative controls in `docs/context-scout.md`.
+- [ ] T153 [US1] Obtain independent review alongside T146 before Alpha 2 in `specs/checklists/028-context-scout.md`.

@@ -1,4 +1,4 @@
-# Context-scout · Alpha 1.1
+# Context-scout · Alpha 1.2
 
 Search tracked working files from a local Git checkout with Node and Git. No btrain initialization, account, optional index or service is needed. The command reads current files, including uncommitted edits. It reports leads without executing the project. Only `scout` is implemented.
 
@@ -32,7 +32,7 @@ Use `--explain` for the lexical basis, terms and verification limits. A definiti
 
 With `--json`, check `searchMode`, `partial`, `gaps` and `sources` before acting. Only primary hits count toward `counts.matches`. Alternatives never establish an exact hit. The score orders candidates within one search. It is not a probability. `verified` and `persisted` are false. A successful inspection can have no hits. Exit codes are 0 for completed inspection including partial results, 1 for unavailable operations, 2 for rejected arguments or scope and 130 for an interrupted scan.
 
-The default deadline is 15 seconds. Lower it with `--timeout-ms` (1–15000). Ctrl-C requests cancellation. Checks occur between reads and periodically during matching. Synchronous Git and file operations can delay cancellation. Files over 2 MiB and lines over 8,192 characters are skipped. The aggregate read limit is 32 MiB. A gap can mean the answer lies outside the scanned portion. `counts.scanned` counts nonempty text files examined, `skipped` counts eligible files without usable text and `excluded` counts out-of-scope or filtered regular files. Line skips are recorded separately as a gap.
+The default deadline is 15 seconds. Lower it with `--timeout-ms` (1–15000). Ctrl-C requests cancellation. Checks occur between reads and periodically during matching. Synchronous Git and file operations can delay cancellation. Files over 2 MiB and lines over 8,192 characters are skipped. The aggregate read limit is 32 MiB. The scanner checks up to 8 KiB for a NUL before reading the rest. It rejects later NULs too. Only bytes read count against the budget. A file must fit in the remaining budget before the probe. A gap can mean the answer lies outside the scanned portion. `counts.scanned` counts nonempty text files examined, `skipped` counts eligible files without usable text and `excluded` counts out-of-scope or filtered regular files. Line skips are recorded separately as a gap.
 
 The hidden-path exceptions are tracked `SKILL.md` files one directory below `.agents/skills` or `.claude/skills`, direct YAML files in `.github/workflows`, direct Markdown templates in `.specify/templates` and `.specify/memory/constitution.md`. Protected filenames still win. No implicit access to private handoffs, hidden settings or indexes. Untracked files, symlinks, submodules and binary data are outside discovery. Filename exclusions are not content classification. Use only authorized repositories and destinations. Standalone mode refuses locked-lane and peer-review sessions.
 
@@ -113,3 +113,33 @@ All four variants agreed on fingerprints of ranked hits, visible alternatives an
 The scanner spent 15.9 MiB of its 32 MiB budget on files rejected after reading. Another 176 paths hit the byte limit. In a separate paired experiment, reading up to 8 KiB first and stopping on a NUL reduced rejected bytes to 1.8 MiB and total reads to 18.3 MiB. Text coverage rose from 1,278 to 1,365 files and zero paths hit the byte limit. Filtered warm medians were 198 and 195 ms. The benefit was coverage. All five top-five lists stayed identical, including the natural-language miss.
 
 Before adopting either optimization, test partial reads, changes during reads, late NULs, byte accounting, cancellation, Unicode, inflections and quoted queries against direct results. Preserve incomplete reporting and verify first-touch timings separately. The pilot used temporary instrumentation and private requests. It leaves the three-size performance evaluation (T087) and release decision (T091) open.
+
+## Alpha 1.2 · standalone results
+
+**Keep direct search and defer the map.** The scanner now uses the conservative line filter and binary probe above. A short or changing read returns a gap and charges the bytes consumed. Discovery also aligns regular forms such as calculate, calculated and calculating. Exact and quoted matching retain their literal checks.
+
+### Ranking and coverage
+
+The earlier ai_sales miss ranked 15th in Alpha 1.1. Thirteen declarations matching two generic terms scored 50 each. The expected file scored 39 because the past-tense action and its base form normalized differently. The file was already in scope. After aligning the endings it ranked first. The prefix experiment alone left the miss unchanged.
+
+Rerun the development commands above with `0538877` as the baseline. The fixed suite improved from 37/40 to 38/40. The invoice question moved to first. Request tracing and event decoding still missed. No positive fell in rank. All six absent or protected controls still returned zero primary hits.
+
+In the five repositories, top-one rose from 18/20 to 19/20 and top-five from 19/20 to 20/20. All ten identifiers ranked first. Nine of ten questions ranked first and one on mech_ai ranked second. All five fabricated identifiers had zero primary results. Ranks were stable over all passes. These are development results on known examples, including a case used to diagnose the ranking problem. The independent evaluation remains open.
+
+### Paired CLI measurements
+
+Run the same two identifiers, two questions and one negative per repository five times per version in fresh Node processes. Alternate version order on each pair. Check Git index entries, tracked sizes and modification times before and after each repository. All five stayed stable during the comparisons. Pronto had advanced since the previous pilot, so both versions used the newer checkout. No provider, model or saved index participated.
+
+Each pair of values shows Alpha 1.1 → 1.2. First is the first observed identifier call in ms. Alpha 1.1 always went first on that request and filesystem caches were uncontrolled. Avoid inferring cold-start gains. Repeated times exclude the entire first pass and use 20 calls per version per repository. The p95 uses nearest rank. Peak RSS includes all 25 calls per version.
+
+| Checkout | First ms | Repeated median ms | Repeated p95 ms | Peak RSS MiB | Text / skipped in 1.2 | Read MiB |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| btrain `fa165fc3` | 397 → 173 | 575 → 227.5 | 606 → 275 | 124 → 97 | 641 / 14 | 12.00 → 9.17 |
+| Pronto `beb0eb06` | 994 → 101 | 136 → 104 | 152 → 117 | 61 → 58 | 151 / 2 | 1.03 → 0.95 |
+| Calliebrain `e583381e` | 1,140 → 223 | 831.5 → 326.5 | 1,072 → 396 | 114 → 122 | 1,168 / 7 | 13.20 → 12.53 |
+| ai_sales `89ea5ccb` | 5,592 → 3,030 | 757.5 → 278.5 | 791 → 310 | 109 → 87 | 1,365 / 242 | 32.00 → 18.33 |
+| mech_ai `c40ff950` | 6,470 → 557 | 513.5 → 179 | 565 → 199 | 102 → 71 | 774 / 115 | 11.45 → 9.94 |
+
+Across 100 repeated calls per version, median elapsed time fell from 513.5 to 196.5 ms and p95 from 873 to 375 ms. Median JSON size moved from 1,258 to 1,266 bytes. Peak RSS increased on Calliebrain. The ai_sales scan reached 87 additional text files and cleared the byte-limit gap. Other text counts were unchanged.
+
+Four repositories still reported gaps. Oversized files affected btrain and ai_sales, long lines affected Calliebrain, ai_sales and mech_ai, and mech_ai also reported unavailable inputs. A miss remains inconclusive. Hold Alpha 2 pending independent review. T087 and T091 remain open for release qualification.

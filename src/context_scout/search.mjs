@@ -7,6 +7,15 @@ function normalize(word) {
   return word.replace(/(retr|polic|quer|librar)(?:y|ies|ied)$/, "$1y")
     .replace(/(recover)(?:y|ed|ing|s)$/, "$1")
     .replace(/(\w{4,})(?:ed|ing|s)$/, "$1")
+    .replace(/^([a-z]{3,}at)e$/, "$1")
+}
+
+// Only reject lines when every possible token would contain a missing fragment.
+// A normalized final y may have come from ies or ied. Unicode uses full matching.
+function lineFilter(terms) {
+  if (!terms.length || terms.length > 32 || !terms.every(t => /^[a-z0-9]+$/.test(t))) return null
+  const fragments = terms.map(t => t.replace(/(.+)y$/, "$1"))
+  return new RegExp("[^\\x00-\\x7f]|" + fragments.join("|"), "i")
 }
 
 function words(text) {
@@ -31,7 +40,8 @@ export function queryFor(task, mode = "auto") {
   // The pattern body is limited to identifier characters. Other literals use includes().
   const token = whole ? new RegExp("(?<![\\p{L}\\p{N}\\p{M}_$])" + literal.replaceAll("$", "\\$") +
     "(?![\\p{L}\\p{N}\\p{M}_$])", "u") : null
-  return { terms, phrases, literal, exact, token, test: /\btests?\b/i.test(task),
+  return { terms, phrases, literal, exact, token, filter: phrases.length ? null : lineFilter(terms),
+    test: /\btests?\b/i.test(task),
     suggest: mode === "auto" && whole && terms.length >= 2 && terms.length <= 32 }
 }
 
@@ -76,6 +86,7 @@ export function bestMatch(file, text, query, gaps, checkStop) {
       matched = [query.literal]
       score = defined ? 150 : 100
     } else {
+      if (query.filter && !query.filter.test(line)) continue
       const tokens = new Set(words(line))
       const matches = wanted.filter(term => tokens.has(term))
       if (!query.phrases.length && !matches.length) continue

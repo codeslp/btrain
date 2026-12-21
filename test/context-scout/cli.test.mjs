@@ -162,3 +162,24 @@ test("a minified input and a deleted path cannot produce a definitive negative",
   assert.doesNotMatch(result.gaps.join(" "), /no exact/i)
   invoke(f, ["--task", "target", "--timeout-ms", "0"], 2)
 })
+
+test("binary probes count consumed bytes and reject NULs beyond the prefix", t => {
+  const late = "x".repeat(8192) + "marker\0"
+  const text = " ".repeat(8191) + "\nmarker"
+  const f = fixture(t, { "early.bin": Buffer.alloc(65536), "late.bin": late, "text.js": text })
+  const result = invoke(f, ["--task", "marker"])
+  assert.deepEqual(result.sources.map(s => s.path), ["text.js"])
+  assert.equal(result.counts.bytes, 8192 + late.length + text.length)
+  assert.equal(result.counts.skipped, 2)
+  assert.equal(result.partial, false)
+})
+
+test("a matching action outranks a generic declaration for a past-tense question", t => {
+  const f = fixture(t, {
+    "a.js": "function billingInvoice() {}",
+    "billing/z.js": "function calculateInvoice() {}",
+  })
+  const r = invoke(f, ["--task", "How is a billing invoice calculated?"])
+  assert.equal(r.sources[0].path, "billing/z.js")
+  assert.equal(invoke(f, ["--task", "calculated", "--mode", "exact"]).sources.length, 0)
+})
