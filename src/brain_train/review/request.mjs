@@ -16,6 +16,7 @@
 //   runAttempt(args)      starts the runner and returns at once with a handle:
 //                         { exit: Promise<{ exitCode, status?, timedOut?, lastOutputAt? }>, tail(), lastOutputAt(),
 //                           executable? }
+//   shouldStopForOwnerAdvance(attempt) optional host check for a live dispatch
 //   now(), sleep(ms)      time, so a test runs a 15-minute window in milliseconds
 //
 // A resolved exit confirms termination, including CLI spawn failures. Reject
@@ -201,6 +202,7 @@ export async function runReviewRequest({
   readLane,
   startAttempt,
   runAttempt,
+  shouldStopForOwnerAdvance,
   confirmStopped,
   now,
   sleep,
@@ -365,6 +367,11 @@ export async function runReviewRequest({
     const lost = !entry
     if (t - startedAt >= limits.attemptMaxMs) {
       return { ended: await endAttempt(lane, attempt, "stopped-at-max", "attempt_max") }
+    }
+    // This is a stop request only. endAttempt still requires a confirmed
+    // exit and the coordinator revalidates the branch before publication.
+    if (entry && shouldStopForOwnerAdvance && await shouldStopForOwnerAdvance(attempt)) {
+      return { ended: await endAttempt(lane, attempt, "superseded", "new-head") }
     }
     if (pickedUpAt === null && t - startedAt >= limits.silenceLimitMs) {
       return { ended: await endAttempt(lane, attempt, "unresponsive", lost ? "dispatcher-lost" : "no-pickup") }
