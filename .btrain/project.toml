@@ -140,9 +140,9 @@ advise_on = ["lock_overlap", "drift", "packet_truncated"]
 reviewer_order = ["cursor-reviewer", "claude-reviewer"]
 
 # Other features retain their defaults.
-# Owner opt-in for btrain only (specs 024 and 025). A listener must also
-# be started separately with a configured operator and channel. Set
-# slack_listen to false to keep publishing without accepting commands.
+# Slack (specs 024 and 025) is off here by the owner's choice. Setting
+# slack = true turns on the lane publisher; slack_listen = true also lets
+# a separately started listener accept commands.
 [features]
-slack = true
-slack_listen = true
+slack = false
+slack_listen = false
