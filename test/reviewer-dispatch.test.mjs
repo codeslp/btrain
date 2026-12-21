@@ -94,6 +94,7 @@ function fakeClaudeSource() {
 const fs = require("node:fs")
 const { spawnSync } = require("node:child_process")
 if (process.argv[2] === "--version") {
+  if (process.env.REVIEWER_ACTION === "slow version") Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 3000)
   if (process.env.PROBE_MARK) fs.appendFileSync(process.env.PROBE_MARK, "probe\\n")
   console.log("claude 1.0")
   process.exit(0)
@@ -209,6 +210,7 @@ const SIGNAL_SAMPLES = path.resolve(path.dirname(fileURLToPath(import.meta.url))
 // output would wrongly find proof in text an agent could have written.
 function fakeFailingRunnerSource({ events = "", stderr = "", stdout = "" }) {
   return `#!/usr/bin/env node
+if (process.env.QUOTA_LOG) require("node:fs").appendFileSync(process.env.QUOTA_LOG, process.argv[2] === "--version" ? "probe\\n" : "run\\n")
 if (process.argv[2] === "--version") { console.log("codex 1.0"); process.exit(0) }
 process.stdout.write(${JSON.stringify(stdout)})
 process.stdout.write(${JSON.stringify(events)})
@@ -1560,7 +1562,7 @@ describe("lane-scope stripping keeps pace with the runner env", () => {
 
   // The automatic backup has to be worth having: a healthy reviewer the lane
   // can name finishes the review, and no fallback is granted at all.
-  for (const action of ["resolve", "request-changes", "fail", "hang"]) {
+  for (const action of ["resolve", "request-changes", "fail", "hang", "slow version"]) {
     it("supervises an available assigned foreground reviewer: " + action,
       { skip: process.platform === "win32", timeout: 45000 }, async () => {
         const { tmpDir } = await setupRepo()
@@ -1568,9 +1570,15 @@ describe("lane-scope stripping keeps pace with the runner env", () => {
           await exec("git", ["-C", tmpDir, "add", "src"])
           await exec("git", ["-C", tmpDir, "commit", "-qm", "base"])
           const args = needsReviewArgs(tmpDir, { base: "HEAD" })
-          if (action === "hang") args[args.indexOf("--timeout") + 1] = "2"
+          if (action === "hang" || action === "slow version") args[args.indexOf("--timeout") + 1] = "2"
           const mark = path.join(tmpDir, "probe")
           const result = await runBtrain(args, tmpDir, { PROBE_MARK: mark, REVIEWER_ACTION: action })
+          if (action === "slow version") {
+            await assert.rejects(fs.access(mark), { code: "ENOENT" })
+            assert.match(result.stderr, /Reviewer dispatch timed-out/)
+            assert.ok(!(await readLaneEvents(tmpDir, "a")).some(event => event.type === "review-attempt"))
+            return
+          }
           assert.equal(await fs.readFile(mark, "utf8"), "probe\n")
           const events = await readLaneEvents(tmpDir, "a")
           const attempts = events.filter(event => event.type === "review-attempt")
@@ -1596,9 +1604,13 @@ describe("lane-scope stripping keeps pace with the runner env", () => {
     { skip: process.platform === "win32", timeout: 45000 }, async () => {
       const { tmpDir, baseSha } = await setupTwoReviewerRepo({ healthyBackup: true })
       try {
-        const result = await runBtrain(needsReviewArgs(tmpDir, { base: baseSha }), tmpDir)
+        const log = path.join(tmpDir, "quota-log")
+        const result = await runBtrain(needsReviewArgs(tmpDir, { base: baseSha }), tmpDir, { QUOTA_LOG: log })
+        assert.equal(await fs.readFile(log, "utf8"), "probe\nrun\n")
         assert.equal(result.code, 0, result.stderr)
         const events = await readLaneEvents(tmpDir, "a")
+        assert.equal(events.filter(e => e.type === "review-request").length, 1)
+        assert.equal(events.filter(e => e.type === "review-attempt" && e.details.reviewer === "reviewer").length, 1)
         assert.deepEqual(events.filter(e => e.type === "reviewer-unavailable").map(e => e.details.agent), ["reviewer"])
         assert.equal(events.findLast(e => e.type === "resolve")?.actor, "backup")
         assert.equal(events.some(e => e.type === "local-review-fallback"), false)

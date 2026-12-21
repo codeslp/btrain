@@ -11138,6 +11138,17 @@ async function runLoop({
       const standingFallback = before.status === "needs-review"
         ? await (await import("./local_review.mjs")).readLocalReviewFallback(repoRoot, { laneId })
         : null
+      const reportExit = async (actor, result) => {
+        emitLoopOutput(onEvent, result.streamedStdout ? "agent stdout (unparsed):" : "agent stdout:", result.stdout)
+        emitLoopOutput(onEvent, result.streamedStderr ? "agent stderr (unparsed):" : "agent stderr:", result.stderr)
+        // A reviewer who ran successfully retires the previous outage, even
+        // when a report still needs a separate verdict.
+        if (before.status === "needs-review" && result.status === "completed") {
+          await (await import("./local_review.mjs")).revokeLocalReviewFallback(repoRoot, config, {
+            laneId, actor, reason: "reviewer-ran", state: standingFallback,
+          })
+        }
+      }
       let dispatchResult
       try {
         // Committed foreground CLI reviews share one coordinator and lease.
@@ -11203,6 +11214,7 @@ async function runLoop({
             dispatchResult = workerExit
           } else {
             if (selected) {
+              if (workerExit) await reportExit(selected.agentName, workerExit)
               history.push({
                 round, ...selected, runnerType: "cli", status, exitCode: workerExit?.exitCode,
                 startedAt: workerExit?.startedAt, completedAt: workerExit?.completedAt, before, after: latest,
@@ -11225,26 +11237,7 @@ async function runLoop({
         return finishRound("failed", error.message, before)
       }
 
-      emitLoopOutput(
-        onEvent,
-        dispatchResult.streamedStdout ? "agent stdout (unparsed):" : "agent stdout:",
-        dispatchResult.stdout,
-      )
-      emitLoopOutput(
-        onEvent,
-        dispatchResult.streamedStderr ? "agent stderr (unparsed):" : "agent stderr:",
-        dispatchResult.stderr,
-      )
-
-      // The reviewer's provider answered, so a fallback an earlier attempt
-      // left standing is over before anything else reads it. Both shapes of a
-      // reviewer that ran pass here: one that submitted the verdict, and a
-      // review report that exits 0 and leaves the verdict to the peer.
-      if (before.status === "needs-review" && dispatchResult.status === "completed") {
-        await (await import("./local_review.mjs")).revokeLocalReviewFallback(repoRoot, config, {
-          laneId, actor: agentName, reason: "reviewer-ran", state: standingFallback,
-        })
-      }
+      await reportExit(agentName, dispatchResult)
 
       // A review report ends the round: the reviewer returned findings and
       // the lane's verdict stays with the assigned peer. One descriptor, so a

@@ -280,6 +280,10 @@ async function runStep(step, context) {
 }
 
 async function main() {
+  if (process.argv.length === 3 && process.argv[2] === "--version") {
+    console.log("fake-runner 1.0")
+    return
+  }
   const env = { ...process.env }
   const agent = env.BTRAIN_AGENT || env.BRAIN_TRAIN_AGENT || ""
   const lane = env.BTRAIN_LANE || ""
