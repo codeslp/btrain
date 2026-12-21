@@ -1643,6 +1643,9 @@ describe("lane-scope stripping keeps pace with the runner env", () => {
             assert.equal(result.code, 0, result.stderr)
             assert.equal(events.findLast(e => e.type === "resolve")?.actor, "claude")
           } else {
+            assert.equal(result.code, 0, result.stderr)
+            assert.match(result.stdout, /review escalation: no-reviewer/)
+            assert.ok(!events.some(e => e.type === "resolve"))
             assert.equal(events.findLast(e => e.type === "review-escalation")?.details.reason, "no-reviewer", result.stderr)
             assert.ok(!events.some(e => e.type === "review-attempt"))
           }
@@ -1666,6 +1669,9 @@ describe("lane-scope stripping keeps pace with the runner env", () => {
           assert.deepEqual(events.filter(e => e.type === "review-attempt").map(e => e.details.reviewer),
             expired ? [] : ["reviewer"], result.stderr)
           if (expired) {
+            assert.equal(result.code, 0, result.stderr)
+            assert.match(result.stdout, /review escalation: pr-linked/)
+            assert.ok(!events.some(e => e.type === "resolve"))
             assert.equal(events.findLast(e => e.type === "review-escalation")?.details.reason, "pr-linked")
             await assert.rejects(fs.access(log), { code: "ENOENT" })
           } else {
@@ -1779,6 +1785,106 @@ const { spawnSync }`)
         }
       })
   }
+
+  it("returns after a clean same-lab attempt without approving the lane",
+    { skip: process.platform === "win32", timeout: 45000 }, async () => {
+      const { tmpDir, claudeBin } = await setupRepo()
+      try {
+        await exec("git", ["-C", tmpDir, "add", "src"])
+        await exec("git", ["-C", tmpDir, "commit", "-qm", "base"])
+        await fs.appendFile(path.join(tmpDir, ".btrain", "project.toml"), '\n[agents.labs]\nowner = "anthropic"\n')
+        await writeExecutable(claudeBin, '#!/usr/bin/env node\nconsole.log("claude 1.0")\n')
+        const result = await runBtrain(needsReviewArgs(tmpDir, { base: "HEAD" }), tmpDir)
+        assert.equal(result.code, 0, result.stderr)
+        assert.match(result.stdout, /same-lab review ended without a verdict/)
+        const events = await readLaneEvents(tmpDir, "a")
+        assert.equal(events.findLast(e => e.type === "review-attempt")?.details.tier, "same-lab")
+        assert.ok(!events.some(e => e.type === "resolve"))
+      } finally {
+        await rmDir(tmpDir)
+      }
+    })
+
+  for (const reason of ["same-lab-limit", "no-reviewer", "pr-linked"]) {
+    it("explicit loop escalates without another worker on " + reason,
+      { skip: process.platform === "win32", timeout: 45000 }, async () => {
+        const { tmpDir, claudeBin } = await setupRepo()
+        try {
+          await exec("git", ["-C", tmpDir, "add", "src"])
+          await exec("git", ["-C", tmpDir, "commit", "-qm", "base"])
+          const args = needsReviewArgs(tmpDir, { base: "HEAD" })
+          const toml = path.join(tmpDir, ".btrain", "project.toml")
+          if (reason === "same-lab-limit") {
+            await fs.appendFile(toml, '\n[agents.labs]\nowner = "anthropic"\n')
+            // Same-lab workers receive a minimal environment without the test CLI variable.
+            await writeExecutable(claudeBin, fakeClaudeSource()
+              .replaceAll("process.env.BTRAIN_CLI", JSON.stringify(CLI_PATH))
+              .replace("process.env.REVIEWER_ACTION", JSON.stringify("request-changes")))
+            for (let n = 0; n < 2; n++) {
+              const change = await runBtrain(args, tmpDir, { REVIEWER_ACTION: "request-changes" })
+              assert.equal(change.code, 0, change.stdout + change.stderr)
+            }
+          } else {
+            await fs.appendFile(toml, '\n[review]\nother_lab_window = "1ms"\n')
+            if (reason === "pr-linked") args.push("--pr", "42")
+            else await fs.rm(claudeBin)
+          }
+          const ready = await runBtrain([...args, "--no-dispatch"], tmpDir)
+          assert.equal(ready.code, 0, ready.stderr)
+          const result = await runBtrain(laneLoop(tmpDir, 3), tmpDir)
+          const events = await readLaneEvents(tmpDir, "a")
+          assert.equal(events.findLast(e => e.type === "review-escalation")?.details.reason, reason, result.stdout)
+          assert.equal(events.filter(e => e.type === "review-attempt").length, reason === "same-lab-limit" ? 2 : 0)
+          assert.ok(!events.some(e => e.type === "resolve"))
+        } finally {
+          await rmDir(tmpDir)
+        }
+      })
+  }
+
+  for (const budget of [2, 3]) {
+    it("counts every worker in a provider chain with a budget of " + budget,
+      { skip: process.platform === "win32", timeout: 45000 }, async () => {
+        const { tmpDir, baseSha } = await setupTwoReviewerRepo({ healthyBackup: true, cursorLab: "xai", order: false })
+        try {
+          await fs.appendFile(path.join(tmpDir, ".btrain", "project.toml"),
+            '\n[review]\nreviewer_order = ["reviewer", "cursor", "backup"]\n')
+          const ready = await runBtrain([...needsReviewArgs(tmpDir, { base: baseSha }), "--no-dispatch"], tmpDir)
+          assert.equal(ready.code, 0, ready.stderr)
+          const core = new URL("../src/brain_train/core.mjs", import.meta.url)
+          const { stdout } = await exec(process.execPath, ["--input-type=module", "-e", `
+            import { runLoop } from ${JSON.stringify(core.href)}
+            const result = await runLoop({ repoRoot: process.cwd(), lane: "a", maxRounds: ${budget}, timeout: 30, pollInterval: 0.05 })
+            console.log(JSON.stringify(result.history.map(h => [h.round, h.agentName, h.status])))
+          `], { cwd: tmpDir, env: dispatchEnv(tmpDir) })
+          const events = await readLaneEvents(tmpDir, "a")
+          assert.deepEqual(events.filter(e => e.type === "reviewer-unavailable").map(e => e.details.agent), ["reviewer", "cursor"])
+          assert.equal(events.findLast(e => e.type === "resolve")?.actor, budget === 3 ? "backup" : undefined)
+          assert.deepEqual(JSON.parse(stdout), [[1, "reviewer", "failed"], [2, "cursor", "failed"],
+            [3, "backup", "completed"]].slice(0, budget))
+          assert.ok(!events.some(e => e.type === "local-review-fallback"))
+        } finally {
+          await rmDir(tmpDir)
+        }
+      })
+  }
+
+  it("selects an available replacement in an explicit multi-round loop",
+    { skip: process.platform === "win32", timeout: 45000 }, async () => {
+      const { tmpDir, baseSha, codexBin } = await setupTwoReviewerRepo({ healthyBackup: true })
+      try {
+        const ready = await runBtrain([...needsReviewArgs(tmpDir, { base: baseSha }), "--no-dispatch"], tmpDir)
+        assert.equal(ready.code, 0, ready.stderr)
+        await fs.rm(codexBin)
+        const result = await runBtrain(laneLoop(tmpDir, 3), tmpDir)
+        assert.equal(result.code, 0, result.stderr)
+        assert.match(result.stdout, /rounds: 1\/3/)
+        const events = await readLaneEvents(tmpDir, "a")
+        assert.equal(events.findLast(e => e.type === "resolve")?.actor, "backup")
+      } finally {
+        await rmDir(tmpDir)
+      }
+    })
 
   for (const missing of [true, false]) {
     it("limits an explicit single round to one worker on " + (missing ? "replacement" : "quota failure"),

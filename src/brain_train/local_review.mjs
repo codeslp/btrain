@@ -827,6 +827,18 @@ export async function readLocalReviewFallback(repoRoot, { laneId = "", now = Dat
   return localReviewFallbackState(await readLaneEvents(repoRoot, laneId), { laneId, now })
 }
 
+// An explicit retry after a full provider outage rechecks the assigned
+// chain. An expired outage is a routing hint only. It grants no authority.
+export async function readReviewerRecovery(repoRoot, laneId) {
+  const events = await readLaneEvents(repoRoot, laneId)
+  const boundary = events.findLast(event => event.type === "review-request" ||
+    event.type === LOCAL_REVIEW_FALLBACK_EVENT || withdrawsReviewAuthorization(event))
+  return {
+    standingFallback: localReviewFallbackState(events, { laneId }),
+    retryOutage: boundary?.type === LOCAL_REVIEW_FALLBACK_EVENT && (boundary.laneId || "") === laneId,
+  }
+}
+
 /**
  * Retire the lane's fallback because a dispatched reviewer's provider
  * answered, and report whether this call wrote the entry.
@@ -1062,6 +1074,7 @@ async function dispatchCandidate(candidate, candidateLane, { laneId, runners, on
 
 export async function driveReviewerOutage(repoRoot, config, {
   allowBackup = true,
+  backupBudget = Infinity,
   laneId = "",
   lane,
   agent,
@@ -1118,8 +1131,8 @@ export async function driveReviewerOutage(repoRoot, config, {
     // have replaced with fresh evidence.
     const covered = new Set((await observations()).map((item) => String(item.agent || "").trim().toLowerCase()))
     if (covered.has(candidate)) continue
-    if (!allowBackup) {
-      onEvent("Single review round used. Run the loop again to try another reviewer.")
+    if (!allowBackup || backupBudget <= 0) {
+      onEvent("Review round limit reached. Run the loop again to try another reviewer.")
       return { evidence: true, activated: false, reason: "round-limit", reassigned, originalReviewer }
     }
 
@@ -1147,6 +1160,8 @@ export async function driveReviewerOutage(repoRoot, config, {
       onEvent(`the fallback needs an observed exit from ${candidate}: ${attempt.reason}`)
       return { evidence: true, activated: false, reason: attempt.reason, reassigned, originalReviewer }
     }
+
+    backupBudget -= 1
 
     // The backup reviewed: its verdict is the lane's, and no fallback is
     // needed. The reassignment stays, recorded, because the lane's reviewer
