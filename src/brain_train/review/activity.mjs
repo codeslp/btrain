@@ -2,7 +2,9 @@
 // the signals that show a review is under way.
 //
 //   review-pickup    the open attempt's reviewer runs `btrain handoff` for
-//                    the lane the first time; or the lane's owner does, for a
+//                    the lane the first time, or the session dispatched for
+//                    that attempt runs any lane-scoped command first; or the
+//                    lane's owner runs `btrain handoff` for a
 //                    `fix-confirmation` lane with an unconfirmed fix
 //   review-progress  the open attempt's reviewer runs any other lane-scoped
 //                    command, at most once a minute
@@ -67,7 +69,7 @@ function elapsedSince(iso, nowMs) {
  * The event this call writes, or null. Pure: decides from the lane, its
  * events, the caller, and the time.
  */
-function planReviewActivity({ kind, agentName, lane, events, now }) {
+function planReviewActivity({ kind, agentName, attemptId, lane, events, now }) {
   const agent = keyOf(agentName)
   if (!agent || !lane) return null
   const status = String(lane.status || "")
@@ -78,7 +80,11 @@ function planReviewActivity({ kind, agentName, lane, events, now }) {
   if (status === "needs-review") {
     const attempt = activeAttempt(record)
     if (!attempt || keyOf(attempt.reviewer) !== agent || expiredPickup(events, attempt, nowMs)) return null
-    if (kind === "pickup") {
+    // A dispatched session names its attempt. Its first command shows that the
+    // review started, whichever command that is. Without a pickup the request
+    // loop ignores progress and output and ends a working reviewer.
+    const started = Boolean(attemptId) && attemptId === attempt.id && !attempt.pickedUpAt
+    if (kind === "pickup" || started) {
       if (attempt.pickedUpAt) return null
       return { type: "review-pickup", details: { attemptId: attempt.id, at } }
     }
@@ -128,7 +134,7 @@ export async function recordReviewActivity({
     assertReviewerPublication(lane, events, laneId)
     if (attemptId && activeAttempt(foldReviewRecord(events))?.id !== attemptId) return NOTHING
     const at = now()
-    let planned = planReviewActivity({ kind, agentName: identity.agentName, lane, events, now: at })
+    let planned = planReviewActivity({ kind, agentName: identity.agentName, attemptId, lane, events, now: at })
     if (!planned && manualPickup && kind === "pickup" && !attemptId &&
         lane?.status === "needs-review" && keyOf(identity.agentName) === keyOf(lane.reviewer)) {
       const config = manualPickup.readConfig ? await manualPickup.readConfig() : manualPickup.config
