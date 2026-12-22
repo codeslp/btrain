@@ -94,4 +94,4 @@ These checks assess the draft. The Pronto rehearsal tests synthetic evidence onl
 - [x] T050–T061, T130–T132 and T243–T245 are covered by the five `impact` and `cochange` test files. See the [usage](../../docs/context-scout.md#trace-the-impact-of-a-change) and [evaluation](../../docs/context-scout.md#alpha-4-reverse-impact-evaluation).
 - [x] An adversarial review found three blocking and nine other required corrections. Each has a regression test. Removing each of 25 guards in a scratch copy makes a test fail. The traversal visited set and the lazy-fetch block have no dedicated test.
 - [x] Both correction rounds are used. Co-change hints stay opt-in. T227 and T231 remain open release requirements.
-- [ ] T246 needs independent approval of the reviewed commit.
+- [x] T246 needs independent approval of the reviewed commit. Approved at `eec722f` by a same-lab reviewer under an owner-confirmed override. No other-lab review or GitHub bot review ran.
