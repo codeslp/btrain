@@ -654,6 +654,23 @@ describe("runReviewRequest", TIMEOUT, () => {
     })
   }
 
+  it("names only the reviewers that could not be checked when it escalates", async () => {
+    // Lane d, 2026-12-22: the quota exits were recorded, but nothing said that
+    // the unchecked reviewer was what held the same-lab fallback back.
+    const world = createWorld({ clock: createFakeClock(), behaviors: { [A]: "quota" } })
+    const result = await run(world, { probe: async name => name === B ? undefined : true })
+    assert.deepEqual(result, { outcome: "escalation", reason: "no-reviewer" })
+    assert.ok(world.dispatched.every(item => item.reviewer === A), "the same-lab reviewer stays unselected")
+    assert.deepEqual(world.events.at(-1).details.unchecked, [B])
+  })
+
+  it("records no unchecked reviewer when every probe was conclusive", async () => {
+    const world = createWorld({ clock: createFakeClock() })
+    await run(world, { probe: async () => false })
+    assert.equal(world.events.at(-1).details.reason, "no-reviewer")
+    assert.ok(!("unchecked" in world.events.at(-1).details))
+  })
+
   it("discards a prior failure when a later probe is inconclusive", async () => {
     const world = createWorld({ clock: createFakeClock() })
     const probes = []
