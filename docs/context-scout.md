@@ -885,3 +885,21 @@ The first pass is excluded from repeated timings. Median and p95 are in millisec
 Across 100 repeated calls per arm, median time moved from 261.5 to 262.5 ms and p95 from 417 to 427 ms. Peak reported RSS moved from 128 to 125 MiB. Question medians were 325.5 and 322.5 ms. Preview median was 115.5 ms with 32/80 expected files. The first invocation reached 5,674 ms on mech_ai with 1.11 first and 5,611 ms on ai_sales with 1.10 first. Caches were uncontrolled. Repeated timings do not demonstrate cold-start readiness.
 
 **Freeze Alpha 1 here.** Production files met 45/50, but test files missed 40/50 by two, complete file pairs missed 40/50 by five and exact pairs did not improve. Routine skips missed 5/5. Keep the working baseline and the outstanding criteria visible. No further retrieval tuning is scheduled. The next decision concerns scope for Alpha 2 and peer review. No wider activation follows from this comparison.
+
+## Alpha 3 offline continuity pilot
+
+At `69be1e1` the offline-installed CLI answered both fixed identifier questions in each checkout. Each row uses a new private store and separate processes for fresh search, save, three shows, one unchanged refresh, the second identifier as a follow-up and forget. Times are milliseconds including startup. Show is the median of three. Output sizes compare fresh JSON and one show in bytes.
+
+| Checkout | Fresh | Save | Show | Refresh | Ask | Fresh → show bytes |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| btrain `fa165fc` | 473 | 335 | 109 | 116 | 310 | 1,619 → 1,246 |
+| Pronto `df734ec` | 2,688 | 218 | 108 | 110 | 225 | 1,168 → 993 |
+| Calliebrain `e583381e` | 2,313 | 377 | 111 | 120 | 380 | 1,587 → 1,244 |
+| ai_sales `89ea5ccb` | 7,999 | 4,763 | 106 | 105 | 444 | 2,045 → 1,443 |
+| mech_ai `c40ff95` | 6,409 | 2,104 | 107 | 106 | 274 | 1,740 → 1,291 |
+
+All 15 reopens and five unchanged refreshes retained the same paths and lines with zero discovery scans. The median of 15 shows was 108 ms. The five fresh searches scanned 4,251 files and read 54,711,580 bytes. One reopen per repository checked 793,415 source bytes in total, a 98.5% reduction excluding Git inventory and the state file. Combined JSON fell from 8,159 to 6,217 bytes (23.8%). The schemas differ. This measures serialized size, not model tokens or answer quality.
+
+All follow-ups retained prior spend, both expected files were found per checkout, deletion emptied all five private stores, and the Git index listing and tracked size and modification time checks stayed stable. All reported zero external calls. Pronto was a Git fixture only. Four original scans reported partial results. Those warnings still apply.
+
+Fresh search always ran first. Uncontrolled filesystem caches and one first search per repository preclude a reliable speedup estimate. Saves on ai_sales and mech_ai were expensive. The benefit demonstrated here applies to repeated inspection of the same references. New questions may still scan the original scope.

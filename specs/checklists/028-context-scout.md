@@ -82,3 +82,9 @@ These checks assess the draft. The Pronto rehearsal tests synthetic evidence onl
 
 - [x] [PR #287](https://github.com/codeslp/btrain/pull/287) merged as 5a12d11. Claude approved 68b2055 after the rank correction. Five coverage tests, 188 focused tests, 40 development questions and 3,565 full-suite tests with zero failures. Node 22 passed on retry after a reviewer-dispatch fixture lock timeout. The graph advisory remained degraded.
 - [x] The accounting controls used synthetic observations. Discovery supplies leads only. T227 and T231 remain release requirements.
+
+## Alpha 3 continuity
+
+- [x] T118 and T122 milestone evidence at `69be1e1` includes the [standalone commands and scope](../../docs/context-scout.md#resume-a-private-investigation) and [five pilots](../../docs/context-scout.md#alpha-3-offline-continuity-pilot). Run `npm pack --offline --ignore-scripts`, install the tarball in a disposable prefix, and pass the resulting executable to `node test/context-scout/development.mjs`. All 40 cases passed.
+- [x] T121 focused checks passed all 196 tests via `node --import ./test/helpers/git-test-env.mjs --test test/context-scout/*.test.mjs test/{harness-benchmark-registry,local-init,unblocked-context,review-checkpoint,harness-knowledge,jev/knowledge}.test.mjs`. Packed restart, access denial and network tripwires passed. The two skill files match byte for byte.
+- [ ] Independent review and full-suite verdict are tracked on the Alpha 3 lane. The graph advisory was degraded. No live adapter or Windows persistence was tested.
