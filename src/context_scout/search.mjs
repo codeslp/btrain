@@ -57,7 +57,7 @@ export function category(file) {
   return "source"
 }
 
-export const declaration = /^\s*(?:(?:export|default|async|declare|pub)\s+)*(?:function|class|def|const|let|var|fn|func|interface|type)\s+([\w$]+)/
+const declaration = /^\s*(?:(?:export|default|async|declare|pub)\s+)*(?:function|class|def|const|let|var|fn|func|interface|type)\s+([\w$]+)/
 const compare = (a, b) => b.score - a.score || (a.path < b.path ? -1 : a.path > b.path ? 1 : a.line - b.line)
 
 function basisFor(kind, defined, literal) {
