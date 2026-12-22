@@ -15,13 +15,14 @@ export const trackedText = Object.freeze({
   external: false,
   cost: 0,
   freshness: "read current working files on each invocation",
-  cancellation: "deadline and abort signal between files",
+  cancellation: "shared deadline and abort signal for scans and Git children",
   results: "ranked file and line references, matched terms, optional symbol and explicit gaps",
 })
 
 export const limits = Object.freeze({
   lineChars: 8192,
   fileBytes: 2 * 1024 * 1024,
+  childBytes: 32 * 1024 * 1024,
   totalBytes: 32 * 1024 * 1024,
   timeoutMs: 15000,
 })

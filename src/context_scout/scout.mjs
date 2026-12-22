@@ -1,3 +1,5 @@
+import { fieldRanking } from "./ranking.mjs"
+import { budget, incomplete } from "./limits.mjs"
 import { shortlist } from "./syntax.mjs"
 import { createHash } from "node:crypto"
 import { setImmediate as yieldTurn } from "node:timers/promises"
@@ -49,10 +51,10 @@ export async function scout({ repo = ".", task, scope = [], limit = 5, signal,
     profiles([], profile) // Reject invalid options before emitting a provisional lead.
   }
   const scopes = scope.map(scopePath)
-  const deadline = Date.now() + timeoutMs
   const candidates = syntax ? shortlist(query, collect) : null
   const hits = []
   const sparse = !history && !query.exact && !query.phrases.length && query.terms.length > 1 ? [] : null
+  if (sparse && !readLimit) query.ranking = fieldRanking(query)
   const suggestions = []
   const gaps = new Set()
   const counts = { scanned: 0, skipped: 0, excluded: 0, bytes: 0, matches: 0, externalCalls: 0 }
@@ -64,16 +66,12 @@ export async function scout({ repo = ".", task, scope = [], limit = 5, signal,
       action: "skip", reason: plan.reason, tier: plan.tier, kind: plan.kind, criteria: [],
       coverage: "unknown", sources: [], alternatives: [], gaps: [] }
   }
-  function stop() {
-    if (signal?.aborted) gaps.add("Search cancelled")
-    else if (Date.now() >= deadline) gaps.add("Search timed out")
-    else return false
-    return true
-  }
+  const resources = budget(timeoutMs, signal, gaps)
+  const { stop } = resources
   let listing
   if (!stop()) {
     try {
-      listing = inventory(repo, deadline)
+      listing = await inventory(repo, resources)
     } catch (err) {
       if (!(err instanceof ScoutError) || !stop()) throw err
     }
@@ -130,11 +128,14 @@ export async function scout({ repo = ".", task, scope = [], limit = 5, signal,
   associate(hits, detected, query.facts)
   candidates?.refine("test", stop)
   const sources = rank(hits, limit, !query.exact, query.facts, query.test)
+  if (query.ranking && !gaps.size && limit < 20 && hits.length > limit && !stop()) {
+    query.ranking.select(sources, rank(hits, 20, true, query.facts, query.test))
+  }
   if (sparse && !stop()) fillSparse(sources, sparse, limit)
   cite(sources, query.facts, detected)
   annotate(sources, leads)
   const commits = history && listing && !stop()
-    ? historyLeads(listing.root, files, query, sources, deadline, gaps, stop, scopes.length > 0, blobs) : []
+    ? await historyLeads(listing.root, files, query, sources, resources, gaps, stop, scopes.length > 0, blobs) : []
   stop()
   const partial = gaps.size > 0
   const alternatives = !hits.length ? rank(suggestions, limit) : []
@@ -150,7 +151,7 @@ export async function scout({ repo = ".", task, scope = [], limit = 5, signal,
     action: "search", kind: plan.kind, tier: plan.tier, reason: plan.reason,
     criteria: briefing(plan, sources, commits),
     scope: scopes, profiles: detected.active, ...(history && { commits }), limits: { ...limits, timeoutMs, results: limit }, counts,
-    coverage: sources.length ? "leads" : "unknown", sources, alternatives, gaps: [...gaps],
+    coverage: sources.length ? "leads" : "unknown", sources, alternatives, gaps: [...gaps], ...(partial && { incomplete: incomplete(gaps) }),
     ...(explain && { explanation: "Lexical matches in tracked working files. Definition matches are syntactic. No execution. History leads cannot establish intent." }),
   }
 }

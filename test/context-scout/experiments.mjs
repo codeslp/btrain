@@ -1,3 +1,4 @@
+import { budget } from "../../src/context_scout/limits.mjs"
 // Offline evaluation only. Never import these experiments from the installed CLI.
 import { inventory } from "../../src/context_scout/git.mjs"
 import { readText } from "../../src/context_scout/reads.mjs"
@@ -38,23 +39,25 @@ function describe(path, lines) {
     terms: new Set(words([path, ...headings].join(" "))), links: new Set() }
 }
 
-export function* inputs(repo, scope) {
+export async function inputs(repo, scope) {
   checkStandalone(process.env)
   const scopes = scope.map(scopePath)
-  const deadline = Date.now() + limits.timeoutMs
-  const { root, files } = inventory(repo, deadline)
+  const resources = budget(limits.timeoutMs)
+  const rows = []
+  const { root, files } = await inventory(repo, resources)
   let remaining = limits.totalBytes
   for (const file of files) {
-    if (Date.now() >= deadline) throw new Error("Snapshot timed out")
+    if (resources.stop()) throw new Error("Snapshot timed out")
     if (!eligible(file, scopes)) continue
     const result = readText(root, file, limits, remaining)
     remaining -= result.bytes || 0
-    if (result.text) yield [file, result.text]
+    if (result.text) rows.push([file, result.text])
   }
+  return rows
 }
 
-export function snapshot(repo, scope, observe) {
-  return describeInputs(inputs(repo, scope), observe)
+export async function snapshot(repo, scope, observe) {
+  return describeInputs(await inputs(repo, scope), observe)
 }
 
 export function describeInputs(files, observe) {

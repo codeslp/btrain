@@ -1,24 +1,23 @@
-import { execFileSync } from "node:child_process"
+import { runChild } from "./limits.mjs"
 import { devNull } from "node:os"
 import { realpathSync } from "node:fs"
 import { ScoutError } from "./contract.mjs"
 
-export function git(cwd, args, deadline) {
-  return execFileSync("git", ["--literal-pathspecs", "--no-optional-locks", "-c", "core.fsmonitor=false",
+export function git(cwd, args, limit) {
+  return runChild("git", ["--literal-pathspecs", "--no-optional-locks", "-c", "core.fsmonitor=false",
     "-c", `core.hooksPath=${devNull}`, ...args], {
-    cwd, encoding: "utf8", maxBuffer: 32 * 1024 * 1024,
-    timeout: Math.max(1, deadline - Date.now()), stdio: ["ignore", "pipe", "pipe"],
+    cwd,
     env: {
       PATH: process.env.PATH, GIT_CONFIG_GLOBAL: devNull, GIT_CONFIG_NOSYSTEM: "1",
       GIT_NO_LAZY_FETCH: "1", GIT_ALLOW_PROTOCOL: "", GIT_TERMINAL_PROMPT: "0",
     },
-  })
+  }, limit)
 }
 
-export function inventory(repo, deadline) {
+export async function inventory(repo, limit) {
   try {
-    const root = realpathSync(git(repo, ["rev-parse", "--show-toplevel"], deadline).replace(/\n$/, ""))
-    const records = git(root, ["ls-files", "--stage", "-z"], deadline).split("\0")
+    const root = realpathSync((await git(repo, ["rev-parse", "--show-toplevel"], limit)).replace(/\n$/, ""))
+    const records = (await git(root, ["ls-files", "--stage", "-z"], limit)).split("\0")
     const files = []
     let conflicts = false
     for (const record of records) {

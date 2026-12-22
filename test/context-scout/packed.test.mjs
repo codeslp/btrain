@@ -1,6 +1,7 @@
 import test from "node:test"
 import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
+import { writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { fixture } from "./repo.mjs"
@@ -43,4 +44,12 @@ test("packed command finds tracked implementation in an unmanaged checkout witho
   assert.equal(parsed.sources[0].definitionLine, 1)
   assert.equal(parsed.sources[0].line, 2)
   trip.verify()
+  // A controlled Git stand-in must not keep the packaged CLI alive indefinitely.
+  writeFileSync(join(f.base, "git"), '#!/bin/sh\ntrap "" TERM; sleep 5\n', { mode: 0o700 })
+  const partial = JSON.parse(execFileSync(cli, ["scout", "--task", "retryDelivery", "--timeout-ms", "100", "--json"], {
+    cwd: f.repo, env: { ...f.env, PATH: f.base + ":" + f.env.PATH }, timeout: 3000, encoding: "utf8",
+  }))
+  assert.equal(partial.partial, true)
+  assert.ok(partial.incomplete.includes("deadline"))
+  assert.equal(partial.sources.length, 0)
 })

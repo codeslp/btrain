@@ -11,7 +11,7 @@ export function investigation(repo, scopes, embed) {
     if (closed) throw new Error("Investigation closed")
     const fallback = { state: "fallback", scope }
     if (!screen(task) || !embed) return fallback
-    const files = [...inputs(repo, scope)]
+    const files = await inputs(repo, scope)
     const hash = createHash("sha256")
     for (const [file, text] of files) hash.update(file).update("\0").update(text).update("\0")
     const digest = hash.digest("hex")

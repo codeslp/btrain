@@ -139,6 +139,8 @@ function statement(hit, nodes, text, query, offset) {
   const name = new Set(words(hit.symbol))
   const weight = terms => terms.reduce((sum, t) => sum + (name.has(t) ? 1 : 3), 0)
   let best
+  const returned = new Set(nodes.filter(e => e.node.type === "ReturnStatement" &&
+    e.node.argument?.type === "Identifier" && e.parent?.node === fn.node.body).map(e => e.node.argument.name))
   for (const entry of nodes) {
     const { node } = entry
     const guard = ["IfStatement", "ConditionalExpression", "SwitchCase", "WhileStatement"].includes(node.type)
@@ -149,7 +151,9 @@ function statement(hit, nodes, text, query, offset) {
     else if (node.type === "ThrowStatement") { expr = node.argument; role = "throw" }
     else if (node.type === "ReturnStatement") { expr = node.argument; role = "return" }
     else if (node.type === "VariableDeclarator" && node.init && !/Function/.test(node.init.type)) {
-      expr = node.init
+      const returnedBinding = entry.parent.node.kind === "const" && entry.parent.parent?.node === fn.node.body &&
+        returned.has(node.id.name) && words(node.id.name).filter(t => !name.has(t) && query.terms.includes(t)).length >= 2
+      expr = returnedBinding ? node : node.init
       role = "initializer"
     } else if (action?.type === "AssignmentExpression") {
       // Score both the destination and the computed value, but not a deferred body.
@@ -189,6 +193,11 @@ function statement(hit, nodes, text, query, offset) {
     if (!best || score > best.score || (score === best.score && line < best.line)) {
       best = { line, score, matched, effect: controlled && node.loc.start.line, role: controlled ? "guard" : role }
     }
+  }
+  if (!best && query.terms.includes("return")) {
+    const exits = nodes.filter(e => e.node.type === "ReturnStatement" && enclosing(e) === fn)
+    const line = exits[0]?.node.loc.start.line
+    if (exits.length === 1 && line + offset !== hit.line) best = { line, role: "return", matched: ["return"] }
   }
   if (!best) return
   if (best.effect && best.effect !== best.line) hit.effectLine = best.effect + offset

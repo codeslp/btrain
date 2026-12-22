@@ -16,8 +16,19 @@ const defaults = {
   review: ["implementation", "verification", "specification"],
 }
 
+// Whole requests only. Extra instructions and unspecified objects need a search.
+const copyTarget = /^(?:(?:a|an|the|this) )?(?:local |single )?(?:readme(?:\.md)?(?: heading)?|docs?|documentation|comments?|docstring|heading|button label|label|tooltip|help text|markdown file|paragraph|sentence|caption|title|text)$/
+
+function routine(task) {
+  const text = task.trim().toLowerCase().replace(/[.!]$/, "").replace(/^please /, "").replace(/\s+/g, " ")
+  const edit = /^(?:fix|correct|remove|clean up|adjust|tidy)(?: a| the)? (?:spelling typo|typos?|spelling(?: mistake| error)?|punctuation|capitalization|grammar|trailing (?:whitespace|spaces)|extra spaces|whitespace|formatting)(?: (?:in|on|from|of|for) (.+))?$/.exec(text)
+  if (edit) return edit[1] ? copyTarget.test(edit[1]) : /\b(?:typos?|spelling)\b/.test(text)
+  const copy = /^(?:reword|rephrase|polish|proofread|capitalize) (.+)$/.exec(text)
+  return !!copy && copyTarget.test(copy[1])
+}
+
 function infer(task) {
-  if (/^(?:fix|correct) (?:a |the )?(?:spelling )?typo(?: in (?:a |the )?(?:local )?(?:label|comment|readme))?[.!]?$/i.test(task.trim())) return "routine"
+  if (routine(task)) return "routine"
   if (/\b(regression|bug|incident|broke)\b/i.test(task)) return "regression"
   if (/\b(migrat\w*|permission|access)\b/i.test(task)) return "migration"
   if (/\b(review|audit)\b/i.test(task)) return "review"

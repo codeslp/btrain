@@ -3,7 +3,7 @@ import assert from "node:assert/strict"
 import { fixture } from "./repo.mjs"
 import { snapshot, route, fuse, screen, choices, selectLine, shortlist } from "./experiments.mjs"
 
-test("disposable routing accepts only eligible scoped working files and follows a unique call", t => {
+test("disposable routing accepts only eligible scoped working files and follows a unique call", async t => {
   const f = fixture(t, {
     "api/order.js": "export function shipParcel() {}",
     "api/test/order.js": "test('success', () => shipParcel())",
@@ -11,12 +11,12 @@ test("disposable routing accepts only eligible scoped working files and follows 
     "api/.env": "shipParcel",
     "outside.js": "function shipParcel() {}",
   })
-  const map = snapshot(f.repo, ["api"])
+  const map = await snapshot(f.repo, ["api"])
   assert.equal(map.length, 3)
   assert.deepEqual(route(map, "ship parcel").slice(0, 2), ["api/order.js", "api/test/order.js"])
   f.write("api/order.js", "export function closeOrder() {}")
-  assert.equal(route(snapshot(f.repo, ["api"]), "close order")[0], "api/order.js")
-  assert.throws(() => snapshot(f.repo, ["../other"]))
+  assert.equal(route(await snapshot(f.repo, ["api"]), "close order")[0], "api/order.js")
+  await assert.rejects(() => snapshot(f.repo, ["../other"]))
 })
 
 test("fusion rewards agreement, removes repeats and bounds routed reads", () => {

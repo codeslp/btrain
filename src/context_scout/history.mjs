@@ -12,7 +12,7 @@ function previousName(patch, needle) {
 }
 
 // Subjects are search input only. Do not expose arbitrary commit text or author data.
-export function historyLeads(root, files, query, sources, deadline, gaps, stop, scoped, blobs) {
+export async function historyLeads(root, files, query, sources, limit, gaps, stop, scoped, blobs) {
   const commits = new Map()
   function add(sha, basis, score) {
     if (!/^[0-9a-f]{40,64}$/.test(sha) || /^0+$/.test(sha)) return
@@ -21,16 +21,16 @@ export function historyLeads(root, files, query, sources, deadline, gaps, stop, 
     lead.score += score
     commits.set(sha, lead)
   }
-  function read(args) {
+  async function read(args) {
     if (stop()) throw new Error()
-    return git(root, args, deadline).trimEnd()
+    return (await git(root, args, limit)).trimEnd()
   }
   if (!files.length) {
     gaps.add("No eligible history paths")
     return []
   }
   try {
-    if (read(["rev-parse", "--is-shallow-repository"]) === "true") gaps.add("Shallow history")
+    if (await read(["rev-parse", "--is-shallow-repository"]) === "true") gaps.add("Shallow history")
     const log = ["log", "--no-ext-diff", "--no-textconv", "--no-show-signature"]
     const paths = []
     let size = 0
@@ -42,7 +42,7 @@ export function historyLeads(root, files, query, sources, deadline, gaps, stop, 
       }
       paths.push(file)
     }
-    const rows = read([...log, "-513", "--format=%H%x09%s", "HEAD", "--", ...paths]).split("\n")
+    const rows = (await read([...log, "-513", "--format=%H%x09%s", "HEAD", "--", ...paths])).split("\n")
     if (rows.length > 512) gaps.add("History commit limit")
     for (const row of rows.slice(0, 512)) {
       const [sha, subject] = row.split("\t")
@@ -53,26 +53,26 @@ export function historyLeads(root, files, query, sources, deadline, gaps, stop, 
     }
     const target = sources.find(x => x.kind === "source")
     if (target) {
-      const oid = read(["ls-tree", "HEAD", "--", target.path]).split(/\s/)[2]
+      const oid = (await read(["ls-tree", "HEAD", "--", target.path])).split(/\s/)[2]
       if (!oid || oid !== blobs.get(target.path)) {
         gaps.add("History target changed or unavailable")
       } else {
         const line = String(target.line)
-        const blame = read(["blame", "--no-textconv", "--porcelain", "-L", line + "," + line, "HEAD", "--", target.path])
+        const blame = (await read(["blame", "--no-textconv", "--porcelain", "-L", line + "," + line, "HEAD", "--", target.path]))
         add(blame.split(" ")[0], "blame", 1)
       }
       const needle = target.symbol || (query.token && query.literal)
       if (needle) {
-        const changes = read([...log, "-6", "--format=%H", ...(scoped ? [] : ["--follow"]),
-          "-S" + needle, "HEAD", "--", target.path]).split("\n")
+        const changes = (await read([...log, "-6", "--format=%H", ...(scoped ? [] : ["--follow"]),
+          "-S" + needle, "HEAD", "--", target.path])).split("\n")
         if (changes.length > 5) gaps.add("History change limit")
         for (const sha of changes.slice(0, 5)) add(sha, "change", 1)
         if (!scoped && oid === blobs.get(target.path) && target.basis === "definition" && changes[0]) {
-          const patch = read([...log, "-1", "-U0", "--format=", "--follow", "-S" + needle, "HEAD", "--", target.path])
+          const patch = (await read([...log, "-1", "-U0", "--format=", "--follow", "-S" + needle, "HEAD", "--", target.path]))
           const prior = previousName(patch, needle)
           if (prior) {
-            const earlier = read([...log, "-6", "--format=%H", "--follow", "-S" + prior,
-              "HEAD", "--", target.path]).split("\n").filter(sha => sha && sha !== changes[0])
+            const earlier = (await read([...log, "-6", "--format=%H", "--follow", "-S" + prior,
+              "HEAD", "--", target.path])).split("\n").filter(sha => sha && sha !== changes[0])
             if (earlier.length) add(earlier[0], "rename", 1)
             else gaps.add("Earlier symbol history unavailable")
           }
