@@ -4,7 +4,7 @@
 
 **Start with T001–T003 and T013.** Establish a controlled checkout and a failing installed-command test before writing the executable. Alpha 1 exercises a thin vertical slice of the preview. T035 finishes the broader discovery preview. A curator can prepare the frozen comparison separately. Keep all results unscored until the split is frozen. No task authorizes a live provider, paid evaluation, public release or project enrollment.
 
-**Alpha 1.11 · [Usage and pilot report](../docs/context-scout.md) · independent review pending.** Run `./src/context_scout/cli.mjs scout --task "How does btrain recover a failed reviewer?"` from this checkout, or use the installed `context-scout` command from a newly packed copy. Optional flags include `--kind`, repeatable `--criterion`, `--history`, repeated `--profile`, `--mode auto|exact|discover`, `--explain`, `--compact`, `--no-syntax`, `--read-limit`, `--progressive --json`, `--candidates --json`, `--timeout-ms`, `--repo`, repeatable `--scope`, `--limit` and `--json`. Only the scout operation is available. A ranked lead does not verify behavior. T019 covers standalone resource controls. T009 defines the in-memory record contract. See slice 2l for the new evidence gate.
+**Alpha 1.11 · [Usage and pilot report](../docs/context-scout.md) · local peer review approved at c37e469.** Run `./src/context_scout/cli.mjs scout --task "How does btrain recover a failed reviewer?"` from this checkout, or use the installed `context-scout` command from a newly packed copy. Optional flags include `--kind`, repeatable `--criterion`, `--history`, repeated `--profile`, `--mode auto|exact|discover`, `--explain`, `--compact`, `--no-syntax`, `--read-limit`, `--progressive --json`, `--candidates --json`, `--timeout-ms`, `--repo`, repeatable `--scope`, `--limit` and `--json`. Only the scout operation is available. A ranked lead does not verify behavior. T019 covers standalone resource controls. T009 defines the in-memory record contract. See slice 2l for the new evidence gate.
 
 ## Review slices and milestones
 
@@ -114,18 +114,18 @@ A fresh checkout yields the correct retry handler and test or an explicit gap. A
 
 Save outside the checkout, resume after a restart, ask a narrower question and invalidate only changed support. The explicit lane attachment portion is tested in D.
 
-- [ ] T036 [P] [US5] Reproduce mirrors crowding out a test, unknown origin, contrary evidence and incomplete scans in `test/context-scout/coverage.test.mjs`.
+- [x] T036 [P] [US5] Reproduce mirrors crowding out a test, unknown origin, contrary evidence and incomplete scans in `test/context-scout/coverage.test.mjs`.
 - [ ] T037 [P] [US5] Cover dirty input, branch switch, linked worktree, separate clone, corrupt state and forget in `test/context-scout/resume.test.mjs`.
 - [ ] T038 [P] [US5] Cover ambiguous questions, concurrent appends, audience changes and budget continuity in `test/context-scout/ask.test.mjs`.
-- [ ] T039 [US5] Group mirrors by origin and revision before selection and retain contrary observations in `src/context_scout/coverage.mjs`.
-- [ ] T040 [US5] Select the smallest eligible support set and preserve gaps when enumeration truncates in `src/context_scout/coverage.mjs`.
+- [x] T039 [US5] Group mirrors by origin and revision before selection and retain contrary observations in `src/context_scout/coverage.mjs`.
+- [x] T040 [US5] Select the smallest eligible support set and preserve gaps when enumeration truncates in `src/context_scout/coverage.mjs`.
 - [ ] T041 [US5] Bind owner, canonical clone, worktree, policy, audience and scope to each investigation in `src/context_scout/identity.mjs`.
 - [ ] T042 [US5] Implement explicit private save and atomic revision checks with safe opaque IDs in `src/context_scout/store.mjs`.
 - [ ] T043 [US5] Add owner-only reopen and idempotent forget, excluding transcripts and raw source bodies in `src/context_scout/store.mjs`.
 - [ ] T044 [US5] Verify changed working bytes, dependency inputs, permissions and expiry before display in `src/context_scout/freshness.mjs`.
 - [ ] T045 [US5] Refresh affected criteria only and preserve the previous revision on interruption in `src/context_scout/refresh.mjs`.
 - [ ] T046 [US5] Append a scoped follow-up with parent ID and prior spend, retaining unresolved conflicts in `src/context_scout/ask.mjs`.
-- [ ] T047 [US5] Add tiered briefing, sources and audit views with mandatory warnings preserved in `src/context_scout/render.mjs`.
+- [x] T047 [US5] Add tiered briefing, sources and audit views with mandatory warnings preserved in `src/context_scout/render.mjs`.
 - [ ] T048 [US5] Wire save, ask, show, gaps, refresh and forget with schema and exit tests in `src/context_scout/cli.mjs`.
 - [ ] T049 [US5] Restart the installed command and prove unchanged reuse and denial after revocation in `test/context-scout/continuity.test.mjs`.
 
@@ -250,7 +250,7 @@ Apply relevant checks to each increment. Keep live comparisons separately author
 - [x] T126 [P] [US1] Separate same-named symbols by package and prefer current behavior over obsolete guidance in `test/context-scout/profiles.test.mjs`.
 - [x] T127 [P] [US1] Follow a moved and renamed function where history permits, leaving a gap otherwise, in `test/context-scout/history.test.mjs`.
 - [x] T128 [P] [US1] Disambiguate two retry systems and reject a test that never exercises the target branch as proof in `test/context-scout/discovery.test.mjs`.
-- [ ] T129 [US5] Keep mirror collapse and dirty implementation invalidation as permanent controls in `test/context-scout/coverage.test.mjs`.
+- [x] T129 [US5] Keep mirror collapse and dirty implementation invalidation as permanent controls in `test/context-scout/coverage.test.mjs`.
 - [ ] T130 [US7] Test three mutually exclusive impact modes, unrelated co-changes and four distinct result groups in `test/context-scout/impact-cli.test.mjs`.
 - [ ] T131 [US7] Compare the index alone to HEAD for --staged and trace an unchanged tracked --file without a diff in `src/context_scout/diff.mjs`.
 - [ ] T132 [US7] Render direct dependencies, obligations, suggested verification and historical leads with provenance in `src/context_scout/impact.mjs`.
@@ -432,9 +432,9 @@ The approved closeout replaces the 50/50 production-file threshold in T224 and p
 - [x] T230 Run development, focused regression and offline package checks and five paired ordinary and progressive pilots.
 - [ ] T231 Score the frozen arms once. Scored, thresholds unmet. Require 40/40 development, 45/50 production, 40/50 verification and 40/50 file pairs in five, plus improved exact pairs against 1.10 on the same reader.
 - [x] T232 Freeze Alpha 1. Retain demonstrated improvements, roll back unsuccessful experiments, document remaining gaps. No further Alpha 1 tuning cycle. Defer briefing-token and engineering-outcome studies to Alpha 2.
-- [ ] T233 Obtain peer review and decide on Alpha 2 separately. Do not silently relax a missed gate or activate providers, persistence or managed integration.
+- [x] T233 Obtain peer review and decide on Alpha 2 separately. Do not silently relax a missed gate or activate providers, persistence or managed integration.
 
-[Final evidence](../docs/context-scout.md#alpha-111--final-standalone-evaluation) records 45 production files, 38 tests, 35 file pairs and eight exact pairs on 50 cases. The frozen reliability build preserves 1.10 retrieval. T227 and T231 remain release requirements under §26. T233 tracks independent review. No further Alpha 1 iteration is planned.
+[Final evidence](../docs/context-scout.md#alpha-111--final-standalone-evaluation) records 45 production files, 38 tests, 35 file pairs and eight exact pairs on 50 cases. The frozen reliability build preserves 1.10 retrieval. T227 and T231 remain release requirements under §26. T233 records local approval. No further Alpha 1 iteration is planned.
 
 ## 26 · Phase decision and Alpha 2 stopping rule
 
@@ -444,7 +444,16 @@ Before starting coverage implementation complete T009 and obtain the T233 peer v
 
 **Stop after one complete evaluation and at most two focused correction rounds.** Each round may only repair a failing frozen check, a regression or a blocking review finding. Rerun affected checks and regression tests. Stop earlier on success. At the cap record all remaining failures and stop for a decision. No new criteria, larger benchmark, automatic follow-on milestone or release.
 
-- [ ] T234 Close the Alpha 1 prerequisites. T009 passed all three schema tests and the focused suite. Record the independent verdict before opening the implementation gate. Keep the release carryovers visible.
+- [x] T234 Close the Alpha 1 prerequisites. T009 passed all three schema tests and the 183-test focused suite. Claude approved c37e469 after the full suite and formal review. The owner authorized bounded Alpha 2 development. See [foundation PR](https://github.com/codeslp/btrain/pull/286). Keep the release carryovers visible.
 - [x] T235 Freeze the offline Alpha 2 acceptance cases before implementation. Require the mirror → check → dirty input sequence to produce 1/2 → 2/2 → 1/2, with only dependent support invalidated. Require zero stale or unknown-origin proof, zero leads counted as execution, preserved contradictions, deterministic minimum support on small sets and explicit gaps on truncated scans or selection.
-- [ ] T236 Verify equivalent briefing, sources and audit views with warnings intact, stable references, no automatic checks, no writes and no external calls. Run focused regressions, offline installation and the unchanged 40 development questions. Record results and correction count.
-- [ ] T237 Stop and submit the bounded slice for peer review. Record pass or remaining gaps against T235–236. Defer additional retrieval, briefing-token optimization, provider work and engineering-outcome studies to separate decisions.
+- [x] T236 Verify equivalent briefing, sources and audit views with warnings intact, stable references, no automatic checks, no writes and no external calls. Run focused regressions, offline installation and the unchanged 40 development questions. Record results and correction count.
+- [x] T237 Stop and submit the bounded slice for peer review. Record pass or remaining gaps against T235–236. Defer additional retrieval, briefing-token optimization, provider work and engineering-outcome studies to separate decisions.
+
+
+### Alpha 2 evaluation record
+
+Feature work stopped after one successful offline evaluation. The isolated build used c37e469 plus the coverage module, renderer and four coverage tests. All 187 focused tests passed including packed offline installation. All 40 unchanged development questions passed. The host supplies permitted observations, named checks, fingerprints and time. No new CLI operation, automatic execution, persisted state or external service.
+
+Five mirrors selected one document. Adding the host result covered both criteria. Editing the implementation invalidated only the result. Unknown origins, leads, wrong types and checks, missing inputs, expired and future observations earned no execution credit. All three views retained conflict and truncation warnings. The greedy counterexample selected two references. Exhausting the selection budget reported incomplete coverage. The evaluation measures synthetic accounting only. T237 ends at submission. Independent approval and PR checks are tracked by BTrain.
+
+**Correction 1 of 2** during [PR #287](https://github.com/codeslp/btrain/pull/287) fixed the stable rank tie break. A failing interleaved-origin case selected the third observation ahead of the second. After limiting groups, restore input rank before enumeration. Both exhaustive and two-attempt variants now select the second observation. All five coverage tests pass. No additional feature work or benchmark expansion.
