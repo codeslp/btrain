@@ -1,9 +1,10 @@
 import { createHash } from "node:crypto"
+import { setImmediate as yieldTurn } from "node:timers/promises"
 import { limits, ScoutError } from "./contract.mjs"
 import { eligible, scopePath } from "./policy.mjs"
 import { git, inventory } from "./git.mjs"
 import { readText } from "./reads.mjs"
-import { isCode, outline } from "./outline.mjs"
+import { analyze, isCode } from "./outline.mjs"
 
 const maxFiles = 200
 const maxSymbols = 64
@@ -28,6 +29,12 @@ async function inertFilters(root, limit) {
   const env = { GIT_CONFIG_COUNT: String(pairs.length) }
   pairs.forEach(([key, value], i) => { env["GIT_CONFIG_KEY_" + i] = key; env["GIT_CONFIG_VALUE_" + i] = value })
   return env
+}
+
+// Blanked filters leave raw working bytes. Say so when a changed file uses one.
+async function filtered(root, paths, limit) {
+  const fields = (await git(root, ["check-attr", "-z", "--stdin", "filter"], limit, { input: paths.join("\0") + "\0" })).split("\0")
+  return fields.some((value, i) => i % 3 === 2 && value !== "unspecified" && value !== "unset")
 }
 
 // Read local objects by ID in one child. Sizes are checked before any body is requested.
@@ -138,25 +145,47 @@ function pairRenames(files, limit) {
   return false
 }
 
-function symbols(file) {
+// Rows and changed lines are both ordered, so one pass finds every overlap.
+function touched(rows, changed) {
+  return rows.filter(row => {
+    let low = 0, high = changed.length
+    while (low < high) { const mid = (low + high) >> 1; if (changed[mid] < row.line) low = mid + 1; else high = mid }
+    return changed[low] <= row.end
+  })
+}
+
+function symbols(file, gaps) {
   const found = new Map()
   if (!isCode(file.path) && !isCode(file.oldPath ?? "")) return found
-  const now = file.after === null ? [] : outline(file.after)
-  const old = file.before === null ? [] : outline(file.before)
-  const lines = file.lines
-  function collect(rows, changed, side) {
+  const none = { rows: [], exported: new Map(), balanced: true, codeLines: new Set(), importLines: new Set() }
+  const now = file.after === null ? none : analyze(file.after, file.path)
+  const old = file.before === null ? none : analyze(file.before, file.oldPath ?? file.path)
+  if (!now.balanced || !old.balanced) gaps.add("Source structure unclear")
+  const key = row => (row.owner ?? "") + "." + row.name
+  const index = side => new Map([...side.rows].reverse().map(row => [key(row), row]))
+  const current = index(now), earlier = index(old)
+  function collect(rows, side) {
     for (const row of rows) {
-      if (!changed.some(line => row.line <= line && line <= row.end) || found.has(row.name)) continue
-      const removed = side === "old" && !now.some(r => r.name === row.name)
-      const current = side === "old" && now.find(r => r.name === row.name)
-      found.set(row.name, { name: row.name, line: current ? current.line : row.line, side: removed ? "old" : "new",
-        ...(row.isDefault && { isDefault: true }), ...(removed && { removed: true }) })
+      if (found.has(key(row))) continue
+      const removed = side === "old" && !current.has(key(row))
+      const exported = row.owner ? [] : [...new Set([...now.exported.get(row.name) ?? [], ...(earlier.has(key(row)) ? old.exported.get(row.name) ?? [] : [])])]
+      found.set(key(row), { name: row.name, line: (side === "old" && current.get(key(row)) || row).line, side: removed ? "old" : "new", exported,
+        ...(row.owner && { owner: row.owner }), ...(removed && { removed: true }) })
     }
   }
-  if (lines) {
-    collect(now, lines.added, "new")
-    collect(old, lines.removed, "old")
-  } else for (const row of now) if (!found.has(row.name)) found.set(row.name, { name: row.name, line: row.line, side: "new", ...(row.isDefault && { isDefault: true }) })
+  if (!file.lines) { collect(now.rows, "new"); return found }
+  collect(touched(now.rows, file.lines.added), "new")
+  collect(touched(old.rows, file.lines.removed), "old")
+  // A change outside every known declaration affects the module as a whole.
+  for (const [side, lines] of [[now, file.lines.added], [old, file.lines.removed]]) {
+    const covered = new Set()
+    for (const row of side.rows) if (!row.owner) for (let n = row.line; n <= row.end; n++) covered.add(n)
+    for (const n of lines) {
+      if (covered.has(n) || !side.codeLines.has(n)) continue
+      if (side.importLines.has(n)) file.loose ??= "imports"
+      else file.loose = "code"
+    }
+  }
   return found
 }
 
@@ -182,7 +211,7 @@ async function resolveBase(root, base, limit) {
 }
 
 async function listing(root, revision, cached, env, limit) {
-  const args = ["diff-index", "--raw", "-z", "--no-renames", "--no-abbrev", "--ignore-submodules=all", "--no-ext-diff", "--no-textconv"]
+  const args = ["diff-index", "--raw", "-z", "--no-renames", "--no-abbrev", "--ignore-submodules=all", "--no-ext-diff", "--no-textconv", "--ita-invisible-in-index"]
   const fields = (await git(root, [...args, ...(cached ? ["--cached"] : []), revision, "--"], limit, { env })).split("\0")
   const rows = []
   for (let i = 0; i + 1 < fields.length; i += 2) {
@@ -239,11 +268,15 @@ export async function changes({ repo, base, staged, file, scopes = [] }, limit) 
     if (row.status === "U") continue
     if (!eligible(row.path, scopes)) omit("restricted or out of scope")
     else if (isGenerated(row.path)) omit("generated")
-    else if (![row.oldMode, row.newMode].every(mode => mode.startsWith("100") || zero.test(mode))) omit("link or submodule")
+    else if (![row.oldMode, row.newMode].every(mode => mode.startsWith("100") || zero.test(mode))) {
+      omit("link or submodule")
+      if (isCode(row.path) && row.oldMode.startsWith("100")) gaps.add("Code replaced by a link was not traced")
+    }
     else if (files.length === maxFiles) omit("change limit")
     else files.push(row)
   }
   if (excluded.has("change limit")) gaps.add("Changed file limit reached")
+  if (!staged && files.length && env.GIT_CONFIG_COUNT !== "0" && await filtered(root, files.map(row => row.path), limit)) gaps.add("Configured content filter not applied")
   const loaded = await blobs(root, files.flatMap(row => [row.oldId, row.newId]), limit)
   const result = []
   for (const row of files) {
@@ -270,6 +303,8 @@ export async function changes({ repo, base, staged, file, scopes = [] }, limit) 
   if (limit.stop()) gaps.add("Comparison incomplete")
   if (pairRenames(result, limit)) gaps.add("Rename detection incomplete")
   for (const row of result) {
+    await yieldTurn()
+    if (limit.stop()) { gaps.add("Comparison incomplete"); row.symbols = []; continue }
     row.lines = changedLines(row.before ?? "", row.after ?? "")
     finish(row, gaps)
   }
@@ -277,7 +312,7 @@ export async function changes({ repo, base, staged, file, scopes = [] }, limit) 
 }
 
 function finish(row, gaps) {
-  const all = [...symbols(row).values()]
+  const all = [...symbols(row, gaps).values()]
   if (all.length > maxSymbols) gaps.add("Changed symbol limit reached")
   row.symbols = all.sort((a, b) => Number(!!b.removed) - Number(!!a.removed) || a.line - b.line).slice(0, maxSymbols)
   return row

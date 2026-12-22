@@ -1,15 +1,13 @@
 import { git } from "./git.mjs"
-import { eligible } from "./policy.mjs"
-import { isGenerated } from "./diff.mjs"
 
 const window = 200
 const sweep = 50
 
 // Joint commits describe habit only. They never establish a dependency.
-export async function cochange({ root, seeds, cutoff, scopes = [] }, limit, gaps) {
+// The caller decides which paths may be shown and reports shallow history.
+export async function cochange({ root, seeds, cutoff, usable }, limit, gaps) {
   let raw
   try {
-    if ((await git(root, ["rev-parse", "--is-shallow-repository"], limit)).trim() === "true") gaps.add("Shallow history")
     raw = await git(root, ["log", "-" + window, "--no-merges", "--name-status", "-M", "-z", "--no-ext-diff", "--no-textconv",
       "--no-show-signature", "--format=%x01%H", cutoff, "--"], limit)
   } catch {
@@ -32,12 +30,12 @@ export async function cochange({ root, seeds, cutoff, scopes = [] }, limit, gaps
       } else { paths.push(now(fields[i + 1])); i += 2 }
     }
     for (const [from, to] of moves) current.set(from, to)
-    const kept = [...new Set(paths)].filter(p => !isGenerated(p))
+    const kept = [...new Set(paths)]
     if (paths.length > sweep) continue
     for (const seed of kept.filter(p => wanted.has(p))) {
       totals.set(seed, (totals.get(seed) ?? 0) + 1)
       for (const path of kept) {
-        if (wanted.has(path) || !eligible(path, scopes)) continue
+        if (wanted.has(path) || !usable(path)) continue
         const key = seed + "\0" + path
         joint.set(key, (joint.get(key) ?? 0) + 1)
       }

@@ -3,7 +3,7 @@ import { limits, schemaVersion, ScoutError } from "./contract.mjs"
 import { budget, incomplete } from "./limits.mjs"
 import { checkStandalone, eligible, scopePath } from "./policy.mjs"
 import { blobId, blobs, changes, fingerprint, isGenerated } from "./diff.mjs"
-import { bareCode, enclosing, imports, isCode, outline, stem, token } from "./outline.mjs"
+import { analyze, isCode, isPython, resolver, token } from "./outline.mjs"
 import { category, words } from "./search.mjs"
 import { readText } from "./reads.mjs"
 import { priorFixes } from "./history.mjs"
@@ -39,7 +39,7 @@ async function corpus(tree, scopes, staged, limit, gaps, counts) {
     if (limit.stop()) break
     const data = readText(tree.root, file, limits, limits.totalBytes - counts.bytes)
     counts.bytes += data.bytes ?? 0
-    if (staged && (data.gap === "unavailable" || (data.text !== undefined && blobId(data.text, tree.oids.get(file)) !== tree.oids.get(file)))) {
+    if (staged && (data.text === undefined || blobId(data.text, tree.oids.get(file)) !== tree.oids.get(file))) {
       edited.push(file)
       continue
     }
@@ -78,36 +78,47 @@ function collector(changed, revision) {
   }
 }
 
+// A file can only import a module whose name, or directory for an index, it contains.
+function namesModule(path) {
+  const parts = path.split("/")
+  const base = parts.at(-1).replace(/\.(?:d\.ts|[^.]+)$/, "")
+  const directory = parts.at(-2)
+  if (!["index", "__init__"].includes(base)) return text => text.includes(base)
+  return text => text.includes(base) || (directory && text.includes(directory)) || /["'][./]+["']|\bfrom[ \t]+\.+[ \t]+import\b/.test(text)
+}
+
 // Walk only references bound by a local import, or uses in the defining module.
-async function traverse(files, texts, facts, add, limit, gaps) {
-  const importers = new Map()
+async function traverse(files, tree, texts, facts, add, unresolved, limit, gaps) {
+  const known = new Set([...tree.files, ...files.flatMap(f => [f.path, f.oldPath].filter(Boolean))])
+  const resolve = resolver(known)
+  const seeds = new Set(files.flatMap(f => [f.path, f.oldPath].filter(Boolean)))
+  const cache = new Map()
   let next = performance.now() + 20
-  for (const [file, text] of texts) {
-    if (performance.now() >= next) { await yieldTurn(); next = performance.now() + 20 }
-    if (limit.stop()) return new Map()
-    if (!isCode(file)) continue
-    for (const link of facts(file, text).imports) {
-      if (!importers.has(link.target)) importers.set(link.target, [])
-      importers.get(link.target).push({ file, link })
+  const pause = async () => { if (performance.now() >= next) { await yieldTurn(); next = performance.now() + 20 } }
+  async function incoming(path) {
+    if (cache.has(path)) return cache.get(path)
+    const found = [], possible = namesModule(path)
+    for (const [file, text] of texts) {
+      if (!isCode(file) || file === path || !possible(text)) continue
+      await pause()
+      if (limit.stop()) return found
+      const own = facts(file)
+      if (!own.balanced && own.links.length) gaps.add("Source structure unclear")
+      own.resolved ??= own.links.map(link => ({ link, ...resolve(file, link) }))
+      for (const row of own.resolved) {
+        if (row.path === path) found.push({ file, link: row.link })
+        else if (seeds.has(path) && !row.link.module && (row.several?.includes(path) || (row.alias && path.replace(/\.[^./]+$/, "").replace(/\/index$/, "").endsWith("/" + row.alias)))) {
+          gaps.add("Import path not resolved")
+          unresolved.push({ path: file, line: row.link.line, symbol: row.alias ?? row.link.parts.join("."), reason: "import path not resolved" })
+        }
+      }
     }
-  }
-  // An absolute Python module may sit below a source root. Accept a unique suffix only.
-  const modules = new Map()
-  for (const file of texts.keys()) if (/\.pyi?$/.test(file)) modules.set(stem(file), file)
-  function incoming(module, python) {
-    const exact = importers.get(module) ?? []
-    if (!python) return exact
-    const extra = []
-    for (let cut = module.indexOf("/"); cut >= 0; cut = module.indexOf("/", cut + 1)) {
-      const tail = module.slice(cut + 1)
-      const rows = (importers.get(tail) ?? []).filter(row => row.link.loose)
-      if (rows.length && [...modules.keys()].filter(m => m === tail || m.endsWith("/" + tail)).length <= 1) extra.push(...rows)
-    }
-    return [...exact, ...extra]
+    cache.set(path, found)
+    return found
   }
   const queue = [], visited = new Set(), linked = new Map()
   function push(item) {
-    const key = item.path + "\0" + (item.name ?? "")
+    const key = [item.path, item.name ?? "", [...item.exported ?? []].sort().join()].join("\0")
     if (visited.has(key)) return
     if (visited.size >= maxFrontier) { gaps.add("Traversal limit reached"); return }
     visited.add(key)
@@ -115,77 +126,89 @@ async function traverse(files, texts, facts, add, limit, gaps) {
   }
   for (const file of files) {
     for (const path of new Set([file.path, file.oldPath].filter(Boolean))) {
-      for (const s of file.symbols) push({ path, name: s.name, symbol: s, file, hops: 0, chain: [] })
-      if (isCode(path) && (!file.symbols.length || file.status === "deleted" || path === file.oldPath)) push({ path, file, hops: 0, chain: [] })
+      for (const s of file.symbols) if (!s.owner) push({ path, name: s.name, exported: s.exported, symbol: s, file, hops: 0, chain: [] })
+      // An edit confined to comments has no code to trace.
+      const whole = (!file.symbols.length && (!file.lines || !isCode(path) || file.loose)) || file.status === "deleted" || path === file.oldPath
+      if (category(path) !== "documentation" && (whole || file.loose)) push({ path, file, hops: 0, chain: [], ...(!whole && file.loose === "imports" && { weak: true }) })
     }
   }
   for (let at = 0; at < queue.length; at++) {
-    if (at % 16 === 0) await yieldTurn()
+    await pause()
     if (limit.stop()) break
-    const item = queue[at]
-    const { path, name, symbol, file, hops, chain } = item
+    const { path, name, exported = [], symbol, file, hops, chain, weak: loose } = queue[at]
     const changed = file.path + (symbol ? ":" + symbol.line : "")
-    const basis = hops ? "inferred" : "direct"
-    function record(target, line, relation, following) {
-      const kind = category(target)
-      const locator = target + ":" + line
-      const trail = [...chain, { relation, at: locator }]
+    // Follow the declarations around each use, plus a name the target passes on.
+    function record(target, uses, relation, basis, passed = []) {
+      const own = facts(target), kind = category(target)
+      const line = typeof uses === "number" ? uses : own.lineOf(uses[0])
+      const trail = [...chain, { relation, at: target + ":" + line }]
       add(kind === "test" ? "verification" : "dependencies", { path: target, line, kind }, {
-        basis, relation, changed, hops: hops + 1, ...(symbol && { symbol: symbol.name }), ...(symbol?.removed && { removed: true }), chain: trail,
+        basis: hops || loose ? "inferred" : basis, relation, changed, hops: hops + 1, ...(symbol && { symbol: symbol.name }), ...(symbol?.removed && { removed: true }), chain: trail,
       })
       if (!hops && symbol) {
         if (!linked.has(symbol.name)) linked.set(symbol.name, new Set())
         linked.get(symbol.name).add(target)
       }
       if (kind === "test" || hops) return
-      for (const row of following) push({ path: target, name: row, symbol, file, hops: hops + 1, chain: trail })
+      const follow = names => ({ path: target, symbol, file, hops: 1, chain: trail, ...names })
+      if (passed.length) push(follow({ exported: passed }))
+      if (typeof uses === "number") return
+      for (const row of new Set(uses.flatMap(i => own.around(i)))) {
+        const shared = [...own.exported.get(row.name) ?? []]
+        if (shared.length) push(follow({ name: row.name, exported: shared }))
+      }
     }
-    for (const { file: target, link } of incoming(stem(path), /\.pyi?$/.test(path))) {
-      if (target === path || (target === file.path && target !== path)) continue
-      const { lines, rows } = facts(target)
-      if (!name) {
-        record(target, link.line, link.reexport ? "re-exports module" : "imports module", [])
-        continue
-      }
-      const locals = []
-      if (link.names.has(name)) locals.push(link.names.get(name))
-      if (symbol?.isDefault && !hops && link.names.has("default")) locals.push(link.names.get("default"))
+    for (const { file: target, link } of await incoming(path)) {
+      if (limit.stop()) break
+      if (hops && target === file.path) continue
+      const own = facts(target)
+      if (!symbol) { record(target, link.line, link.reexport ? "re-exports module" : "imports module", "direct"); continue }
+      if (!exported.length) continue
+      const locals = link.names.filter(([outside]) => exported.includes(outside)).map(([, inside]) => inside)
       if (link.reexport) {
-        if (locals.length || link.whole === "*") record(target, link.line, "re-exports", locals.length ? locals : [name])
+        const passed = [...locals, ...(link.star ? exported.filter(x => x !== "default") : []), ...(link.whole ?? [])]
+        if (passed.length) record(target, link.line, "re-exports", "direct", passed)
+        if (!isPython(target)) continue
+      }
+      if (link.member) {
+        if (exported.includes(link.member)) record(target, [link.at], "references", "direct")
         continue
       }
-      // A namespace, a module object or a bare load can still reach the name.
-      const open = !locals.length && (link.whole || !link.names.size || (link.names.has("default") && !symbol?.isDefault))
-      if (!locals.length && !open) continue
-      const match = token(locals.length ? locals : [name])
-      const uses = []
-      const statements = facts(target).imports
-      lines.forEach((line, i) => {
-        if (match.test(bareCode(line, target)) && !statements.some(s => s.line <= i + 1 && i + 1 <= s.end && /^\s*(?:import|from|export|[\w$,\s})]+(?:from|$))/.test(line))) uses.push(i + 1)
-      })
-      if (!uses.length) {
-        if (locals.length) record(target, link.line, "imports", [])
-        continue
+      for (const local of locals) {
+        const uses = own.references(local)
+        const passed = [...own.exported.get(local) ?? []]
+        if (uses.length) record(target, uses, "references", isPython(target) && own.defines(local) ? "inferred" : "direct", passed)
+        else record(target, link.line, passed.length ? "re-exports" : "imports", "direct", passed)
       }
-      const following = new Set(uses.flatMap(n => enclosing(rows, n).slice(0, 1).map(row => row.name)))
-      record(target, uses[0], "references", following)
+      const plain = exported.filter(x => x !== "default")
+      if (link.whole && !link.reexport) {
+        const uses = plain.flatMap(x => own.members(link.whole, x)).concat(exported.includes("default") ? (link.commonjs ? own.escapes(link.whole[0]) : own.members(link.whole, "default")) : []).sort((a, b) => a - b)
+        const loose = uses.length || link.module ? [] : own.escapes(link.whole[0])
+        if (uses.length) record(target, uses, "references", "direct")
+        else if (loose.length && !isPython(target)) record(target, loose, "passes module", "inferred")
+      }
+      const main = link.names.find(([outside]) => outside === "default")?.[1]
+      if (main && !exported.includes("default")) {
+        const uses = plain.flatMap(x => own.members([main], x)).sort((a, b) => a - b)
+        if (uses.length) record(target, uses, "references through default", "inferred")
+      }
+      if (link.star && !link.reexport) {
+        const uses = plain.filter(x => !own.defines(x)).flatMap(x => own.references(x)).sort((a, b) => a - b)
+        if (uses.length) record(target, uses, "references through wildcard", "inferred")
+      }
+      if (!link.names.length && !link.whole && !link.star) record(target, link.line, "loads module", "inferred")
     }
     // Same-file callers stay inside the changed module and carry the trace outward.
-    if (name && texts.has(path)) {
-      const { lines, rows } = facts(path)
-      const own = rows.filter(row => row.name === name)
-      const match = token([name])
-      for (const [i, line] of lines.entries()) {
-        if (own.some(row => row.line <= i + 1 && i + 1 <= row.end) || !match.test(bareCode(line, path))) continue
-        const outer = enclosing(rows, i + 1)[0]
-        if (hops || outer?.name === name) continue
-        if (!file.symbols.some(s => s.name === outer?.name) && category(path) === "source") {
-          add("dependencies", { path, line: i + 1, kind: "source" }, { basis: "direct", relation: "references in same file", changed, hops: 1, symbol: name,
-            ...(symbol.removed && { removed: true }), chain: [{ relation: "references in same file", at: path + ":" + (i + 1) }] })
-        }
-        if (!outer) continue
-        push({ path, name: outer.name, symbol, file, hops: 1, chain: [{ relation: "references", at: path + ":" + (i + 1) }] })
+    if (hops || !name || name === "default" || !texts.has(path) || !isCode(path)) continue
+    const own = facts(path)
+    for (const i of own.references(name)) {
+      const outer = own.around(i)
+      if (outer.some(row => row.name === name)) continue
+      const line = own.lineOf(i), trail = [{ relation: "references in same file", at: path + ":" + line }]
+      if (!file.symbols.some(s => outer.some(row => row.name === s.name)) && category(path) === "source") {
+        add("dependencies", { path, line, kind: "source" }, { basis: "direct", relation: trail[0].relation, changed, hops: 1, symbol: name, ...(symbol.removed && { removed: true }), chain: trail })
       }
+      for (const row of outer) push({ path, name: row.name, exported: [...own.exported.get(row.name) ?? []], symbol, file, hops: 1, chain: trail })
     }
   }
   return linked
@@ -202,13 +225,15 @@ function namesakes(files, texts, facts, linked, add, unresolved, limit) {
     if (limit.stop()) return
     if (!any.test(text)) continue
     const code = isCode(path)
-    const { lines, rows } = facts(path)
-    if (code) for (const row of rows) if (all.has(row.name)) definitions.set(row.name, [...(definitions.get(row.name) ?? []), path])
+    const own = code ? facts(path) : null
+    const lines = code ? [] : text.split("\n")
+    if (code) for (const row of own.rows) if (all.has(row.name)) definitions.set(row.name, [...(definitions.get(row.name) ?? []), path])
     for (const [name, { s, file }] of all) {
       if (path === file.path || path === file.oldPath || linked.get(name)?.has(path)) continue
       // Prose needs a compound name or explicit code formatting.
-      const match = code || words(name).length > 1 ? token([name]) : new RegExp("`" + name.replaceAll("$", "\\$") + "(?:\\(\\))?`")
-      const at = lines.findIndex(line => match.test(code ? bareCode(line, path) : line))
+      const match = words(name).length > 1 ? token([name]) : new RegExp("`" + name.replaceAll("$", "\\$") + "(?:\\(\\))?`")
+      const spot = code ? own.anywhere(name)[0] : undefined
+      const at = spot === undefined ? lines.findIndex(line => match.test(line)) : own.lineOf(spot) - 1
       if (at >= 0) uses.push({ path, line: at + 1, name, s, file, code })
     }
   }
@@ -260,7 +285,7 @@ const citation = /\bspecs?[ /-]?(\d{3})\b/gi
 const requirement = /\bFR-0*(\d+)([a-z]?)\b/g
 
 // Follow a requirement cited by the code. A citation inside a changed symbol is direct.
-function obligations(files, texts, facts, add, gaps) {
+function obligations(files, texts, facts, add, limit, gaps) {
   const specs = new Map()
   for (const path of texts.keys()) {
     const number = path.match(/(?:^|\/)specs\/(\d{3})[-/]/)?.[1]
@@ -282,12 +307,17 @@ function obligations(files, texts, facts, add, gaps) {
       }
       continue
     }
-    const rows = file.after === null ? outline(text) : texts.has(file.path) ? facts(file.path).rows : outline(text)
+    const own = file.after !== null && texts.has(file.path) ? facts(file.path) : analyze(text, file.path)
+    const rows = own.rows.filter(row => !row.owner)
     text.split("\n").forEach((line, i) => {
       for (const m of line.matchAll(citation)) {
+        if (limit.stop()) return
         const cited = specs.get(m[1])
-        if (!cited) { gaps.add("Cited specification unavailable"); continue }
-        if (cited.length > 1) { gaps.add("Cited specification ambiguous"); continue }
+        // Quoted text can be example data. Only a comment promises a real citation.
+        if (cited?.length !== 1) {
+          if (own.notes.has(i + 1)) gaps.add(cited ? "Cited specification ambiguous" : "Cited specification unavailable")
+          continue
+        }
         const wanted = [...line.slice(m.index).matchAll(requirement)][0]
         const lines = texts.get(cited[0]).split("\n")
         const name = wanted && new RegExp("\\bFR-0*" + wanted[1] + wanted[2] + "\\b")
@@ -392,15 +422,15 @@ export async function impact({ repo = ".", base, staged = false, file, scope = [
   const tracing = phase(0.6)
   const cache = new Map()
   function facts(path, text = texts.get(path)) {
-    if (!cache.has(path)) cache.set(path, { lines: text.split("\n"), rows: isCode(path) ? outline(text) : [], imports: imports(path, text) })
+    if (!cache.has(path)) cache.set(path, analyze(text, path))
     return cache.get(path)
   }
   const { found, add } = collector(new Set(files.flatMap(f => [f.path, f.oldPath])), staged ? "index" : "worktree")
   const unresolved = []
-  const linked = await traverse(files, texts, facts, add, tracing.limit, gaps)
+  const linked = await traverse(files, tree, texts, facts, add, unresolved, tracing.limit, gaps)
   namesakes(files, texts, facts, linked, add, unresolved, tracing.limit)
   mentions(files, texts, add, tracing.limit)
-  obligations(files, texts, facts, add, gaps)
+  obligations(files, texts, facts, add, tracing.limit, gaps)
   counterparts(files, texts, add)
   graph(leads, texts, files, comparison.head, add, gaps)
   const paths = [...new Set(files.flatMap(f => [f.oldPath, f.path]).filter(Boolean))]
@@ -413,8 +443,8 @@ export async function impact({ repo = ".", base, staged = false, file, scope = [
       }
       if (coChange) {
         const known = new Set([...found.values()].map(row => row.path))
-        for (const row of await cochange({ root: tree.root, seeds: paths, cutoff, scopes }, tracing.limit, gaps)) {
-          if (!known.has(row.path) && texts.has(row.path)) add("history", { path: row.path, line: 1, kind: category(row.path) },
+        for (const row of await cochange({ root: tree.root, seeds: paths, cutoff, usable: path => texts.has(path) && !known.has(path) }, tracing.limit, gaps)) {
+          add("history", { path: row.path, line: 1, kind: category(row.path) },
             { basis: "historical", relation: "changed together", changed: row.seed, joint: row.joint, commits: row.commits, chain: [{ relation: "changed together", at: row.path }] })
         }
       }
@@ -444,6 +474,11 @@ export async function impact({ repo = ".", base, staged = false, file, scope = [
     return fresh.get(path)
   }
   const totals = {}, findings = []
+  // Every step must still hold, not only the last one.
+  for (const [key, row] of found) {
+    row.explanations = row.explanations.filter(e => e.chain.every(step => { const path = step.at.replace(/:\d+$/, ""); return !texts.has(path) || valid(path) }))
+    if (!row.explanations.length) found.delete(key)
+  }
   // The strongest explanation supplies the citation and basis of its finding.
   for (const row of found.values()) {
     row.explanations.sort(strongest)

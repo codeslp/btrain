@@ -1,4 +1,4 @@
-# Context-scout · Alpha 3
+# Context-scout · Alpha 4
 
 Search tracked working files from a local Git checkout with Node and Git. No btrain initialization, account, optional index or service is needed. The command reads current files, including uncommitted edits. It reports leads without executing the project. Ordinary searches are unsaved. On POSIX systems you can explicitly save a private investigation.
 
@@ -108,6 +108,39 @@ A successful save returns schema 1 JSON with `id`, `revision`, `questions`, `cri
 **Storage** defaults to `~/.context-scout`. Set `CONTEXT_SCOUT_HOME` in a trusted environment to an absolute private directory outside working trees with an existing parent. Directories and files are owner-only. References include paths, scope, line and file fingerprints, task digests, counters and gaps. Treat these as private metadata. No raw task, transcript, source body or provider output is saved. IDs are bound to the current user, local clone, worktree and policy. Access expires seven days after creation. Use `forget` to remove a record, including an expired one. Repeating deletion is safe. A forced kill during publication can leave a private temporary file or lock. The previous revision remains readable.
 
 The offline allowance is 12 questions, 16 discovery runs and 256 MiB of cumulative discovery reads. Each new run needs room for a full 32 MiB scan. Each revalidation pass has a separate 32 MiB read cap. `counts.checkedBytes` and `counts.captureBytes` report reference checks separately from scanning. No operation spends a provider budget, runs tests or grants approval.
+
+## Trace the impact of a change
+
+`impact` starts from a local change and looks backward for the code, requirements, tests and history that may depend on it. It reads the checkout. It does not run tests, change locks or save a report.
+
+```sh
+context-scout impact --base main             # merge base to working tree
+context-scout impact --staged                # HEAD to the index
+context-scout impact --file src/worker.mjs   # one unchanged tracked file
+context-scout impact --base main --scope src --limit 20 --json
+```
+
+Choose exactly one mode. `--base` needs a local ref and never fetches. It includes committed, staged and unstaged tracked changes. Untracked files are counted, not read. `--staged` reads callers from the index too.
+
+| Group | Contents |
+| --- | --- |
+| Direct dependencies | Files that import and use a changed symbol, followed for up to two hops. |
+| Documented obligations | Requirements cited by the changed code, and documents that name it. |
+| Suggested verification | Tests linked to the change. None were run. |
+| Historical associations | Prior fixes, incidents and optional co-change leads. |
+
+Each finding has a `basis`. `direct` means an import binds the reference to the changed module, or the changed code cites the requirement. `inferred` covers second-hop callers, path mentions and naming conventions. `historical` is association only. Read the `chain` in JSON to inspect each step. `removed: true` marks a remaining reference to a deleted symbol. A name with several definitions is listed under `unresolved`.
+
+| Outcome | Meaning |
+| --- | --- |
+| `empty` | The comparison has no tracked change. |
+| `no-analyzable-changes` | Every changed file was excluded. See the counts in `excluded`. |
+| `no-observed-links` | The scan finished and found no link. This does not prove that a change is safe. |
+| `partial` | A limit, unreadable file or concurrent edit reduced coverage. Read `gaps`. |
+| `unavailable` | The base is missing or ambiguous, or Git could not be read. Exit status 1. |
+| `analyzed` | The scan finished with at least one link. |
+
+The parser is lexical. It does not follow dynamic imports, dependency injection, inherited methods or path aliases. `--co-change` adds up to three files that changed with this one in at least two of the latest 200 commits. It is off by default.
 
 ## Reading JSON and incomplete scans
 
