@@ -61,3 +61,19 @@ test("forget cannot delete a valid record belonging to a different checkout", t 
   f.run(["forget", id, "--repo", target], 2)
   assert.equal(f.run(["show", id]).revision, 1)
 })
+
+test("relocation checks the shared deadline and yields for cancellation before accepting a match", async () => {
+  const { refresh } = await import("../../src/context_scout/refresh.mjs")
+  const { digest } = await import("../../src/context_scout/identity.mjs")
+  const { budget } = await import("../../src/context_scout/limits.mjs")
+  const reader = { read: () => ({ hash: "new", text: "match\n" + "x\n".repeat(50000) }) }
+  for (const mode of ["deadline", "cancel"]) {
+    const ref = { path: "a", line: 2, hash: "old", anchor: digest("match") }
+    const controller = new AbortController()
+    let checks = 0
+    const resources = mode === "deadline" ? { stop: () => ++checks > 1 } : budget(10000, controller.signal)
+    if (mode === "cancel") setImmediate(() => controller.abort())
+    await assert.rejects(async () => refresh({ questions: [{ refs: [ref] }] }, reader, resources), /interrupted/)
+    assert.equal(ref.hash, "old")
+  }
+})

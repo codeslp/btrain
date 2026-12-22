@@ -79,7 +79,7 @@ export async function continuity(operation, options) {
   const files = reader(context, record.scope, resources)
   if (operation === "refresh") {
     if (options.question && !task) throw new ScoutError("Supply the original task with a question ID.")
-    changed = refresh(record, files) > 0
+    changed = (await refresh(record, files, resources)) > 0
     if (task !== undefined) {
       const matches = record.questions.filter(q => q.taskHash === digest(task) && (!options.question || q.id === options.question))
       if (matches.length !== 1) throw new ScoutError("Match one original task. Use --question qN to disambiguate.")
