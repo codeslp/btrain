@@ -35,7 +35,7 @@ function selectFiles(files, scopes, query, limit, counts, gaps, stop) {
 
 export async function scout({ repo = ".", task, scope = [], limit = 5, signal,
   timeoutMs = limits.timeoutMs, mode = "auto", explain = false, profile = [], history = false,
-  kind, criterion = [], leads = [], syntax = true, readLimit, onPreview }) {
+  kind, criterion = [], leads = [], syntax = true, candidates: collect = false, readLimit, onPreview }) {
   checkStandalone(process.env)
   const query = queryFor(task, mode)
   query.facts = new WeakMap()
@@ -50,7 +50,7 @@ export async function scout({ repo = ".", task, scope = [], limit = 5, signal,
   }
   const scopes = scope.map(scopePath)
   const deadline = Date.now() + timeoutMs
-  const candidates = syntax ? shortlist(query) : null
+  const candidates = syntax ? shortlist(query, collect) : null
   const hits = []
   const suggestions = []
   const gaps = new Set()

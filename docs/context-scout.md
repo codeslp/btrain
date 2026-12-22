@@ -1,4 +1,4 @@
-# Context-scout · Alpha 1.8
+# Context-scout · Alpha 1.9
 
 Search tracked working files from a local Git checkout with Node and Git. No btrain initialization, account, optional index or service is needed. The command reads current files, including uncommitted edits. It reports leads without executing the project. Only `scout` is implemented.
 
@@ -19,6 +19,8 @@ scout="$prefix/node_modules/.bin/context-scout"
 ```
 
 Use `--repo` with any permitted checkout or nested directory. Each `--scope` is relative to the worktree root. Multiple scopes form a union. Omit them for the full eligible tree. The default limit is five files, configurable from 1 to 20. Each file contributes one primary line.
+
+Use `--candidates --json` for additional locations in shortlisted JavaScript, TypeScript and Python files. Each `sources[].candidates` list starts with the selected line and includes up to seven more distinct lines. Entries contain a line number, a role and sometimes an enclosing block. They carry no code text or verification credit. Missing lists mean only the selected line is available. Exact, quoted and syntax-off searches skip generation. The progressive preview omits alternatives.
 
 Use `--progressive --json` to stream newline-delimited JSON from one scan. Try it from the installed prefix.
 
@@ -635,3 +637,76 @@ After seeing the assertion losses, the curator scored two additional variants us
 Even choosing the right candidate with the private answers separately for every slot would cap this fixed-file experiment at 25 implementation lines, 31 assertions and 17 exact pairs. This is an upper bound on the offered choices. It would still miss 33 pairs. Improving the candidate pool deserves priority over changing rerankers.
 
 **Keep the standalone default unchanged.** Hybrid routing is worth a fresh trial for batches of related questions on the same authorized, immutable snapshot. Test actual batches, uncommitted edits, scope changes and invalidation costs before considering reuse in a working tree. For evidence quality, generate alternatives from several plausible functions and test blocks, and measure whether the correct pair is available before ranking. Keep source-only reranking as a control. Do not introduce a persistent index, model dependency or Alpha 2 activation on these results.
+
+## Alpha 1.9 · standalone five-repository evaluation
+
+The independent curator froze reader `5b59e57f`, key `f2f49a26` and scorer `cf74485e` before retrieval changes. The 50 discovery questions cover distinct behaviors, ten per project. They share 44 direct-parent snapshots, 34 used in earlier rounds. Pronto and Calliebrain each use eight snapshots, ai_sales and btrain nine each, mech_ai ten. Treat the topics as fresh and the codebases as familiar. The separate 25 controls stayed fixed. The offline reader validated all 75 records and withheld one revoked control before dispatch. No errors, timeouts or external calls occurred.
+
+### Selected evidence in the first five results
+
+Each cell counts discovery questions out of 50. A file pair requires both files. An exact pair requires both designated lines. A span pair allows the existing bounded citation ranges. The registered checks agreed with the independent scorer.
+
+| Arm | Production file | Function | Line | Test file | Test block | Assertion | File pair | Exact pair | Span pair |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Native | 32 | 6 | 4 | 24 | 13 | 0 | 15 | 0 | 0 |
+| 1.9 syntax off | 44 | 31 | 3 | 36 | 27 | 6 | 33 | 0 | 0 |
+| 1.8 | 44 | 32 | 12 | 38 | 32 | 22 | 35 | 5 | 14 |
+| 1.9 | 44 | 32 | 12 | 38 | 32 | 22 | 35 | 5 | 14 |
+
+The two Alphas returned identical primary hits, including assertions, on every discovery case. The new production rule looks for two distinctive terms in a simple call argument. It moved a synthetic fixture but produced no measurable improvement here. Against syntax off, syntax gained nine production lines without losses, gained 17 assertions and lost one, and gained five exact pairs without losses. Against native it gained 16 production files and lost four, gained 16 tests and lost two, and gained five exact pairs without losses.
+
+For both Alphas the five routine controls yielded four targets and no reasoned skips. History located three origins in five, including one shallow-history gap in the set. Evidence, reuse and provider controls returned some source material on zero, one and zero cases respectively. Retrieval earns no action or judgment credit. These capabilities remain outside standalone discovery.
+
+### Candidate coverage before choosing a winner
+
+Count a question once if the labeled location occurs anywhere in the offered choices on the same first five hits. Include the selected line even when there are no alternatives. This is a ceiling with perfect selection. The CLI continues to select one primary lead per file. Candidate generation reuses the syntax shortlist and existing reads. It offers locations across blocks in rounds, keeping test alternatives separate from assertion selection. Python uses lexical checks. JavaScript uses function ownership and comment-masked syntax.
+
+| Choices per hit | Total locations across 227 hits | Production line | Assertion | Exact pair |
+| --- | ---: | ---: | ---: | ---: |
+| Primary only | 227 | 12 | 22 | 5 |
+| Earlier experiment, up to three | 579 | 22 | 30 | 13 |
+| 1.9 first three | 532 | 16 | 32 | 9 |
+| 1.9 up to eight | 1,215 | 21 | 34 | 15 |
+
+| Repository, ten questions each | Selected file pairs | Selected exact pairs | Selected span pairs | Earlier three pair ceiling | New three | New eight |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| btrain | 8 | 0 | 5 | 3 | 0 | 2 |
+| Pronto | 4 | 0 | 1 | 0 | 0 | 2 |
+| Calliebrain | 7 | 2 | 2 | 4 | 4 | 4 |
+| ai_sales | 8 | 2 | 4 | 4 | 3 | 4 |
+| mech_ai | 8 | 1 | 2 | 2 | 2 | 3 |
+
+At the same three-slot cap the new method gained three pairs and lost seven. With eight slots it gained seven and lost five against the earlier experiment. Production coverage gained six lines and lost seven, while assertion coverage gained four with no losses. The wider lists more than doubled the earlier location count and still missed 35 pairs. On these discovery responses candidate metadata added about 1.9 KB at the median. Keep it opt-in. Counts from different readers cannot establish a trend across versions.
+
+### Paired command pilots
+
+Both versions passed all 40 development questions. On each checkout rotate 1.8, ordinary 1.9 and progressive 1.9 over two identifiers, two questions and one absent identifier for five passes. The first pass is excluded from repeated timings. All 375 calls completed, checkout fingerprints stayed stable and progressive finals agreed with ordinary results. All target ranks were unchanged. Across the 25 distinct prompts 19 of 20 positives ranked first and one mech_ai question ranked third. All five negatives stayed empty.
+
+Median and p95 columns show 1.8 → ordinary 1.9 in milliseconds. Preview timing covers positive prompts that emitted a preview. Preview hits count the requested file across four repeated passes.
+
+
+| Checkout | Median ms | p95 ms | Preview ms | Preview hits | Progressive final ms |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Calliebrain `e583381e` | 322.5 → 323 | 384 → 383 | 116.5 | 8/16 | 326.5 |
+| Pronto `97ba1f58` | 114 → 113.5 | 121 → 121 | 97.5 | 8/16 | 114 |
+| ai_sales `89ea5ccb` | 329.5 → 330 | 426 → 429 | 139.5 | 4/16 | 328.5 |
+| btrain `fa165fc3` | 254.5 → 254.5 | 315 → 314 | 112 | 0/16 | 258.5 |
+| mech_ai `c40ff950` | 195.5 → 194 | 260 → 262 | 105 | 12/16 | 193 |
+
+Across the 100 repeated calls per arm median time moved from 247.5 to 247 ms, p95 from 399 to 408 ms and maximum reported RSS from 119 to 127 MiB. Discovery medians were 305.5 and 304.5 ms. Median preview time was 106 ms with 32/80 expected hits. The first command always ran 1.8 first, including a 5,654 ms ai_sales start. Caches were uncontrolled. No cold-start advantage can be inferred.
+
+### Disposable hybrid sessions
+
+Use three five-question sessions per project with rotating starting prompts on temporary tracked copies of eligible pilot text. Alternate full and routed searches in one process. Load cached potion-code-16M-v2 locally with network denied. Screen query and card payloads, fuse graph and embedding rankings, and restrict routed search to 32 files. Bind each map to one checkout and scope. Re-read and hash eligible text on every route. Close after each session. These timings include validation and search but exclude copy preparation and one 48 ms model load. After each batch append a newline in the temporary copy. All 15 edits caused rebuilds with identical routing to fresh maps. Fixture tests also cover same-size edits, additions, deletions, scope isolation, fallback and close.
+
+| Project | First median ms, full → hybrid | Repeat median ms, full → hybrid | Total ms, full → hybrid | Identical ordered path and line lists |
+| --- | ---: | ---: | ---: | ---: |
+| btrain | 124 → 275 | 165 → 88 | 2,343 → 2,018 | 3/15 |
+| Pronto | 45 → 71 | 43 → 53.5 | 657 → 856 | 12/15 |
+| Calliebrain | 170 → 262 | 244 → 109.5 | 3,327 → 2,143 | 9/15 |
+| ai_sales | 227 → 367 | 245.5 → 126 | 3,471 → 2,666 | 6/15 |
+| mech_ai | 83 → 207 | 118 → 85.5 | 1,609 → 1,663 | 9/15 |
+
+Total time fell from 11,407 to 9,346 ms (18%). Both strategies met the first-file or empty-result expectation on 72/75 calls. Only 39/75 complete ordered lists agreed. The pilot repeats familiar prompts and does not establish equal retrieval quality on unseen cases. This experiment assumes a sequential caller with a stable checkout during each query. No model, cache or session API ships in the command.
+
+**Hold Alpha 2.** Production files missed the 50/50 target by six and test files missed 40/50 by two. Of the 45 missing exact pairs, 15 lacked a file pair, 20 had both files but lacked at least one offered line, and ten had both lines available but selected incorrectly. Prioritize the 20 within-file misses. Compare the earlier local statement window with syntax choices under a fixed slot budget, retaining the stronger test coverage. Inspect file misses separately, especially Pronto. Keep hybrid routing experimental until independent multi-question sessions establish whether the changed lists lose evidence.

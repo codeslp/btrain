@@ -1,3 +1,4 @@
+import { javascriptChoices } from "./candidates.mjs"
 import { citeBlock, sourceBlock, testBlocks, testBlockAt, pythonBlock } from "./blocks.mjs"
 import { createRequire } from "node:module"
 import { words } from "./search.mjs"
@@ -25,7 +26,7 @@ function windowFor(hit, result) {
 }
 
 // Keep the highest lexical candidates during the existing scan. Never reopen a file.
-export function shortlist(query) {
+export function shortlist(query, collect) {
   if (query.exact || query.phrases.length) return
   const buckets = { source: [], test: [] }
   function consider(hit, result) {
@@ -44,7 +45,7 @@ export function shortlist(query) {
       if (stop()) break
       if (text.split("\n").some(line => line.length > limits.lineChars)) continue
       if (hit.path.endsWith(".py")) {
-        pythonBlock(hit, text, query)
+        pythonBlock(hit, text, query, collect)
         continue
       }
       const parsed = parse(text, hit.path)
@@ -61,10 +62,13 @@ export function shortlist(query) {
         const blocks = testBlocks(nodes, query)
         if (definitions.length) assertionLead(hit, nodes, definitions, query, parsed.code, blocks)
         citeBlock(hit, testBlockAt(blocks, hit.line))
+        if (collect) javascriptChoices(hit, nodes, blocks, parsed.code, query, offset)
       } else {
-        const block = sourceBlock(hit, nodes, parsed.code, query, offset)
+        const groups = collect ? [] : undefined
+        const block = sourceBlock(hit, nodes, parsed.code, query, offset, groups)
         statement(hit, nodes, parsed.code, query, offset)
         citeBlock(hit, block)
+        if (collect) javascriptChoices(hit, nodes, groups, parsed.code, query, offset)
       }
     }
   }
@@ -148,7 +152,21 @@ function statement(hit, nodes, text, query, offset) {
       expr = /Function/.test(action.right.type) ? action.left : action
       role = "write"
     }
-    else if (action?.type === "CallExpression") { expr = action.callee; role = "call" }
+    else if (action?.type === "CallExpression") {
+      expr = action.callee
+      // Only simple arguments with two distinctive terms can move a citation.
+      for (const arg of action.arguments) {
+        if (!["Identifier", "MemberExpression"].includes(arg.type) || arg.end - arg.start > 128) continue
+        const value = text.slice(arg.start, arg.end)
+        if (!/^[\w$.]+$/.test(value)) continue
+        const tokens = new Set(words(value))
+        if (query.terms.filter(t => !name.has(t) && tokens.has(t)).length >= 2) {
+          expr = arg
+          break
+        }
+      }
+      role = "call"
+    }
     if (!expr || node.loc.start.line + offset === hit.line || expr.end - expr.start > 512 || enclosing(entry) !== fn) continue
     // Repeating the declaration name is weaker than matching the requested behavior.
     const lines = text.slice(expr.start, expr.end).split("\n")

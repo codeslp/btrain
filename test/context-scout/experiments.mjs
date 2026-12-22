@@ -38,21 +38,29 @@ function describe(path, lines) {
     terms: new Set(words([path, ...headings].join(" "))), links: new Set() }
 }
 
-// No reuse across snapshots. The caller owns the immutable worktree for one question.
-export function snapshot(repo, scope, observe) {
+export function* inputs(repo, scope) {
   checkStandalone(process.env)
   const scopes = scope.map(scopePath)
   const deadline = Date.now() + limits.timeoutMs
   const { root, files } = inventory(repo, deadline)
   let remaining = limits.totalBytes
-  const map = [], symbols = new Map(), modules = new Map()
   for (const file of files) {
     if (Date.now() >= deadline) throw new Error("Snapshot timed out")
     if (!eligible(file, scopes)) continue
     const result = readText(root, file, limits, remaining)
     remaining -= result.bytes || 0
-    if (!result.text) continue
-    const lines = result.text.split("\n")
+    if (result.text) yield [file, result.text]
+  }
+}
+
+export function snapshot(repo, scope, observe) {
+  return describeInputs(inputs(repo, scope), observe)
+}
+
+export function describeInputs(files, observe) {
+  const map = [], symbols = new Map(), modules = new Map()
+  for (const [file, text] of files) {
+    const lines = text.split("\n")
     const entry = describe(file, lines)
     map.push(entry)
     observe?.(entry, lines)

@@ -4,7 +4,7 @@
 
 **Start with T001–T003 and T013.** Establish a controlled checkout and a failing installed-command test before writing the executable. Alpha 1 exercises a thin vertical slice of the preview. T035 finishes the broader discovery preview. A curator can prepare the frozen comparison separately. Keep all results unscored until the split is frozen. No task authorizes a live provider, paid evaluation, public release or project enrollment.
 
-**Alpha 1.8 · [Usage and pilot report](../docs/context-scout.md) · independent review pending.** Run `./src/context_scout/cli.mjs scout --task "How does btrain recover a failed reviewer?"` from this checkout, or use the installed `context-scout` command from a newly packed copy. Optional flags include `--kind`, repeatable `--criterion`, `--history`, repeated `--profile`, `--mode auto|exact|discover`, `--explain`, `--compact`, `--no-syntax`, `--read-limit`, `--progressive --json`, `--timeout-ms`, `--repo`, repeatable `--scope`, `--limit` and `--json`. Only the scout operation is available. A ranked lead does not verify behavior. T009 and T019 remain open for the broader record and resource contracts. See slice 2h for the new evidence gate.
+**Alpha 1.9 · [Usage and pilot report](../docs/context-scout.md) · independent review pending.** Run `./src/context_scout/cli.mjs scout --task "How does btrain recover a failed reviewer?"` from this checkout, or use the installed `context-scout` command from a newly packed copy. Optional flags include `--kind`, repeatable `--criterion`, `--history`, repeated `--profile`, `--mode auto|exact|discover`, `--explain`, `--compact`, `--no-syntax`, `--read-limit`, `--progressive --json`, `--candidates --json`, `--timeout-ms`, `--repo`, repeatable `--scope`, `--limit` and `--json`. Only the scout operation is available. A ranked lead does not verify behavior. T009 and T019 remain open for the broader record and resource contracts. See slice 2j for the new evidence gate.
 
 ## Review slices and milestones
 
@@ -23,6 +23,7 @@ Use these slices for review. Task IDs remain stable. A partial implementation le
 | 2g | Alpha 1.7 · block selection, bounded evidence and read budget | T188–T195 after 1.6. Keep Alpha 2 on hold. |
 | 2h | Alpha 1.8 · decisive statements, complementary tests and progressive retrieval | T196–T203 after 1.7. Keep Alpha 2 on hold. |
 | 2i | Isolated experiments after 1.8 | T204–T208. No runtime changes or promotion. |
+| 2j | Alpha 1.9 · evidence candidates and disposable investigation maps | T209–T216. Keep Alpha 2 on hold. |
 | 3 | Profiles and terminology | After 2, T016, T020–026, T126. |
 | 4 | Structure and history | After 2, T015, T027–030, T127–128. Run alongside 3 using separate modules. Join for T031–035 and finish deferred preview checks. |
 | 5 | Alpha 2 · implementation, test and coverage discovery | After 3–4, T036, T039–040, T047 briefing and T129. |
@@ -389,3 +390,16 @@ Keep 545b260 and the frozen 9a0a18c5 discovery set fixed. These are development 
 - [ ] T208 Keep activation and Alpha 2 on hold. Require fresh validation before promoting a winning experiment. Record the decision in `docs/context-scout.md`.
 
 [Experiment report](../docs/context-scout.md#offline-experiments-after-alpha-18) covers the path control, map, embeddings, hybrid and fixed-file reranking. T208 and the earlier review gates remain open.
+
+## 23 · Alpha 1.9 standalone comparison
+
+- [x] T209 Independently freeze ten new discovery questions per repository and retain the 25 controls before tuning. Pin reader, key, scorer and snapshots.
+- [x] T210 Collect at most eight distinct locations per shortlisted file across functions, statements, tests and checks. Keep exact, quoted and syntax-off paths and existing read limits.
+- [x] T211 Rank production evidence separately from verification. Preserve successful assertion anchors. Expose location-only candidates on request.
+- [x] T212 Prototype investigation-local hybrid routing with screened local inputs, edit invalidation, close and fallback. Keep it outside the installed command.
+- [x] T213 Exercise multi-question sessions on five repositories and check rebuilds after disposable edits. Include validation costs.
+- [x] T214 Run development, packed install, regression tests and five paired CLI pilots against 1.8.
+- [x] T215 Compare native, 1.8, 1.9 and syntax-off independently. Separate top-five candidate ceilings from selected lines and paired changes.
+- [ ] T216 Hold Alpha 2 pending peer review, 40/40 development, 50/50 production and at least 40/50 test files in five, paired loss review and earlier open gates.
+
+[Alpha 1.9 evidence](../docs/context-scout.md#alpha-19--standalone-five-repository-evaluation) records unchanged selected answers, matched candidate budgets, five paired pilots and edit invalidation. T216 remains open with T208 and earlier gates.

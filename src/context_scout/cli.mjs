@@ -7,7 +7,7 @@ import { compactResult, render } from "./render.mjs"
 const help = `context-scout scout --task "question" [--repo DIR] [--scope PATH]... [--limit 1-20]
   [--kind routine|feature|regression|migration|specification|review]
   [--criterion implementation|verification|callers|specification|history]...
-  [--read-limit 1-10000 | --progressive --json] [--no-syntax] [--history] [--profile generic|javascript|python|specs]...
+  [--read-limit 1-10000 | --progressive --json] [--candidates --json] [--no-syntax] [--history] [--profile generic|javascript|python|specs]...
   [--mode auto|exact|discover] [--explain | --compact] [--timeout-ms 1-15000] [--json]
 
 Search tracked working files in a local Git checkout. Scopes are root-relative.
@@ -25,7 +25,7 @@ async function main(args) {
     history: { type: "boolean" }, profile: { type: "string", multiple: true },
     mode: { type: "string", default: "auto" }, explain: { type: "boolean" },
     "timeout-ms": { type: "string" }, "read-limit": { type: "string" },
-    progressive: { type: "boolean" }, "no-syntax": { type: "boolean" }, compact: { type: "boolean" }, json: { type: "boolean" }, help: { type: "boolean", short: "h" },
+    candidates: { type: "boolean" }, progressive: { type: "boolean" }, "no-syntax": { type: "boolean" }, compact: { type: "boolean" }, json: { type: "boolean" }, help: { type: "boolean", short: "h" },
   } })
   if (values.help) return console.log(help)
   if (!values.task || !/^([1-9]|1[0-9]|20)$/.test(values.limit)) throw new ScoutError(help)
@@ -35,6 +35,7 @@ async function main(args) {
     throw new ScoutError("Use a timeout between 1 and 15000 milliseconds.")
   }
   const readLimit = values["read-limit"] === undefined ? undefined : Number(values["read-limit"])
+  if (values.candidates && !values.json) throw new ScoutError("Use --candidates with --json.")
   if (values.progressive && !values.json) throw new ScoutError("Use --progressive with --json for newline-delimited results.")
   const onPreview = values.progressive ? event => console.log(JSON.stringify(event)) : undefined
   const controller = new AbortController()

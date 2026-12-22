@@ -1,3 +1,4 @@
+import { attach } from "./candidates.mjs"
 import { words } from "./search.mjs"
 
 function overlap(text, query) {
@@ -25,7 +26,7 @@ function choose(blocks, hit) {
   return best
 }
 
-export function sourceBlock(hit, nodes, text, query, offset) {
+export function sourceBlock(hit, nodes, text, query, offset, groups) {
   const blocks = []
   const original = new Set(hit.symbol ? words(hit.symbol) : [])
   const required = query.terms.filter(t => original.has(t))
@@ -42,6 +43,7 @@ export function sourceBlock(hit, nodes, text, query, offset) {
     if (!name || !["Program", "ExportNamedDeclaration", "ExportDefaultDeclaration"].includes(owner?.node.type)) continue
     const start = node.loc.start.line + offset
     const end = node.loc.end.line + offset
+    groups?.push({ owner: node, kind: "function", start, end, score: overlap(name, query) })
     // Only substitute a sibling sharing the original name's query terms.
     const sameBlock = start <= hit.line && hit.line <= end
     if (!sameBlock) {
@@ -67,7 +69,7 @@ export function testBlocks(nodes, query) {
     if (node.type !== "CallExpression" || !["it", "test"].includes(node.callee.name)) continue
     const [title, options] = node.arguments
     if (typeof title?.value !== "string" || options?.properties?.some(p => ["skip", "todo"].includes(p.key?.name))) continue
-    blocks.push({ kind: "test", start: node.loc.start.line, end: node.loc.end.line,
+    blocks.push({ owner: node.arguments.at(-1), kind: "test", start: node.loc.start.line, end: node.loc.end.line,
       score: overlap(title.value, query) })
   }
   return blocks
@@ -78,7 +80,7 @@ export function testBlockAt(blocks, line) {
 }
 
 // Python support is deliberately lexical. Never infer an imported assertion binding.
-export function pythonBlock(hit, text, query) {
+export function pythonBlock(hit, text, query, collect) {
   const lines = text.split("\n")
   const blocks = []
   for (let i = 0; i < lines.length; i++) {
@@ -97,7 +99,16 @@ export function pythonBlock(hit, text, query) {
     i = end - 1
   }
   const block = hit.kind === "test" ? choose(blocks, hit) : blocks.find(b => contains(b, hit.line))
-  if (!block) return
+  if (collect) {
+    for (const b of blocks) {
+      b.rows = [{ line: b.start, role: b.kind, score: 0 }]
+      pythonStatement(hit, b, lines, query, b.rows)
+    }
+  }
+  if (!block) {
+    if (collect) attach(hit, blocks)
+    return
+  }
   if (hit.kind === "test") {
     let best = -1
     for (let line = block.start + 1; line <= block.end; line++) {
@@ -113,13 +124,14 @@ export function pythonBlock(hit, text, query) {
   }
   if (hit.kind === "source") pythonStatement(hit, block, lines, query)
   citeBlock(hit, block)
+  if (collect) attach(hit, blocks)
 }
 
 // Stay inside a lexical Python definition and require evidence beyond its name.
 // Prefer leaving the declaration alone when a multiline string obscures the body.
-function pythonStatement(hit, block, lines, query) {
-  if (hit.basis !== "definition" || hit.line !== block.start || !hit.symbol) return
-  const name = new Set(words(hit.symbol))
+function pythonStatement(hit, block, lines, query, rows) {
+  if (!rows && (hit.basis !== "definition" || hit.line !== block.start || !hit.symbol)) return
+  const name = new Set(rows ? [] : words(hit.symbol))
   const terms = query.terms.filter(term => !name.has(term))
   if (!terms.length) return
   let best, nestedIndent, quote
@@ -146,6 +158,10 @@ function pythonStatement(hit, block, lines, query) {
     const code = body.split("#", 1)[0]
     const guard = /^(?:if|elif|while|case)\b/.test(code)
     let role
+    if (rows && block.kind === "test") {
+      if (/^(?:assert\b|self\.assert\w+\()/.test(code)) rows.push({ line, role: "check", score: 1 + overlap(code, query) })
+      continue
+    }
     if (guard) role = "guard"
     else if (/^return\b/.test(code)) role = "return"
     else if (/^raise\b/.test(code)) role = "throw"
@@ -154,6 +170,10 @@ function pythonStatement(hit, block, lines, query) {
     else continue
     const tokens = new Set(words(code))
     const matched = terms.filter(t => tokens.has(t) || tokens.has(query.aliases.get(t)))
+    if (rows) {
+      rows.push({ line, role, score: 1 + matched.length })
+      continue
+    }
     if (!matched.length) continue
     const score = matched.length * 3 + Number(guard)
     if (!best || score > best.score) best = { line, matched, role, score }
