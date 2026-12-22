@@ -17,18 +17,18 @@ When the repository opts into native advisory checks, run this sequence. It is t
 sequence `pre-handoff` step 5 gives, so writer and reviewer use the same commands:
 
 1. Operator, once, in an unscoped session: `btrain formal doctor`.
-2. Writer, on the final commit: `final=$(git rev-parse HEAD)`. In an unscoped session, run
-   `btrain formal assess --lane <id> --base <Base> --head "$final"` to list the finding IDs.
-   A lane-locked session (`BTRAIN_LANE_LOCKED=1`, as the loop dispatches) cannot run `assess`,
-   and its `show` returns only a summary, so it cannot list finding IDs. Run steps 2 and 3 from
-   an unscoped session as the lane owner, or record the missing decisions as a `--gap`; the
-   needs-review transition still assesses the committed diff (step 4).
-3. Writer, while the lane is `in-progress` (btrain accepts `decide` only from the owner of an
-   `in-progress` lane, and no designated transition leads from `changes-requested` back to
-   `in-progress`; on a fix commit after a change request, record each decision you could not
-   renew as a `--gap`), for each finding ID the assessment reports:
-   `btrain formal decide --lane <id> --contract <finding-id> --action <model|covered|defer|ordinary> --head "$final"`
-   (with `--source` and `--heading` for `model`, and `--reason` and `--revisit` for the others).
+2. Writer, on the final commit: `final=$(git rev-parse HEAD)`. Run
+   `btrain review code --lane <id> --base <Base> --head "$final" --format json` and read
+   `formal.findings`. This also works in a lane-locked session (`BTRAIN_LANE_LOCKED=1`, as the
+   loop dispatches). Do not wait for the operator to ask for a model.
+3. Writer, while the lane is `in-progress` or `changes-requested`, for each finding with
+   `next: "author"`: check every listed file against the committed requirement. For a new
+   consequential behavior, adapt `formal.example` and pipe the structured rules to
+   `btrain formal author --lane <id> --base <full-base-sha> --head "$final" --contract <finding-id> --source <file> --heading <heading>`.
+   Take the full base SHA from `formal.base`. Inspect the model and its controls. For existing
+   coverage, ordinary tests, duplicates or unclear intent, record
+   `btrain formal decide --lane <id> --contract <finding-id> --action <covered|defer|ordinary> --head "$final"`
+   with `--reason` and `--revisit`. Never invent a requirement.
    A decision is valid only on its commit, so repeat steps 2 and 3 after any further commit.
 4. btrain: the transition to needs-review checks the applicable contracts once before dispatch.
 5. Writer: inspect the packet with `btrain formal show --lane <id>`.

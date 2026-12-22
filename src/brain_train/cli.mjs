@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 
 import fs from "node:fs/promises"
-import { runFormal, guidance as formalGuidance } from "./formal/index.mjs"
+import { runFormal, guidance as formalGuidance, preflightPlan } from "./formal/index.mjs"
+import { planSummary, writerInput } from "./formal/writer.mjs"
 import { realpathSync } from "node:fs"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
@@ -153,6 +154,7 @@ Usage:
   btrain formal doctor|init [--mode advisory|off] [--apply] [--json]             Inspect or opt into clone-local advisory checks
   btrain formal scan|assess|check|show [--lane <id>] [--base <ref>] [--head <ref>] [--contract <id>] [--json]
   btrain formal decide|draft --lane <id> --contract <id> --head <sha>           Reconfirm on the final review commit
+  btrain formal author --lane <id> --contract <finding> --base <sha> --head <sha> --source <file> --heading <title>   Stage writer JSON from stdin
   btrain formal decide --action model --source <file> --heading <title> [--machine <file>]  Confirm a committed machine
   btrain formal check --contract <id> [--budget-ms <ms>] [--probe-sha <digest>] [--fresh]
   btrain formal migrate [--pilot-runtime git-venv] [--head <sha> --hook-sha <hash> --candidate-sha <hash> --probe-sha <hash> | --rollback] [--apply]
@@ -2210,11 +2212,12 @@ async function run() {
       throw Error("Formal command outside repository scope.")
     }
     // runFormal checks the current owner and status again before authoring.
-    const author = process.env.BTRAIN_PEER_REVIEW !== "1" && ["decide", "draft"].includes(rest[0])
+    const author = process.env.BTRAIN_PEER_REVIEW !== "1" && ["decide", "draft", "author"].includes(rest[0])
     if (scoped && ((!author && rest[0] !== "show") || !options.lane || options.lane !== process.env.BTRAIN_LANE)) {
       throw Error("Scoped sessions can inspect their own lane. Only active writers can author drafts.")
     }
     const lane = options.lane ? (await checkHandoff(root, { laneId: options.lane })).current : undefined
+    if (rest[0] === "author") options.input = await writerInput(process.stdin)
     const controller = new AbortController()
     const cancel = () => controller.abort()
     if (rest[0] === "check") process.on("SIGINT", cancel)
@@ -2748,10 +2751,23 @@ async function run() {
 
     if (subcommand === "code") {
       const result = await reviewCode(repoRoot, { base: options.base, head: options.head, lane: options.lane })
+      if (options.lane && options.base && process.env.BTRAIN_PEER_REVIEW !== "1") {
+        try {
+          const config = await readProjectConfig(repoRoot)
+          const { current } = await checkHandoff(repoRoot, { laneId: options.lane })
+          const plan = await preflightPlan(repoRoot, config, options.lane, current,
+            detectCurrentAgent(config).agentName, options.base, options.head)
+          if (plan) result.formal = plan
+        } catch {
+          // Advisory planning must never change the code-review exit status.
+          console.error("Formal planning unavailable. Check the written rules before review.")
+        }
+      }
       if (options.format === "json") {
         console.log(JSON.stringify(result, null, 2))
       } else {
         console.log(formatReviewCodeSummary(result))
+        if (result.formal) console.log(planSummary(result.formal))
       }
       if (result.summary.hard > 0) {
         process.exitCode = 2

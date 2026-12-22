@@ -907,6 +907,7 @@ export async function assignBackupReviewer(repoRoot, { laneId = "", reviewer = "
  * policy; a writer's turn is untouched.
  */
 export function dispatchPromptFor(loopPrompt, { laneId = "", status = "", reviewHead, reviewBase, formal = "" } = {}) {
+  if (["in-progress", "changes-requested"].includes(status) && formal) return [loopPrompt, formal].join("\n")
   if (status !== "needs-review") return loopPrompt
   const prompt = [buildReviewerDispatchPrompt(loopPrompt, { laneId }), formal].filter(Boolean).join("\n")
   if (!reviewHead || !reviewBase) return prompt

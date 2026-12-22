@@ -22,9 +22,31 @@ Use committed revisions. Assessment considers both sides of a change, declared d
 
 Commands emit JSON. Add `--json` for compact output. Scan, assess and check can exit 1 for reviewable findings, including a successful model with remaining review work. Read the result before interpreting the exit code.
 
+## Let the writer find and model risks
+
+With advisory mode on, the operator does not have to ask for a model. btrain gives the active writer the instructions at these points.
+
+1. **Claim and dispatch.** When the task text shows a paired risk signal, `btrain handoff` and the writer's prompt tell the writer to write the structured rules. Other tasks get only a reminder to run the check in step 2.
+2. **Before handoff.** `btrain review code --lane <id> --base <base> --head HEAD` also assesses the committed diff. This finds risks that the task description did not mention. Use `--format json` to get the finding IDs, the affected files, an example machine and the exact command.
+3. **Review.** The peer sees the status of each writer draft and the number of open decisions.
+
+The writer adapts the example to a committed requirement and pipes one schemaVersion 2 object to the command.
+
+```sh
+btrain formal author --lane a --contract <finding> --base <sha> --head <sha> --source rules.md --heading Publication < machine.json
+```
+
+Use the full commit SHAs from the plan. The machine and the TLC results stay in private Git storage, so the command changes no tracked file. The rule source must be committed. If the intent is missing or conflicts, the writer records the question with `formal decide --action defer`. The writer also uses `decide` for ordinary tests, existing coverage and duplicates. The writer must never invent a requirement.
+
+The plan ignores risk wording in test files. It gives one finding for each question and lists up to five affected files, with a total when there are more. Check every affected file and give each distinct behavior its own rule in the same machine. A decision is valid only for its commit, so the owner authors or decides again after each fix commit. This also works while the lane is `changes-requested`. If an interruption leaves a draft without its decision, run the same command with the same input to finish. If a staged draft is wrong or was edited, replace it with an explicit `decide`.
+
+If btrain cannot detect the current agent, the plan still appears and asks for `BTRAIN_AGENT`. Authoring always requires the lane owner. Peer review sessions cannot author.
+
+The signals are heuristics. A missing finding does not establish safety. A writer draft shows only that the rule and its faulty variants behave as modeled. The implementation stays unverified, the draft approves nothing, and a finding never changes the exit status of `review code`.
+
 ## Start with intent
 
-A dispatched writer can use decide and draft on its own active lane. Use an unscoped operator session for import, activation and explicit checking. The active owner can record the decision for a finding ID. Use a unique Markdown heading in a committed source. Resolve conflicting requirements before confirming intent. For a two-worker lease where only the current holder may acknowledge, use the following example.
+A dispatched writer can use author, decide and draft on its own `in-progress` or `changes-requested` lane. Use an unscoped operator session for import, activation and explicit checking. The active owner can record the decision for a finding ID. Use a unique Markdown heading in a committed source. Resolve conflicting requirements before confirming intent. For a two-worker lease where only the current holder may acknowledge, use the following example.
 
 ```sh
 btrain formal decide --lane a --contract Lease --action model --source rules.md --heading Ownership --head HEAD

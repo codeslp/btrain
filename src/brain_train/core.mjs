@@ -11043,7 +11043,7 @@ async function runLoop({
     const before = current
     const beforeFingerprint = serializeCurrentState(before)
     const roundPrompt = (await import("./local_review.mjs"))
-      .dispatchPromptFor(loopPrompt, { ...before, laneId, formal: before.status === "needs-review" ? await (await import("./formal/index.mjs")).guidance(repoRoot, config, laneId, before) : "" })
+      .dispatchPromptFor(loopPrompt, { ...before, laneId, formal: ["in-progress", "changes-requested", "needs-review"].includes(before.status) ? await (await import("./formal/index.mjs")).guidance(repoRoot, config, laneId, before) : "" })
     const runner = resolveLoopRunner(agentName, config, repoRoot, {
       prompt: roundPrompt,
       permissionPhase: dispatchedReview ? "read" : getLoopRunnerPermissionPhase(before),

@@ -139,11 +139,12 @@ describe("pre-handoff checks the lane the way needs-review does", () => {
 describe("pre-handoff and speckit-formal share one formal-advisory sequence", () => {
   const steps = [
     "`btrain formal doctor`",
-    "`btrain formal assess --lane <id> --base <Base> --head \"$final\"`",
-    "A lane-locked session (`BTRAIN_LANE_LOCKED=1`, as the loop dispatches) cannot run `assess`",
-    "Run steps 2 and 3 from an unscoped session as the lane owner, or record the missing decisions as a `--gap`",
-    "btrain accepts `decide` only from the owner of an `in-progress` lane, and no designated transition leads from `changes-requested` back to `in-progress`",
-    "`btrain formal decide --lane <id> --contract <finding-id> --action <model|covered|defer|ordinary> --head \"$final\"`",
+    "`btrain review code --lane <id> --base <Base> --head \"$final\" --format json`",
+    "This also works in a lane-locked session (`BTRAIN_LANE_LOCKED=1`, as the loop dispatches)",
+    "while the lane is `in-progress` or `changes-requested`",
+    "`btrain formal author --lane <id> --base <full-base-sha> --head \"$final\" --contract <finding-id> --source <file> --heading <heading>`",
+    "`btrain formal decide --lane <id> --contract <finding-id> --action <covered|defer|ordinary> --head \"$final\"`",
+    "Never invent a requirement.",
     "`btrain formal show --lane <id>`",
     "Reviewer only: read `btrain formal show --lane <id>` before the verdict. A scoped review session gets only the status, digest, head and summary",
     "ask the writer or operator for the source, bounds, control witness and implementation observations",
