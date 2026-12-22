@@ -26,6 +26,11 @@ alternatives + suggested next skill. RCA is read-only — it does not edit produ
 
 ## Soft dependency
 
+**Local receipt first** · When the repo's `context_scout` feature is on and you hold a lane, run
+`btrain review context --lane <id> --local` and reuse what still applies. When the `unblocked`
+feature is off (`btrain features list`), do not call, install or enable its helper. Continue with
+local sources and record what they cannot answer as a context gap.
+
 Calls `.claude/scripts/unblocked-context.sh` (introduced in PR for the helper). If that
 script is missing, the workflow degrades to "ask the user for the missing context"
 rather than failing — but the skill is meaningfully weaker without it.

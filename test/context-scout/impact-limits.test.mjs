@@ -125,3 +125,14 @@ test("co-change returns three live permitted leads from the latest 200 commits",
   // The two joint commits with old.mjs are now outside the window.
   assert.deepEqual(together(await impact({ repo: f.repo, file: "s.mjs", coChange: true })), [])
 })
+
+test("staged reads charge an edited file once", async t => {
+  const big = "// " + "x".repeat(1900 * 1024) + "\n"
+  const f = setup(t, { "a.mjs": load, "z.mjs": use, ...many(9, i => ["b" + i + ".mjs", big + "// " + i]) })
+  edit(f)
+  f.git("add", "a.mjs")
+  // 17 MiB staged plus 17 MiB of discarded working copies.
+  for (let i = 0; i < 9; i++) f.write("b" + i + ".mjs", big + "// edited " + i)
+  const report = await impact({ repo: f.repo, staged: true })
+  assert.deepEqual([report.gaps, row(report, "z.mjs")?.basis], [[], "direct"])
+})

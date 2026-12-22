@@ -26,6 +26,12 @@ Produce code that is readable, explicit, maintainable, and easier to test throug
    - **Prior implementation context**: invoke `context-scout` at `targeted` tier before
      adding or reshaping abstractions, then search for existing helpers, rejected refactors,
      and code patterns in nearby repos:
+
+     **Local receipt first** · When the repo's `context_scout` feature is on and you hold a lane, run
+     `btrain review context --lane <id> --local` and reuse what still applies. When the `unblocked`
+     feature is off (`btrain features list`), do not call, install or enable its helper. Continue with
+     local sources and record what they cannot answer as a context gap.
+
      ```bash
      .claude/scripts/unblocked-context.sh search-code \
        "<changed modules> helper abstraction adapter pattern" --limit 8
