@@ -406,8 +406,32 @@ function pythonic(s, file) {
 
 const controls = set("if for while switch with")
 
+// Ranges where a Python parameter or local assignment hides a module-level name.
+function pythonShadows(s, scopes, spots) {
+  const { t, up } = s
+  const found = [], bindings = new Set()
+  let steps = 0
+  for (const i of spots) {
+    // The innermost function decides. Scopes are listed in source order.
+    let scope
+    for (const row of scopes) {
+      if (row.from > i || ++steps > 2e6) break
+      if (i < row.to) scope = row
+    }
+    if (!scope) continue
+    const last = t[i - 1]
+    const parameter = up[i] === scope.open && ["(", ",", "*"].includes(last)
+    const startsLine = s.line[i - 1] < s.line[i]
+    const assigned = up[i] < 0 && ((t[i + 1] === "=" && startsLine) || last === "for" || last === "as")
+    if (!parameter && !assigned) continue
+    bindings.add(i)
+    found.push([scope.from, scope.to])
+  }
+  return { found, bindings }
+}
+
 // Ranges where a nested declaration or parameter hides a module-level name.
-function shadows(s, facts, spots) {
+function scriptShadows(s, spots) {
   const { t, mate, up } = s
   const found = [], bindings = new Set()
   const block = i => { let b = up[i]; while (b >= 0 && t[b] !== "{") b = up[b]; return b < 0 ? null : [b, mate[b] < 0 ? t.length : mate[b]] }
@@ -426,20 +450,6 @@ function shadows(s, facts, spots) {
       }
     }
     return i < t.length ? ends[i] : t.length
-  }
-  if (facts.scopes) {
-    let steps = 0
-    for (const i of spots) {
-      // The innermost function decides. Scopes are listed in source order.
-      let scope
-      for (const row of facts.scopes) { if (row.from > i || ++steps > 2e6) break; if (i < row.to) scope = row }
-      const parameter = scope && up[i] === scope.open && ["(", ",", "*"].includes(t[i - 1])
-      const assigned = scope && !(up[i] >= 0) && ((t[i + 1] === "=" && s.line[i - 1] < s.line[i]) || (t[i - 1] === "for" || t[i - 1] === "as"))
-      if (!parameter && !assigned) continue
-      bindings.add(i)
-      found.push([scope.from, scope.to])
-    }
-    return { found, bindings }
   }
   for (const i of spots) {
     const last = t[i - 1], next = t[i + 1]
@@ -505,7 +515,7 @@ export function analyze(text, file) {
   // Uses of a module-level name, excluding members, keys, imports and shadowed scopes.
   function references(name) {
     const all = spots(name).filter(i => !facts.skip[i] && !property(i))
-    const { found, bindings } = shadows(s, facts, all)
+    const { found, bindings } = py ? pythonShadows(s, facts.scopes, all) : scriptShadows(s, all)
     found.sort((a, b) => a[0] - b[0])
     let at = 0, until = -1
     return all.filter(i => {
@@ -525,7 +535,6 @@ export function analyze(text, file) {
     while (low < high) { const mid = (low + high) >> 1; if (tops[mid].from <= i) low = mid + 1; else high = mid }
     const found = []
     for (let k = low - 1; k >= 0 && tops[k].from >= tops[low - 1].from; k--) if (i < tops[k].to) found.push(tops[k])
-    // Entries of one exported object can sit beside its other rows.
     return found
   }
   const codeLines = new Set()

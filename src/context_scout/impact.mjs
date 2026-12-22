@@ -20,6 +20,16 @@ const weak = relation => Number(/^(?:imports|names path|matching)/.test(relation
 const strongest = (a, b) => order[a.basis] - order[b.basis] || a.hops - b.hops || Number(!!b.removed) - Number(!!a.removed) || weak(a.relation) - weak(b.relation)
 const compare = (a, b) => (a < b ? -1 : a > b ? 1 : 0)
 
+// Yield to the event loop every 20 ms so that cancellation can arrive.
+function pacer() {
+  let next = performance.now() + 20
+  return async function pause() {
+    if (performance.now() < next) return
+    await yieldTurn()
+    next = performance.now() + 20
+  }
+}
+
 // Read permitted tracked text once. In staged mode replace edited files with index blobs.
 async function corpus(tree, scopes, staged, limit, gaps, counts) {
   const weight = file => ({ source: isCode(file) ? 0 : 2, test: 0, documentation: 1 })[category(file)]
@@ -29,13 +39,13 @@ async function corpus(tree, scopes, staged, limit, gaps, counts) {
     else return true
   }).sort((a, b) => weight(a) - weight(b))
   const texts = new Map(), edited = []
-  let next = performance.now() + 20
+  const pause = pacer()
   function keep(file, text) {
     counts.scanned++
     texts.set(file, text.replaceAll("\r\n", "\n"))
   }
   for (const file of files) {
-    if (performance.now() >= next) { await yieldTurn(); next = performance.now() + 20 }
+    await pause()
     if (limit.stop()) break
     const data = readText(tree.root, file, limits, limits.totalBytes - counts.bytes)
     counts.bytes += data.bytes ?? 0
@@ -93,8 +103,7 @@ async function traverse(files, tree, texts, facts, add, unresolved, limit, gaps)
   const resolve = resolver(known)
   const seeds = new Set(files.flatMap(f => [f.path, f.oldPath].filter(Boolean)))
   const cache = new Map()
-  let next = performance.now() + 20
-  const pause = async () => { if (performance.now() >= next) { await yieldTurn(); next = performance.now() + 20 } }
+  const pause = pacer()
   async function incoming(path) {
     if (cache.has(path)) return cache.get(path)
     const found = [], possible = namesModule(path)
@@ -373,6 +382,32 @@ function graph(leads, texts, files, head, add, gaps) {
   }
 }
 
+// Order each group and number its findings. Totals count targets beyond the limit.
+function present(found, valid, limit) {
+  const totals = {}, findings = []
+  // Every step must still hold, not only the last one.
+  for (const [key, row] of found) {
+    row.explanations = row.explanations.filter(e => e.chain.every(step => valid(step.at.replace(/:\d+$/, ""))))
+    if (!row.explanations.length) { found.delete(key); continue }
+    // The strongest explanation supplies the citation and basis of its finding.
+    row.explanations.sort(strongest)
+    const { basis, hops, line } = row.explanations[0]
+    Object.assign(row, { basis, hops, ...(line && { line }) })
+  }
+  const flagged = row => Number(row.explanations.some(e => e.removed))
+  for (const group of groups) {
+    const rows = [...found.values()].filter(row => row.group === group && valid(row.path)).sort((a, b) =>
+      order[a.basis] - order[b.basis] || a.hops - b.hops || flagged(b) - flagged(a) ||
+      b.explanations.length - a.explanations.length || compare(a.path ?? a.sha, b.path ?? b.sha))
+    totals[group] = rows.length
+    rows.slice(0, limit).forEach((row, i) => {
+      const more = row.explanations.length - maxExplanations
+      findings.push({ id: group[0] + (i + 1), ...row, explanations: row.explanations.slice(0, maxExplanations), ...(more > 0 && { moreExplanations: more }) })
+    })
+  }
+  return { totals, findings }
+}
+
 export async function impact({ repo = ".", base, staged = false, file, scope = [], limit = 10, signal,
   timeoutMs = limits.timeoutMs, leads = [], coChange = false, beforeRevalidate }) {
   checkStandalone(process.env)
@@ -465,7 +500,8 @@ export async function impact({ repo = ".", base, staged = false, file, scope = [
   // Drop a target edited after it was read. Its line can no longer be trusted.
   const fresh = new Map()
   function valid(path) {
-    if (staged || !path) return true
+    // A commit or an unread path has no working text to compare.
+    if (staged || !texts.has(path)) return true
     if (!fresh.has(path)) {
       const now = readText(tree.root, path, limits, limits.fileBytes).text?.replaceAll("\r\n", "\n")
       fresh.set(path, now === texts.get(path))
@@ -473,29 +509,7 @@ export async function impact({ repo = ".", base, staged = false, file, scope = [
     }
     return fresh.get(path)
   }
-  const totals = {}, findings = []
-  // Every step must still hold, not only the last one.
-  for (const [key, row] of found) {
-    row.explanations = row.explanations.filter(e => e.chain.every(step => { const path = step.at.replace(/:\d+$/, ""); return !texts.has(path) || valid(path) }))
-    if (!row.explanations.length) found.delete(key)
-  }
-  // The strongest explanation supplies the citation and basis of its finding.
-  for (const row of found.values()) {
-    row.explanations.sort(strongest)
-    const { basis, hops, line } = row.explanations[0]
-    Object.assign(row, { basis, hops, ...(line && { line }) })
-  }
-  for (const group of groups) {
-    const rows = [...found.values()].filter(row => row.group === group && valid(row.path)).sort((a, b) =>
-      order[a.basis] - order[b.basis] || a.hops - b.hops || Number(!!b.explanations.some(e => e.removed)) - Number(!!a.explanations.some(e => e.removed)) ||
-      b.explanations.length - a.explanations.length || compare(a.path ?? a.sha, b.path ?? b.sha))
-    totals[group] = rows.length
-    for (const row of rows.slice(0, limit)) {
-      const { explanations } = row
-      findings.push({ id: group[0] + (findings.filter(f => f.group === group).length + 1), ...row, explanations: explanations.slice(0, maxExplanations),
-        ...(explanations.length > maxExplanations && { moreExplanations: explanations.length - maxExplanations }) })
-    }
-  }
+  const { totals, findings } = present(found, valid, limit)
   const edges = unresolved.filter(edge => valid(edge.path)).sort((a, b) => compare(a.path, b.path) || a.line - b.line)
   const outcome = gaps.size ? "partial" : findings.length ? "analyzed" : "no-observed-links"
   return report(outcome, { ...shown, totals, findings, unresolved: { count: edges.length, edges: edges.slice(0, limit) } })
