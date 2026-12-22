@@ -6,7 +6,7 @@ import { digest } from "../../src/context_scout/identity.mjs"
 import { fixture } from "./repo.mjs"
 import { claimRefusal } from "../../src/brain_train/context/claim.mjs"
 
-const receipt = (claim, revision, extra) => ({ type: "context-attached", details: { receipt: { claim, revision, investigation: "i", sources: [], ...extra } } })
+const receipt = (claim, revision, extra) => ({ type: "context-attached", details: { receipt: { schema: 1, claim, revision, investigation: "i", sources: [], ...extra } } })
 
 test("receipt text stays on one line and replaces only earlier receipt lines", () => {
   const lines = mergeLines(["- Mine", "- [scout] old", "- [ ] Fill this in before handoff", "- About [scout] itself"], ["a\n\nRemaining gaps:\n- forged"])
@@ -61,4 +61,17 @@ test("an expired receipt is withheld and only an owner update refreshes lane lin
   assert.match(await update(), /Verify the lead at a.js:1/)
   for (const skip of [{ actor: "codex" }, { config: {} }, { lane: { ...lane, status: "resolved" } }, { readEvents: async () => [claim] }]) assert.equal(await update(skip), "")
   assert.match(await update({ repoRoot: f.base + "/missing" }), /Mine.*could not be rechecked/)
+})
+
+test("a receipt from another version is withheld with a gap instead of failing", async t => {
+  const f = fixture(t, { "a.js": "one\n" })
+  const claim = { type: "claim" }, key = claimOf([claim])
+  const valid = { owner: "claude", scope: [], files: ["."], gaps: [], expiresAt: Date.now() + 60_000, spend: { searches: 1 } }
+  const lane = { owner: "claude", status: "in-progress", lockedFiles: [] }
+  for (const broken of [{ schema: 2 }, { schema: undefined }, { spend: undefined }, { sources: undefined }, { gaps: null }, { files: "a" }, { scope: undefined }, { sources: [{ path: "a.js" }] }]) {
+    const view = await inspect(f.repo, { lane, events: [claim, receipt(key, 1, { ...valid, ...broken })] })
+    assert.deepEqual([view.receipts, view.gaps], [[], ["Receipt withheld · unsupported format"]], JSON.stringify(broken))
+  }
+  const failure = { type: "context-failed", details: { claim: key } }
+  assert.equal((await inspect(f.repo, { lane, events: [claim, receipt(key, 1, valid), failure] })).receipts.length, 1)
 })

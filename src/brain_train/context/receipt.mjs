@@ -6,6 +6,7 @@ export const ATTACHED = "context-attached"
 export const FAILED = "context-failed"
 export const MARK = "[scout]"
 const maxLines = 6
+const schema = 1
 
 export const sameAgent = (a, b) => Boolean(a) && String(a).toLowerCase() === String(b).toLowerCase()
 
@@ -17,12 +18,18 @@ export const claimOf = events => {
 export function buildReceipt(report, { claim, owner, investigation, question, files }) {
   const revisions = new Map(report.audit.map(item => [item.id, item.origin.revision]))
   return {
-    schema: 1, claim, owner, investigation, question, files,
+    schema, claim, owner, investigation, question, files,
     revision: report.revision, tier: report.tier, expiresAt: report.expiresAt, scope: report.scope, spend: report.spend,
     criteria: report.criteria.map(({ id }) => id),
     sources: report.sources.map(({ id, path, line, kind, keys }) => ({ id, path, line, kind, keys, hash: revisions.get(id) })),
     gaps: report.gaps,
   }
+}
+
+export function supported(receipt) {
+  return receipt.schema === schema && Boolean(receipt.spend) &&
+    [receipt.sources, receipt.gaps, receipt.files, receipt.scope].every(Array.isArray) &&
+    receipt.sources.every(source => Array.isArray(source?.keys))
 }
 
 // The newest revision of each investigation attached to the current claim.
@@ -32,7 +39,7 @@ export function receiptsFor(events, claim) {
     if (type === ATTACHED && details?.receipt?.claim === claim) {
       latest.set(details.receipt.investigation, { ...details.receipt, failed: [] })
     } else if (type === FAILED && details?.claim === claim) {
-      for (const receipt of latest.values()) receipt.failed.push(...details.paths)
+      for (const receipt of latest.values()) receipt.failed.push(...(details.paths ?? []))
     }
   }
   return [...latest.values()]
