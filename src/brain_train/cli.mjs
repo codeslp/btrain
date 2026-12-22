@@ -2779,9 +2779,9 @@ async function run() {
           const plan = await preflightPlan(repoRoot, config, options.lane, current,
             detectCurrentAgent(config).agentName, options.base, options.head)
           if (plan) result.formal = plan
-        } catch {
+        } catch (error) {
           // Advisory planning must never change the code-review exit status.
-          console.error("Formal planning unavailable. Check the written rules before review.")
+          console.error(`Formal planning unavailable (${error.message}). Check the written rules before review.`)
         }
       }
       if (options.format === "json") {
