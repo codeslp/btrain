@@ -92,47 +92,76 @@ it("refuses conflicting, unsafe, unbounded, vacuous or misspelled input", () => 
   }
 })
 
-it("checks each identity and required field independently", () => {
-  const reject = (part, message) => assert.throws(() => machineDraft({ ...publish, ...part }), message)
-  reject({ actors: [...publish.actors, "author"] }, /bounded/)
-  for (const name of ["bounds", "assumptions", "exclusions"]) reject({ [name]: undefined }, /bounded/)
-  reject({ variables: { ...publish.variables, sent: [false, true, true] } }, /Invalid finite domain/)
-  reject({ actions: [...publish.actions, { ...publish.actions[0] }] }, /Invalid action/)
-  const [first, second] = publish.rules
-  reject({ rules: [first, { ...second, id: first.id }] }, /Invalid safety rule/)
-  reject({ rules: [{ ...first, observation: undefined }, second] }, /Invalid safety rule/)
-})
+function rejects(name, part, message) {
+  it(name, () => assert.throws(() => machineDraft({ ...publish, ...part }), message))
+}
 
-it("accepts exactly 16 variables, 64 actions and 12 independent rules", () => {
-  const make = (variableCount, actionCount, ruleCount) => {
-    const names = Array.from({ length: variableCount }, (_, i) => "flag" + i)
-    const input = {
-      ...publish,
-      variables: Object.fromEntries(names.map((k) => [k, [false, true]])),
-      initial: Object.fromEntries(names.map((k) => [k, false])),
-      actions: Array.from({ length: actionCount }, (_, i) => ({
-        id: "step" + i,
-        actor: "author",
-        when: {},
-        set: { flag0: false },
-      })),
-      rules: Array.from({ length: ruleCount }, (_, i) => ({
-        id: "protect" + i,
-        action: "step" + i,
-        observation: "Remains unset",
-        forbidden: { [names[i]]: true },
-        fault: { [names[i]]: true },
-      })),
-    }
-    return machineDraft(input)
+// M1. The missing actor case did not cover duplicates.
+rejects("M1 duplicate actor", { actors: [...publish.actors, "author"] }, /bounded/)
+// M5. A conflict failed before missing bounds mattered.
+rejects("M5 missing bounds", { bounds: undefined }, /bounded/)
+// M6. Every fixture supplied assumptions.
+rejects("M6 missing assumptions", { assumptions: undefined }, /bounded/)
+// M7. Every fixture listed exclusions.
+rejects("M7 missing exclusions", { exclusions: undefined }, /bounded/)
+// M8. Adding a new variable without an initial value masked its duplicate domain.
+rejects(
+  "M8 duplicate domain",
+  { variables: { ...publish.variables, sent: [false, true, true] } },
+  /Invalid finite domain/,
+)
+// M10. The previous action error was an unreachable guard.
+rejects("M10 duplicate action", { actions: [...publish.actions, { ...publish.actions[0] }] }, /Invalid action/)
+const [approval, retention] = publish.rules
+// M11. Two valid rules can have the same label.
+rejects("M11 duplicate rule", { rules: [approval, { ...retention, id: approval.id }] }, /Invalid safety rule/)
+// M12. The observation was present even in invalid examples.
+rejects(
+  "M12 missing observation",
+  { rules: [{ ...approval, observation: undefined }, retention] },
+  /Invalid safety rule/,
+)
+
+const make = (variableCount, actionCount, ruleCount) => {
+  const names = Array.from({ length: variableCount }, (_, i) => "flag" + i)
+  const input = {
+    ...publish,
+    variables: Object.fromEntries(names.map((k) => [k, [false, true]])),
+    initial: Object.fromEntries(names.map((k) => [k, false])),
+    actions: Array.from({ length: actionCount }, (_, i) => ({
+      id: "step" + i,
+      actor: "author",
+      when: {},
+      set: { flag0: false },
+    })),
+    rules: Array.from({ length: ruleCount }, (_, i) => ({
+      id: "protect" + i,
+      action: "step" + i,
+      observation: "Remains unset",
+      forbidden: { [names[i]]: true },
+      fault: { [names[i]]: true },
+    })),
   }
+  return machineDraft(input)
+}
+it("accepts exactly 16 variables, 64 actions and 12 independent rules", () => {
   assert.equal(make(16, 64, 12).controls.length, 12)
+})
+// M2. Extra variables previously lacked initial values.
+it("M2 rejects 17 variables", () => {
   assert.throws(() => make(17, 64, 12), /bounded/)
+})
+// M3. Extra actions must all be reachable.
+it("M3 rejects 65 actions", () => {
   assert.throws(() => make(16, 65, 12), /bounded/)
+})
+// M4. Repeated controls can also fail the isolation check.
+it("M4 rejects 13 independent rules", () => {
   assert.throws(() => make(16, 64, 13), /bounded/)
 })
 
-it("requires a fault that violates only its intended invariant", () => {
+// M15. Single-rule failures did not exercise overlap.
+it("M15 requires a fault that violates only its intended invariant", () => {
   const [first, second] = publish.rules
   const overlapping = { ...second, forbidden: { archived: true, approved: false }, fault: { approved: false } }
   // After archive, clearing approval violates both retention and approval.
@@ -142,7 +171,8 @@ it("requires a fault that violates only its intended invariant", () => {
   )
 })
 
-it("refuses state explosion without dropping actions or shrinking bounds", () => {
+// M13. A 512-state machine failed at either cutoff.
+it("M13 refuses state explosion without dropping actions or shrinking bounds", () => {
   const variables = {},
     initial = {},
     actions = []
