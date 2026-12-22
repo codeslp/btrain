@@ -29,6 +29,8 @@ const assignment =
   "Write the structured rules for each new consequential behavior from a committed requirement. Check existing contracts first. Use the current writer, no external service. If intent is missing or conflicting, record the specific question and defer. Never invent policy."
 const authoringSteps =
   "For each distinct rule, adapt the example and pipe one JSON object on stdin. Replace placeholders with its committed Markdown source and heading. Use the corresponding finding ID. A finding can name several files. Check each one, and give each distinct behavior its own rule in the same machine. Review the model and controls. For duplicates, existing coverage, ordinary tests or unresolved intent, record a reason and revisit condition with btrain formal decide."
+const editedDraft =
+  "A writer draft changed after it was recorded, so formal author will not replace it. Keep any edits you need, then record a decision with btrain formal decide."
 const maxFiles = 5
 
 const actionable = (f) => ["candidate", "semantic"].includes(f.kind) && !f.decision
@@ -52,6 +54,7 @@ export function planningInstruction(findings, id) {
 function nextStep(finding) {
   if (finding.proposal) return "inspect"
   if (finding.decision) return "recorded"
+  if (finding.draftChanged) return "decide"
   if (actionable(finding)) return "author"
   return finding.kind === "revalidate" ? "revalidate" : "clarify"
 }
@@ -70,6 +73,17 @@ export function writerPlan(assessment, id) {
       next: nextStep(f),
     }))
   const plan = { base, head, findings: items }
+  const changed = items.find((item) => item.next === "decide")
+  if (changed && head) {
+    plan.decide =
+      "btrain formal decide" +
+      laneFlag(id) +
+      " --contract " +
+      changed.id +
+      " --head " +
+      head +
+      " --action <action:covered|defer|ordinary> --reason <reason> --revisit <when>"
+  }
   const first = items.find((item) => item.next === "author")
   if (first && base && head) {
     plan.example = example
@@ -98,6 +112,7 @@ export function planSummary(plan) {
   if (!plan) return ""
   const parts = ["Formal advisory", ...plan.findings.map(findingLine)]
   if (plan.identity) parts.push(plan.identity)
+  if (plan.decide) parts.push(editedDraft + " " + plan.decide)
   if (plan.command) parts.push(assignment, "Rerun review code with --format json for the schema and command.")
   return parts.join(" | ")
 }
