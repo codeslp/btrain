@@ -1254,7 +1254,7 @@ describe("reviewer dispatch policy text", () => {
 
   it("keeps the ban in a single-lane repository, with no lane argument", () => {
     const prompt = buildReviewerDispatchPrompt("bth")
-    assert.match(prompt, /`btrain handoff resolve`/)
+    assert.match(prompt, /`btrain handoff resolve --summary "\.\.\."`/)
     assert.doesNotMatch(prompt, /--lane/)
   })
 })

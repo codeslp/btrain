@@ -1058,7 +1058,7 @@ function runnerExitEvidence({ agent, executable, result }) {
 async function dispatchCandidate(candidate, candidateLane, { laneId, runners, onEvent, repoRoot, config }) {
   const formal = await (await import("./formal/index.mjs")).guidance(repoRoot, config, laneId, candidateLane)
   const runner = runners.resolve(candidate, {
-    prompt: [buildReviewerDispatchPrompt(runners.loopPrompt, { laneId }), formal].filter(Boolean).join("\n"),
+    prompt: dispatchPromptFor(runners.loopPrompt, { ...candidateLane, laneId, status: "needs-review", formal }),
     permissionPhase: runners.permissionPhase({ ...candidateLane, status: "needs-review" }),
     peerReview: true,
   })
