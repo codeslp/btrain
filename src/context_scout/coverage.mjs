@@ -52,7 +52,7 @@ export function coverage({ task, observations, current, now, scanComplete = true
   if (new Set(sources.map(source => source.id)).size !== sources.length) throw new ScoutError("Duplicate observation")
   const groups = new Map(), conflicts = new Set(), partial = new Set()
   const contrary = [], stale = new Set(), gaps = []
-  for (const source of sources) {
+  for (const [rank, source] of sources.entries()) {
     const keys = []
     if (source.contradicts.length) contrary.push(source.id)
     for (const criterion of criteria) {
@@ -71,9 +71,10 @@ export function coverage({ task, observations, current, now, scanComplete = true
     const group = JSON.stringify([source.origin.id, source.origin.revision])
     if (!groups.has(group)) groups.set(group, [])
     const rows = groups.get(group)
-    if (!rows.some(row => keys.every(key => row.keys.includes(key)))) rows.push({ id: source.id, keys })
+    if (!rows.some(row => keys.every(key => row.keys.includes(key)))) rows.push({ id: source.id, keys, rank })
   }
-  const rows = [...groups.values()].slice(0, maxGroups).flat()
+  // Limit origins first, then restore input order across interleaved groups.
+  const rows = [...groups.values()].slice(0, maxGroups).flat().sort((a, b) => a.rank - b.rank)
   const { support, covered, exhausted, attempts } = select(rows, maxSelections)
   const truncated = groups.size > maxGroups || exhausted
   const states = criteria.map(({ id, checks }) => {

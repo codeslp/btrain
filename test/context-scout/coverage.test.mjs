@@ -62,3 +62,14 @@ test("bounded search escapes a greedy trap and reports exhaustion", () => {
   assert.ok(limited.gaps.some(gap => gap.reason === "truncated"))
   assert.equal(limited.complete, false)
 })
+
+test("interleaved mirrors retain input rank for ties and bounded selection", () => {
+  const criteria = ["a", "b"].map(id => ({ ...rule, id }))
+  const observations = [mirrors[0], { ...mirrors[1], origin: { id: "other", revision: "1" } }, mirrors[2]]
+    .map((source, i) => ({ ...source, supports: i === 0 ? ["a"] : ["a", "b"] }))
+  for (const maxSelections of [4096, 2]) {
+    const report = evaluate(observations, { task: { ...task, criteria }, maxSelections })
+    assert.deepEqual(report.support, ["doc1"])
+    assert.equal(report.complete, true)
+  }
+})
