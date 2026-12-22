@@ -4,7 +4,7 @@ import { checkout } from "../../context_scout/identity.mjs"
 import { reader } from "../../context_scout/freshness.mjs"
 import { budget } from "../../context_scout/limits.mjs"
 import { isFeatureEnabled } from "../repo_mode.mjs"
-import { claimOf, hasReceiptLines, mergeLines, receiptLines, receiptsFor, sameAgent, supported } from "./receipt.mjs"
+import { claimOf, hasReceiptLines, mergeLines, receiptLines, receiptSections, receiptsFor, sameAgent, supported } from "./receipt.mjs"
 
 const timeoutMs = 5000
 const open = new Set(["in-progress", "changes-requested", "needs-review"])
@@ -63,7 +63,7 @@ export async function withReceipt({ repoRoot, config, actor, lane, text, parse, 
   if (!isFeatureEnabled(config, "context_scout")) {
     if (!hasReceiptLines(text)) return text
     const sections = parse(text)
-    for (const key of Object.keys(receiptLines({ receipts: [], gaps: [], revisit: [], spend: {} }))) sections[key] = mergeLines(sections[key] ?? [])
+    for (const key of receiptSections) sections[key] = mergeLines(sections[key] ?? [])
     return build(sections)
   }
   const events = await readEvents()

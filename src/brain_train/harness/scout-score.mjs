@@ -72,13 +72,15 @@ export function report(cases, baseline, candidate, key) {
   const labels = new Map(pick(key).map(row => [row.id, row]))
   const before = new Map(pick(baseline).map(row => [row.id, row])), after = new Map(pick(candidate).map(row => [row.id, row]))
   const located = chosen.filter(entry => labels.get(entry.id)?.criteria)
+  const locatedIds = new Set(located.map(entry => entry.id))
+  const locatable = rows => rows.filter(row => locatedIds.has(row.id))
   const investigation = { skips: tally(), unsafeSkips: tally(), coverage: tally(), withheld: tally() }
+  const done = row => Boolean(row) && !row.error
+  const action = row => done(row) && row.investigation?.action
   for (const { id } of chosen) {
     const expect = labels.get(id)?.expect
     if (!expect && !labels.get(id)?.criteria) throw new Error("Missing independent label")
     const a = before.get(id), b = after.get(id)
-    const done = row => Boolean(row) && !row.error
-    const action = row => done(row) && row.investigation?.action
     if (expect?.action === "skip") compare(investigation.skips, id, action(a) === "skip", action(b) === "skip")
     if (expect?.action === "search") compare(investigation.unsafeSkips, id, action(a) === "skip", action(b) === "skip")
     for (const item of expect?.covered ?? []) {
@@ -94,11 +96,10 @@ export function report(cases, baseline, candidate, key) {
     for (const name of Object.keys(sum)) sum[name] += row.investigation?.[name] ?? 0
     return sum
   }, { bytes: 0, externalCalls: 0, reread: 0 })
-  const unfinished = rows => chosen.filter(({ id }) => !rows.get(id) || rows.get(id).error).map(({ id }) => id)
+  const unfinished = rows => chosen.filter(({ id }) => !done(rows.get(id))).map(({ id }) => id)
   return {
     cases: { local: chosen.length, excluded: cases.length - chosen.length, located: located.length },
-    retrieval: score(located, baseline.filter(row => located.some(entry => entry.id === row.id)),
-      candidate.filter(row => located.some(entry => entry.id === row.id)), key.filter(row => located.some(entry => entry.id === row.id))),
+    retrieval: score(located, locatable(baseline), locatable(candidate), locatable(key)),
     investigation, spend: { baseline: spend(before), candidate: spend(after) },
     unfinished: { baseline: unfinished(before), candidate: unfinished(after) },
   }

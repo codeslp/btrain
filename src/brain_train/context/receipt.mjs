@@ -47,6 +47,9 @@ export function receiptsFor(events, claim) {
 
 export const hasReceiptLines = text => String(text ?? "").includes("- " + MARK + " ")
 
+// The review sections that carry receipt lines.
+export const receiptSections = ["preflightLines", "whyLines", "gapLines", "reviewAskLines"]
+
 export function receiptLines(view) {
   const { receipts, revisit, gaps, spend } = view
   const cited = receipts.flatMap(receipt => receipt.sources)
