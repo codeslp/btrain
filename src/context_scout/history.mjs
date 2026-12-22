@@ -84,3 +84,20 @@ export async function historyLeads(root, files, query, sources, limit, gaps, sto
   }
   return [...commits.values()].sort((a, b) => b.score - a.score).slice(0, 5)
 }
+
+// Classify subjects locally and return identifiers only. A keyword is not proof of an incident.
+export async function priorFixes(root, files, cutoff, limit, gaps) {
+  const found = []
+  try {
+    if ((await git(root, ["rev-parse", "--is-shallow-repository"], limit)).trim() === "true") gaps.add("Shallow history")
+    for (const path of files.slice(0, 20)) {
+      const rows = (await git(root, ["log", "-50", "--no-merges", "--no-show-signature", "--format=%H%x09%s", cutoff, "--", path], limit)).trimEnd().split("\n")
+      for (const row of rows) {
+        const [sha, subject = ""] = row.split("\t")
+        if (/^[0-9a-f]{40,64}$/.test(sha) && /\b(?:fix(?:e[sd])?|revert(?:s|ed)?|regress\w*|incident|hotfix|rollback)\b/i.test(subject.slice(0, 1024))) found.push({ sha, path })
+      }
+    }
+    if (files.length > 20) gaps.add("History path limit")
+  } catch { gaps.add("History unavailable or incomplete") }
+  return found
+}

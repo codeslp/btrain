@@ -24,11 +24,14 @@ export function budget(timeoutMs, signal, gaps = new Set()) {
 
 // Discard partial Git output. On POSIX, terminate the isolated group so a
 // helper holding a pipe cannot extend the caller's deadline.
-export function runChild(command, args, options, limit, cap = limits.childBytes) {
+export function runChild(command, args, { input, raw, ...options }, limit, cap = limits.childBytes) {
   return new Promise((resolve, reject) => {
     if (limit.stop()) return reject(new Error("Search stopped"))
     const group = process.platform !== "win32"
-    const child = spawn(command, args, { ...options, detached: group, stdio: ["ignore", "pipe", "ignore"] })
+    const child = spawn(command, args, { ...options, detached: group, stdio: [input === undefined ? "ignore" : "pipe", "pipe", "ignore"] })
+    // The child may exit before draining its input. Its status reports the failure.
+    child.stdin?.on("error", () => {})
+    child.stdin?.end(input)
     const chunks = []
     let bytes = 0, stopped = false
     function terminate(reason) {
@@ -54,7 +57,7 @@ export function runChild(command, args, options, limit, cap = limits.childBytes)
       clearTimeout(timer)
       limit.signal?.removeEventListener("abort", abort)
       if (stopped || limit.stop() || code !== 0) reject(new Error("Git command incomplete"))
-      else resolve(Buffer.concat(chunks).toString("utf8"))
+      else resolve(raw ? Buffer.concat(chunks) : Buffer.concat(chunks).toString("utf8"))
     })
   })
 }

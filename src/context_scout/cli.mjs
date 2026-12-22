@@ -3,7 +3,8 @@ import { parseArgs } from "node:util"
 import { schemaVersion, ScoutError } from "./contract.mjs"
 import { scout } from "./scout.mjs"
 import { continuity } from "./continuity.mjs"
-import { compactResult, render, renderInvestigation } from "./render.mjs"
+import { compactResult, render, renderImpact, renderInvestigation } from "./render.mjs"
+import { impact } from "./impact.mjs"
 
 const help = `context-scout scout --task "question" [--repo DIR] [--scope PATH]... [--limit 1-20]
   [--kind routine|feature|regression|migration|specification|review]
@@ -18,7 +19,16 @@ Results are leads. No tests or network calls. Add --save for private continuity.
 context-scout show|gaps|forget ID [--repo DIR] [--json]
 context-scout ask ID "specific question" [--criterion TYPE] [--revision N]
 context-scout refresh ID [--task "original question" [--question qN]] [--revision N]
-Saved views accept --detail briefing|sources|audit.`
+Saved views accept --detail briefing|sources|audit.
+context-scout impact --base REF | --staged | --file PATH [--repo DIR] [--scope PATH]... [--limit 1-50]
+  [--co-change] [--timeout-ms 1-15000] [--json]
+Trace a local change to observed callers, requirements, tests and history. Nothing is executed or saved.`
+
+function wholeNumber(value, max, message) {
+  if (value === undefined) return
+  if (!/^[1-9]\d*$/.test(value) || Number(value) > max) throw new ScoutError(message)
+  return Number(value)
+}
 
 async function main(args) {
   if (args.length === 1 && ["--help", "-h"].includes(args[0])) return console.log(help)
@@ -29,6 +39,19 @@ async function main(args) {
   async function saved(options) {
     const report = await continuity(operation, { ...options, signal })
     console.log(options.json ? JSON.stringify(report) : renderInvestigation(report, options.detail ?? "briefing"))
+  }
+  if (operation === "impact") {
+    const string = { type: "string" }, boolean = { type: "boolean" }
+    const { values } = parseArgs({ args: args.slice(1), options: { base: string, staged: boolean, file: string, repo: string,
+      scope: { ...string, multiple: true }, limit: string, "timeout-ms": string, "co-change": boolean, json: boolean, help: { ...boolean, short: "h" } } })
+    if (values.help) return console.log(help)
+    const report = await impact({ ...values, signal, coChange: values["co-change"],
+      limit: wholeNumber(values.limit, 50, "Use a limit between 1 and 50."),
+      timeoutMs: wholeNumber(values["timeout-ms"], 15000, "Use a timeout between 1 and 15000 milliseconds.") })
+    console.log(values.json ? JSON.stringify(report) : renderImpact(report))
+    if (signal.aborted) process.exitCode = 130
+    else if (report.outcome === "unavailable") process.exitCode = 1
+    return
   }
   if (operation !== "scout") {
     if (!["show", "ask", "gaps", "refresh", "forget"].includes(operation) || !id) throw new ScoutError(help)

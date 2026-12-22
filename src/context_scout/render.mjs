@@ -76,3 +76,43 @@ export function renderInvestigation(report, detail) {
   if (report.audit) lines.push(JSON.stringify(report.audit))
   return lines.join("\n")
 }
+
+const titles = { dependencies: "Direct dependencies", obligations: "Documented obligations",
+  verification: "Suggested verification (not run)", history: "Historical associations" }
+const outcomes = { empty: "No changes in this comparison", unavailable: "Comparison unavailable. Impact unknown",
+  "no-analyzable-changes": "Changes exist but none could be analyzed. Impact unknown",
+  "no-observed-links": "No links observed. This does not establish safety", partial: "Partial analysis. Impact incomplete",
+  analyzed: "Observed links only. Behavior unverified" }
+
+export function renderImpact(report) {
+  const { comparison: c, findings, totals, unresolved } = report
+  const lines = [outcomes[report.outcome]]
+  if (c?.prospective) lines.push("Prospective trace of the current file. No change compared")
+  else if (c && !c.unavailable) lines.push(`Compared ${c.unborn ? "the empty tree" : c.from.slice(0, 12)} to ${c.to}`)
+  for (const file of report.changed) {
+    const names = file.symbols.map(s => s.name + (s.removed ? " (removed)" : ""))
+    lines.push(`${file.status} ${file.oldPath ? file.oldPath + " → " : ""}${file.path}` +
+      (names.length ? " · " + names.slice(0, 8).join(", ") + (names.length > 8 ? ` and ${names.length - 8} more` : "") : ""))
+  }
+  for (const [reason, count] of Object.entries(report.excluded)) lines.push(`Excluded · ${count} ${reason}`)
+  for (const group of Object.keys(titles)) {
+    const rows = findings.filter(row => row.group === group)
+    if (!rows.length) continue
+    lines.push("", titles[group] + (totals[group] > rows.length ? ` · ${rows.length} of ${totals[group]}` : ""))
+    for (const row of rows) {
+      const [first] = row.explanations
+      lines.push(`${row.id} ${row.path ? row.path + ":" + row.line : row.sha} · ${row.basis}` + (row.inDiff ? " · in this change" : ""))
+      const chain = [first.changed + (first.symbol ? " " + first.symbol : "") + (first.removed ? " (removed)" : ""),
+        ...first.chain.map(step => step.relation + " " + step.at)]
+      lines.push("  " + chain.join(" → ") + (first.joint ? ` · ${first.joint} of ${first.commits} commits` : ""))
+      const more = row.explanations.length - 1 + (row.moreExplanations ?? 0)
+      if (more) lines.push(`  ${more} more explanation${more > 1 ? "s" : ""} in --json`)
+    }
+  }
+  if (unresolved.count) {
+    lines.push("", `Unresolved name matches · ${unresolved.count}`)
+    for (const edge of unresolved.edges) lines.push(`  ${edge.path}:${edge.line} ${edge.symbol} · ${edge.reason}`)
+  }
+  for (const gap of report.gaps) lines.push("Gap: " + gap)
+  return lines.join("\n")
+}

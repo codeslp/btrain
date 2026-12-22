@@ -51,13 +51,13 @@ export function queryFor(task, mode = "auto") {
     suggest: mode === "auto" && whole && terms.length >= 2 && terms.length <= 32 }
 }
 
-function category(file) {
+export function category(file) {
   if (/\.(md|rst|txt|adoc)$/i.test(file)) return "documentation"
   if (/(^|\/)(__tests__|tests?|spec)\/|(^|\/)test_|_test\.py$|\.(spec|test)\./i.test(file)) return "test"
   return "source"
 }
 
-const declaration = /^\s*(?:(?:export|default|async|declare|pub)\s+)*(?:function|class|def|const|let|var|fn|func|interface|type)\s+([\w$]+)/
+export const declaration = /^\s*(?:(?:export|default|async|declare|pub)\s+)*(?:function|class|def|const|let|var|fn|func|interface|type)\s+([\w$]+)/
 const compare = (a, b) => b.score - a.score || (a.path < b.path ? -1 : a.path > b.path ? 1 : a.line - b.line)
 
 function basisFor(kind, defined, literal) {
