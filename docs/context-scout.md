@@ -1134,3 +1134,31 @@ Slice 10 checks the optional provider path with scripted answers and a simulated
 All 12 redundant calls were removed. A call is redundant when the same question was answered that day, or when a quota or plan refusal still applies. The same author wrote the cases, their expected results and the code, so this shows that the rules are applied as written. It is not an independent measurement.
 
 **Live calls.** During development, a mistake in one test sent three requests to the installed Unblocked CLI. Each contained only the letter `q`. The test now waits for its stand-in, and a tripwire fails the suite if any provider test reaches for the real program.
+
+## Pronto compatibility
+
+Slice 11 compares recorded evidence with a shared Pronto exercise, offline. Context-scout does not need Pronto. Without the exercise file, only this comparison is skipped.
+
+Supply the file yourself to run it. Only the pinned revision is accepted.
+
+```bash
+node src/brain_train/harness/scout-pronto.mjs --fixture /path/to/context-scout.json
+```
+
+| Step | Criteria covered | Independent origins | Recorded evidence | Local files |
+| --- | ---: | ---: | --- | --- |
+| Five results mirror one guide | 1/2 | 1 | As expected | As expected |
+| A current test result is added | 2/2 | 2 | As expected | As expected |
+| The implementation changes | 1/2 | 1 | As expected | As expected |
+
+Two local controls also hold. An unrelated edit keeps the result. A conflicting test result leaves the criterion open, and removing the guide leaves its rule unproven.
+
+The reader refuses a record that carries expected answers, private reports or any unknown field. Only the scorer holds the answers. The person who built this reader had seen the structure of the answer key, and the local case copies the shared one. This checks that both systems agree. It does not measure quality.
+
+**Adopting a shared example.** The rules are tested with synthetic examples. No command uses them yet.
+
+- A project adopts one exact version by its own decision. The publisher cannot approve it. Another project learns nothing about it.
+- Each use checks the version, text, trigger and current status. A dispute, suspension or withdrawal stops use. A withdrawal is final.
+- A disconnected project sees the status as unconfirmed. Use ends at the approved offline expiry, or at once when none was approved.
+- A new version never replaces the adopted one without a new decision.
+- A reference to a Pronto record is shown only after its owner confirms it for that reader. It can be read, not run or refreshed.

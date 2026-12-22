@@ -158,6 +158,7 @@ const isFeedback = ({ task, files }) => /\bfeedback\b|\bFB-\d+/i.test(task) || f
 
 // Entry point for claim and review research. Returns null when the project has
 // no `[context_provider]` table, which leaves the earlier direct helper alone.
+// `query` is the text this path uses, so a reader never sees a different one.
 export async function connectedResearch(repoRoot, { kind, owner, task, files = [], laneId = "", query, helperPath, ...options }) {
   const config = await readProjectConfig(repoRoot)
   if (!config?.context_provider) return null
@@ -186,9 +187,9 @@ export async function connectedResearch(repoRoot, { kind, owner, task, files = [
   try {
     const [outcome] = await dispatch([{ operation, query: text, effort, limit }], { store, scope, readPolicy, authorize, send })
     const provider = policy.connected ? providerStatus(store.read(), { policy, scope, operation, now: Date.now() }) : undefined
-    if (outcome.status === "ok") return { ...outcome, args: [], helperPath: "", provider }
-    return { ...skipped(outcome.reason + (outcome.next ? " · next attempt " + outcome.next : "")), provider }
+    if (outcome.status === "ok") return { ...outcome, args: [], helperPath: "", provider, query: text }
+    return { ...skipped(outcome.reason + (outcome.next ? " · next attempt " + outcome.next : "")), provider, query: text }
   } catch {
-    return skipped("accounting is unavailable")
+    return { ...skipped("accounting is unavailable"), query: text }
   }
 }

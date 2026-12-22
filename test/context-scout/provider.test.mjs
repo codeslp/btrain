@@ -194,6 +194,7 @@ test("a claim and its reviewer share one accounted request", async t => {
   const view = x.review()
   assert.deepEqual([view.status, view.shared, view.provider.remaining.calls, view.provider.remaining.monthlyCalls], ["ok", true, 1, 9])
   assert.deepEqual(x.asked(), ["research Retry work a --effort low --limit 5"], "one call, without the locked paths")
+  assert.equal(view.query, "Retry work a", "the reviewer sees the text that was sent")
   assert.match(x.ok(["review", "context", "--lane", "a", "--unblocked-helper", x.fake]), /coverage here: answered/)
   assert.match(x.review("gemini").skippedReason, /permission withdrawn/, "another agent sees nothing")
   assert.equal(x.asked().length, 1)
