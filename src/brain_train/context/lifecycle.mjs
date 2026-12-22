@@ -33,7 +33,7 @@ export async function inspect(repoRoot, { lane, events, now = Date.now() }) {
     const sources = []
     for (const { hash: recorded, ...source } of receipt.sources) {
       const failed = receipt.failed.includes(source.path)
-      if (failed) gaps.push(`${source.path} · reported failing`)
+      if (failed) gaps.push(`${source.id} · reported failing`)
       if (files.read(source.path)?.hash === recorded) sources.push(source)
       else gaps.push(`${source.id} · changed or unavailable`)
       if (failed || sources.at(-1) !== source) source.keys.forEach(key => changed.add(key))

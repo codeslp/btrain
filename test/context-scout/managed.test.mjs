@@ -113,6 +113,8 @@ test("a failure report revisits the criteria that cited the failing file", t => 
   assert.deepEqual([...x.local().json.revisit].sort(), [...new Set(keys)].sort())
   assert.notEqual(x.btrain(["context", "recheck", "--lane", "a", "--failed", file], { BTRAIN_AGENT: "codex" }).code, 0)
   assert.notEqual(x.btrain(["context", "recheck", "--lane", "a", "--failed", "../secret"]).code, 0)
+  x.git("rm", "-q", "--cached", file)
+  assert.ok(!x.local().text.includes(file), "a path that is no longer permitted stays hidden")
 })
 
 test("newly locked files are reported as outside the original scope", t => {
