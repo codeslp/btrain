@@ -186,6 +186,12 @@ function git(args, { cwd, env }) {
   return result.stdout.trim()
 }
 
+// A dispatched reviewer names the head from the pinned diff in its instructions.
+function reviewedHead() {
+  const head = process.argv.join(" ").match(/git diff [a-f0-9]{40}\.\.\.([a-f0-9]{40})/)?.[1]
+  return head ? ["--reviewed-head", head] : []
+}
+
 const LANE_SCOPED_STEPS = new Set(["handoff", "resolve", "request-changes", "fix"])
 
 function btrainArgsFor(step, { agent, lane }) {
@@ -194,10 +200,10 @@ function btrainArgsFor(step, { agent, lane }) {
     case "handoff":
       return ["handoff", ...laneArgs]
     case "resolve":
-      return ["handoff", "resolve", ...laneArgs, "--summary", step.summary || "Looks good", "--actor", agent]
+      return ["handoff", "resolve", ...laneArgs, ...reviewedHead(), "--summary", step.summary || "Looks good", "--actor", agent]
     case "request-changes":
       return [
-        "handoff", "request-changes", ...laneArgs,
+        "handoff", "request-changes", ...laneArgs, ...reviewedHead(),
         "--summary", step.summary || "Needs a change",
         "--reason-code", step.reasonCode || "spec-mismatch",
         "--actor", agent,

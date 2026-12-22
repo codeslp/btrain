@@ -149,9 +149,11 @@ if (action === "hang-tree") {
 }
 const cli = process.env.BTRAIN_CLI
 const lane = process.env.BTRAIN_LANE || "a"
+const pinned = process.argv.join(" ").match(/git diff [a-f0-9]{40}[.]{3}([a-f0-9]{40})/)?.[1]
+const head = pinned ? ["--reviewed-head", pinned] : []
 const args = action === "request-changes"
-  ? ["handoff", "request-changes", "--lane", lane, "--summary", "Needs a test", "--reason-code", "spec-mismatch", "--actor", "claude"]
-  : ["handoff", "resolve", "--lane", lane, "--summary", "Looks good", "--actor", "claude"]
+  ? ["handoff", "request-changes", "--lane", lane, ...head, "--summary", "Needs a test", "--reason-code", "spec-mismatch", "--actor", "claude"]
+  : ["handoff", "resolve", "--lane", lane, ...head, "--summary", "Looks good", "--actor", "claude"]
 // slow-verdict: the verdict command keeps working after it publishes the
 // lane's new status (REVIEWER_SLOW_EXIT is a preload that holds its exit).
 const verdictEnv = action === "slow-verdict"
@@ -234,8 +236,10 @@ const { spawnSync } = require("node:child_process")
 if (process.argv[2] === "--version") { console.log("codex 1.0"); process.exit(0) }
 if (process.env.QUOTA_LOG) require("node:fs").appendFileSync(process.env.QUOTA_LOG, "backup\\n")
 const lane = process.env.BTRAIN_LANE || "a"
+const pinned = process.argv.join(" ").match(/git diff [a-f0-9]{40}[.]{3}([a-f0-9]{40})/)?.[1]
+const head = pinned ? ["--reviewed-head", pinned] : []
 const result = spawnSync(process.execPath, [
-  process.env.BTRAIN_CLI, "handoff", "resolve", "--lane", lane, "--summary", "Backup reviewed the lane",
+  process.env.BTRAIN_CLI, "handoff", "resolve", "--lane", lane, ...head, "--summary", "Backup reviewed the lane",
 ], { env: process.env, encoding: "utf8" })
 if (result.stdout) process.stdout.write(result.stdout)
 if (result.stderr) process.stderr.write(result.stderr)
@@ -527,7 +531,7 @@ describe("needs-review reviewer dispatch", () => {
       assert.notEqual(round.id, manual.attemptId)
       const peer = { BTRAIN_AGENT: "claude", BRAIN_TRAIN_AGENT: "claude" }
       for (const stale of [peer, { ...env, BTRAIN_PEER_REVIEW_ROUND: JSON.stringify({ ...round, id: manual.attemptId }) }]) {
-        const rejected = await runBtrain(["handoff", "resolve", "--lane", "a", "--summary", "late"], tmpDir, stale)
+        const rejected = await runBtrain(["handoff", "resolve", "--lane", "a", "--reviewed-head", worker.details.head, "--summary", "late"], tmpDir, stale)
         assert.notEqual(rejected.code, 0)
         assert.match(rejected.stderr, /attempt ended|unmatched review attempt/)
       }
@@ -635,7 +639,8 @@ describe("needs-review reviewer dispatch", () => {
         await git("switch", "-qc", "peer-checkout")
         await git("worktree", "add", "-q", "lane-tree", branch)
         await git("-C", "lane-tree", "commit", "--allow-empty", "-qm", "new revision")
-        const verdict = ["handoff", command, "--lane", "a", "--summary", "review"]
+        const reviewed = (await git("rev-parse", branch + "~1")).stdout.trim()
+        const verdict = ["handoff", command, "--lane", "a", "--reviewed-head", reviewed, "--summary", "review"]
         if (command === "request-changes") verdict.push("--reason-code", "spec-mismatch")
         const result = await runBtrain(verdict, tmpDir, env)
         assert.notEqual(result.code, 0)

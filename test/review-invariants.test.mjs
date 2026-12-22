@@ -304,6 +304,37 @@ describe("the invariant harness itself", () => {
     assert.ok((await repo.events()).some((event) => event.type === "resolve"))
   })
 
+  // The three verdicts that were only tests: "scope probe", "probe two", "probe2".
+  const probes = [
+    { do: "btrain", args: ["handoff", "resolve", "--lane", "a", "--summary", "scope probe"] },
+    { do: "btrain", args: ["handoff", "resolve", "--lane", "a"] },
+    { do: "btrain", args: ["handoff", "request-changes", "--lane", "a", "--summary", "probe two", "--reason-code", "spec-mismatch"] },
+  ]
+  const verdicts = async (repo) => (await repo.events()).filter((event) => ["resolve", "request-changes"].includes(event.type))
+
+  it("records only the complete verdict of a dispatched reviewer that also tried probes", async () => {
+    const repo = await createReviewRepo()
+    await repo.scenario({ agents: { [AGENTS.otherLabA.name]: [...probes, { do: "resolve", summary: "Checked the change" }] } })
+    const update = await repo.btrain(needsReviewArgs(), { env: DISPATCH_ON })
+    assert.equal(update.code, 0, `${update.stdout}\n${update.stderr}`)
+    const steps = (await readFakeRunnerLog(repo.logPath)).filter((entry) => entry.kind === "step")
+    assert.deepEqual(steps.map((step) => step.code), [1, 1, 1, 0])
+    for (const step of steps.slice(0, 3)) assert.match(step.stderr, /No verdict was recorded/)
+    const recorded = await verdicts(repo)
+    assert.equal(recorded.length, 1)
+    assert.equal(recorded[0].type, "resolve")
+    assert.match(await repo.handoffFile(), /^Status: resolved$/m)
+  })
+
+  it("leaves the lane in review when a dispatched reviewer only probes", async () => {
+    const repo = await createReviewRepo({ reviewers: ["otherLabA"] })
+    await repo.scenario({ agents: { [AGENTS.otherLabA.name]: probes } })
+    await repo.btrain(needsReviewArgs(), { env: DISPATCH_ON })
+    assert.ok((await readFakeRunnerStarts(repo.logPath)).length > 0)
+    assert.deepEqual(await verdicts(repo), [])
+    assert.match(await repo.handoffFile(), /^Status: needs-review$/m)
+  })
+
   it("drives an in-memory request world with the fake clock", async () => {
     const clock = createFakeClock()
     const world = createLoopWorld({ clock, behaviors: { [AGENTS.otherLabA.name]: { verdictAtMs: 3 * MIN } } })

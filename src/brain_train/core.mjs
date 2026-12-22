@@ -10275,7 +10275,7 @@ async function executeLoopCliRunnerWithStreaming(
   }
 
   if (exitCode === 0 && runner.peerReview && runner.streamMode === "codex-json") {
-    const verdictArgs = codexPeerVerdictArgs(stdout)
+    const verdictArgs = codexPeerVerdictArgs(stdout, reviewState)
     if (verdictArgs) {
       try {
         const { stdout } = await execFileAsync(process.execPath, [path.join(CORE_DIR, "cli.mjs"), ...verdictArgs], {
@@ -10803,7 +10803,7 @@ async function dispatchNeedsReviewReviewer(repoRoot, {
   const baseLoopPrompt = harnessProfile.loop.dispatchPrompt || LOOP_PROMPT
   const loopPrompt = laneId ? `${baseLoopPrompt} --lane ${laneId}` : baseLoopPrompt
   const runner = resolveLoopRunner(agentName, projectConfig, repoRoot, {
-    prompt: (await import("./local_review.mjs")).dispatchPromptFor(loopPrompt, { laneId, status: current.status }),
+    prompt: (await import("./local_review.mjs")).dispatchPromptFor(loopPrompt, { laneId, status: current.status, reviewHead: current.reviewHead, reviewBase: current.reviewBase }),
     permissionPhase: getLoopRunnerPermissionPhase(current),
     peerReview: current.status === "needs-review",
   })

@@ -1,6 +1,7 @@
 // Spec 024 T007 and spec 025 T011: the `slack` and `slack_listen` features
 // are explicit-only. Unlike the older toggles, a repository with no
 // `[features]` table, or no key for them, has them off.
+import "./helpers/session-env.mjs"
 import { after, describe, it } from "node:test"
 import assert from "node:assert/strict"
 import fs from "node:fs/promises"

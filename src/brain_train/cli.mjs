@@ -57,6 +57,7 @@ import { activityKindFor, recordReviewActivity } from "./review/activity.mjs"
 import { acknowledge, lateDecision, lateWarnings } from "./review/late.mjs"
 import { reviewRound, verifyAttempt } from "./review/continuity.mjs"
 import { activeAttempt, foldReviewRecord, formatReviewLine } from "./review/record.mjs"
+import { verdictIntentProblem } from "./review/verdict-intent.mjs"
 import { requestLockPath, reconcileStopped } from "./review/request-lock.mjs"
 import { runSlackCommand, SLACK_SUBCOMMANDS } from "./slack/cli.mjs"
 import { buildSlackReaders, readLaneStates } from "./slack-readers.mjs"
@@ -1871,7 +1872,11 @@ async function enforcePeerReviewScope(command, rest) {
       console.log(late === "duplicate" ? "Late verdict already recorded." : "Late verdict recorded without changing the lane.")
       return true
     }
-    if (current?.status === "needs-review" && current.lastUpdated === round.updated) return
+    if (current?.status === "needs-review" && current.lastUpdated === round.updated) {
+      const problem = verdictIntentProblem({ subcommand, options, laneId: options.lane, reviewHead: current.reviewHead })
+      if (problem) throw new BtrainError(problem)
+      return
+    }
   }
   if (command === "review" && ["run", "check"].includes(subcommand) && current?.status === "needs-review"
     && current.lastUpdated === reviewRound().updated) return
