@@ -4,6 +4,7 @@
 // other lane-scoped command writes progress at most once a minute; another
 // agent, an unverified actor, `btrain pr status`, and the startup snapshot
 // write nothing.
+import "./helpers/session-env.mjs"
 import { after, describe, it } from "node:test"
 import assert from "node:assert/strict"
 import fs from "node:fs/promises"

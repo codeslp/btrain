@@ -1,4 +1,5 @@
 // spec 023 T024: dispatch-attempt transaction (precondition, row 20, no nested lock).
+import "./helpers/session-env.mjs"
 import { describe, it } from "node:test"
 import assert from "node:assert/strict"
 import { applyTransition } from "../src/brain_train/transitions.mjs"

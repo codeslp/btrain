@@ -4,6 +4,7 @@
 // with an injected clock; the CLI cases start the real CLI with the fake
 // preload. Every btrain home and repository is in a temporary directory. No
 // test calls Slack or starts a model or a child command.
+import "./helpers/session-env.mjs"
 import { after, describe, it } from "node:test"
 import assert from "node:assert/strict"
 import fs from "node:fs/promises"

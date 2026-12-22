@@ -4,6 +4,7 @@
 // harness found patchHandoff refusing it on a resolved lane (seed
 // -1468514561, test/formal/README.md ledger finding 12): the lane's own
 // `resolved` status was read as a request to enter `resolved`.
+import "./helpers/session-env.mjs"
 import { describe, it } from "node:test"
 import assert from "node:assert/strict"
 import fs from "node:fs/promises"

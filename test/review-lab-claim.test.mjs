@@ -2,6 +2,7 @@
 // takes the first other-lab candidate; an explicit same-lab or lab-less
 // reviewer is refused (FR-3) while an other-lab agent with a cli runner is
 // configured, unless a same-lab-review override for the lane is consumed.
+import "./helpers/session-env.mjs"
 import { after, describe, it } from "node:test"
 import assert from "node:assert/strict"
 import fs from "node:fs/promises"
