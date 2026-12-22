@@ -88,3 +88,10 @@ These checks assess the draft. The Pronto rehearsal tests synthetic evidence onl
 - [x] T118 and T122 milestone evidence at `69be1e1` includes the [standalone commands and scope](../../docs/context-scout.md#resume-a-private-investigation) and [five pilots](../../docs/context-scout.md#alpha-3-offline-continuity-pilot). Run `npm pack --offline --ignore-scripts`, install the tarball in a disposable prefix, and pass the resulting executable to `node test/context-scout/development.mjs`. All 40 cases passed.
 - [x] T121 focused checks passed all 196 tests via `node --import ./test/helpers/git-test-env.mjs --test test/context-scout/*.test.mjs test/{harness-benchmark-registry,local-init,unblocked-context,review-checkpoint,harness-knowledge,jev/knowledge}.test.mjs`. Packed restart, access denial and network tripwires passed. The two skill files match byte for byte.
 - [x] Initial review found stale skill hashes. Regenerated with `node scripts/generate-skill-manifest.mjs`. Its `--check` and 158 scout and skill-refresh tests passed. BTrain tracks final independent approval and full-suite results against the reviewed commit. The graph advisory was degraded. No live adapter or Windows persistence was tested.
+
+## Alpha 4 reverse impact
+
+- [x] T050–T061, T130–T132 and T243–T245 are covered by the five `impact` and `cochange` test files. See the [usage](../../docs/context-scout.md#trace-the-impact-of-a-change) and [evaluation](../../docs/context-scout.md#alpha-4-reverse-impact-evaluation).
+- [x] An adversarial review found three blocking and nine other required corrections. Each has a regression test. Removing each of 24 guards in a scratch copy makes a test fail.
+- [x] Both correction rounds are used. Co-change hints stay opt-in. T227 and T231 remain open release requirements.
+- [ ] T246 needs independent approval of the reviewed commit.
