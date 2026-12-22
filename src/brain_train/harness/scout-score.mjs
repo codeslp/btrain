@@ -104,3 +104,33 @@ export function report(cases, baseline, candidate, key) {
     unfinished: { baseline: unfinished(before), candidate: unfinished(after) },
   }
 }
+
+const dayMs = 24 * 60 * 60 * 1000
+
+// A call was avoidable when the same question already had an answer that day, or
+// when the provider had already refused and nothing had changed since.
+export function redundantCalls(log) {
+  return log.filter((call, i) => {
+    const earlier = log.slice(0, i), last = earlier.at(-1)
+    if (earlier.some(prior => prior.key === call.key && prior.availability === "available" && call.at - prior.at < dayMs)) return true
+    if (last?.availability === "quota") return call.at < last.resetAt
+    return last?.availability === "subscription" && !call.accessChanged
+  }).length
+}
+
+// Simulated provider cases stay apart from local scores. The key gives each
+// expected outcome and call count.
+export function simulated(rows, key) {
+  const labels = new Map(key.map(row => [row.id, row]))
+  if (rows.length !== 5 || labels.size !== 5 || rows.some(row => !labels.has(row.id))) throw new Error("Expected five simulated provider cases")
+  const cases = rows.map(({ id, outcomes, baseline, candidate }) => {
+    const expect = labels.get(id)
+    return { id, outcomes: JSON.stringify(outcomes) === JSON.stringify(expect.outcomes), calls: candidate.length === expect.calls,
+      baselineCalls: baseline.length, candidateCalls: candidate.length, baselineRedundant: redundantCalls(baseline), candidateRedundant: redundantCalls(candidate) }
+  })
+  const sum = name => cases.reduce((total, row) => total + row[name], 0)
+  const before = sum("baselineRedundant"), after = sum("candidateRedundant")
+  return { simulated: true, passed: cases.filter(row => row.outcomes && row.calls).length, total: cases.length, cases,
+    // With nothing redundant to remove, a reduction has no meaning.
+    redundant: { baseline: before, candidate: after, eliminated: before ? (before - after) / before : null } }
+}

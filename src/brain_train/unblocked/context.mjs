@@ -52,6 +52,26 @@ function parseJsonObject(raw) {
   }
 }
 
+// Whether the service answered is separate from what it covers for this
+// repository and operation. Neither one is ever read from prose.
+const FAILURES = ["missing-tool", "authentication", "subscription", "quota", "outage", "timeout", "malformed"]
+const NOT_COVERED = "not-covered"
+
+function classifyResponse(payload, sources, summary) {
+  const status = typeof payload._status === "string" ? payload._status : ""
+  if (payload._skipped || payload.error) {
+    const availability = FAILURES.includes(status) ? status : "unknown"
+    const resetAt = availability === "quota" ? Date.parse(payload.resetAt) : NaN
+    return { availability, coverage: "unknown", ...(Number.isFinite(resetAt) && { resetAt }) }
+  }
+  let coverage = "answered"
+  if (status === NOT_COVERED) coverage = NOT_COVERED
+  else if (!sources.length && !summary) coverage = "no-matches"
+  else if (status === "partial") coverage = "partial"
+  else if (!summary) coverage = "leads"
+  return { availability: "available", coverage }
+}
+
 function normalizeUnblockedPayload(payload, fallbackStatus = "ok") {
   if (!payload || typeof payload !== "object") {
     return {
@@ -59,25 +79,30 @@ function normalizeUnblockedPayload(payload, fallbackStatus = "ok") {
       summary: "",
       sources: [],
       skippedReason: "unblocked helper returned non-JSON output",
+      availability: "malformed",
+      coverage: "unknown",
     }
   }
 
   const sources = Array.isArray(payload.sources) ? payload.sources : []
+  const observed = classifyResponse(payload, sources, compactWhitespace(payload.summary))
   if (payload._skipped) {
     return {
       status: "skipped",
       summary: compactWhitespace(payload.summary),
       sources,
       skippedReason: compactWhitespace(payload._skipped),
+      ...observed,
     }
   }
 
   if (payload.error) {
     return {
       status: "error",
-      summary: compactWhitespace(payload.message || payload.summary),
+      summary: "",
       sources,
-      error: compactWhitespace(payload.error),
+      error: `unblocked request failed (${observed.availability})`,
+      ...observed,
     }
   }
 
@@ -85,6 +110,7 @@ function normalizeUnblockedPayload(payload, fallbackStatus = "ok") {
     status: fallbackStatus,
     summary: compactWhitespace(payload.summary),
     sources,
+    ...observed,
   }
 }
 
@@ -114,6 +140,8 @@ async function runUnblockedHelper(repoRoot, args, options = {}) {
       summary: "",
       sources: [],
       skippedReason: "unblocked helper not found",
+      availability: "missing-tool",
+      coverage: "unknown",
       helperPath: "",
       args,
     }
@@ -141,14 +169,15 @@ async function runUnblockedHelper(repoRoot, args, options = {}) {
       }
     }
 
-    const reason = error.killed || error.signal === "SIGTERM"
-      ? "unblocked helper timed out"
-      : compactWhitespace(error.stderr || error.message) || "unblocked helper failed"
+    // The error stream can quote private content, so only the category survives.
+    const timedOut = error.killed || error.signal === "SIGTERM"
     return {
       status: "skipped",
       summary: "",
       sources: [],
-      skippedReason: reason,
+      skippedReason: timedOut ? "unblocked helper timed out" : "unblocked helper failed",
+      availability: timedOut ? "timeout" : "unknown",
+      coverage: "unknown",
       helperPath,
       args,
       exitCode: typeof error.code === "number" ? error.code : 1,
@@ -189,6 +218,11 @@ async function runUnblockedResearch(repoRoot, options = {}) {
 }
 
 async function collectClaimUnblockedContext(repoRoot, options = {}) {
+  // Loaded on demand, because core imports this module and dispatch imports core.
+  const { connectedResearch } = await import("../context/dispatch.mjs")
+  const routed = await connectedResearch(repoRoot, { ...options, kind: "claim" })
+  if (routed) return routed
+
   const query = options.query || buildContextQuery({
     purpose: "Claim-time implementation context for btrain lane",
     task: options.task,
@@ -235,16 +269,23 @@ function buildClaimReviewContextFields(result) {
     ? sources.map((source) => `- Check related context: ${sourceToLine(source)}`)
     : ["- Confirm no relevant prior Unblocked context was missed."]
 
+  // Only the accounted path says how far an answer reaches.
+  const partial = result.provider && result.coverage !== "answered"
   return {
     preflightLines,
     whyLines,
     reviewAskLines,
+    ...(partial && { gapLines: [`- Claim-time Unblocked context is incomplete: ${result.coverage}`] }),
   }
 }
 
 function formatUnblockedContextSummary(result, options = {}) {
   const label = options.label || "btrain review context"
   const lines = [`${label}: ${result.status}`]
+  if (result.provider) {
+    const { service, coverage, nextEligible, remaining } = result.provider
+    lines.push(`provider: ${service} · coverage here: ${coverage} · next attempt: ${nextEligible} · calls left: ${remaining.calls}, this month ${remaining.monthlyCalls}`)
+  }
   if (result.query) {
     lines.push(`query: ${result.query}`)
   }

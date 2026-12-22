@@ -190,18 +190,18 @@ Stop here for the P1 release decision. No optional work can substitute for a mis
 
 After E, use fake time and scripted providers. Demonstrate no charge during suspension and exactly one eligible recovery across concurrent requests.
 
-- [ ] T092 [P] [US6] Cover partial coverage, empty output, citations only, subscription refusal and deceptive quota text in `test/context-scout/provider.test.mjs`.
-- [ ] T093 [P] [US6] Cover overlapping requests, monthly rollover, unbounded prices and interruption after reservation in `test/context-scout/budget.test.mjs`.
-- [ ] T094 [P] [US6] Exercise cooldowns, backoff, disabled modes, concurrent recovery and explicit reauthorization in `test/context-scout/recovery.test.mjs`.
-- [ ] T095 [US6] Preserve safe status categories while discarding private error content in `.claude/scripts/unblocked-context.sh`.
-- [ ] T096 [US6] Classify service availability separately from repository and operation coverage in `src/brain_train/unblocked/context.mjs`.
-- [ ] T097 [US6] Atomically reserve maximum allowed charges across overlapping limits and retain uncertain spend in `src/brain_train/context/budget.mjs`.
-- [ ] T098 [US6] Pause confirmed failures at the correct scope and admit one demand-driven recovery in `src/brain_train/context/recovery.mjs`.
-- [ ] T099 [US6] Recheck payload permissions, coalesce equivalent requests and charge failures and retries in `src/brain_train/context/dispatch.mjs`.
-- [ ] T100 [US6] Coordinate the feedback issue and message pair within one round and deny queued work after rollback in `src/brain_train/context/dispatch.mjs`.
-- [ ] T101 [US6] Route opt-in reviewer requests through the shared dispatch path in `src/brain_train/review/context.mjs`.
-- [ ] T102 [US6] Route eligible opt-in claim requests through that same path after duplicate checks in `src/brain_train/core.mjs`.
-- [ ] T103 [US6] Report the five simulated cases and redundant requests separately from local scores in `src/brain_train/harness/scout-score.mjs`.
+- [x] T092 [P] [US6] Cover partial coverage, empty output, citations only, subscription refusal and deceptive quota text in `test/context-scout/provider.test.mjs`.
+- [x] T093 [P] [US6] Cover overlapping requests, monthly rollover, unbounded prices and interruption after reservation in `test/context-scout/budget.test.mjs`.
+- [x] T094 [P] [US6] Exercise cooldowns, backoff, disabled modes, concurrent recovery and explicit reauthorization in `test/context-scout/recovery.test.mjs`.
+- [x] T095 [US6] Preserve safe status categories while discarding private error content in `.claude/scripts/unblocked-context.sh`.
+- [x] T096 [US6] Classify service availability separately from repository and operation coverage in `src/brain_train/unblocked/context.mjs`.
+- [x] T097 [US6] Atomically reserve maximum allowed charges across overlapping limits and retain uncertain spend in `src/brain_train/context/budget.mjs`.
+- [x] T098 [US6] Pause confirmed failures at the correct scope and admit one demand-driven recovery in `src/brain_train/context/recovery.mjs`.
+- [x] T099 [US6] Recheck payload permissions, coalesce equivalent requests and charge failures and retries in `src/brain_train/context/dispatch.mjs`.
+- [x] T100 [US6] Coordinate the feedback issue and message pair within one round and deny queued work after rollback in `src/brain_train/context/dispatch.mjs`.
+- [x] T101 [US6] Route opt-in reviewer requests through the shared dispatch path in `src/brain_train/review/context.mjs`.
+- [x] T102 [US6] Route eligible opt-in claim requests through that same path after duplicate checks in `src/brain_train/core.mjs`.
+- [x] T103 [US6] Report the five simulated cases and redundant requests separately from local scores in `src/brain_train/harness/scout-score.mjs`.
 
 ## 9 · Maintainer · G · P2 compatibility
 
@@ -505,8 +505,24 @@ T085–T091, T135 and the applicable parts of T118, T121 and T122 implement this
 - [x] T251 Close the Beta review notes. State the staged read limit and the lane-lock rule for attachment. Withhold a receipt in an unknown format with a gap. Use an explicit check for changed sources. Line formatting in `core.mjs` waits, because other lanes need that file.
 - [x] T252 Drop `[scout]` lines on the owner's next review-field update once the feature is off. Nothing refreshes them after a rollback.
 - [x] T253 Have an independent curator freeze 25 fresh local cases and their key without reading the scout. Fix the code and digests before one scored run.
-- [ ] T254 Obtain independent review of the reviewed commit.
+- [x] T254 Obtain independent review of the reviewed commit.
 
 **Release decision.** Hold. Discovery found 0/5 production files and trivial edits were skipped 0/3 times. The preview and the managed path stay opt-in. T227 and T231 stay open. See the [results](../docs/context-scout.md#local-qualification).
 
 **Digests.** Cases `525e4e156c313a4d8e89d5682a5565a39ee9fdefc35f4d9a3dc005ad15f617e5`. Key `bc98d96bcb78a672e3f123a62f2aa23c4f8b488fb0899f6734a4a964bcfcdb16`. Scored code `89a3157`.
+
+**Review.** Approved at `2ba11c8` by a same-lab reviewer under an owner-confirmed override and merged in [PR #296](https://github.com/codeslp/btrain/pull/296). No other-lab review or GitHub bot review ran. The seven non-blocking notes moved to section 31. On T087, "cold" is the first launch of each operation. The filesystem cache was not cleared.
+
+## 31 · Optional provider simulation
+
+T092–T103 implement this slice. One evaluation, then at most two focused correction rounds. Scripted providers only. No live provider, paid run or activation.
+
+- [x] T255 Close the slice 9 review notes. Withhold a receipt with no usable expiry or source path. Check that rollback clears every section and leaves other updates alone. Keep measuring after a stopped run or a failed Git search. Explain the withheld counts.
+- [x] T256 Close external access when the accounting store is missing, damaged or readable by others. No command creates it, so a live provider stays out of reach until a separate activation decision.
+- [ ] T257 Obtain independent review of the reviewed commit.
+
+**Note on T102.** The claim path is routed in `src/brain_train/unblocked/context.mjs`, which `core.mjs` already calls after its duplicate checks. `core.mjs` is unchanged.
+
+**Note on T100.** The path reserves the issue and message pair together. No command or skill sends the pair through it yet. Connecting one belongs to the activation decision.
+
+**Results.** See the [simulation](../docs/context-scout.md#provider-simulation).

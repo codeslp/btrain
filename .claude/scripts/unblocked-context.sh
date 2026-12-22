@@ -17,9 +17,12 @@
 #   --limit is implemented as `jq '.sources[:N]'`; the CLI has no --limit flag.
 #   --projects / --user-name are only valid on `query-*`.
 #
+#   `_status` names a safe failure category. Error text from the provider is
+#   dropped, because it can quote private content and cannot prove a quota.
+#
 # Exit codes:
 #   0   success, OR a graceful skip (CLI missing, unauthed, malformed output) — see `_skipped`
-#   2   the CLI returned a real error other than UNAUTHENTICATED — JSON passed through
+#   2   the CLI returned a real error other than UNAUTHENTICATED — `error` holds the category
 #   64  bad invocation (caller passed wrong args)
 
 set -uo pipefail
@@ -47,7 +50,7 @@ EOF
 }
 
 emit_skip() {
-  jq -cn --arg reason "$1" '{sources: [], _skipped: $reason}'
+  jq -cn --arg reason "$1" --arg status "$2" '{sources: [], _skipped: $reason, _status: $status}'
 }
 
 die_usage() {
@@ -70,18 +73,31 @@ validate_limit() {
 }
 
 if ! command -v jq >/dev/null 2>&1; then
-  printf '{"sources":[],"_skipped":"jq not installed"}\n'
+  printf '{"sources":[],"_skipped":"jq not installed","_status":"missing-tool"}\n'
   exit 0
 fi
 
 if ! command -v unblocked >/dev/null 2>&1; then
-  emit_skip "unblocked CLI not installed"
+  emit_skip "unblocked CLI not installed" missing-tool
   exit 0
 fi
 
 [ $# -lt 1 ] && usage
 sub="$1"
 shift
+
+# Only an exact error code from the CLI counts. Prose, a partial match and an
+# unlisted code are all unknown.
+status_for() {
+  case "$1" in
+    UNAUTHENTICATED|AUTH_REQUIRED) echo authentication ;;
+    SUBSCRIPTION_REQUIRED) echo subscription ;;
+    QUOTA_EXCEEDED) echo quota ;;
+    RATE_LIMITED|SERVICE_UNAVAILABLE) echo outage ;;
+    TIMEOUT) echo timeout ;;
+    *) echo unknown ;;
+  esac
+}
 
 # Run the CLI and shape the result.
 # Args: <jq_filter> <cli_arg>...
@@ -93,27 +109,31 @@ run_unblocked() {
   local rc=$?
 
   if [ -z "$raw" ]; then
-    emit_skip "unblocked returned empty output (exit $rc)"
+    emit_skip "unblocked returned empty output (exit $rc)" unknown
     return 0
   fi
 
-  if ! printf '%s' "$raw" | jq -e . >/dev/null 2>&1; then
-    emit_skip "unblocked returned non-JSON output"
+  if ! printf '%s' "$raw" | jq -e 'type == "object"' >/dev/null 2>&1; then
+    emit_skip "unblocked returned non-JSON output" malformed
     return 0
   fi
 
-  local err_code
-  err_code=$(printf '%s' "$raw" | jq -r '.error // empty')
-  if [ -n "$err_code" ]; then
-    if [ "$err_code" = "UNAUTHENTICATED" ]; then
-      emit_skip "unblocked unauthed; run \`unblocked auth\`"
+  if printf '%s' "$raw" | jq -e '.error // empty' >/dev/null; then
+    local code status
+    code=$(printf '%s' "$raw" | jq -r '.error | strings')
+    status=$(status_for "$code")
+    if [ "$code" = "UNAUTHENTICATED" ]; then
+      emit_skip "unblocked unauthed; run \`unblocked auth\`" "$status"
       return 0
     fi
-    printf '%s' "$raw"
+    # A stated reset is kept only for a confirmed quota, and only as a date.
+    printf '%s' "$raw" | jq -c --arg status "$status" '{sources: [], error: $status, _status: $status}
+      + (if $status == "quota" then (.resetAt | strings | select(test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+Z$")) | {resetAt: .}) // {} else {} end)'
     return 2
   fi
 
-  printf '%s' "$raw" | jq -c "$jq_filter"
+  printf '%s' "$raw" | jq -c "($jq_filter) + (if .partial == true then {_status: \"partial\"} else {} end)" 2>/dev/null \
+    || emit_skip "unblocked returned an unexpected result" malformed
 }
 
 case "$sub" in

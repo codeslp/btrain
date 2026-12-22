@@ -122,7 +122,8 @@ export function runLocal(cases, plans, { cli, source }) {
     try {
       const checkout = snapshot(base, entry, source)
       const plan = plans.find(item => item.id === entry.id)
-      rows.baseline.push(native({ ...plan, terms: terms(plan) }, checkout))
+      try { rows.baseline.push(native({ ...plan, terms: terms(plan) }, checkout)) }
+      catch { rows.baseline.push({ id: entry.id, error: true }) }
       try { rows.candidate.push(scouted(entry, cli, checkout)) }
       catch { rows.candidate.push({ id: entry.id, error: true }) }
     } finally { rmSync(base, { recursive: true, force: true }) }

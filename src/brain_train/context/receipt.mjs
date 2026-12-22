@@ -27,9 +27,9 @@ export function buildReceipt(report, { claim, owner, investigation, question, fi
 }
 
 export function supported(receipt) {
-  return receipt.schema === schema && Boolean(receipt.spend) &&
+  return receipt.schema === schema && Boolean(receipt.spend) && Number.isFinite(receipt.expiresAt) &&
     [receipt.sources, receipt.gaps, receipt.files, receipt.scope].every(Array.isArray) &&
-    receipt.sources.every(source => Array.isArray(source?.keys))
+    receipt.sources.every(source => typeof source?.path === "string" && Array.isArray(source.keys))
 }
 
 // The newest revision of each investigation attached to the current claim.

@@ -1,6 +1,6 @@
 import test from "node:test"
 import assert from "node:assert/strict"
-import { claimOf, mergeLines, receiptLines, receiptsFor, sameAgent } from "../../src/brain_train/context/receipt.mjs"
+import { claimOf, mergeLines, receiptLines, receiptSections, receiptsFor, sameAgent } from "../../src/brain_train/context/receipt.mjs"
 import { inspect, withReceipt } from "../../src/brain_train/context/lifecycle.mjs"
 import { digest } from "../../src/context_scout/identity.mjs"
 import { fixture } from "./repo.mjs"
@@ -17,6 +17,8 @@ test("long receipts are shortened with the count and the route to the rest", () 
   const { gapLines } = receiptLines({ receipts: [], revisit: [], spend: { searches: 0 }, gaps: Array.from({ length: 9 }, (_, i) => "g" + i) })
   assert.equal(gapLines.length, 7)
   assert.match(gapLines[6], /3 more.*--local/)
+  const empty = receiptLines({ receipts: [], revisit: [], gaps: [], spend: { searches: 0 } })
+  assert.deepEqual(Object.keys(empty), receiptSections, "rollback clears every section that carries receipt lines")
 })
 
 test("only the current claim's newest revision and later failures apply", () => {
@@ -68,7 +70,8 @@ test("a receipt from another version is withheld with a gap instead of failing",
   const claim = { type: "claim" }, key = claimOf([claim])
   const valid = { owner: "claude", scope: [], files: ["."], gaps: [], expiresAt: Date.now() + 60_000, spend: { searches: 1 } }
   const lane = { owner: "claude", status: "in-progress", lockedFiles: [] }
-  for (const broken of [{ schema: 2 }, { schema: undefined }, { spend: undefined }, { sources: undefined }, { gaps: null }, { files: "a" }, { scope: undefined }, { sources: [{ path: "a.js" }] }]) {
+  for (const broken of [{ schema: 2 }, { schema: undefined }, { spend: undefined }, { sources: undefined }, { gaps: null }, { files: "a" }, { scope: undefined }, { sources: [{ path: "a.js" }] },
+    { sources: [{ keys: [] }] }, { sources: [{ path: 5, keys: [] }] }, { expiresAt: undefined }, { expiresAt: null }, { expiresAt: "later" }]) {
     const view = await inspect(f.repo, { lane, events: [claim, receipt(key, 1, { ...valid, ...broken })] })
     assert.deepEqual([view.receipts, view.gaps], [[], ["Receipt withheld · unsupported format"]], JSON.stringify(broken))
   }
