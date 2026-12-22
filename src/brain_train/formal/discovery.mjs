@@ -39,11 +39,16 @@ export function publicFinding(finding) {
   )
 }
 export function classify(text) {
-  const rule = rules.find(([state, hazard]) => state.test(text) && hazard.test(text))
-  return rule
-    ? { kind: "candidate", question: rule[2] }
-    : { kind: "ordinary", reason: "No paired state and failure signal" }
+  return classifyAll(text)[0] || { kind: "ordinary", reason: "No paired state and failure signal" }
 }
+export function classifyAll(text) {
+  return rules.filter(([state,hazard])=>state.test(text)&&hazard.test(text))
+    .map(([, ,question])=>({kind:"candidate",question}))
+}
+// Test edits describe risks but do not create runtime behavior to model.
+// They still count when a contract declares them as inputs.
+const testFile = (file) =>
+  /(^|\/)(tests?|__tests__)\//.test(file) || /(\.(test|spec)\.[^./]+|_test\.(go|py)|(^|\/)test_[^/]+\.py)$/.test(file)
 export function footprint(c, paths) {
   const match = [
     ...(c.source || []).map((s) => s.path),
@@ -138,6 +143,7 @@ export async function assess(root, { head = "HEAD", base, scan = false, local = 
       }
     }
     const seen = new Set()
+    const risks = new Map()
     const source = paths
       .filter((file) => !/(^|\/)(raw|wiki|library|state|\.claude|\.btrain|node_modules|vendor)\//.test(file))
       .filter((p) => /\.(?:[cm]?[jt]sx?|py|rs|go|sql|rb|java|kt|swift|toml|ya?ml)$/i.test(p))
@@ -157,14 +163,13 @@ export async function assess(root, { head = "HEAD", base, scan = false, local = 
           callers.get(id).add(file)
         }
       }
-      const decision = classify(file + " " + text)
-      if (decision.kind === "candidate")
-        findings.push({
-          ...decision,
-          paths: [file],
-          id: "risk-" + hash([file, decision.question]).slice(0, 12),
-        })
+      if (testFile(file)) continue
+      for (const decision of classifyAll(file + " " + text))
+        risks.set(decision.question, [...(risks.get(decision.question) || []), file])
     }
+    // One task per question. The machine can hold a rule for each behavior.
+    for (const [question, files] of risks)
+      findings.push({ kind: "candidate", question, paths: files, id: "risk-" + hash(question).slice(0, 12) })
     for (const c of all) {
       const key = hash(c)
       if (seen.has(key)) continue
@@ -179,8 +184,9 @@ export async function assess(root, { head = "HEAD", base, scan = false, local = 
       selected.push(c)
       findings.push({ id: c.id, kind: semantic ? "semantic" : "revalidate", paths: matches.slice(0, 30) })
     }
-    const plan = classify(objective)
-    if (plan.kind === "candidate") findings.push({ ...plan, id: "objective" })
+    for (const [index,plan] of classifyAll(objective).entries()) {
+      findings.push({...plan,id:index===0?"objective":"objective-"+hash(plan.question).slice(0,12)})
+    }
   } catch {
     for (const contract of local) if (!selected.includes(contract)) selected.push(contract)
     findings.push({

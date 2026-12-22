@@ -2,6 +2,16 @@
 
 [Spec](027-native-formal-verification.md) · [Plan](027-native-formal-verification-implementation-plan.md)
 
+## Automatic writer workflow · FR-02 and FR-03
+
+btrain now asks the active writer for structured rules without an operator request. The [guide](../docs/formal-advisory.md#let-the-writer-find-and-model-risks) gives the sequence. The [writer tests](../test/formal-writer.test.mjs) cover a risk found only in the diff, an ordinary task, scoped and peer sessions, a fix round, an interrupted submission, an edited draft, an undetected agent and redaction.
+
+- [x] T020 [US1] Give the writer instructions at claim, at dispatch and in `btrain review code`. Keep the exit status of `review code` unchanged.
+- [x] T021 [US2] Add `btrain formal author` for the lane owner. Keep the machine and the TLC results private. Report the implementation as unverified.
+- [x] T022 [US1] Remove candidates from test files and give one finding for each question. In the 20 merged changes before this work, the highest count of diff findings for one change went from 25 to 3. These counts measure volume, not detection accuracy.
+- [x] T023 [US2] Let the owner author and decide while the lane is `changes-requested`, because each fix commit expires the earlier decisions.
+- [x] T024 [US1] Align the `pre-handoff` and `speckit-formal` skills with this sequence, including lane-locked writers and fix rounds.
+
 ## General-purpose safety generation · FR-03 and FR-04
 
 The [guarded model format](../docs/formal-advisory.md#generate-a-model-from-a-rule) accepts a committed JSON file or a block in the confirmed section. The writer supplies the intended behavior. Btrain generates the state space, TLA+, configuration, per-rule controls and implementation examples. The [generator tests](../test/formal-guarded.test.mjs) cover independent interleavings, two-rule publication, repeated attempts, rejected bounds and TLC counterexamples. Progress claims remain outside this format.
