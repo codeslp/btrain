@@ -1,4 +1,6 @@
 import test from "node:test"
+import { activeAttempt, foldReviewRecord } from "../src/brain_train/review/record.mjs"
+import { loadRunner } from "./helpers/review-core.mjs"
 import assert from "node:assert/strict"
 import { lateDecision, guardLateReviews, acknowledge, lateWarnings } from "../src/brain_train/review/late.mjs"
 
@@ -76,7 +78,7 @@ import path from "node:path"
 import { appendWorkflowEvent, readProjectConfig, readWorkflowEvents } from "../src/brain_train/core.mjs"
 const exec = promisify(execFile)
 
-test("CLI shows late changes, checks verified ownership and refuses mixed writes", async t => {
+async function lateRepo(t, { dispatch = false, prFlow = false } = {}) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "late-review-"))
   t.after(() => fs.rm(root, { recursive: true, force: true }))
   const repo = path.join(root, "repo")
@@ -86,6 +88,14 @@ test("CLI shows late changes, checks verified ownership and refuses mixed writes
   await cli("alpha", "init", repo, "--tracked", "--agent", "alpha", "--agent", "beta", "--core-only", "--no-hooks")
   const git = async (...args) => (await exec("git", ["-C", repo, "-c", "user.email=test@example.org",
     "-c", "user.name=fixture", "-c", "commit.gpgsign=false", ...args])).stdout.trim()
+  if (dispatch) {
+    const toml = path.join(repo, ".btrain", "project.toml")
+    let text = await fs.readFile(toml, "utf8")
+    if (prFlow) text = text.replace(/(\[pr_flow\][^[]*?enabled\s*=\s*)false/, "$1true")
+    await fs.writeFile(toml, text.replace(/\[agents\.runners\][\s\S]*?\n\[reviews\]/,
+      '[agents.runners]\n"alpha" = "notify"\n"beta" = "codex exec"\n\n[reviews]') +
+      '\n[agents.labs]\nalpha = "anthropic"\nbeta = "openai"\n[review]\nreviewer_order = ["beta"]\n')
+  }
   await git("commit", "--allow-empty", "-qm", "base")
   await git("checkout", "-qb", "topic")
   await cli("alpha", "handoff", "claim", "--lane", "a", "--task", "work", "--owner", "alpha", "--reviewer", "beta", "--files", "src/")
@@ -98,6 +108,11 @@ test("CLI shows late changes, checks verified ownership and refuses mixed writes
     "--verification", "node --test", "--verification", "- [X] code-simplifier passed",
     "--gap", "none", "--why", "exercise late verdict", "--review-ask", "check it")
   const config = await readProjectConfig(repo)
+  return { root, repo, config, git, cli }
+}
+
+test("CLI shows late changes, checks verified ownership and refuses mixed writes", async t => {
+  const { repo, root, config, git, cli } = await lateRepo(t)
   await git("branch", "-m", "renamed")
   for (const event of events.slice(1)) await appendWorkflowEvent(repo, config, { ...event, actor: "alpha", laneId: "a" })
   const baseline = (await cli("alpha", "handoff", "--lane", "a")).stdout.match(/state hash: (\S+)/)[1]
@@ -123,3 +138,86 @@ test("CLI shows late changes, checks verified ownership and refuses mixed writes
   assert.deepEqual(lateWarnings(history, "a"), [])
   assert.doesNotMatch((await poll()).stdout, /late finding/)
 })
+
+for (const scenario of ["resolve", "PR approval", "request-changes", "missing reason"]) {
+  test("late recovery through the normal writer for " + scenario, { timeout: 30000 }, async t => {
+    const prFlow = scenario === "PR approval"
+    const verdict = prFlow || scenario === "resolve" ? "resolve" : "request-changes"
+    const original = process.env
+    process.env = { ...original }
+    t.after(() => { process.env = original })
+    const core = await loadRunner(t)
+    const { repo, root, config } = await lateRepo(t, { dispatch: true, prFlow })
+    const laneId = "a"
+    const handoffPath = core.getLaneHandoffPath(repo, config, laneId)
+    const file = core.requestLockPath(path.join(repo, ".btrain", "reviews"), laneId)
+    const lease = async () => {
+      const lock = await core.acquireRequestLock(file, { serialize: core.withFileLock, guardReviewGroup: true })
+      assert.ok(lock.acquired)
+      t.after(() => lock.release())
+      return lock
+    }
+    const lock = await lease()
+    let time = Date.now()
+    const options = {
+      repoRoot: repo, config, laneId, handoffPath, lock,
+      readLane: () => core.readLaneState(repo, config, laneId),
+      readEvents: () => core.readWorkflowEvents(repo, config, laneId),
+      readPolicy: () => core.readProjectConfig(repo),
+      underLock: fn => core.withFileLock(handoffPath + ".lock", fn),
+      append: event => core.appendWorkflowEvent(repo, config, event),
+      updateHandoff: core.updateHandoff, authorHistorySinceClaim: core.authorHistorySinceClaim,
+      getConfiguredAgentNames: core.getConfiguredAgentNames, normalizeAgentName: core.normalizeAgentName,
+      resolveWorker: (agent, policy) => core.resolveLoopRunner(agent, policy, repo, {
+        prompt: "fixture", permissionPhase: "read", peerReview: true,
+      }),
+      now: () => time, sleep: async ms => { time += ms }, probe: async () => true,
+      launch: async ({ signal }) => ({ exit: new Promise(resolve => {
+        signal.addEventListener("abort", () => resolve({ exitCode: 1 }), { once: true })
+      }) }),
+    }
+    process.env.BRAIN_TRAIN_HOME = path.join(root, "home")
+    process.env.BTRAIN_AGENT = "alpha"
+    assert.equal((await core.runCoordinatorReviewRound(options)).outcome, "attempts-done")
+    const history = await options.readEvents()
+    assert.equal(history.at(-1).details.outcome, "unresponsive")
+    const start = history.findLast(e => e.type === "review-attempt")
+    const round = { id: start.details.attemptId, nonce: start.details.nonce, updated: start.after.lastUpdated }
+    await lock.release()
+    const retry = { ...options, lock: await lease(), actor: "beta", verdict, round }
+    process.env.BTRAIN_AGENT = "beta"
+    process.env.BTRAIN_PEER_REVIEW = "1"
+    process.env.BTRAIN_PEER_REVIEW_ROUND = JSON.stringify(round)
+    const writer = verdict === "resolve" ? core.resolveHandoff : core.requestChangesHandoff
+    const publish = () => writer(repo, {
+      lane: laneId, actor: "beta", summary: "fixture verdict",
+      ...(scenario === "request-changes" ? { "reason-code": "spec-mismatch" } : {}),
+    })
+    if (scenario === "missing reason") {
+      await assert.rejects(core.withRecoveredReviewVerdict(retry, publish), /requires a reason code/)
+      assert.equal((await options.readLane()).status, "needs-review")
+      const failed = await options.readEvents()
+      assert.equal(failed.some(e => e.type === verdict), false)
+      const pending = activeAttempt(foldReviewRecord(failed))
+      assert.ok(pending)
+      assert.notEqual(pending.id, round.id)
+      assert.equal(pending.requestId, start.details.requestId)
+      assert.equal((await core.withRecoveredReviewVerdict(retry, publish)).ok, false)
+      return
+    }
+    await assert.rejects(publish(), /attempt/i)
+    assert.equal((await options.readLane()).status, "needs-review")
+    const result = await core.withRecoveredReviewVerdict(retry, publish)
+    assert.ok(result.ok)
+    assert.notEqual(result.attemptId, round.id)
+    const decisions = (await options.readEvents()).filter(e => e.type === verdict)
+    assert.equal(decisions.length, 1)
+    assert.equal(decisions[0].actor, "beta")
+    assert.equal(decisions[0].details.attemptId, result.attemptId)
+    assert.equal(decisions[0].details.requestId, start.details.requestId)
+    const expected = prFlow ? "ready-for-pr" : verdict === "resolve" ? "resolved" : "changes-requested"
+    assert.equal((await options.readLane()).status, expected)
+    assert.ok(!activeAttempt(foldReviewRecord(await options.readEvents())))
+    assert.equal((await core.withRecoveredReviewVerdict(retry, publish)).ok, false)
+  })
+}
