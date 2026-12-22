@@ -26,7 +26,7 @@ Commands emit JSON. Add `--json` for compact output. Scan, assess and check can 
 
 With advisory mode on, the operator does not have to ask for a model. btrain gives the active writer the instructions at these points.
 
-1. **Claim and dispatch.** When the task text shows a paired risk signal, `btrain handoff` and the writer's prompt tell the writer to write the structured rules. Other tasks get only a reminder to run the check in step 2.
+1. **Claim and dispatch.** When the task text shows a paired risk signal, `btrain handoff` and the writer's prompt tell the writer to write the structured rules. Other tasks get only a reminder to run the check in step 2. This text depends only on the task, so it repeats until the lane goes to review. Step 2 shows which findings are still open.
 2. **Before handoff.** `btrain review code --lane <id> --base <base> --head HEAD` also assesses the committed diff. This finds risks that the task description did not mention. Use `--format json` to get the finding IDs, the affected files, an example machine and the exact command.
 3. **Review.** The peer sees the status of each writer draft and the number of open decisions.
 
@@ -38,7 +38,7 @@ btrain formal author --lane a --contract <finding> --base <sha> --head <sha> --s
 
 Use the full commit SHAs from the plan. The machine and the TLC results stay in private Git storage, so the command changes no tracked file. The rule source must be committed. If the intent is missing or conflicts, the writer records the question with `formal decide --action defer`. The writer also uses `decide` for ordinary tests, existing coverage and duplicates. The writer must never invent a requirement.
 
-The plan ignores risk wording in test files. It gives one finding for each question and lists up to five affected files, with a total when there are more. Check every affected file and give each distinct behavior its own rule in the same machine. A decision is valid only for its commit, so the owner authors or decides again after each fix commit. This also works while the lane is `changes-requested`. If an interruption leaves a draft without its decision, run the same command with the same input to finish. If a staged draft is wrong or was edited, replace it with an explicit `decide`.
+The plan ignores risk wording in test files. It gives one finding for each question and lists up to five affected files, with a total when there are more. Check every affected file and give each distinct behavior its own rule in the same machine. A decision is valid only for its commit, so the owner authors or decides again after each fix commit. This also works while the lane is `changes-requested`. If an interruption leaves a draft without its decision, run the same command with the same input to finish. If a staged draft is wrong, replace it with an explicit `decide`. If a draft was edited after it was recorded, the plan marks its finding `decide` and prints that command. If the draft file was deleted, the plan marks the finding `author` again.
 
 If btrain cannot detect the current agent, the plan still appears and asks for `BTRAIN_AGENT`. Authoring always requires the lane owner. Peer review sessions cannot author.
 
