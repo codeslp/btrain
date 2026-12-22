@@ -4,7 +4,7 @@
 
 **Start with T001–T003 and T013.** Establish a controlled checkout and a failing installed-command test before writing the executable. Alpha 1 exercises a thin vertical slice of the preview. T035 finishes the broader discovery preview. A curator can prepare the frozen comparison separately. Keep all results unscored until the split is frozen. No task authorizes a live provider, paid evaluation, public release or project enrollment.
 
-**Alpha 4 · [Usage and evaluation](../docs/context-scout.md) · reverse impact reviewed and merged in [#291](https://github.com/codeslp/btrain/pull/291). Slice 8 is next.** Run `./src/context_scout/cli.mjs scout --task "How does btrain recover a failed reviewer?"` from this checkout, or use the installed `context-scout` command from a newly packed copy. Optional flags include `--kind`, repeatable `--criterion`, `--history`, repeated `--profile`, `--mode auto|exact|discover`, `--explain`, `--compact`, `--no-syntax`, `--read-limit`, `--progressive --json`, `--candidates --json`, `--timeout-ms`, `--repo`, repeatable `--scope`, `--limit` and `--json`. See §27 for standalone continuity. A ranked lead does not verify behavior. T019 covers standalone resource controls. T009 defines the in-memory record contract. See §27 for the stopping rule.
+**Beta · [Usage and evaluation](../docs/context-scout.md) · managed integration implemented and awaiting review. Alpha 4 merged in [#291](https://github.com/codeslp/btrain/pull/291).** Run `./src/context_scout/cli.mjs scout --task "How does btrain recover a failed reviewer?"` from this checkout, or use the installed `context-scout` command from a newly packed copy. Optional flags include `--kind`, repeatable `--criterion`, `--history`, repeated `--profile`, `--mode auto|exact|discover`, `--explain`, `--compact`, `--no-syntax`, `--read-limit`, `--progressive --json`, `--candidates --json`, `--timeout-ms`, `--repo`, repeatable `--scope`, `--limit` and `--json`. See §27 for standalone continuity. A ranked lead does not verify behavior. T019 covers standalone resource controls. T009 defines the in-memory record contract. See §27 for the stopping rule.
 
 ## Review slices and milestones
 
@@ -150,29 +150,29 @@ Start from a local diff. Surface an overlooked requirement and negative test wit
 
 Open an attached receipt without launching research. Reject cross-claim reuse and preserve reviewer independence. Run this alongside C2 after C.
 
-- [ ] T062 [P] [US2] Cover cross-project denial, duplicate attachment, recycled lanes and changed audience in `test/context-scout/attach.test.mjs`.
-- [ ] T063 [P] [US2] Assert lane restrictions, zero Slack delivery, no helper calls in local mode and manual field preservation in `test/context-scout/managed.test.mjs`.
-- [ ] T064 [P] [US2] Check both skill surfaces and full, single and forced refresh with disabled helpers in `test/context-scout/sync.test.mjs`.
-- [ ] T065 [US2] Resolve actor, state root, claim and permitted worktree through existing managed gates in `src/brain_train/context/adapter.mjs`.
-- [ ] T066 [US2] Recheck active claim under lock and publish filtered references with prior spend exactly once in `src/brain_train/context/attach.mjs`.
-- [ ] T067 [US2] Add owner-only context attach and read-only local review context with scoped dispatch guards in `src/brain_train/cli.mjs`.
-- [ ] T068 [US2] Exclude local inspection from post-command delivery and test existing review behavior in `src/brain_train/cli.mjs`.
-- [ ] T069 [US2] Validate claim eligibility before discovery and recheck after discovery outside the lock in `src/brain_train/core.mjs`.
-- [ ] T070 [US2] Merge gaps, preflight, why and review asks without replacing manual entries in `src/brain_train/context/receipt.mjs`.
-- [ ] T071 [US2] Revalidate changed inputs, displayed sources and optional authorized 026 pointers in `src/brain_train/review/context.mjs`.
-- [ ] T072 [US2] Revisit only affected criteria on scope changes, failure reports and pre-handoff in `src/brain_train/context/lifecycle.mjs`.
-- [ ] T073 [US2] Wire lifecycle checks and receipt rendering behind managed opt-in with legacy behavior preserved in `src/brain_train/core.mjs`.
-- [ ] T074 [US2] Separate local scout availability from provider and index helper installation in `src/brain_train/repo_mode.mjs`.
-- [ ] T075 [US2] Align managed instructions and targeted synchronization with feature settings and preserve overrides in `src/brain_train/core.mjs`.
-- [ ] T076 [US2] Document standalone and managed paths and synchronize the matching .agents mirror in `.claude/skills/context-scout/SKILL.md`.
-- [ ] T077 [US2] Route reuse and gaps through the receipt and synchronize the matching .agents mirror in `.claude/skills/pre-handoff/SKILL.md`.
-- [ ] T078 [US2] Check planning, feedback, simplification, deployment, root-cause and secure-review skills against the direct-call inventory in `test/context-scout/sync.test.mjs`.
-- [ ] T079 [P] [US2] Apply the local receipt and disabled-provider rules in `.claude/skills/speckit-plan/SKILL.md` and `.agents/skills/speckit-plan/SKILL.md`.
-- [ ] T080 [P] [US2] Apply the local receipt and disabled-provider rules in `.claude/skills/feedback-triage/SKILL.md` and `.agents/skills/feedback-triage/SKILL.md`.
-- [ ] T081 [P] [US2] Apply the local receipt and disabled-provider rules in `.claude/skills/code-simplifier/SKILL.md` and `.agents/skills/code-simplifier/SKILL.md`.
-- [ ] T082 [P] [US2] Apply the local receipt and disabled-provider rules in `.claude/skills/deploy-debug/SKILL.md` and `.agents/skills/deploy-debug/SKILL.md`.
-- [ ] T083 [P] [US2] Apply the local receipt and disabled-provider rules in `.claude/skills/bug-rca/SKILL.md` and `.agents/skills/bug-rca/SKILL.md`.
-- [ ] T084 [P] [US2] Apply the local receipt and disabled-provider rules in `.claude/skills/secure-by-default/SKILL.md` and `.agents/skills/secure-by-default/SKILL.md`.
+- [x] T062 [P] [US2] Cover cross-project denial, duplicate attachment, recycled lanes and changed audience in `test/context-scout/attach.test.mjs`.
+- [x] T063 [P] [US2] Assert lane restrictions, zero Slack delivery, no helper calls in local mode and manual field preservation in `test/context-scout/managed.test.mjs`.
+- [x] T064 [P] [US2] Check both skill surfaces and full, single and forced refresh with disabled helpers in `test/context-scout/sync.test.mjs`.
+- [x] T065 [US2] Resolve actor, state root, claim and permitted worktree through existing managed gates in `src/brain_train/context/adapter.mjs`.
+- [x] T066 [US2] Recheck active claim under lock and publish filtered references with prior spend exactly once in `src/brain_train/context/attach.mjs`.
+- [x] T067 [US2] Add owner-only context attach and read-only local review context with scoped dispatch guards in `src/brain_train/cli.mjs`.
+- [x] T068 [US2] Exclude local inspection from post-command delivery and test existing review behavior in `src/brain_train/cli.mjs`.
+- [x] T069 [US2] Validate claim eligibility before discovery and recheck after discovery outside the lock in `src/brain_train/core.mjs`.
+- [x] T070 [US2] Merge gaps, preflight, why and review asks without replacing manual entries in `src/brain_train/context/receipt.mjs`.
+- [x] T071 [US2] Revalidate changed inputs, displayed sources and optional authorized 026 pointers in `src/brain_train/review/context.mjs`.
+- [x] T072 [US2] Revisit only affected criteria on scope changes, failure reports and pre-handoff in `src/brain_train/context/lifecycle.mjs`.
+- [x] T073 [US2] Wire lifecycle checks and receipt rendering behind managed opt-in with legacy behavior preserved in `src/brain_train/core.mjs`.
+- [x] T074 [US2] Separate local scout availability from provider and index helper installation in `src/brain_train/repo_mode.mjs`.
+- [x] T075 [US2] Align managed instructions and targeted synchronization with feature settings and preserve overrides in `src/brain_train/core.mjs`.
+- [x] T076 [US2] Document standalone and managed paths and synchronize the matching .agents mirror in `.claude/skills/context-scout/SKILL.md`.
+- [x] T077 [US2] Route reuse and gaps through the receipt and synchronize the matching .agents mirror in `.claude/skills/pre-handoff/SKILL.md`.
+- [x] T078 [US2] Check planning, feedback, simplification, deployment, root-cause and secure-review skills against the direct-call inventory in `test/context-scout/sync.test.mjs`.
+- [x] T079 [P] [US2] Apply the local receipt and disabled-provider rules in `.claude/skills/speckit-plan/SKILL.md` and `.agents/skills/speckit-plan/SKILL.md`.
+- [x] T080 [P] [US2] Apply the local receipt and disabled-provider rules in `.claude/skills/feedback-triage/SKILL.md` and `.agents/skills/feedback-triage/SKILL.md`.
+- [x] T081 [P] [US2] Apply the local receipt and disabled-provider rules in `.claude/skills/code-simplifier/SKILL.md` and `.agents/skills/code-simplifier/SKILL.md`.
+- [x] T082 [P] [US2] Apply the local receipt and disabled-provider rules in `.claude/skills/deploy-debug/SKILL.md` and `.agents/skills/deploy-debug/SKILL.md`.
+- [x] T083 [P] [US2] Apply the local receipt and disabled-provider rules in `.claude/skills/bug-rca/SKILL.md` and `.agents/skills/bug-rca/SKILL.md`.
+- [x] T084 [P] [US2] Apply the local receipt and disabled-provider rules in `.claude/skills/secure-by-default/SKILL.md` and `.agents/skills/secure-by-default/SKILL.md`.
 
 ## 7 · Local qualification · E and E1
 
@@ -482,3 +482,16 @@ The owner authorized Alpha 4 on 2026-12-22 after Alpha 3 merged in [PR #289](htt
 - [x] T244 Freeze the co-change comparison before running it. Cases are the latest 20 non-merge btrain commits at `2762056` that change 2–12 eligible paths including at least one source file. The seed is the first changed source file in path order that exists in the parent. The remaining changed paths that exist in the parent are the expected set. Score the first ten distinct targets of each arm at the parent commit. Hints stay off unless recall improves with no loss of precision and at most 500 ms added median time.
 - [x] T245 Run one read-only pilot per available repository without tuning on the results. Record misses, partial scans, time and unchanged Git metadata.
 - [x] T246 Record results, remaining gaps and correction count, then obtain independent review.
+
+## 29 · Beta managed integration
+
+The owner authorized the remaining slices on 2026-12-22. T062–T084 implement this one. Stop at success or after two focused correction rounds. Managed opt-in only. No provider call, Slack delivery, live model or change to existing review behavior.
+
+- [x] T247 Freeze the acceptance cases as failing tests in `test/context-scout/{attach,managed,sync}.test.mjs` before implementation.
+- [x] T248 Try the managed flow once on a full-size clone. Record discovery, attachment and recheck time, provider calls and the effect of one edit.
+- [x] T249 Fix the two deferred Alpha 4 review notes. Tracing a changed specification now obeys the time limit. Staged mode no longer charges an edited file twice.
+- [ ] T250 Record the correction count and obtain independent review.
+
+**Scope note on T071.** Spec 026 has no approved recall policy or production caller. Local review shows no lesson pointer. Connecting one needs its own authorization.
+
+**Results.** See the [Beta evaluation](../docs/context-scout.md#beta-managed-integration-evaluation).

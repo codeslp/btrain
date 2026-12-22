@@ -21,6 +21,12 @@ Debug the correct layer first.
 2. Require one concrete log line that proves the classification before proposing a cause.
 3. **Invoke `context-scout` at `targeted` tier** — after you have the decisive log line,
    search for recent deploy PRs, incidents, or team discussion around the same service/error:
+
+   **Local receipt first** · When the repo's `context_scout` feature is on and you hold a lane, run
+   `btrain review context --lane <id> --local` and reuse what still applies. When the `unblocked`
+   feature is off (`btrain features list`), do not call, install or enable its helper. Continue with
+   local sources and record what they cannot answer as a context gap.
+
    ```bash
    .claude/scripts/unblocked-context.sh research \
      "<service/deploy target> <decisive log line> deploy incident startup readiness" \

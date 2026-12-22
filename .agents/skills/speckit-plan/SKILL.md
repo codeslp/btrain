@@ -48,6 +48,11 @@ Consider the user input before proceeding, when it is not empty.
 
 2. **Invoke `context-scout` at `deep` tier, then dispatch agents only for residuals**:
 
+   **Local receipt first** · When the repo's `context_scout` feature is on and you hold a lane, run
+   `btrain review context --lane <id> --local` and reuse what still applies. When the `unblocked`
+   feature is off (`btrain features list`), do not call, install or enable its helper. Continue with
+   local sources and record what they cannot answer as a context gap.
+
    Use the `context-scout` skill to record the deep context assessment.
    For its research step, use this command only when Unblocked is enabled and the helper exists.
    Otherwise record the context gap and research the remaining unknowns locally.

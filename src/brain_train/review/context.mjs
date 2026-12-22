@@ -106,7 +106,29 @@ function formatReviewContextSummary(result) {
   ].join("\n")
 }
 
+// Spec 028: attached references only. No helper, provider or lane write.
+async function localReviewContext(repoRoot, { lane } = {}) {
+  const laneId = normalizeLaneId(lane).toLowerCase()
+  const { resolveLane } = await import("../context/adapter.mjs")
+  const { inspect } = await import("../context/lifecycle.mjs")
+  const { lane: state, events } = await resolveLane(repoRoot, laneId)
+  return { schemaVersion: 1, lane: laneId, task: state.task || "", mode: "local", ...await inspect(repoRoot, { lane: state, events }) }
+}
+
+function formatLocalReviewContext({ lane, task, receipts, gaps, revisit }) {
+  const lines = [`lane: ${lane}`, `task: ${task}`, "Local leads only. Check each source before relying on it."]
+  for (const receipt of receipts) {
+    lines.push("", receipt.question || "Question text not supplied")
+    for (const source of receipt.sources) lines.push(`  ${source.path}:${source.line} · ${source.kind}`)
+  }
+  if (revisit.length) lines.push("", "Revisit · " + revisit.join(", "))
+  if (gaps.length) lines.push("", "Gaps", ...gaps.map(gap => "  " + gap))
+  return lines.join("\n")
+}
+
 export {
+  formatLocalReviewContext,
   formatReviewContextSummary,
+  localReviewContext,
   reviewContext,
 }

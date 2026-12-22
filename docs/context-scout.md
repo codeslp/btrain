@@ -1,4 +1,4 @@
-# Context-scout · Alpha 4
+# Context-scout · Beta
 
 Search tracked working files from a local Git checkout with Node and Git. No btrain initialization, account, optional index or service is needed. The command reads current files, including uncommitted edits. It reports leads without executing the project. Ordinary searches are unsaved. On POSIX systems you can explicitly save a private investigation.
 
@@ -108,6 +108,28 @@ A successful save returns schema 1 JSON with `id`, `revision`, `questions`, `cri
 **Storage** defaults to `~/.context-scout`. Set `CONTEXT_SCOUT_HOME` in a trusted environment to an absolute private directory outside working trees with an existing parent. Directories and files are owner-only. References include paths, scope, line and file fingerprints, task digests, counters and gaps. Treat these as private metadata. No raw task, transcript, source body or provider output is saved. IDs are bound to the current user, local clone, worktree and policy. Access expires seven days after creation. Use `forget` to remove a record, including an expired one. Repeating deletion is safe. A forced kill during publication can leave a private temporary file or lock. The previous revision remains readable.
 
 The offline allowance is 12 questions, 16 discovery runs and 256 MiB of cumulative discovery reads. Each new run needs room for a full 32 MiB scan. Each revalidation pass has a separate 32 MiB read cap. `counts.checkedBytes` and `counts.captureBytes` report reference checks separately from scanning. No operation spends a provider budget, runs tests or grants approval.
+
+## Use a private investigation on a btrain lane
+
+This path is off by default. It needs a btrain repo with `context_scout = true` under `[features]`. It starts no provider, index or test and sends nothing to Slack.
+
+```sh
+btrain features enable context_scout
+context-scout scout --task "How does btrain recover a failed reviewer?" --save --json
+btrain context attach "$id" --lane a --task "How does btrain recover a failed reviewer?"
+btrain review context --lane a --local
+btrain context recheck --lane a --failed test/reviewer-dispatch.test.mjs
+```
+
+**Attach** is for the verified owner of an active claim, from the lane's own branch and worktree. The lane receives the question you pass, permitted file locations, fingerprints, gaps and prior spend. It never receives the saved ID, storage path or source text. `--task` must match a saved question. Repeating the command changes nothing. After `ask` or `refresh`, attach again to publish the new revision. One investigation belongs to one claim. A recycled lane starts without a receipt, and a new owner must attach their own.
+
+**Local review context** is for the owner and the assigned reviewer, including scoped sessions. It checks each cited file in the current checkout, withholds changed ones and lists only the affected criteria under `Revisit`. It writes nothing. Receipts expire with the saved investigation, seven days after creation. Without `--local` the command behaves as before.
+
+**Handoff updates** by the owner refresh lines marked `[scout]` in the pre-flight, gap, why and review-ask fields. Text you wrote stays. These lines never complete a required field and never approve a review. A failed recheck becomes a gap and does not block the update.
+
+**Claims** with `--unblocked-context` are checked for duplicates, a busy lane and missing files before research starts, then again under the claim lock.
+
+`context-scout forget` removes the private copy only. The lane keeps its record of what was attached.
 
 ## Trace the impact of a change
 
@@ -965,3 +987,24 @@ Very large changes reach the file, symbol and time limits. Split them with `--sc
 Hints added 34 ms at the median and lost no direct hit. Eight of the 20 cases were partial. The result meets the frozen rule by two files in one repository. Hints remain opt-in through `--co-change` until a second repository confirms the gain. Both arms miss most files that changed together, so do not treat the list as complete.
 
 **Corrections.** Round 1 kept verified links when a phase ran out of time. Round 2 followed an adversarial review that found false `direct` labels, dropped exports and inputs that ignored the deadline. It replaced line matching with one linear tokenizer. Both allowed rounds are used.
+
+## Beta managed integration evaluation
+
+**Acceptance.** The T062–T064 cases were written first and failed before the code existed. They cover other projects and worktrees, duplicate and simultaneous attachment, recycled lanes, a changed owner, scoped sessions, Slack silence, disabled helpers, manual text and early claim refusal.
+
+**Trial.** One run used a clone of btrain at real size. Times are medians of five, except the single attachment.
+
+| Step | Result |
+| --- | ---: |
+| Fresh discovery | 494 ms |
+| Attach | 262 ms |
+| Open the lane receipt | 239 ms |
+| Provider calls | 0 |
+
+After an edit to one of five cited files, the other four stayed visible and one criterion was listed for another look.
+
+**Guard check.** Removing each of 21 guards in a scratch copy made a test fail in 20 cases. The first pass missed eight, which led to new tests. The exception is the early exit when a changed specification is traced after the time limit. It has no dedicated test.
+
+**Found on the way.** Refreshing one skill by name installed the Unblocked helper even with that feature off. Helpers now follow the settings.
+
+**Not included.** Spec 026 lesson pointers have no approved recall policy or caller, so local review shows none.

@@ -95,3 +95,9 @@ These checks assess the draft. The Pronto rehearsal tests synthetic evidence onl
 - [x] An adversarial review found three blocking and nine other required corrections. Each has a regression test. Removing each of 25 guards in a scratch copy makes a test fail. The traversal visited set and the lazy-fetch block have no dedicated test.
 - [x] Both correction rounds are used. Co-change hints stay opt-in. T227 and T231 remain open release requirements.
 - [x] T246 needs independent approval of the reviewed commit. Approved at `eec722f` by a same-lab reviewer under an owner-confirmed override. No other-lab review or GitHub bot review ran.
+
+## Beta managed integration
+
+- [x] T062–T084 and T247–T249 are covered by `attach`, `managed`, `receipt` and `sync` under `test/context-scout/`. See the [usage](../../docs/context-scout.md#use-a-private-investigation-on-a-btrain-lane) and [evaluation](../../docs/context-scout.md#beta-managed-integration-evaluation).
+- [x] The feature is off unless its key is true. Existing review, claim and handoff behavior is unchanged without it, apart from managed instructions and helper installs that now follow the feature settings.
+- [ ] T250 needs independent review.

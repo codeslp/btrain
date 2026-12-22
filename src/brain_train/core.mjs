@@ -1,3 +1,6 @@
+import { claimRefusal, findDuplicateTask } from "./context/claim.mjs"
+import { withReceipt } from "./context/lifecycle.mjs"
+import { hasReceiptLines } from "./context/receipt.mjs"
 import { execFile, spawn } from "node:child_process"
 import { createHash, randomUUID } from "node:crypto"
 import { existsSync, realpathSync } from "node:fs"
@@ -10,6 +13,7 @@ import { promisify } from "node:util"
 import { archiveOverflow, discoverArchives, laneOverview, moveOverflow, overflowArchivePath, reusableArchive } from "./lane-pool.mjs"
 import { hasUnsharedGitPointer, resolveStateRoot } from "./worktree.mjs"
 import {
+  contextGuidance,
   STORAGE_LOCAL,
   STORAGE_TRACKED,
   IGNORE_TARGET_EXCLUDE,
@@ -2250,6 +2254,7 @@ function buildManagedBlockVariables(config, { includeFeedbackGuidance = true } =
         : 'not configured yet. Add `active = ["Agent A", "Agent B"]` under `[agents]`.',
     laneSummary: `${laneIds.length} lane(s) (${lanesPerAgent} per collaborating agent): ${formatInlineCodeList(laneIds)}`,
     laneExamples: formatInlineCodeList(laneExamples),
+    contextGuidance: contextGuidance(config),
     feedbackGuidance: feedbackEnabled
       ? "- Use the `feedback-triage` skill when processing user-reported issues. It logs entries to `" + feedbackLogRelative + "` and drives test-first resolution.\n- Use the `bug-fix` skill for developer-found bugs. Write a failing reproduction test before editing production code."
       : "",
@@ -2267,7 +2272,7 @@ const MANAGED_BLOCK_TEMPLATE = [
   "- When handing work to a reviewer, always fill the structured handoff fields: `Base`, `Pre-flight review`, `Files changed`, `Verification run`, `Remaining gaps`, `Why this was done`, and `Specific review asks`.",
   "- When `[pr_flow].enabled` is true, peer `handoff resolve` means local review approval and advances the lane to `ready-for-pr`; use `btrain pr create|poll|request-review` until GitHub bot feedback is clear and the PR is merged.",
   "- If the repo provides a `pre-handoff` skill, run it immediately before `btrain handoff update --status needs-review`.",
-  "- Use the `context-scout` skill to classify organizational context as `none`, `targeted`, or `deep`; use `--unblocked-context` on targeted/deep claims and record provider failures as explicit soft gaps.",
+  "{{contextGuidance}}",
   "- Run `btrain handoff` before acting so btrain can verify the current agent and tell you whose turn it is.",
   "- When `BTRAIN_LANE_LOCKED=1`, stay inside `BTRAIN_LANE`: do not inspect or mutate other lanes, and do not bypass repository review or merge gates with administrative commands.",
   "- After handing a lane to a peer, either continue on another lane or run `bth wait --lane <id>` so the current session wakes with fresh guidance when that lane changes.",
@@ -4523,6 +4528,8 @@ async function readWorkflowEvents(repoRoot, config, laneId = "") {
 async function appendWorkflowEvent(repoRoot, config, event) {
   const targetPath = getWorkflowEventLogPath(repoRoot, config, event.laneId || "")
   await appendText(targetPath, serializeWorkflowEvent(event))
+  // Spec 028: a context receipt stays on this machine.
+  if (event.type?.startsWith("context-")) return targetPath
   // Spec 024 WS4: queue the Slack entry; returns at once with the toggle off and never throws.
   await offerWorkflowEvent(repoRoot, config, event, targetPath)
   return targetPath
@@ -6565,6 +6572,12 @@ async function claimHandoff(repoRoot, options) {
     })
   }
   const files = options.files ? parseCsvList(options.files) : []
+  // Spec 028: refuse an ineligible claim before slow research. This holds no
+  // lock, so publication repeats every check under the claim lock.
+  if (shouldRunClaimUnblockedContext(options) && isFeatureEnabled(config, "context_scout") && getLaneConfigs(config)) {
+    const refusal = claimRefusal(await readAllLaneStates(repoRoot, config), { ...options, files, taskKey, isActive: isLaneActiveStatus })
+    if (refusal) throw new BtrainError(refusal)
+  }
   const claimReviewContextFields = shouldRunClaimUnblockedContext(options)
     ? buildClaimReviewContextFields(await collectClaimUnblockedContext(repoRoot, {
         task: options.task,
@@ -6584,16 +6597,8 @@ async function claimHandoff(repoRoot, options) {
     let surplus = []
     if (laneConfigs) {
       const laneStates = await readAllLaneStates(repoRoot, config)
-      const normalizeTitle = (task) => String(task).trim().replace(/\s+/g, " ").toLowerCase()
-      const title = normalizeTitle(options.task)
-      const duplicate = laneStates.find((state) => state._laneId !== laneId && isLaneActiveStatus(state.status)
-        && (taskKey && state.taskKey ? state.taskKey === taskKey : normalizeTitle(state.task) === title))
-      if (duplicate) {
-        throw new BtrainError({
-          message: `This task is already active in lane ${duplicate._laneId}.`,
-          fix: `Coordinate with ${duplicate.owner || "the lane owner"} or check btrain handoff --lane ${duplicate._laneId}.`,
-        })
-      }
+      const duplicate = findDuplicateTask(laneStates, { laneId, task: options.task, taskKey, isActive: isLaneActiveStatus })
+      if (duplicate) throw new BtrainError(duplicate)
       const live = new Set(laneConfigs.map(lane => lane.id))
       const archived = (config.archivedOverflowIds || []).filter(id => !live.has(id)).sort(compareLaneIds)
       if (!laneId || archived.includes(laneId)) {
@@ -7198,7 +7203,7 @@ async function patchHandoff(repoRoot, options) {
             lockedFiles: effectiveFiles,
           })
         : existingCurrent.delegationPacket
-      const nextContextSectionText = mergeContextForReviewerSection(existingContent, options)
+      const nextContextSectionText = await withReceipt({ repoRoot, config, actor: resolvedActor, lane: { ...existingCurrent, ...updates, lockedFiles: effectiveFiles }, text: mergeContextForReviewerSection(existingContent, options), parse: parseContextForReviewerSection, build: buildContextForReviewerSection, readEvents: () => readWorkflowEvents(repoRoot, config, laneId) })
       const overrideId = typeof options["override-id"] === "string" ? options["override-id"].trim() : ""
       let overrideRecord = null
 
@@ -7246,7 +7251,7 @@ async function patchHandoff(repoRoot, options) {
         || options.verification !== undefined
         || options.gap !== undefined
         || options.why !== undefined
-        || options["review-ask"] !== undefined
+        || options["review-ask"] !== undefined || hasReceiptLines(nextContextSectionText)
           ? nextContextSectionText
           : undefined
       if (delegationPacketUpdated) {
@@ -12170,7 +12175,9 @@ async function syncSkills({ repoRoot, skillName, overwrite = false } = {}) {
     const repoPaths = getConfiguredRepoPaths(absoluteRepoRoot, repoConfig)
     // A repo with a [features] table only receives skills for enabled
     // features; an explicitly named skill is always honored.
-    const featureMap = hasFeaturesTable(repoConfig) && !skillName ? getFeatureMapFromConfig(repoConfig) : null
+    // Naming a skill never turns on its provider: helpers follow the settings.
+    const helperFeatureMap = hasFeaturesTable(repoConfig) ? getFeatureMapFromConfig(repoConfig) : null
+    const featureMap = skillName ? null : helperFeatureMap
     const transformText = repoPaths.storageMode === STORAGE_LOCAL ? localizeStateText : undefined
     const [claude, agents] = await Promise.all([
       syncBundledSkills(repoPaths.skillsPath, {
@@ -12232,14 +12239,14 @@ async function syncSkills({ repoRoot, skillName, overwrite = false } = {}) {
         overwrite: unblockedHelperOverwrite,
         labels: new Set([UNBLOCKED_CONTEXT_HELPER_LABEL]),
         targetRoot: repoPaths.toolsRoot,
-        featureMap,
+        featureMap: helperFeatureMap,
         transformText,
       }),
       syncBundledDevTools(absoluteRepoRoot, {
         overwrite: zvecHelperOverwrite,
         labels: new Set([ZVEC_CONTEXT_HELPER_LABEL]),
         targetRoot: repoPaths.toolsRoot,
-        featureMap,
+        featureMap: helperFeatureMap,
         transformText,
       }),
     ])

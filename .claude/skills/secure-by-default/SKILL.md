@@ -17,6 +17,12 @@ Catch security logic that only exists in the client and force enforcement at the
 2. **Invoke `context-scout` at `targeted` tier** — before judging the new shape, search for
    prior auth/payment/admin incidents, accepted patterns, and rejected approaches touching
    the same boundary:
+
+   **Local receipt first** · When the repo's `context_scout` feature is on and you hold a lane, run
+   `btrain review context --lane <id> --local` and reuse what still applies. When the `unblocked`
+   feature is off (`btrain features list`), do not call, install or enable its helper. Continue with
+   local sources and record what they cannot answer as a context gap.
+
    ```bash
    .claude/scripts/unblocked-context.sh research \
      "<endpoint names> auth permissions rate-limit entitlement payment admin security" \
