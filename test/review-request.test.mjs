@@ -9,6 +9,7 @@ import fs from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
 import { spawn } from "node:child_process"
+import { recordReviewActivity } from "../src/brain_train/review/activity.mjs"
 import { runReviewRequest } from "../src/brain_train/review/request.mjs"
 import { checkReviewerLab, orderCandidates } from "../src/brain_train/review/labs.mjs"
 import { foldReviewRecord } from "../src/brain_train/review/record.mjs"
@@ -156,7 +157,6 @@ describe("runReviewRequest", TIMEOUT, () => {
   }
 
   it("keeps a reviewer whose first signal is a lane command, and still ends an idle or endless one", async () => {
-    const { recordReviewActivity } = await import("../src/brain_train/review/activity.mjs")
     const attempt = async (behavior) => {
       const clock = createFakeClock()
       const world = createWorld({ clock, behaviors: { [A]: behavior, [B]: { pickupAtMs: MIN, verdictAtMs: 2 * MIN } } })

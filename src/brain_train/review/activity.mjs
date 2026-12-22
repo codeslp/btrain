@@ -80,11 +80,11 @@ function planReviewActivity({ kind, agentName, attemptId, lane, events, now }) {
   if (status === "needs-review") {
     const attempt = activeAttempt(record)
     if (!attempt || keyOf(attempt.reviewer) !== agent || expiredPickup(events, attempt, nowMs)) return null
-    // A dispatched session names its attempt. Its first command shows that the
-    // review started, whichever command that is. Without a pickup the request
-    // loop ignores progress and output and ends a working reviewer.
-    const started = Boolean(attemptId) && attemptId === attempt.id && !attempt.pickedUpAt
-    if (kind === "pickup" || started) {
+    // The caller already matched a dispatched session's attemptId to this
+    // attempt. Its first command is the pickup, whichever command it is:
+    // without one the request loop ignores progress and ends the reviewer.
+    const signal = attemptId && !attempt.pickedUpAt ? "pickup" : kind
+    if (signal === "pickup") {
       if (attempt.pickedUpAt) return null
       return { type: "review-pickup", details: { attemptId: attempt.id, at } }
     }
