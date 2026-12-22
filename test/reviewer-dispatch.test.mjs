@@ -1107,6 +1107,24 @@ console.log(${JSON.stringify(event)})
     })
   }
 
+  it("shows the reviewed commit in the verdict command when lanes are off", async () => {
+    const { tmpDir } = await setupRepo()
+    try {
+      await exec("git", ["-C", tmpDir, "add", "src"])
+      await exec("git", ["-C", tmpDir, "commit", "-qm", "base"])
+      const { stdout: head } = await exec("git", ["-C", tmpDir, "rev-parse", "HEAD"])
+      const ready = await runBtrain([...needsReviewArgs(tmpDir, { base: "HEAD" }), "--no-dispatch"], tmpDir)
+      assert.equal(ready.code, 0, ready.stderr)
+      const tomlPath = path.join(tmpDir, ".btrain", "project.toml")
+      const toml = await fs.readFile(tomlPath, "utf8")
+      await fs.writeFile(tomlPath, toml.replace(/\n\[lanes\][\s\S]*$/, "\n"), "utf8")
+      const shown = await runBtrain(["handoff"], tmpDir)
+      assert.ok(shown.stdout.includes(`run \`btrain handoff resolve --reviewed-head ${head.trim()} --summary "..."\``), shown.stdout)
+    } finally {
+      await rmDir(tmpDir)
+    }
+  })
+
   it("does not spawn notify reviewers", async () => {
     const { tmpDir, claudeBin } = await setupRepo()
     try {

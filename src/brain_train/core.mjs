@@ -8113,6 +8113,12 @@ async function resolveHandoff(repoRoot, options) {
   return result
 }
 
+// A dispatched reviewer's verdict must name the pinned commit (spec 023).
+function reviewerResolveCommand(current, laneId = "") {
+  return ["btrain handoff resolve", laneId && `--lane ${laneId}`, reviewedHeadFlag(current.reviewHead), '--summary "..."']
+    .filter(Boolean).join(" ")
+}
+
 function buildLaneGuidance(laneId, current) {
   const prefix = `[Lane ${laneId}] `
   const lockLine =
@@ -8135,8 +8141,7 @@ function buildLaneGuidance(laneId, current) {
         : current.prNumber
         ? `Review the PR — the diff lives there, not in the local working tree: \`gh pr view ${current.prNumber}\` / \`gh pr diff ${current.prNumber}\`.`
         : `No PR linked. If a PR exists for this lane, run \`btrain handoff update --lane ${laneId} --pr <number> --actor "${owner}"\` so the reviewer can find it.`
-      const resolveCommand = ["btrain handoff resolve", `--lane ${laneId}`, reviewedHeadFlag(current.reviewHead), '--summary "..."']
-        .filter(Boolean).join(" ")
+      const resolveCommand = reviewerResolveCommand(current, laneId)
       const reviewerInstruction =
         reviewMode === "parallel" || reviewMode === "hybrid"
           ? `${reviewer}: run \`btrain review run\`, then \`${resolveCommand}\`.`
@@ -8382,10 +8387,11 @@ async function checkHandoff(repoRoot, options = {}) {
       const reviewer = current.reviewer || "the peer reviewer"
       const owner = current.owner || "the active agent"
       const reviewMode = normalizeReviewMode(current.reviewMode) || "manual"
+      const resolveCommand = reviewerResolveCommand(current)
       const reviewerInstruction =
         reviewMode === "parallel" || reviewMode === "hybrid"
-          ? `If you are ${reviewer}: run \`btrain review run\` to generate the automated report, inspect \`.btrain/reviews/\`, then run \`btrain handoff resolve --summary "..."\`.`
-          : `If you are ${reviewer}: do the review, then run \`btrain handoff resolve --summary "..."\`.`
+          ? `If you are ${reviewer}: run \`btrain review run\` to generate the automated report, inspect \`.btrain/reviews/\`, then run \`${resolveCommand}\`.`
+          : `If you are ${reviewer}: do the review, then run \`${resolveCommand}\`.`
       guidance = [
         `Waiting on peer review from ${reviewer}.`,
         reviewerInstruction,
