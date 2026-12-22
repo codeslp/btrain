@@ -4,7 +4,7 @@
 
 **Start with T001–T003 and T013.** Establish a controlled checkout and a failing installed-command test before writing the executable. Alpha 1 exercises a thin vertical slice of the preview. T035 finishes the broader discovery preview. A curator can prepare the frozen comparison separately. Keep all results unscored until the split is frozen. No task authorizes a live provider, paid evaluation, public release or project enrollment.
 
-**Alpha 1.10 · [Usage and pilot report](../docs/context-scout.md) · independent review pending.** Run `./src/context_scout/cli.mjs scout --task "How does btrain recover a failed reviewer?"` from this checkout, or use the installed `context-scout` command from a newly packed copy. Optional flags include `--kind`, repeatable `--criterion`, `--history`, repeated `--profile`, `--mode auto|exact|discover`, `--explain`, `--compact`, `--no-syntax`, `--read-limit`, `--progressive --json`, `--candidates --json`, `--timeout-ms`, `--repo`, repeatable `--scope`, `--limit` and `--json`. Only the scout operation is available. A ranked lead does not verify behavior. T009 and T019 remain open for the broader record and resource contracts. See slice 2k for the new evidence gate.
+**Alpha 1.11 · [Usage and pilot report](../docs/context-scout.md) · independent review pending.** Run `./src/context_scout/cli.mjs scout --task "How does btrain recover a failed reviewer?"` from this checkout, or use the installed `context-scout` command from a newly packed copy. Optional flags include `--kind`, repeatable `--criterion`, `--history`, repeated `--profile`, `--mode auto|exact|discover`, `--explain`, `--compact`, `--no-syntax`, `--read-limit`, `--progressive --json`, `--candidates --json`, `--timeout-ms`, `--repo`, repeatable `--scope`, `--limit` and `--json`. Only the scout operation is available. A ranked lead does not verify behavior. T019 covers standalone resource controls. T009 remains open for the broader record contract. See slice 2l for the new evidence gate.
 
 ## Review slices and milestones
 
@@ -25,6 +25,7 @@ Use these slices for review. Task IDs remain stable. A partial implementation le
 | 2i | Isolated experiments after 1.8 | T204–T208. No runtime changes or promotion. |
 | 2j | Alpha 1.9 · evidence candidates and disposable investigation maps | T209–T216. Keep Alpha 2 on hold. |
 | 2k | Alpha 1.10 · local statement choices and sparse discovery | T217–T224. Keep Alpha 2 on hold. |
+| 2l | Alpha 1.11 · final standalone evaluation | T225–T233. Freeze before deciding on Alpha 2. |
 | 3 | Profiles and terminology | After 2, T016, T020–026, T126. |
 | 4 | Structure and history | After 2, T015, T027–030, T127–128. Run alongside 3 using separate modules. Join for T031–035 and finish deferred preview checks. |
 | 5 | Alpha 2 · implementation, test and coverage discovery | After 3–4, T036, T039–040, T047 briefing and T129. |
@@ -91,7 +92,7 @@ A fresh checkout yields the correct retry handler and test or an explicit gap. A
 - [x] T016 [P] [US1] Cover generic fallback, composable detection, overrides and inert project configuration in `test/context-scout/profiles.test.mjs`.
 - [x] T017 [US1] Resolve a local worktree and restrict Git to literal read operations with lazy fetch and hooks disabled in `src/context_scout/git.mjs`.
 - [x] T018 [US1] Bound tracked file reads and reject excluded, binary, escaping and symlink paths in `src/context_scout/reads.mjs`.
-- [ ] T019 [US1] Enforce cancellation, child deadlines and byte caps with typed partial results in `src/context_scout/limits.mjs`.
+- [x] T019 [US1] Enforce cancellation, child deadlines and byte caps with typed partial results in `src/context_scout/limits.mjs`.
 - [x] T020 [US1] Detect package boundaries and combine fixed local profiles with validated overrides in `src/context_scout/profiles.mjs`.
 - [x] T021 [P] [US1] Identify JS and TS modules, import paths and test conventions in `src/context_scout/profiles/javascript.mjs`.
 - [x] T022 [P] [US1] Identify Python packages, modules and pytest or unittest naming in `src/context_scout/profiles/python.mjs`.
@@ -414,6 +415,23 @@ Keep 545b260 and the frozen 9a0a18c5 discovery set fixed. These are development 
 - [x] T221 Keep hybrid maps experimental. Run development, offline package and focused regression tests.
 - [x] T222 Repeat paired ordinary and progressive command pilots in all five repositories.
 - [x] T223 Record independent native, 1.9, 1.10 and syntax-off results. Compare matched budgets, paired changes, Pronto and remaining misses.
-- [ ] T224 Hold Alpha 2 pending peer review, earlier gates, 40/40 development, 50/50 production and at least 40/50 tests in five and review of paired losses.
+- [ ] T224 Historical 1.10 hold, superseded by the final T231 and T233 decision below. No independent approval recorded here.
 
 [Alpha 1.10 evidence](../docs/context-scout.md#alpha-110--standalone-five-repository-evaluation) records the matched budgets, Pronto results and five pilots. T224 and the earlier review gates remain open.
+
+
+## 25 · Alpha 1.11 final standalone evaluation
+
+The approved closeout replaces the 50/50 production-file threshold in T224 and preceding iteration gates with **45/50 production files in five**. This is a development milestone. Keep measuring decisive locations independently under the original Spec 028 target. Consolidate earlier review obligations into one peer review of the complete branch. Keep outstanding correctness and authority requirements in force.
+
+- [x] T225 Freeze ten fresh discovery topics per project, 25 retained controls and negative routine checks independently. Use previous rounds only for development.
+- [x] T226 Complete T019 with shared deadlines, child cancellation, byte caps and explicit incomplete reasons. Test inventory, history and partial output.
+- [ ] T227 Expand narrow routine recognition with risk and explicit-request controls. Implemented, but the independent skip target is unmet (0/5 correct skips, 0/10 unsafe skips).
+- [x] T228 Compare bounded field-weighted file ranking and literal recovery within the existing scan. Consider 20 internally, return five by default and protect verification.
+- [x] T229 Evaluate production statement selection separately on fixed files. Keep assertion changes experimental and compare paired losses. Preserve exact, quoted and history behavior.
+- [x] T230 Run development, focused regression and offline package checks and five paired ordinary and progressive pilots.
+- [ ] T231 Score the frozen arms once. Scored, thresholds unmet. Require 40/40 development, 45/50 production, 40/50 verification and 40/50 file pairs in five, plus improved exact pairs against 1.10 on the same reader.
+- [x] T232 Freeze Alpha 1. Retain demonstrated improvements, roll back unsuccessful experiments, document remaining gaps. No further Alpha 1 tuning cycle. Defer briefing-token and engineering-outcome studies to Alpha 2.
+- [ ] T233 Obtain peer review and decide on Alpha 2 separately. Do not silently relax a missed gate or activate providers, persistence or managed integration.
+
+[Final evidence](../docs/context-scout.md#alpha-111--final-standalone-evaluation) records 45 production files, 38 tests, 35 file pairs and eight exact pairs on 50 cases. The frozen reliability build preserves 1.10 retrieval. T227, T231 and T233 remain open. No further Alpha 1 iteration is planned.

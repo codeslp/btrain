@@ -71,10 +71,9 @@ function basisFor(kind, defined, literal) {
 export function bestMatch(file, text, query, gaps, checkStop, sparse) {
   const kind = category(file)
   const pathWords = new Set(words(file))
-  const doc = kind === "source" && query.ranking?.document(pathWords, text.length)
   const wanted = query.terms
   const contains = (set, term) => set.has(term) || (query.aliases.size && set.has(query.aliases.get(term)))
-  let best, selected, selectedRole, previous, nearby, literalDefinition
+  let best, selected, selectedRole, previous, nearby
   const collect = sparse && /\.(?:[cm]?[jt]sx?|py)$/.test(file)
   const imports = []
   let number = 0
@@ -101,15 +100,8 @@ export function bestMatch(file, text, query, gaps, checkStop, sparse) {
       const tokens = new Set(words(line))
       const matches = wanted.filter(term => contains(tokens, term))
       if (!query.phrases.length && !matches.length) continue
-      const identifiers = symbol && new Set(words(symbol))
-      if (doc) doc.observe(line, matches, identifiers, relation(line, null, query, kind))
       const covered = wanted.filter(term => contains(tokens, term) || contains(pathWords, term))
       if (!query.phrases.length && covered.length < Math.min(2, wanted.length)) {
-        if (doc && collect && symbol && symbol.length >= 6 && !literalDefinition &&
-          query.literal.toLowerCase().split(/[^a-z0-9_]+/).includes(symbol.toLowerCase())) {
-          literalDefinition = { path: file, kind, exact: false, line: number, symbol,
-            basis: "literal-definition", score: 1, matched: matches }
-        }
         if (collect && !best && !nearby && !["comment", "import"].includes(relation(line, null, query, kind))) {
           const term = matches[0]
           if (previous && number - previous.line <= 12 && previous.term !== term) {
@@ -119,6 +111,7 @@ export function bestMatch(file, text, query, gaps, checkStop, sparse) {
         }
         continue
       }
+      const identifiers = symbol && new Set(words(symbol))
       const symbolHits = identifiers ? wanted.filter(term => contains(identifiers, term)).length : 0
       named = symbolHits > 0
       matched = [...query.phrases, ...matches]
@@ -144,9 +137,7 @@ export function bestMatch(file, text, query, gaps, checkStop, sparse) {
       selectedRole = role
     }
   }
-  if (doc) doc.bind(best)
-  if (!best && literalDefinition && !nearby) sparse.push(literalDefinition)
-  else if (!best && previous) {
+  if (!best && previous) {
     const lead = { path: file, kind, exact: false }
     if (nearby) sparse.push({ ...lead, ...nearby, basis: "nearby", score: 2 })
     else if (kind === "test") sparse.push({ ...lead, line: previous.line, matched: [previous.term], basis: "counterpart", score: 1 })
@@ -165,10 +156,8 @@ export function fillSparse(sources, sparse, limit) {
     const name = h.path.split("/").at(-1)
     names.set(name, (names.get(name) ?? 0) + 1)
   }
-  const literalCount = sparse.filter(h => h.basis === "literal-definition").length
   const eligible = sparse.filter(h => {
     if (h.basis === "nearby") return true
-    if (h.basis === "literal-definition") return !names.size && literalCount === 1
     const file = h.path.split("/").at(-1)
     const name = file.replace(/^test_/, "").replace(/(?:_test|\.(?:spec|test))(?=\.[^.]+$)/, "")
     return name !== file && names.get(name) === 1

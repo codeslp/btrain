@@ -70,3 +70,10 @@ These checks assess the draft. The Pronto rehearsal tests synthetic evidence onl
 - [x] An in-flight SIGINT returned exit 130 with partial JSON and a cancellation gap. A 1 ms deadline returned an incomplete scan. Linked checkout and nested-directory controls passed.
 - [x] Fixed 40-case suite and five read-only repository comparisons completed. The original 30 held-out cases remain separate. No external provider or model was needed for the pilot.
 - [ ] T146 requires an independent verdict before Alpha 2. Review the exact-hit boundary, protected exclusions and incomplete coverage, especially the ai_sales resource limit. Graph audit unavailable.
+
+## Final standalone Alpha 1.11 closeout
+
+- [x] The frozen comparison covers 50 fresh discovery questions, 25 retained controls and ten separate risky lookalikes. The curator retained the key. The experimental retrieval changes did not improve primary outcomes and were removed from the final build.
+- [x] Shared Git child deadlines, byte limits, partial results and offline installation passed focused testing. Both reference and retained builds passed the 40 development cases.
+- [ ] Independent targets remain open for test files, complete pairs, improved exact pairs and correct routine skips. The 45/50 production file count meets the revised file milestone only.
+- [ ] Independent peer disposition on the full branch is required for T233. Benchmark scoring does not confer approval. See the [decision and evidence](../../docs/context-scout.md#alpha-111--final-standalone-evaluation).

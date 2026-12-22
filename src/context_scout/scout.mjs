@@ -1,4 +1,3 @@
-import { fieldRanking } from "./ranking.mjs"
 import { budget, incomplete } from "./limits.mjs"
 import { shortlist } from "./syntax.mjs"
 import { createHash } from "node:crypto"
@@ -54,7 +53,6 @@ export async function scout({ repo = ".", task, scope = [], limit = 5, signal,
   const candidates = syntax ? shortlist(query, collect) : null
   const hits = []
   const sparse = !history && !query.exact && !query.phrases.length && query.terms.length > 1 ? [] : null
-  if (sparse && !readLimit) query.ranking = fieldRanking(query)
   const suggestions = []
   const gaps = new Set()
   const counts = { scanned: 0, skipped: 0, excluded: 0, bytes: 0, matches: 0, externalCalls: 0 }
@@ -128,9 +126,6 @@ export async function scout({ repo = ".", task, scope = [], limit = 5, signal,
   associate(hits, detected, query.facts)
   candidates?.refine("test", stop)
   const sources = rank(hits, limit, !query.exact, query.facts, query.test)
-  if (query.ranking && !gaps.size && limit < 20 && hits.length > limit && !stop()) {
-    query.ranking.select(sources, rank(hits, 20, true, query.facts, query.test))
-  }
   if (sparse && !stop()) fillSparse(sources, sparse, limit)
   cite(sources, query.facts, detected)
   annotate(sources, leads)

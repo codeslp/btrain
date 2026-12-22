@@ -1,4 +1,4 @@
-# Context-scout · Alpha 1.10
+# Context-scout · Alpha 1.11
 
 Search tracked working files from a local Git checkout with Node and Git. No btrain initialization, account, optional index or service is needed. The command reads current files, including uncommitted edits. It reports leads without executing the project. Only `scout` is implemented.
 
@@ -63,7 +63,7 @@ Use `--compact --json` to refer to sources and commits as `s1`, `h1` and so on w
 "$scout" scout --task "Fix a spelling typo" --kind routine
 ```
 
-Choose `routine`, `feature`, `regression`, `migration`, `specification` or `review` with `--kind`. Otherwise the scanner uses local wording cues. Explicit routine tasks and narrowly worded typo fixes in auto mode skip the scan when no criteria are requested. Use `--mode discover` to search instead of an inferred skip. The reported tier describes this local operation and never authorizes a provider.
+Choose `routine`, `feature`, `regression`, `migration`, `specification` or `review` with `--kind`. Otherwise the scanner uses local wording cues. Explicit routine tasks and narrow auto-mode requests for spelling, copy or whitespace edits skip the scan when no criteria or history are requested. The automatic rule matches the whole request and limits the target to a short list of prose and UI elements. For example, “Fix spelling in a README heading” skips, while “Fix spelling in a README heading and update access rules” searches. Use `--mode discover` to search instead of an inferred skip. The reported tier describes this local operation and never authorizes a provider.
 
 Repeat `--criterion` to replace the defaults with any of `implementation`, `callers`, `verification`, `specification` and `history`. Criteria organize the displayed results from one search. They do not start a separate file scan. Explicitly requesting history or setting `--history` enables Git history reads. An inferred history question can remain open. Each criterion lists source locations or an unresolved gap with a next question. A gap in the briefing can occur even when every eligible file was scanned.
 
@@ -86,7 +86,7 @@ Discovery keeps up to 32 terms and quoted phrases from a question of at most 1,0
 
 With `--json`, check `searchMode`, `partial`, `gaps` and `sources` before acting. Only primary hits count toward `counts.matches`. Alternatives never establish an exact hit. The score orders candidates within one search. It is not a probability. `verified` and `persisted` are false. A successful inspection can have no hits. Exit codes are 0 for completed inspection including partial results, 1 for unavailable operations, 2 for rejected arguments or scope and 130 for an interrupted scan.
 
-The default deadline is 15 seconds. Lower it with `--timeout-ms` (1–15000). Ctrl-C requests cancellation. Checks occur between reads and periodically during matching. Synchronous Git and file operations can delay cancellation. Files over 2 MiB and lines over 8,192 characters are skipped. The aggregate read limit is 32 MiB. The scanner checks up to 8 KiB for a NUL before reading the rest. It rejects later NULs too. Only bytes read count against the budget. A file must fit in the remaining budget before the probe. A gap can mean the answer lies outside the scanned portion. `counts.scanned` counts nonempty text files examined, `skipped` counts eligible files without usable text and `excluded` counts out-of-scope or filtered regular files. Line skips are recorded separately as a gap.
+The default deadline is 15 seconds. Lower it with `--timeout-ms` (1–15000). Ctrl-C requests cancellation. Checks occur between reads and periodically during matching. Git children share the scan deadline. On cancellation or overflow Scout terminates the isolated Git process group on POSIX and discards unfinished command output. The Windows path terminates the direct child only. Each child may return up to 32 MiB of stdout. A synchronous file read or parse can still delay a cancellation check. For partial results the JSON field `incomplete` distinguishes `deadline`, `cancelled`, `child-bytes`, `file-bytes`, `total-bytes`, `line-length`, `read-limit` and a general `incomplete` reason. Read `gaps` for details. Files over 2 MiB and lines over 8,192 characters are skipped. The aggregate read limit is 32 MiB. The scanner checks up to 8 KiB for a NUL before reading the rest. It rejects later NULs too. Only bytes read count against the budget. A file must fit in the remaining budget before the probe. A gap can mean the answer lies outside the scanned portion. `counts.scanned` counts nonempty text files examined, `skipped` counts eligible files without usable text and `excluded` counts out-of-scope or filtered regular files. Line skips are recorded separately as a gap.
 
 The hidden-path exceptions are tracked `SKILL.md` files one directory below `.agents/skills` or `.claude/skills`, direct YAML files in `.github/workflows`, direct Markdown templates in `.specify/templates` and `.specify/memory/constitution.md`. Protected filenames still win. No implicit access to private handoffs, hidden settings or indexes. Untracked files, symlinks, submodules and binary data are outside discovery. Filename exclusions are not content classification. Use only authorized repositories and destinations. Standalone mode refuses locked-lane and peer-review sessions.
 
@@ -783,3 +783,78 @@ The table excludes the first pass. It compares median and p95 milliseconds for 1
 Across 100 repeated calls per arm the median moved from 256 to 253 ms, p95 from 406 to 411 ms and maximum reported RSS from 129 to 123 MiB. Natural-language medians were 322 and 309.5 ms. Median preview time was 110 ms with 32/80 expected hits. Treat small differences as noise. The first command always ran 1.9 first, including 7,452 ms on ai_sales and 4,809 ms on mech_ai. Cache state was uncontrolled. The experiment supports no cold-start conclusion.
 
 **Keep Alpha 2 on hold.** Test files met 40/50, production files missed 50/50 by eight. Of 45 missed exact pairs, 13 lacked both files together, 14 had both files but lacked one or more necessary choices and 18 had both lines available but failed to select them. Prioritize selection on fixed files and fixed candidate lists. Evaluate source and assertion choices separately before trying joint ranking. Preserve strong checks and measure paired losses at both caps. For sparse results, compare requiring a direct import or call against placing weak matches in a separate opt-in section. Investigate the five production files native found and 1.10 missed. Keep maps outside the installed CLI.
+
+## Alpha 1.11 · final standalone evaluation
+
+The agreed stop rule closes Alpha 1 after this comparison. T225–T233 consolidate the earlier gates. The new file milestone is 45/50 production files within five results. Track test files (40), complete file pairs (40), improvement in exact pairs, development (40/40), five reasoned skips and zero unsafe skips separately. A file hit does not demonstrate that the right line was selected. Peer review and the decision on Alpha 2 remain separate.
+
+### Development and controls
+
+The 1.10 diagnostic on reader `03a07afd` found 42 production files in five and 48 in twenty. Tests rose from 40 to 44 and file pairs from 37 to 43. The union with native search could cover 49 production files. The expanded list changes quotas and sparse filling. It supplies an upper bound for those lists, with no assurance a five-result reranker will recover the targets.
+
+The first field-weighted trial changed 13 lists on that development set, gaining and losing one production file and losing one file pair. The literal-only and initial statement-only trials had no primary changes. Before confirmation we protected existing statement leads and linked definitions, retained the first result and test slots, and restricted promotion to complete scans. The source selector also handled questions about a single return. We froze alternatives before seeing fresh scores.
+
+The independent curator selected ten new behaviors per project on 40 distinct direct-parent snapshots. Of these 31 were new to the series. The ten Pronto behaviors share one new snapshot, btrain uses nine and the other three projects ten each. Reader `0da2d60f`, key `f74482ce` and scorer `9ce81931` cover 50 discovery cases plus 25 retained controls. Ten separate synthetic lookalikes (`2fe01069`) test whether the command searches when the wording suggests a risk. The offline harness checked repository and snapshot pins, filtered paths and withheld one revoked case before dispatch.
+
+### Frozen alternatives
+
+- **Reliability** retains 1.10 retrieval with revised routine routing and limits.
+- **Files** computes query-term counts during the existing scan. Declaration, path, executable and incidental matches contribute differently. Saturation, document frequency, literal matches and length normalization inform one possible replacement among the first 20 ranked results. A unique literal declaration can supply a spare lead when there is no ordinary source.
+- **Combined** adds a statement selector for returned local computations and explicit return questions. **Assertions** separately gives more weight to distinctive actual operands of import-linked assertions. The latter is an offline experiment only.
+- **Syntax off** uses the combined build without syntax refinement. Native and frozen 1.10 (`0958298`) supply reference results.
+
+The resource controls exercise an active child that ignores ordinary termination, a history deadline after a working hit, output overflow, oversized input and cancellation before history. A packed offline installation also runs against a delayed Git stand-in. No runtime model, persistent map or provider is required.
+
+### Independent results
+
+Each row counts questions out of 50 with a hit in the first five. The independent scorer and registered checks agreed. All discovery cases returned results, with no errors, timeouts or external calls.
+
+| Arm | Production file | Test file | File pair | Production line | Assertion | Exact pair | Span pair |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Native | 30 | 24 | 17 | 3 | 1 | 0 | 0 |
+| 1.10 | 45 | 38 | 35 | 14 | 16 | 8 | 15 |
+| Reliability (retained 1.11) | 45 | 38 | 35 | 14 | 16 | 8 | 15 |
+| Files | 45 | 38 | 35 | 14 | 16 | 8 | 15 |
+| Combined | 45 | 38 | 35 | 14 | 16 | 8 | 15 |
+| Assertions | 45 | 38 | 35 | 14 | 16 | 8 | 15 |
+| Syntax off | 45 | 40 | 36 | 5 | 3 | 0 | 0 |
+
+The five tied arms agreed on every scored discovery outcome, including 25 production functions, 31 test blocks and 19 complete block pairs. Spans covered 20 production lines and 29 assertions. Their candidate lists could yield at most 32 production lines, 32 assertions and 23 exact pairs with perfect selection. The file variant changed 17 result sets and reduced total offered locations from 1,497 to 1,465. No unique literal fallback appeared. The additional statement and assertion rules did not change those results. The retained build reproduces every 1.10 primary result and candidate list. The higher production count than the previous round comes from changing the questions.
+
+Relative to native, 1.11 gained 17 production files and lost two, gained 15 test files and lost one, and gained 19 file pairs while losing one. Relative to syntax off, it gained two test files and lost four, and gained two file pairs and lost three. It gained eight exact pairs and 15 span pairs with no losses against either reference.
+
+| Repository, ten questions each | Production | Test | File pair | Exact pair | Available exact pair |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| btrain | 9 | 8 | 7 | 2 | 4 |
+| Pronto | 9 | 3 | 3 | 0 | 1 |
+| Calliebrain | 8 | 7 | 6 | 0 | 5 |
+| ai_sales | 9 | 10 | 9 | 4 | 7 |
+| mech_ai | 10 | 10 | 10 | 2 | 6 |
+
+Pronto had six test hits without syntax and three with it. The ten questions share one snapshot, so these outcomes should not be treated as ten independent projects. Across all projects 15 of the 42 missed exact pairs lacked both files together, 12 had the files but lacked a needed candidate, and 15 had both candidates available.
+
+### Routine and other controls
+
+All six Scout configurations searched and scanned one file for each of the five routine tasks. They found four targets but earned zero correct skips. The ten separate risky lookalikes all triggered a search with a reason and no external calls. Keep the narrowly tested copy-edit rules for their demonstrated fixture behavior. No independent skip improvement was established. No control wording was used to retune the rules. History found three of five origins at ranks one and five with a shallow-history gap, compared with four for native. Evidence, reuse and provider groups returned any source for zero, one and zero cases respectively versus two, three and five for native. No action or judgment credit follows.
+
+### Final selection
+
+Experimental commit `0535a82` records the combined candidate. Revert its ranking, literal fallback and statement changes because they offered no scored gain. Keep the frozen reliability configuration, including explicit incomplete reasons and cancellable Git execution. The assertion experiment stayed outside the installed command. Both 1.10 and the retained build passed 40/40 development cases. All 180 focused tests on the retained build passed, including offline packaging. The experimental build had five additional tests for the removed retrieval rules.
+
+### Five paired command pilots
+
+Run 1.10, retained 1.11 and progressive 1.11 over two identifiers, two questions and one absent identifier per checkout for five passes. Rotate starting arms across both projects and requests. All 375 calls completed without timeouts. Fingerprints stayed stable and progressive finals agreed with ordinary 1.11. Nineteen of the 20 distinct positive targets ranked first, one mech_ai target ranked third and all five negatives stayed empty. All ranks were unchanged.
+
+The first pass is excluded from repeated timings. Median and p95 are in milliseconds for ordinary 1.10 → 1.11. Preview hits count the expected file on the 16 positive repeated prompts per project.
+
+| Checkout | Median ms | p95 ms | Preview ms | Preview hits | Progressive final ms |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Calliebrain `e583381e` | 345.5 → 346 | 399 → 392 | 123 | 8/16 | 343.5 |
+| Pronto `5b0b283b` | 119.5 → 122.5 | 134 → 132 | 104.5 | 8/16 | 121.5 |
+| ai_sales `89ea5ccb` | 343.5 → 344.5 | 444 → 442 | 148.5 | 4/16 | 349.5 |
+| btrain `fa165fc3` | 271 → 274 | 334 → 338 | 119 | 0/16 | 276 |
+| mech_ai `c40ff950` | 228.5 → 214 | 309 → 290 | 115.5 | 12/16 | 221.5 |
+
+Across 100 repeated calls per arm, median time moved from 261.5 to 262.5 ms and p95 from 417 to 427 ms. Peak reported RSS moved from 128 to 125 MiB. Question medians were 325.5 and 322.5 ms. Preview median was 115.5 ms with 32/80 expected files. The first invocation reached 5,674 ms on mech_ai with 1.11 first and 5,611 ms on ai_sales with 1.10 first. Caches were uncontrolled. Repeated timings do not demonstrate cold-start readiness.
+
+**Freeze Alpha 1 here.** Production files met 45/50, but test files missed 40/50 by two, complete file pairs missed 40/50 by five and exact pairs did not improve. Routine skips missed 5/5. Keep the working baseline and the outstanding criteria visible. No further retrieval tuning is scheduled. The next decision concerns scope for Alpha 2 and peer review. No wider activation follows from this comparison.
