@@ -141,6 +141,41 @@ Attach, recheck and local review then refuse to run, and claims and handoffs beh
 
 Saved investigations stay readable with `context-scout show` until they expire. Enabling the feature again reopens an unexpired receipt from the same claim and rechecks every file it cites. It repeats no search and no attachment.
 
+## Optional provider requests · simulation only
+
+**Do not use this with a live provider yet.** The path is tested with scripted answers and a simulated clock. A live pilot needs its own approval, and no btrain command creates the accounting store that the path requires. Without that store every request is refused and local research continues.
+
+A project opts in with a table in `.btrain/project.toml`. Both the `context_scout` and `unblocked` features must also be on.
+
+```toml
+[context_provider]
+mode = "connected"      # anything else sends nothing
+tier = "targeted"       # none, targeted or deep
+monthly_calls = 20      # default 0
+max_charge = 0.05       # highest price of one call
+monthly_spend = 2.00    # needs max_charge
+investigation_spend = 0.10
+cooldown_minutes = 60   # pause after a quota with no stated reset
+operations = ["research"]
+withhold = ["Project name to keep private"]
+share_paths = false     # true adds locked paths to a claim or review query
+```
+
+With the table present, `handoff claim --unblocked-context` and `review context` use this path only. An unclear value turns it off. To return to the earlier direct helper, remove the table. A repository without the table behaves as before, except that failures now show a category in place of the provider's own error text.
+
+| Question | Behavior |
+| --- | --- |
+| What can be sent? | The task text, or your `--query`. A request that names a protected file, credential, email address, home folder or `withhold` term is refused without repeating it. |
+| Who can read an answer? | The verified lane owner and assigned reviewer. Permission and settings are checked before reserving, before sending and before returning an answer. |
+| What does a request cost? | Every call counts, including failures and retries. The maximum charge is reserved first. A timeout or interruption keeps it. A call with no known price is refused under a spending limit. |
+| Who shares an answer? | Equal requests for the same task, owner, project and settings share one call for 24 hours. Claiming the same task again continues its allowance. |
+| What happens after a refusal? | A quota pauses that operation for the whole account until its reset or cooldown. A login or plan refusal waits for an owner. Any other failure backs off in this project only, from one minute up to one hour. |
+| How does service resume? | The next real request after a pause tests it, once per pause. There are no timers or probes. |
+
+The time limit covers a whole investigation. One full timeout uses all 15 seconds of the `targeted` tier, so that investigation cannot retry. The generic claim lookup is skipped when the task mentions feedback, which keeps the single round for the issue and message searches.
+
+**Not covered.** Skills that call `unblocked-context.sh` directly do not use this path, including the feedback pair. The path supports the pair, but no command sends it yet. Only `UNAUTHENTICATED` is a confirmed error code of the Unblocked CLI. The quota, plan, outage and partial markers are assumptions that need confirmation before a live pilot. Text screening catches known patterns and your `withhold` terms, not every private fact.
+
 ## Trace the impact of a change
 
 `impact` starts from a local change and looks backward for the code, requirements, tests and history that may depend on it. It reads the checkout. It does not run tests, change locks or save a report.
@@ -1076,8 +1111,26 @@ A separate agent wrote 25 new cases and their key without opening the scout's so
 | Unrelated distractors kept out | 6/12 |
 | External calls | 0 |
 
+The scorer reports both withheld rows as one count of 9/15. The first row is the three files changed or deleted after saving. The second is the twelve distractors named in the key.
+
 No case lost a retrieval result the native arm had. In two evidence cases the scout listed a distractor that native did not.
 
 **Why discovery missed.** The five questions describe behavior without the words used in the code. Scout matches words, so it returned files that share common terms. Earlier frozen sets scored higher, 45/50 production files, on different questions. Five cases are too few for a rate. Search with a word you expect in the code, and treat an empty or odd result as unanswered. Doubled consonants are a related gap: "shipped" does not match `ship`.
 
 No retrieval change followed. These cases are now known and cannot be scored again as fresh. T227 and T231 stay open.
+
+## Provider simulation
+
+Slice 10 checks the optional provider path with scripted answers and a simulated clock. These results say nothing about answer quality or a live service. Repeat them with `node src/brain_train/harness/scout-simulation.mjs`.
+
+| Case | Expected outcomes | Direct calls | Accounted calls | Redundant before / after |
+| --- | --- | ---: | ---: | ---: |
+| No service for 31 days | Pass | 0 | 0 | 0 / 0 |
+| Quota, a repeated refusal, then recovery | Pass | 8 | 3 | 5 / 0 |
+| Plan refusal until an owner rechecks | Pass | 5 | 2 | 3 / 0 |
+| Answered, empty and citation-only repositories | Pass | 6 | 3 | 3 / 0 |
+| Outage with backoff | Pass | 6 | 3 | 1 / 0 |
+
+All 12 redundant calls were removed. A call is redundant when the same question was answered that day, or when a quota or plan refusal still applies. The same author wrote the cases, their expected results and the code, so this shows that the rules are applied as written. It is not an independent measurement.
+
+**Live calls.** During development, a mistake in one test sent three requests to the installed Unblocked CLI. Each contained only the letter `q`. The test now waits for its stand-in, and a tripwire fails the suite if any provider test reaches for the real program.

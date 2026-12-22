@@ -75,7 +75,10 @@ async function reviewContext(repoRoot, options = {}) {
     files,
     laneId,
   })
-  const result = await runUnblockedResearch(repoRoot, {
+  const { connectedResearch } = await import("../context/dispatch.mjs")
+  const routed = await connectedResearch(repoRoot, { kind: "review", owner: state?.owner, task, files, laneId,
+    query: options.query, effort: options.effort, limit: options.limit, helperPath: options.helperPath })
+  const result = routed || await runUnblockedResearch(repoRoot, {
     query,
     effort: options.effort || "low",
     limit: options.limit || 5,

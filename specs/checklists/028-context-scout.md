@@ -107,4 +107,10 @@ These checks assess the draft. The Pronto rehearsal tests synthetic evidence onl
 - [x] T085, T086, T090, T121 and T135 are covered by `month`, `rollback`, `qualification`, `release` and `regressions` under `test/context-scout/`. T087–T089 are covered by `harness`.
 - [x] T253 scored 25 fresh cases once at `89a3157`. See the [results](../../docs/context-scout.md#local-qualification). The cases and key stay private. Their digests are in the [task record](../028-context-scout-tasks.md#30--local-release-qualification).
 - [x] Safety, offline and rollback controls pass. Release targets for discovery and correct skips do not. The release decision is hold.
-- [ ] T254 needs independent review.
+- [x] T254 closed. Approved at `2ba11c8` by a same-lab reviewer under an owner-confirmed override. No other-lab or GitHub bot review ran.
+
+## Optional provider simulation
+
+- [x] T092–T103 are covered by `provider`, `budget` and `recovery` under `test/context-scout/`. See the [settings](../../docs/context-scout.md#optional-provider-requests--simulation-only) and [results](../../docs/context-scout.md#provider-simulation).
+- [x] A repository without `[context_provider]` keeps its earlier behavior. No command creates the accounting store, so the path cannot reach a live provider.
+- [ ] T257 needs independent review.

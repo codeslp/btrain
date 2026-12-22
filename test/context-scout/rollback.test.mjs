@@ -32,6 +32,8 @@ test("disabling the feature mid-run restores the previous behavior and every gat
   const queued = x.slackEntries()
   x.ok(["features", "disable", "context_scout"])
   assert.deepEqual(x.slackEntries(), queued, "disabling queues nothing")
+  x.ok(["handoff", "update", "--lane", "a", "--actor", "claude", "--next", "Continue"])
+  assert.match(x.handoff(), /\[scout\]/, "an update to another field leaves the review text alone")
   x.ok(["handoff", "update", "--lane", "a", "--actor", "claude", "--gap", "Manual gap"])
   assert.doesNotMatch(x.handoff(), /\[scout\]/, "references that can no longer refresh are dropped")
   for (const text of ["Manual preflight", "Manual gap", "Manual why", "Manual ask"]) assert.match(x.handoff(), new RegExp(text))

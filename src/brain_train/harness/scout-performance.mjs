@@ -84,8 +84,13 @@ export function measure({ repo, identifier, question }, { runs = 20, cli = defau
       const started = performance.now()
       const out = spawnSync(process.execPath, ["--require", probe, cli, ...args], { cwd: repo, env, encoding: "utf8", timeout: 30000, maxBuffer: 64 * 1024 * 1024 })
       const ms = Math.round(performance.now() - started)
-      const report = out.stdout?.startsWith("{") ? JSON.parse(out.stdout) : {}
-      return { report, ms, failed: out.status !== 0, rssKiB: Number(readFileSync(memory, "utf8")), bytes: (report.counts?.bytes ?? 0) + (report.counts?.checkedBytes ?? 0),
+      // A run stopped by the timeout leaves no memory reading and cut-off output.
+      let report = {}, rssKiB = 0, failed = out.status !== 0
+      try {
+        rssKiB = Number(readFileSync(memory, "utf8"))
+        if (out.stdout.startsWith("{")) report = JSON.parse(out.stdout)
+      } catch { failed = true }
+      return { report, ms, failed, rssKiB, bytes: (report.counts?.bytes ?? 0) + (report.counts?.checkedBytes ?? 0),
         calls: report.counts?.externalCalls ?? 0, incomplete: report.incomplete ?? [] }
     }
     const saved = run(["scout", "--task", question, "--save", "--json"])

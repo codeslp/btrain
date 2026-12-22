@@ -91,6 +91,24 @@ test("a failed native search is an error, not an empty result", t => {
   assert.deepEqual(runLocal([entry], [{ ...baseline(entry), id: "a" }], { cli }).baseline, [{ id: "a", error: true }])
 })
 
+test("a failed history search is an error for that case only", () => {
+  const entry = { id: "a", group: "evidence", task: "Ship a parcel", scopes: [], files: { "a.js": "// ship parcel\n" }, observations: { history: "none" } }
+  const plan = { ...baseline(entry), id: "a" }
+  const rows = runLocal([entry, { ...entry, id: "b" }], [{ ...plan, command: ["true"], history: ["log", "--no-such-option"] }, { ...plan, id: "b" }], { cli })
+  assert.deepEqual(rows.baseline[0], { id: "a", error: true })
+  assert.deepEqual(rows.candidate.map(({ id, error }) => [id, error]), [["a", undefined], ["b", undefined]])
+})
+
+test("a stopped or cut-off run counts as failed instead of ending the measurement", t => {
+  const base = mkdtempSync(join(tmpdir(), "scout-stopped-"))
+  t.after(() => rmSync(base, { recursive: true, force: true }))
+  const stub = join(base, "cli.mjs")
+  // Save works. Every later run is killed before it can report memory use.
+  writeFileSync(stub, `if (process.argv.includes("--save")) console.log('{"id":"x"}')\nelse { process.stdout.write('{"cut'); process.kill(process.pid, "SIGKILL") }\n`)
+  const operations = measure({ repo: base, identifier: "a", question: "b" }, { runs: 1, cli: stub })
+  for (const result of Object.values(operations)) assert.deepEqual([result.failed, result.met, result.peakMiB], [2, false, 0])
+})
+
 test("percentiles use observed values and the first launch stays separate", () => {
   const values = Array.from({ length: 20 }, (_, i) => i + 1)
   assert.deepEqual([percentile(values, 0.5), percentile(values, 0.95), percentile([7], 0.95)], [10, 19, 7])
