@@ -71,8 +71,8 @@ function harness({ events, lane = { status: "needs-review", owner: "claude", rev
       state.events.push({ version: 1, recordedAt: new Date(state.clock).toISOString(), ...event })
     },
   }
-  const run = (kind, agentName, { status = "verified", laneId = "e" } = {}) =>
-    recordReviewActivity({ laneId, kind, identity: { status, agentName }, ...io })
+  const run = (kind, agentName, { status = "verified", laneId = "e", attemptId } = {}) =>
+    recordReviewActivity({ laneId, kind, attemptId, identity: { status, agentName }, ...io })
   const written = () => state.events.slice(events.length)
   return { state, io, run, written, advance: (ms) => (state.clock += ms) }
 }
@@ -157,6 +157,37 @@ describe("recordReviewActivity: the reviewer of the open attempt", () => {
     const h = harness({ events: needsReviewLog() })
     assert.equal((await h.run("progress", "codex-reviewer")).written, "review-progress")
     assert.equal(foldReviewRecord(h.state.events, { status: "needs-review" }).display, "")
+  })
+})
+
+describe("recordReviewActivity: a dispatched session's first action", () => {
+  it("records the first command bound to the open attempt as its pickup, then progress", async () => {
+    const h = harness({ events: needsReviewLog() })
+    assert.equal((await h.run("progress", "codex-reviewer", { attemptId: "t1" })).written, "review-pickup")
+    assert.equal(foldReviewRecord(h.state.events, { status: "needs-review" }).display, "in-review")
+    h.advance(PROGRESS_MIN_INTERVAL_MS - 1)
+    assert.equal((await h.run("progress", "codex-reviewer", { attemptId: "t1" })).written, "")
+    h.advance(1)
+    assert.equal((await h.run("progress", "codex-reviewer", { attemptId: "t1" })).written, "review-progress")
+    assert.equal((await h.run("pickup", "codex-reviewer", { attemptId: "t1" })).written, "")
+    assert.deepEqual(h.written().map((e) => e.type), ["review-pickup", "review-progress"])
+    assert.deepEqual(h.state.unlockedAccess, [])
+  })
+
+  it("does not hold the pickup back for a minute after unbound progress", async () => {
+    const h = harness({ events: needsReviewLog() })
+    assert.equal((await h.run("progress", "codex-reviewer")).written, "review-progress")
+    assert.equal((await h.run("progress", "codex-reviewer", { attemptId: "t1" })).written, "review-pickup")
+  })
+
+  it("writes nothing for another agent, an unverified actor, an old attempt, or an ended one", async () => {
+    const h = harness({ events: needsReviewLog() })
+    assert.equal((await h.run("progress", "claude", { attemptId: "t1" })).written, "")
+    assert.equal((await h.run("progress", "codex-reviewer", { attemptId: "t1", status: "ambiguous" })).written, "")
+    assert.equal((await h.run("progress", "codex-reviewer", { attemptId: "t0" })).written, "")
+    assert.equal(h.written().length, 0)
+    const ended = harness({ events: [...needsReviewLog(), ev("review-attempt-ended", { details: { attemptId: "t1", outcome: "unresponsive" } })] })
+    assert.equal((await ended.run("progress", "codex-reviewer", { attemptId: "t1" })).written, "")
   })
 })
 

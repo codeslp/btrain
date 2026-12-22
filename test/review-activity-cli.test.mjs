@@ -101,6 +101,18 @@ describe("review activity from the CLI (spec 023 T010)", () => {
     })
   })
 
+  it("records the dispatched session's first recorded lane command as pickup, not only btrain handoff", async () => {
+    await withReviewLane(async ({ repo, home, signals }) => {
+      const review = (id) => exec("node", [CLI_PATH, "review", "code", "--lane", "a", "--base", "main"], { cwd: repo, env: {
+        ...cliEnv(home, "beta"), BTRAIN_PEER_REVIEW: "1", BTRAIN_PEER_REVIEW_ROUND: JSON.stringify({ id }),
+      } })
+      await review("old")
+      assert.deepEqual(await signals(), [], "a session of another attempt writes nothing")
+      await review("t1")
+      assert.deepEqual((await signals()).map((event) => [event.type, event.actor, event.details.attemptId]), [["review-pickup", "beta", "t1"]])
+    })
+  })
+
   it("takes the lane from BTRAIN_LANE as the handlers do", async () => {
     await withReviewLane(async ({ repo, home, signals }) => {
       const env = { ...cliEnv(home, "beta"), BTRAIN_LANE: "a" }

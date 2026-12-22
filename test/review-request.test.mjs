@@ -9,6 +9,7 @@ import fs from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
 import { spawn } from "node:child_process"
+import { recordReviewActivity } from "../src/brain_train/review/activity.mjs"
 import { runReviewRequest } from "../src/brain_train/review/request.mjs"
 import { checkReviewerLab, orderCandidates } from "../src/brain_train/review/labs.mjs"
 import { foldReviewRecord } from "../src/brain_train/review/record.mjs"
@@ -154,6 +155,38 @@ describe("runReviewRequest", TIMEOUT, () => {
       assert.equal(world.starts[0].requestId, "r2")
     })
   }
+
+  it("keeps a reviewer whose first signal is a lane command, and still ends an idle or endless one", async () => {
+    const attempt = async (behavior) => {
+      const clock = createFakeClock()
+      const world = createWorld({ clock, behaviors: { [A]: behavior, [B]: { pickupAtMs: MIN, verdictAtMs: 2 * MIN } } })
+      const launch = world.runAttempt
+      world.runAttempt = async (args) => {
+        const handle = await launch(args)
+        if (args.reviewer !== A) return handle
+        for (const minute of behavior.commandsAt) {
+          clock.at(clock.elapsed() + minute * MIN, () => recordReviewActivity({
+            laneId: "a", kind: "progress", attemptId: args.attemptId, identity: { status: "verified", agentName: A },
+            withLaneLock: (fn) => fn(), readLane: world.readLane, readEvents: world.readEvents,
+            appendEvent: world.writeEvent, now: () => new Date(clock.now()),
+          }))
+        }
+        return handle
+      }
+      await run(world)
+      return { reviewers: world.dispatched.map((d) => d.reviewer), ended: ended(world) }
+    }
+    const silence = POLICY.silenceLimitMs / MIN
+    const max = POLICY.attemptMaxMs / MIN
+    const every = Array.from({ length: max }, (_, i) => i + 1)
+    // Active: commands continue past the limit and the verdict arrives after it.
+    assert.deepEqual(await attempt({ commandsAt: every.filter((m) => m <= silence + 1), verdictAtMs: (silence + 1) * MIN + 30_000 }),
+      { reviewers: [A], ended: [] })
+    // Idle after one command: the silence limit still applies.
+    assert.deepEqual(await attempt({ commandsAt: [1] }), { reviewers: [A, B], ended: [["unresponsive", "no-progress"]] })
+    // Commands never stop: the hard maximum still applies.
+    assert.deepEqual(await attempt({ commandsAt: every }), { reviewers: [A, B], ended: [["stopped-at-max", "attempt_max"]] })
+  })
 
   it("waits a silence limit after output received while stopping a picked-up reviewer", async () => {
     const clock = createFakeClock()
