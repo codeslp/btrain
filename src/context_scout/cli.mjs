@@ -2,7 +2,8 @@
 import { parseArgs } from "node:util"
 import { schemaVersion, ScoutError } from "./contract.mjs"
 import { scout } from "./scout.mjs"
-import { compactResult, render } from "./render.mjs"
+import { continuity } from "./continuity.mjs"
+import { compactResult, render, renderInvestigation } from "./render.mjs"
 
 const help = `context-scout scout --task "question" [--repo DIR] [--scope PATH]... [--limit 1-20]
   [--kind routine|feature|regression|migration|specification|review]
@@ -13,13 +14,36 @@ const help = `context-scout scout --task "question" [--repo DIR] [--scope PATH].
 Search tracked working files in a local Git checkout. Scopes are root-relative.
 Auto matches a single identifier exactly and explores questions. Exact is case-sensitive.
 Use double quotes inside a question for a literal phrase. Default limit: 5 files.
-Results are leads. No tests, network calls, indexes or saved investigations.`
+Results are leads. No tests or network calls. Add --save for private continuity.
+context-scout show|gaps|forget ID [--repo DIR] [--json]
+context-scout ask ID "specific question" [--criterion TYPE] [--revision N]
+context-scout refresh ID [--task "original question" [--question qN]] [--revision N]
+Saved views accept --detail briefing|sources|audit.`
 
 async function main(args) {
   if (args.length === 1 && ["--help", "-h"].includes(args[0])) return console.log(help)
-  if (args[0] !== "scout") throw new ScoutError(help)
+  const controller = new AbortController()
+  process.once("SIGINT", () => controller.abort())
+  const signal = controller.signal
+  const [operation, id] = args
+  async function saved(options) {
+    const report = await continuity(operation, { ...options, signal })
+    console.log(options.json ? JSON.stringify(report) : renderInvestigation(report, options.detail ?? "briefing"))
+  }
+  if (operation !== "scout") {
+    if (!["show", "ask", "gaps", "refresh", "forget"].includes(operation) || !id) throw new ScoutError(help)
+    const ask = operation === "ask"
+    if (ask && (!args[2] || args[2].startsWith("--"))) throw new ScoutError(help)
+    const string = { type: "string" }
+    const { values } = parseArgs({ args: args.slice(ask ? 3 : 2), options: {
+      repo: string, json: { type: "boolean" }, detail: string,
+      ...(ask && { criterion: { ...string, multiple: true } }),
+      ...(operation === "refresh" && { task: string, question: string }), ...((ask || operation === "refresh") && { revision: string }),
+    } })
+    return saved({ id, ...values, ...(ask && { task: args[2] }) })
+  }
   const { values } = parseArgs({ args: args.slice(1), options: {
-    task: { type: "string" }, repo: { type: "string" },
+    save: { type: "boolean" }, detail: { type: "string" }, task: { type: "string" }, repo: { type: "string" },
     scope: { type: "string", multiple: true }, limit: { type: "string", default: "5" },
     kind: { type: "string" }, criterion: { type: "string", multiple: true },
     history: { type: "boolean" }, profile: { type: "string", multiple: true },
@@ -38,8 +62,11 @@ async function main(args) {
   if (values.candidates && !values.json) throw new ScoutError("Use --candidates with --json.")
   if (values.progressive && !values.json) throw new ScoutError("Use --progressive with --json for newline-delimited results.")
   const onPreview = values.progressive ? event => console.log(JSON.stringify(event)) : undefined
-  const controller = new AbortController()
-  process.once("SIGINT", () => controller.abort())
+  if (values.save) {
+    if (values.compact || values.explain || values.candidates || values.progressive) throw new ScoutError(help)
+    return saved({ ...values, readLimit, syntax: !values["no-syntax"], timeoutMs, limit: Number(values.limit) })
+  }
+  if (values.detail) throw new ScoutError("Use --detail with a saved investigation.")
   const result = await scout({ ...values, readLimit, onPreview, syntax: !values["no-syntax"], timeoutMs, signal: controller.signal, limit: Number(values.limit) })
   if (controller.signal.aborted) process.exitCode = 130
   const output = values.compact ? compactResult(result) : result

@@ -20,6 +20,20 @@ Unblocked adds why it exists, what was tried, and what other systems depend on i
 Gather enough prior art to avoid repeating mistakes without turning every edit into a
 research project.
 
+## Private standalone follow-ups
+
+In an unrestricted local checkout, use the installed Alpha 3 CLI when available.
+Start with `context-scout scout --task "specific question"`. Save only when the
+user wants continuity and permits private local storage. Add `--save --json`
+and keep the returned ID private. On later turns use `context-scout show ID`
+and `context-scout gaps ID` before repeating discovery. Use `ask ID "specific target"`
+for a new question, `refresh ID` for changed locations and `refresh ID --task "original question"`
+to revisit unresolved criteria. Respect the saved scope and remaining budget.
+Treat stale, missing or refused references as gaps. A lead never proves execution.
+Use `forget ID` on explicit deletion. Do not use private records as lane receipts,
+attach them to another audience or run standalone commands in a locked or peer-review session.
+The organizational context workflow below still applies.
+
 ## Workflow
 
 1. Classify the task before querying:

@@ -1,6 +1,6 @@
-# Context-scout · Alpha 1.11
+# Context-scout · Alpha 3
 
-Search tracked working files from a local Git checkout with Node and Git. No btrain initialization, account, optional index or service is needed. The command reads current files, including uncommitted edits. It reports leads without executing the project. Only `scout` is implemented.
+Search tracked working files from a local Git checkout with Node and Git. No btrain initialization, account, optional index or service is needed. The command reads current files, including uncommitted edits. It reports leads without executing the project. Ordinary searches are unsaved. On POSIX systems you can explicitly save a private investigation.
 
 ## Try it
 
@@ -81,6 +81,33 @@ Profiles are inferred from eligible filenames. Use repeated `--profile` with `ja
 Discovery keeps up to 32 terms and quoted phrases from a question of at most 1,000 characters. On overflow, it preserves quoted constraints, favors terms from both ends and longer terms, and reports a partial result. More than 32 phrases is an error. An inflected query word can add one silent-e variant. Literal comparisons remain case-sensitive. When more candidates exist than slots, discovery reserves one slot for a test if possible. Another test needs a direct relationship, executable syntax or explicit test wording. A refined Python check or JavaScript assertion remains eligible for this slot. At most half the slots are reserved for tests. Source leads get the other reserved slots, then unused capacity goes to remaining candidates by rank. Exact and single-result searches retain ordinary ordering.
 
 `--history` adds up to five local commit leads. It searches subjects for eligible paths, checks attribution on the first source lead against committed bytes, and looks for changes in the symbol count when a symbol is available. It follows file renames for unscoped change searches. For an unscoped unchanged definition, it can infer one earlier name from a single declaration replacement with the same signature. A rename lead does not establish intent. Limits include 512 log rows, 96,000 bytes of path arguments, five symbol changes, and the shared deadline. Dirty or unavailable attribution, shallow history and truncation are gaps. The current content comparison uses Git SHA-1 blob IDs. Other object formats conservatively skip attribution.
+
+## Resume a private investigation
+
+Use the installed command from the same worktree. The examples below use the btrain repository.
+
+```sh
+context-scout scout --task readReviewerRecovery --save --json
+read -r id  # Paste the private ID from the result
+context-scout show "$id" --detail sources
+context-scout gaps "$id" --json
+context-scout ask "$id" "Which caller uses readReviewerRecovery?" --criterion callers
+context-scout refresh "$id"
+context-scout refresh "$id" --task readReviewerRecovery --question q1
+context-scout forget "$id"
+```
+
+A successful save returns schema 1 JSON with `id`, `revision`, `questions`, `criteria`, `sources`, `gaps`, `spend` and `counts`. A question has a local ID and parent. A criterion like `q1.implementation` with state `partial` has an unverified lead. A missing criterion stays open. Check `verified`, which remains false. A zero exit code means inspection finished. Exit 1 indicates unavailable work or a revision conflict. Exit 2 indicates invalid input or a refusal. Use `--repo DIR` to specify the checkout. Saved output replaces progressive, compact, candidate and explain modes.
+
+**Show and gaps** check tracked paths, current working bytes and permissions, including after branch changes. They never repeat discovery. Use `--detail briefing`, `sources` or `audit` for increasing detail. Audit adds observation metadata. Stale or inaccessible paths are withheld. Reuse checks saved references only. It cannot find newly added leads. History results require a fresh lookup.
+
+**Ask** appends a specific question under the original path scope. Use repeated `--criterion` flags to choose different evidence. Identical requests reuse their prior revision. A changed or missing lead remains a gap. Use `--revision N` on ask or refresh to reject a stale writer.
+
+**Refresh** checks for one unique occurrence of an unchanged cited line in a changed file. A relocated line is still a lead. For changed text or unresolved criteria, supply the original task to rerun discovery for that question. Add `--question qN` if the same task has multiple criterion sets. This search can read the full original scope. Independent questions keep their references.
+
+**Storage** defaults to `~/.context-scout`. Set `CONTEXT_SCOUT_HOME` in a trusted environment to an absolute private directory outside working trees with an existing parent. Directories and files are owner-only. References include paths, scope, line and file fingerprints, task digests, counters and gaps. Treat these as private metadata. No raw task, transcript, source body or provider output is saved. IDs are bound to the current user, local clone, worktree and policy. Access expires seven days after creation. Use `forget` to remove a record, including an expired one. Repeating deletion is safe. A forced kill during publication can leave a private temporary file or lock. The previous revision remains readable.
+
+The offline allowance is 12 questions, 16 discovery runs and 256 MiB of cumulative discovery reads. Each new run needs room for a full 32 MiB scan. Each revalidation pass has a separate 32 MiB read cap. `counts.checkedBytes` and `counts.captureBytes` report reference checks separately from scanning. No operation spends a provider budget, runs tests or grants approval.
 
 ## Reading JSON and incomplete scans
 
@@ -858,3 +885,21 @@ The first pass is excluded from repeated timings. Median and p95 are in millisec
 Across 100 repeated calls per arm, median time moved from 261.5 to 262.5 ms and p95 from 417 to 427 ms. Peak reported RSS moved from 128 to 125 MiB. Question medians were 325.5 and 322.5 ms. Preview median was 115.5 ms with 32/80 expected files. The first invocation reached 5,674 ms on mech_ai with 1.11 first and 5,611 ms on ai_sales with 1.10 first. Caches were uncontrolled. Repeated timings do not demonstrate cold-start readiness.
 
 **Freeze Alpha 1 here.** Production files met 45/50, but test files missed 40/50 by two, complete file pairs missed 40/50 by five and exact pairs did not improve. Routine skips missed 5/5. Keep the working baseline and the outstanding criteria visible. No further retrieval tuning is scheduled. The next decision concerns scope for Alpha 2 and peer review. No wider activation follows from this comparison.
+
+## Alpha 3 offline continuity pilot
+
+At `69be1e1` the offline-installed CLI answered both fixed identifier questions in each checkout. Each row uses a new private store and separate processes for fresh search, save, three shows, one unchanged refresh, the second identifier as a follow-up and forget. Times are milliseconds including startup. Show is the median of three. Output sizes compare fresh JSON and one show in bytes.
+
+| Checkout | Fresh | Save | Show | Refresh | Ask | Fresh → show bytes |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| btrain `fa165fc` | 473 | 335 | 109 | 116 | 310 | 1,619 → 1,246 |
+| Pronto `df734ec` | 2,688 | 218 | 108 | 110 | 225 | 1,168 → 993 |
+| Calliebrain `e583381e` | 2,313 | 377 | 111 | 120 | 380 | 1,587 → 1,244 |
+| ai_sales `89ea5ccb` | 7,999 | 4,763 | 106 | 105 | 444 | 2,045 → 1,443 |
+| mech_ai `c40ff95` | 6,409 | 2,104 | 107 | 106 | 274 | 1,740 → 1,291 |
+
+All 15 reopens and five unchanged refreshes retained the same paths and lines with zero discovery scans. The median of 15 shows was 108 ms. The five fresh searches scanned 4,251 files and read 54,711,580 bytes. One reopen per repository checked 793,415 source bytes in total, a 98.5% reduction excluding Git inventory and the state file. Combined JSON fell from 8,159 to 6,217 bytes (23.8%). The schemas differ. This measures serialized size, not model tokens or answer quality.
+
+All follow-ups retained prior spend, both expected files were found per checkout, deletion emptied all five private stores, and the Git index listing and tracked size and modification time checks stayed stable. All reported zero external calls. Pronto was a Git fixture only. Four original scans reported partial results. Those warnings still apply.
+
+Fresh search always ran first. Uncontrolled filesystem caches and one first search per repository preclude a reliable speedup estimate. Saves on ai_sales and mech_ai were expensive. The benefit demonstrated here applies to repeated inspection of the same references. New questions may still scan the original scope.

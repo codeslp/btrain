@@ -4,7 +4,7 @@
 
 **Start with T001–T003 and T013.** Establish a controlled checkout and a failing installed-command test before writing the executable. Alpha 1 exercises a thin vertical slice of the preview. T035 finishes the broader discovery preview. A curator can prepare the frozen comparison separately. Keep all results unscored until the split is frozen. No task authorizes a live provider, paid evaluation, public release or project enrollment.
 
-**Alpha 1.11 · [Usage and pilot report](../docs/context-scout.md) · local peer review approved at c37e469.** Run `./src/context_scout/cli.mjs scout --task "How does btrain recover a failed reviewer?"` from this checkout, or use the installed `context-scout` command from a newly packed copy. Optional flags include `--kind`, repeatable `--criterion`, `--history`, repeated `--profile`, `--mode auto|exact|discover`, `--explain`, `--compact`, `--no-syntax`, `--read-limit`, `--progressive --json`, `--candidates --json`, `--timeout-ms`, `--repo`, repeatable `--scope`, `--limit` and `--json`. Only the scout operation is available. A ranked lead does not verify behavior. T019 covers standalone resource controls. T009 defines the in-memory record contract. See slice 2l for the new evidence gate.
+**Alpha 3 · [Usage and pilot report](../docs/context-scout.md) · local continuity evaluation complete.** Run `./src/context_scout/cli.mjs scout --task "How does btrain recover a failed reviewer?"` from this checkout, or use the installed `context-scout` command from a newly packed copy. Optional flags include `--kind`, repeatable `--criterion`, `--history`, repeated `--profile`, `--mode auto|exact|discover`, `--explain`, `--compact`, `--no-syntax`, `--read-limit`, `--progressive --json`, `--candidates --json`, `--timeout-ms`, `--repo`, repeatable `--scope`, `--limit` and `--json`. See §27 for standalone continuity. A ranked lead does not verify behavior. T019 covers standalone resource controls. T009 defines the in-memory record contract. See §27 for the stopping rule.
 
 ## Review slices and milestones
 
@@ -115,19 +115,19 @@ A fresh checkout yields the correct retry handler and test or an explicit gap. A
 Save outside the checkout, resume after a restart, ask a narrower question and invalidate only changed support. The explicit lane attachment portion is tested in D.
 
 - [x] T036 [P] [US5] Reproduce mirrors crowding out a test, unknown origin, contrary evidence and incomplete scans in `test/context-scout/coverage.test.mjs`.
-- [ ] T037 [P] [US5] Cover dirty input, branch switch, linked worktree, separate clone, corrupt state and forget in `test/context-scout/resume.test.mjs`.
-- [ ] T038 [P] [US5] Cover ambiguous questions, concurrent appends, audience changes and budget continuity in `test/context-scout/ask.test.mjs`.
+- [x] T037 [P] [US5] Cover dirty input, branch switch, linked worktree, separate clone, corrupt state and forget in `test/context-scout/resume.test.mjs`.
+- [x] T038 [P] [US5] Cover ambiguous questions, concurrent appends, audience changes and budget continuity in `test/context-scout/ask.test.mjs`.
 - [x] T039 [US5] Group mirrors by origin and revision before selection and retain contrary observations in `src/context_scout/coverage.mjs`.
 - [x] T040 [US5] Select the smallest eligible support set and preserve gaps when enumeration truncates in `src/context_scout/coverage.mjs`.
-- [ ] T041 [US5] Bind owner, canonical clone, worktree, policy, audience and scope to each investigation in `src/context_scout/identity.mjs`.
-- [ ] T042 [US5] Implement explicit private save and atomic revision checks with safe opaque IDs in `src/context_scout/store.mjs`.
-- [ ] T043 [US5] Add owner-only reopen and idempotent forget, excluding transcripts and raw source bodies in `src/context_scout/store.mjs`.
-- [ ] T044 [US5] Verify changed working bytes, dependency inputs, permissions and expiry before display in `src/context_scout/freshness.mjs`.
-- [ ] T045 [US5] Refresh affected criteria only and preserve the previous revision on interruption in `src/context_scout/refresh.mjs`.
-- [ ] T046 [US5] Append a scoped follow-up with parent ID and prior spend, retaining unresolved conflicts in `src/context_scout/ask.mjs`.
+- [x] T041 [US5] Bind owner, canonical clone, worktree, policy, audience and scope to each investigation in `src/context_scout/identity.mjs`.
+- [x] T042 [US5] Implement explicit private save and atomic revision checks with safe opaque IDs in `src/context_scout/store.mjs`.
+- [x] T043 [US5] Add owner-only reopen and idempotent forget, excluding transcripts and raw source bodies in `src/context_scout/store.mjs`.
+- [x] T044 [US5] Verify changed working bytes, dependency inputs, permissions and expiry before display in `src/context_scout/freshness.mjs`.
+- [x] T045 [US5] Refresh affected criteria only and preserve the previous revision on interruption in `src/context_scout/refresh.mjs`.
+- [x] T046 [US5] Append a scoped follow-up with parent ID and prior spend, retaining unresolved conflicts in `src/context_scout/ask.mjs`.
 - [x] T047 [US5] Add tiered briefing, sources and audit views with mandatory warnings preserved in `src/context_scout/render.mjs`.
-- [ ] T048 [US5] Wire save, ask, show, gaps, refresh and forget with schema and exit tests in `src/context_scout/cli.mjs`.
-- [ ] T049 [US5] Restart the installed command and prove unchanged reuse and denial after revocation in `test/context-scout/continuity.test.mjs`.
+- [x] T048 [US5] Wire save, ask, show, gaps, refresh and forget with schema and exit tests in `src/context_scout/cli.mjs`.
+- [x] T049 [US5] Restart the installed command and prove unchanged reuse and denial after revocation in `test/context-scout/continuity.test.mjs`.
 
 ## 5 · Change author · C2 · P1 reverse context-scout
 
@@ -454,6 +454,22 @@ Before starting coverage implementation complete T009 and obtain the T233 peer v
 
 Feature work stopped after one successful offline evaluation. The isolated build used c37e469 plus the coverage module, renderer and four coverage tests. All 187 focused tests passed including packed offline installation. All 40 unchanged development questions passed. The host supplies permitted observations, named checks, fingerprints and time. No new CLI operation, automatic execution, persisted state or external service.
 
-Five mirrors selected one document. Adding the host result covered both criteria. Editing the implementation invalidated only the result. Unknown origins, leads, wrong types and checks, missing inputs, expired and future observations earned no execution credit. All three views retained conflict and truncation warnings. The greedy counterexample selected two references. Exhausting the selection budget reported incomplete coverage. The evaluation measures synthetic accounting only. T237 ends at submission. Independent approval and PR checks are tracked by BTrain.
+Five mirrors selected one document. Adding the host result covered both criteria. Editing the implementation invalidated only the result. Unknown origins, leads, wrong types and checks, missing inputs, expired and future observations earned no execution credit. All three views retained conflict and truncation warnings. The greedy counterexample selected two references. Exhausting the selection budget reported incomplete coverage. The evaluation measures synthetic accounting only. T237 closed with PR #287 at 5a12d11 after independent approval and CI.
 
 **Correction 1 of 2** during [PR #287](https://github.com/codeslp/btrain/pull/287) fixed the stable rank tie break. A failing interleaved-origin case selected the third observation ahead of the second. After limiting groups, restore input rank before enumeration. Both exhaustive and two-attempt variants now select the second observation. All five coverage tests pass. No additional feature work or benchmark expansion.
+
+## 27 · Alpha 3 private continuity
+
+T037–038, T041–046 and T048–049 implement this slice. Freeze one evaluation before code changes. Stop at success or after two corrections for failed controls, regressions or blocking review findings. No new benchmark, ranking work, provider, automatic execution, managed integration or Alpha 4.
+
+- [x] T238 Reconcile Alpha 2 review evidence and document the opt-in local workflow in both skill copies.
+- [x] T239 Feed eligible local references into the coverage engine as leads only. Revalidate current working bytes and permission before every display. Never store question prose, source bodies or transcripts.
+- [x] T240 Verify process restart with zero discovery, scoped follow-ups, budget continuity, conflicting writers, branch and checkout changes, corruption, revocation, interrupted writes, forget and offline packed commands. Retain 40/40 unchanged development cases.
+- [x] T241 Run one read-only pilot per existing repository using both fixed identifiers. Measure fresh discovery, save, three separate reopens, unchanged refresh, follow-up and forget. Compare wall time, discovery reads and JSON bytes for the same initial question. Check tracked metadata before and after. Report misses and overhead without tuning.
+- [x] T242 Record the five results, test evidence, remaining gaps and correction count. Stop for review before Alpha 4.
+
+**Stop decision.** The [single offline evaluation](../docs/context-scout.md#alpha-3-offline-continuity-pilot) passed at 69be1e1. All 196 focused tests and 40 development cases passed. The five pilots reused identical references in 15 separate reopens. No correction was needed before review. New questions can still require full discovery. The local CLI has no verified execution or contrary observations to import. It keeps lead warnings and unanswered questions. No automatic advance to Alpha 4.
+
+**Correction 1 of 2.** The full-suite reviewer found a stale bundled skill manifest. The generator's check reproduced it. Regenerating added four entries for the two changed skill surfaces and localized variants. The manifest check, skill parity and 158 skill-refresh and scout tests passed. Pilot code did not change.
+
+**Correction 2 of 2.** [PR #289](https://github.com/codeslp/btrain/pull/289) identified a deadline gap during relocation. A failing test reproduced the missing interruption. The scanner now yields and consults the shared budget every 2,048 lines. The 1.8-million-blank-line reproduction completed in 204 ms wall time including startup, previously 791 ms. A separate 900,000-nonempty-line case stopped during relocation and preserved the saved file byte for byte. All 159 skill-refresh and scout tests passed. The pilot used unchanged refreshes and did not enter the affected loop. Both correction rounds are spent. Stop on any remaining blocker.

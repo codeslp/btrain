@@ -67,3 +67,12 @@ export function renderCoverage(report, tier = "briefing") {
   if (tier === "audit") lines.push("Selections examined · " + report.attempts)
   return lines.join("\n")
 }
+
+export function renderInvestigation(report, detail) {
+  if (report.forgotten) return "Private investigation removed."
+  const lines = [report.id + " · revision " + report.revision + " · behavior unverified", ...report.gaps]
+  for (const source of report.sources) lines.push(source.id + " " + source.path + ":" + source.line +
+    (detail === "briefing" ? "" : " · " + source.kind + " · " + source.keys.join(", ")))
+  if (report.audit) lines.push(JSON.stringify(report.audit))
+  return lines.join("\n")
+}
