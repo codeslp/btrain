@@ -2,6 +2,10 @@
 
 [Spec](027-native-formal-verification.md) · [Plan](027-native-formal-verification-implementation-plan.md)
 
+## General-purpose safety generation · FR-03 and FR-04
+
+The [guarded model format](../docs/formal-advisory.md#generate-a-model-from-a-rule) accepts a committed JSON file or a block in the confirmed section. The writer supplies the intended behavior. Btrain generates the state space, TLA+, configuration, per-rule controls and implementation examples. The [generator tests](../test/formal-guarded.test.mjs) cover independent interleavings, two-rule publication, repeated attempts, rejected bounds and TLC counterexamples. Progress claims remain outside this format.
+
 ## Advisory release validation · 2026-12-14
 
 The following results supersede the earlier milestones. T019 requires independent approval of this record before switching a clone. The review verdict and per-clone journals record approval and execution separately.

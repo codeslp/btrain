@@ -1,8 +1,10 @@
 import { valid } from "./storage.mjs"
+import { guardedDraft } from "./guarded.mjs"
 
 // The writer supplies a finite transition table. Generate only integer states
 // and fixed operators. Labels and prose belong in the private rule map.
 export function machineDraft(input) {
+  if (input?.schemaVersion === 2) return guardedDraft(input)
   const { states, initial, actions, rules, actors, assumptions, exclusions, bounds } = input
   const words = (values) =>
     Array.isArray(values) && values.length && values.every((x) => typeof x === "string" && x.trim())
