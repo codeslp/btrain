@@ -1667,6 +1667,19 @@ describe("one automatic coordinator round", () => {
     })
   }
 
+  it("reports which reviewer could not be checked when the request escalates", async () => {
+    const { options, run, launches, events } = fixture([OWNER, A, same])
+    const resolve = options.resolveWorker
+    options.resolveWorker = name => ({ ...resolve(name), reviewReport: name === A })
+    const messages = []
+    options.onEvent = message => messages.push(message)
+    assert.deepEqual(await run(), { outcome: "escalation", reason: "no-reviewer" })
+    assert.equal(launches.length, 0)
+    assert.deepEqual(events.at(-1).details.unchecked, [A])
+    assert.equal(messages.length, 1)
+    assert.ok(messages[0].startsWith("could not check reviewer availability: " + A + "."), messages[0])
+  })
+
   it("skips report-only runners and still launches an eligible independent reviewer", async () => {
     const { options, run, launches } = fixture()
     const resolve = options.resolveWorker
