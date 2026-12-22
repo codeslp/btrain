@@ -24,17 +24,24 @@ export const tiers = Object.freeze({
   deep: { rounds: 3, calls: 6, waitMs: 60_000 },
 })
 
-const amount = value => value === undefined ? null : /^\d+(\.\d+)?$/.test(String(value)) ? Number(value) : NaN
+// Unset is null. Anything but a plain number is NaN, which turns the provider off.
+function amount(value) {
+  if (value === undefined) return null
+  return /^\d+(\.\d+)?$/.test(String(value)) ? Number(value) : NaN
+}
 // Whole millionths, so many small charges add up exactly.
 const micros = value => value === null ? null : Math.ceil(Number((value * 1e6).toFixed(3)))
-const list = (value, fallback) => value === undefined ? fallback : Array.isArray(value) && value.every(item => typeof item === "string") ? value : null
+function textList(value, fallback) {
+  if (value === undefined) return fallback
+  return Array.isArray(value) && value.every(item => typeof item === "string") ? value : null
+}
 
 // Read `[context_provider]`. Anything unclear leaves the provider off.
 export function providerPolicy(config) {
   const table = config.context_provider ?? {}
   const limits = [table.monthly_calls ?? 0, table.max_charge, table.monthly_spend, table.investigation_spend, table.cooldown_minutes ?? 60].map(amount)
   const [monthlyCalls, maxCharge, monthlySpend, investigationSpend, cooldown] = limits
-  const operations = list(table.operations, ["research"]), withhold = list(table.withhold, [])
+  const operations = textList(table.operations, ["research"]), withhold = textList(table.withhold, [])
   const tier = table.tier ?? "targeted"
   const valid = limits.every(value => !Number.isNaN(value)) && Object.hasOwn(tiers, tier) && Boolean(operations && withhold) && cooldown > 0
   return {
@@ -73,17 +80,22 @@ function overspent(entries, ceiling, maxCharge, count) {
   return sum(entries, "charge") + maxCharge * count > ceiling ? "spending limit" : ""
 }
 
+// The first limit this group would pass, or an empty string.
+function limitReached({ left, retry, mine, month, policy, count }) {
+  if (left.calls < count) return "call limit"
+  if (!retry && left.rounds < 1) return "round limit"
+  if (left.waitMs < 1) return "wait limit"
+  if (left.monthlyCalls < count) return "monthly call limit"
+  return overspent(month, policy.monthlySpend, policy.maxCharge, count) || overspent(mine, policy.investigationSpend, policy.maxCharge, count)
+}
+
 // Reserve the whole group at its maximum charge, or nothing.
 export function reserve(state, keys, { policy, scope, now }) {
   const left = allowance(state, scope, policy, now), { mine, month } = usage(state, scope, now)
   // A retry of a known question stays in its round. Anything else opens one.
   const earlier = keys.map(key => mine.findLast(entry => entry.key === key)?.round)
   const retry = earlier.every(round => round !== undefined)
-  const refused = left.calls < keys.length ? "call limit"
-    : !retry && left.rounds < 1 ? "round limit"
-    : left.waitMs < 1 ? "wait limit"
-    : left.monthlyCalls < keys.length ? "monthly call limit"
-    : overspent(month, policy.monthlySpend, policy.maxCharge, keys.length) || overspent(mine, policy.investigationSpend, policy.maxCharge, keys.length)
+  const refused = limitReached({ left, retry, mine, month, policy, count: keys.length })
   if (refused) return { refused }
   const round = retry ? Math.max(...earlier) : Math.max(0, ...mine.map(entry => entry.round)) + 1
   const batch = newId(), waitMs = Math.min(callTimeoutMs, left.waitMs)

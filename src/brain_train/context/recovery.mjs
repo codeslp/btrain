@@ -12,8 +12,10 @@ export function scopesOf({ provider, account, operation, project }) {
   return { account: [...base, "*"].join("|"), operation: [...base, operation].join("|"), project: [...base, operation, project].join("|") }
 }
 
-const scopeFor = (scopes, reason) => reason === "authentication" ? scopes.account
-  : reason === "quota" || reason === "subscription" ? scopes.operation : scopes.project
+function scopeFor(scopes, reason) {
+  if (reason === "authentication") return scopes.account
+  return reason === "quota" || reason === "subscription" ? scopes.operation : scopes.project
+}
 
 // The pause in force, or null when a request may go.
 export function pause(health, scopes, now) {
