@@ -14,6 +14,7 @@
 // - BTRAIN_NO_REGISTER=1 skips registration everywhere.
 // - `btrain init` inside a linked worktree registers the repository (its main
 //   checkout) once, as `btrain register` already does, not the worktree path.
+import "./helpers/session-env.mjs"
 import { describe, it } from "node:test"
 import assert from "node:assert/strict"
 import { execFile } from "node:child_process"

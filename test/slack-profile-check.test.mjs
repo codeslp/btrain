@@ -2,6 +2,7 @@
 // at listener start, and the listener findings of `btrain doctor`. Every run
 // is the T002 fake `claude`. Skipped on Windows, as the fake is.
 
+import "./helpers/session-env.mjs"
 import { after, describe, it } from "node:test"
 import assert from "node:assert/strict"
 import fs from "node:fs/promises"

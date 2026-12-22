@@ -17,6 +17,7 @@
 // README ledger entry 13). The transition gate (transitions.mjs) now rejects
 // them before any caller writes, so every entry point refuses them without a
 // change in core.mjs.
+import "./helpers/session-env.mjs"
 import { describe, it } from "node:test"
 import assert from "node:assert/strict"
 import { execFile } from "node:child_process"
