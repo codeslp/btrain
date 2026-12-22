@@ -469,3 +469,5 @@ T037–038, T041–046 and T048–049 implement this slice. Freeze one evaluatio
 - [x] T242 Record the five results, test evidence, remaining gaps and correction count. Stop for review before Alpha 4.
 
 **Stop decision.** The [single offline evaluation](../docs/context-scout.md#alpha-3-offline-continuity-pilot) passed at 69be1e1. All 196 focused tests and 40 development cases passed. The five pilots reused identical references in 15 separate reopens. No correction was needed before review. New questions can still require full discovery. The local CLI has no verified execution or contrary observations to import. It keeps lead warnings and unanswered questions. No automatic advance to Alpha 4.
+
+**Correction 1 of 2.** The full-suite reviewer found a stale bundled skill manifest. The generator's check reproduced it. Regenerating added four entries for the two changed skill surfaces and localized variants. The manifest check, skill parity and 158 skill-refresh and scout tests passed. Pilot code did not change.
