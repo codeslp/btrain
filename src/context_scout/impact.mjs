@@ -10,6 +10,7 @@ import { priorFixes } from "./history.mjs"
 import { cochange } from "./cochange.mjs"
 
 export const groups = ["dependencies", "obligations", "verification", "history"]
+const media = /\.(?:png|jpe?g|gif|webp|avif|ico|icns|pdf|zip|gz|tgz|mp[34]|mov|wav|woff2?|ttf|otf|sqlite|db|parquet|pyc|wasm)$/i
 const maxFrontier = 256
 const maxExplanations = 5
 const order = { direct: 0, inferred: 1, historical: 2 }
@@ -23,9 +24,9 @@ const compare = (a, b) => (a < b ? -1 : a > b ? 1 : 0)
 async function corpus(tree, scopes, staged, limit, gaps, counts) {
   const weight = file => ({ source: isCode(file) ? 0 : 2, test: 0, documentation: 1 })[category(file)]
   const files = tree.files.filter(file => {
-    if (eligible(file, scopes) && !isGenerated(file)) return true
-    counts.excluded++
-    return false
+    if (!eligible(file, scopes) || isGenerated(file)) counts.excluded++
+    else if (media.test(file)) counts.skipped++
+    else return true
   }).sort((a, b) => weight(a) - weight(b))
   const texts = new Map(), edited = []
   let next = performance.now() + 20
@@ -47,7 +48,9 @@ async function corpus(tree, scopes, staged, limit, gaps, counts) {
     else counts.skipped++
   }
   if (edited.length && !limit.stop()) {
-    const loaded = await blobs(tree.root, edited.map(file => tree.oids.get(file)), limit, limits.totalBytes - counts.bytes)
+    let loaded = new Map()
+    try { loaded = await blobs(tree.root, edited.map(file => tree.oids.get(file)), limit, limits.totalBytes - counts.bytes) }
+    catch { gaps.add("Staged content unavailable") }
     for (const file of edited) {
       const data = loaded.get(tree.oids.get(file)) ?? { gap: "unavailable" }
       counts.bytes += data.bytes ?? 0
@@ -378,7 +381,15 @@ export async function impact({ repo = ".", base, staged = false, file, scope = [
   if (!files.length) return report(gaps.size || Object.keys(excluded).length ? "no-analyzable-changes" : "empty", shown)
   const before = fingerprint(diff)
 
-  const texts = await corpus(tree, scopes, staged, resources, gaps, counts)
+  // Reserve time to revalidate. A slow phase then costs coverage, not proven links.
+  const phase = share => {
+    const phaseGaps = new Set()
+    const left = Math.max(1, Math.floor((resources.deadline - Date.now()) * share))
+    return { limit: budget(left, signal, phaseGaps), settle() { for (const gap of phaseGaps) gaps.add(gap) } }
+  }
+  const reading = phase(0.6)
+  const texts = await corpus(tree, scopes, staged, reading.limit, gaps, counts)
+  const tracing = phase(0.6)
   const cache = new Map()
   function facts(path, text = texts.get(path)) {
     if (!cache.has(path)) cache.set(path, { lines: text.split("\n"), rows: isCode(path) ? outline(text) : [], imports: imports(path, text) })
@@ -386,23 +397,23 @@ export async function impact({ repo = ".", base, staged = false, file, scope = [
   }
   const { found, add } = collector(new Set(files.flatMap(f => [f.path, f.oldPath])), staged ? "index" : "worktree")
   const unresolved = []
-  const linked = await traverse(files, texts, facts, add, resources, gaps)
-  namesakes(files, texts, facts, linked, add, unresolved, resources)
-  mentions(files, texts, add, resources)
+  const linked = await traverse(files, texts, facts, add, tracing.limit, gaps)
+  namesakes(files, texts, facts, linked, add, unresolved, tracing.limit)
+  mentions(files, texts, add, tracing.limit)
   obligations(files, texts, facts, add, gaps)
   counterparts(files, texts, add)
   graph(leads, texts, files, comparison.head, add, gaps)
   const paths = [...new Set(files.flatMap(f => [f.oldPath, f.path]).filter(Boolean))]
   const cutoff = comparison.mode === "base" ? comparison.from : comparison.head
-  if (!resources.stop()) {
+  if (!tracing.limit.stop()) {
     if (!cutoff) gaps.add("No prior history")
     else {
-      for (const { sha, path } of await priorFixes(tree.root, paths, cutoff, resources, gaps)) {
+      for (const { sha, path } of await priorFixes(tree.root, paths, cutoff, tracing.limit, gaps)) {
         add("history", { sha, kind: "commit" }, { basis: "historical", relation: "prior fix or revert", changed: path, chain: [{ relation: "changed by", at: sha }] })
       }
       if (coChange) {
         const known = new Set([...found.values()].map(row => row.path))
-        for (const row of await cochange({ root: tree.root, seeds: paths, cutoff, scopes }, resources, gaps)) {
+        for (const row of await cochange({ root: tree.root, seeds: paths, cutoff, scopes }, tracing.limit, gaps)) {
           if (!known.has(row.path) && texts.has(row.path)) add("history", { path: row.path, line: 1, kind: category(row.path) },
             { basis: "historical", relation: "changed together", changed: row.seed, joint: row.joint, commits: row.commits, chain: [{ relation: "changed together", at: row.path }] })
         }
@@ -415,6 +426,8 @@ export async function impact({ repo = ".", base, staged = false, file, scope = [
     try { current = fingerprint(await changes(request, resources)) }
     catch { gaps.add("Revalidation incomplete") }
   }
+  reading.settle()
+  tracing.settle()
   if (current !== before) {
     gaps.add(current ? "Comparison changed during analysis" : "Revalidation incomplete")
     return report("partial", shown)

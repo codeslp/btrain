@@ -1,8 +1,9 @@
 import test from "node:test"
 import assert from "node:assert/strict"
-import { existsSync, rmSync } from "node:fs"
+import { execFileSync } from "node:child_process"
+import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
-import { setup, row } from "./impact.mjs"
+import { setup, row, project } from "./impact.mjs"
 import { changedLines } from "../../src/context_scout/diff.mjs"
 
 test("base mode covers committed, staged and unstaged changes and reports untracked files", t => {
@@ -141,4 +142,40 @@ test("changed line detection handles insertion, movement, repeats and line endin
   const moved = changedLines("a\nb\nc\nd", "c\nd\na\nb")
   assert.equal(moved.removed.length, moved.added.length)
   assert.ok(moved.added.length > 0)
+})
+
+// Delay one Git subcommand after a number of ordinary calls.
+function slowGit(f, pattern, after = 0) {
+  const real = execFileSync("sh", ["-c", "command -v git"], { env: f.env, encoding: "utf8" }).trim()
+  const bin = join(f.base, "slow")
+  mkdirSync(bin)
+  writeFileSync(join(bin, "git"), `#!/bin/sh\ncase "$*" in *"${pattern}"*)\n  n=$(cat "${bin}/n" 2>/dev/null || echo 0)\n  echo $((n + 1)) > "${bin}/n"\n  [ "$n" -ge ${after} ] && sleep 20 ;;\nesac\nexec "${real}" "$@"\n`, { mode: 0o755 })
+  f.env.PATH = bin + ":" + f.env.PATH
+}
+
+test("a deadline during a staged read returns a partial report instead of failing", t => {
+  const f = setup(t)
+  f.edit("src/limit.mjs", "count > 3", "count > 4")
+  f.git("add", ".")
+  f.write("src/worker.mjs", "// working edit\n")
+  slowGit(f, "--batch-check", 1)
+  const report = f.impact(["--staged", "--timeout-ms", "4000"])
+  assert.equal(report.outcome, "partial")
+  assert.ok(report.incomplete.includes("deadline"))
+})
+
+test("slow history cannot discard links that were already verified", t => {
+  const f = setup(t)
+  f.edit("src/limit.mjs", "count > 3", "count > 4")
+  slowGit(f, " log ")
+  const report = f.impact(["--base", "HEAD", "--timeout-ms", "6000"])
+  assert.equal(report.outcome, "partial")
+  assert.ok(report.incomplete.includes("deadline"))
+  assert.equal(row(report, "src/worker.mjs").basis, "direct")
+})
+
+test("large media files do not make a text analysis partial", t => {
+  const f = setup(t, { ...project, "docs/hero.png": "x".repeat(2 * 1024 * 1024 + 1) })
+  f.edit("src/limit.mjs", "count > 3", "count > 4")
+  assert.equal(f.impact(["--base", "HEAD"]).outcome, "analyzed")
 })
