@@ -88,7 +88,7 @@ import { ESCALATION_REASONS, withReviewDispatch } from "./review/request.mjs"
 import { exited as groupExited } from "./review/request-lock.mjs"
 import { assertReviewerPublication, checkReviewerWrite, isReviewerChange, writeReviewDispatchAttempt } from "./review/dispatch-attempt.mjs"
 import { getRunnerEntry } from "./review/runner-table.mjs"
-import { reviewedHeadFlag } from "./review/verdict-intent.mjs"
+import { reviewerResolveCommand } from "./review/verdict-intent.mjs"
 import { VERDICT_DONE_FILE_ENV, VERDICT_RETURN_GRACE_MS } from "./review/verdict-return.mjs"
 import { launchCoordinatorWorker, reviewIsIdle, runAssignedReview, runCoordinatorReviewRound, transitionReviewRequest, verdictAttempt, verifyAttempt, verifyManualVerdict } from "./review/continuity.mjs"
 import { getReviewPolicy } from "./review/review-config.mjs"
@@ -8111,12 +8111,6 @@ async function resolveHandoff(repoRoot, options) {
     }).catch(error => options.onEvent?.(`warning: deferred overflow cleanup: ${error.message}`))
   }
   return result
-}
-
-// A dispatched reviewer's verdict must name the pinned commit (spec 023).
-function reviewerResolveCommand(current, laneId = "") {
-  return ["btrain handoff resolve", laneId && `--lane ${laneId}`, reviewedHeadFlag(current.reviewHead), '--summary "..."']
-    .filter(Boolean).join(" ")
 }
 
 function buildLaneGuidance(laneId, current) {
