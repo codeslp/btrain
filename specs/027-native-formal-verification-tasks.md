@@ -6,6 +6,8 @@
 
 The [guarded model format](../docs/formal-advisory.md#generate-a-model-from-a-rule) accepts a committed JSON file or a block in the confirmed section. The writer supplies the intended behavior. Btrain generates the state space, TLA+, configuration, per-rule controls and implementation examples. The [generator tests](../test/formal-guarded.test.mjs) cover independent interleavings, two-rule publication, repeated attempts, rejected bounds and TLC counterexamples. Progress claims remain outside this format.
 
+The local publication example reached four distinct states at depth four in TLC. The two mutations violated Safety0 and Safety1 with witnesses of three and four states respectively. Run `node --test test/formal-guarded.test.mjs` to reproduce. When the pinned jar or isolation is unavailable the integration test reports a skip. The other tests alone do not establish TLC coverage.
+
 ## Advisory release validation · 2026-12-14
 
 The following results supersede the earlier milestones. T019 requires independent approval of this record before switching a clone. The review verdict and per-clone journals record approval and execution separately.

@@ -167,9 +167,18 @@ it("compiles only the confirmed Markdown block and checks both real mutants", as
     saved.model.status === "policy_blocked"
   ) {
     assert.equal(out.status, "review")
+    t.skip("Real TLC controls unavailable: " + saved.model.status + " (check the pinned jar and sandbox)")
     return
   }
   assert.equal(out.status, "candidate")
+  assert.equal(saved.model.status, "pass")
+  assert.equal(Number(saved.model.distinct), 4)
+  t.diagnostic(`TLC pass: ${saved.model.distinct} distinct states, depth ${saved.model.depth}`)
+  for (const control of saved.controls) {
+    assert.equal(control.status, "counterexample")
+    assert.ok(control.witness.length)
+    t.diagnostic(`TLC mutant: ${control.invariant} violated, ${control.witness.length} witness steps`)
+  }
   assert.deepEqual(
     saved.controls.map((c) => c.invariant),
     ["Safety0", "Safety1"],
