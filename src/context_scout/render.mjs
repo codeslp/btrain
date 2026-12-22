@@ -49,3 +49,21 @@ export function compactResult(result) {
     ...(result.commits && { commits: result.commits.map(({ sha, basis }) => ({ id: ref(sha), sha, basis })) }),
   }
 }
+
+export function renderCoverage(report, tier = "briefing") {
+  if (!["briefing", "sources", "audit"].includes(tier)) throw new RangeError("Unknown evidence view")
+  const lines = [report.complete ? "Coverage complete" : "Coverage incomplete"]
+  for (const item of report.criteria) lines.push([item.id, item.state, ...item.checks].join(" · "))
+  for (const item of report.gaps) lines.push("Gap · " + item.criterion + " · " + item.reason)
+  for (const key of ["contrary", "stale", "support"]) {
+    if (report[key].length) lines.push(key + " · " + report[key].join(", "))
+  }
+  if (tier !== "briefing") {
+    for (const source of report.sources) {
+      lines.push(source.id + " · " + source.locator)
+      if (tier === "audit") lines.push(JSON.stringify(source))
+    }
+  }
+  if (tier === "audit") lines.push("Selections examined · " + report.attempts)
+  return lines.join("\n")
+}
