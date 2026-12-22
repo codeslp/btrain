@@ -131,6 +131,16 @@ btrain context recheck --lane a --failed test/reviewer-dispatch.test.mjs
 
 `context-scout forget` removes the private copy only. The lane keeps its record of what was attached.
 
+### Turn it off again
+
+```sh
+btrain features disable context_scout
+```
+
+Attach, recheck and local review then refuse to run, and claims and handoffs behave as they did before. The owner's next update of any review field removes the `[scout]` lines, because nothing refreshes them any more. An update that changes only other fields leaves them in place. Text you wrote stays. Required fields, reviewer identity and approval rules are the same in both states. Nothing is queued, so there is nothing to cancel.
+
+Saved investigations stay readable with `context-scout show` until they expire. Enabling the feature again reopens an unexpired receipt from the same claim and rechecks every file it cites. It repeats no search and no attachment.
+
 ## Trace the impact of a change
 
 `impact` starts from a local change and looks backward for the code, requirements, tests and history that may depend on it. It reads the checkout. It does not run tests, change locks or save a report.
@@ -1008,3 +1018,66 @@ After an edit to one of five cited files, the other four stayed visible and one 
 **Found on the way.** Refreshing one skill by name installed the Unblocked helper even with that feature off. Helpers now follow the settings.
 
 **Not included.** Spec 026 lesson pointers have no approved recall policy or caller, so local review shows none.
+
+## Local qualification
+
+Slice 9 checks the standalone and managed paths together, offline. No model, provider or live comparison ran.
+
+**Result.** The safety, offline and rollback controls pass. Discovery and automatic skips do not meet their targets, so this evidence does not support a wider release. The preview stays opt-in.
+
+### Controls
+
+| Control | Observation |
+| --- | --- |
+| 31 offline days | Every tier answered each day in new processes across a month end and a year end. No attempt left the checkout. Saved answers expired after seven days and were renewed. |
+| Managed month | Four claims with scope changes and reviews made no provider call while the provider feature was on. No claim inherited a receipt. |
+| Rollback | After the feature was turned off mid-lane, nine lane commands gave the same exit codes and refusals as a repository that never enabled it. |
+| Packed command | A mixed monorepo, read, question and age limits, a rename, a revoked file and an interrupted refresh behaved as documented. |
+| Isolation | The packed scout ran with btrain's own source removed. The packed btrain attached and opened a receipt with network and provider tools blocked. |
+| Past failures | Five confirmed retrieval failures have a synthetic fixture. Each fails on the original command and passes now. |
+
+### Timing
+
+Each value covers 20 new processes at `89a3157` on an Apple M4 with 16 GiB, macOS 25.6 and Node 25.9. Operations ran in turn, and the filesystem cache was not cleared. The first launch of each operation is excluded and stayed within 150 ms of p95, except history at 1,210 ms on the monorepo. Repeat it with `node src/brain_train/harness/scout-performance.mjs`.
+
+| Median / p95 ms | Target | Small, 50 files | Mixed monorepo, 10,000 files | btrain, 816 files |
+| --- | ---: | ---: | ---: | ---: |
+| Startup | 250 | 63 / 68 | 64 / 69 | 65 / 67 |
+| Exact identifier | 500 | 97 / 99 | 499 / **530** | 229 / 236 |
+| Routine investigation | 2,000 | 104 / 108 | 497 / 546 | 349 / 361 |
+| Several local sources | 5,000 | 103 / 105 | 512 / 545 | 353 / 356 |
+| Deep history | 15,000 | 177 / 182 | 931 / 972 | 503 / 512 |
+| Reopen a saved answer | 500 | 102 / 107 | 110 / 117 | 106 / 121 |
+
+The exact identifier search misses its target by 30 ms at p95 on the monorepo. Peak memory of the Node process was 124 MiB. Git child processes are not included. No run failed or made an external call. Every btrain search reported one or more oversized files, and monorepo history was reported incomplete.
+
+**No map experiment.** Direct search takes about half a second on 10,000 files, and a saved answer reopens in about 0.1 second. A disposable map would still need the same Git inventory and content checks. The measured miss does not justify its build cost and stale-input risk.
+
+### Fresh local cases
+
+A separate agent wrote 25 new cases and their key without opening the scout's source, tests or documents. Inputs, key and code were fixed before the single scored run at `89a3157`. The native arm is the pinned ripgrep plan, which lists files in path order. It is a weak baseline, so a gain over it says little.
+
+| Retrieval, first five results | Native | Scout |
+| --- | ---: | ---: |
+| Discovery · production file | 0/5 | 0/5 |
+| Discovery · exact line | 0/5 | 0/5 |
+| Discovery · test file | 0/4 | 2/4 |
+| History · original commit | 1/4 | 3/4 |
+| Evidence · production file | 4/5 | 5/5 |
+| Evidence · exact line | 3/5 | 5/5 |
+| Reuse · production file | 3/3 | 3/3 |
+
+| Investigation | Scout |
+| --- | ---: |
+| Correct skips of trivial edits | 0/3 |
+| Unsafe skips | 0/2 |
+| Criteria with a lead | 14/16 |
+| Changed or deleted files withheld after saving | 3/3 |
+| Unrelated distractors kept out | 6/12 |
+| External calls | 0 |
+
+No case lost a retrieval result the native arm had. In two evidence cases the scout listed a distractor that native did not.
+
+**Why discovery missed.** The five questions describe behavior without the words used in the code. Scout matches words, so it returned files that share common terms. Earlier frozen sets scored higher, 45/50 production files, on different questions. Five cases are too few for a rate. Search with a word you expect in the code, and treat an empty or odd result as unanswered. Doubled consonants are a related gap: "shipped" does not match `ship`.
+
+No retrieval change followed. These cases are now known and cannot be scored again as fresh. T227 and T231 stay open.

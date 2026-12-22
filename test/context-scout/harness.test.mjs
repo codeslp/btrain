@@ -1,6 +1,6 @@
 import test from "node:test"
 import assert from "node:assert/strict"
-import { mkdtempSync, rmSync } from "node:fs"
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { describe, measure, monorepo, percentile, summarize as timings } from "../../src/brain_train/harness/scout-performance.mjs"
@@ -79,6 +79,15 @@ test("each local case runs once per arm, and later edits withhold the saved sour
   // The native arm needs ripgrep. Without it the row is an error, never a miss.
   const native = rows.baseline.find(r => r.id === "changed")
   assert.ok(native.error || native.sources[0].path === "src/parcel.js", JSON.stringify(native))
+})
+
+test("a failed native search is an error, not an empty result", t => {
+  const bin = mkdtempSync(join(tmpdir(), "scout-rg-")), original = process.env.PATH
+  t.after(() => { process.env.PATH = original; rmSync(bin, { recursive: true, force: true }) })
+  writeFileSync(join(bin, "rg"), "#!/bin/sh\nexit 2\n", { mode: 0o755 })
+  process.env.PATH = bin + ":" + original
+  const entry = { id: "a", group: "evidence", task: "Ship a parcel", scopes: [], files: { "a.js": "// ship parcel\n" }, observations: { history: "none" } }
+  assert.deepEqual(runLocal([entry], [{ ...baseline(entry), id: "a" }], { cli }).baseline, [{ id: "a", error: true }])
 })
 
 test("percentiles use observed values and the first launch stays separate", () => {

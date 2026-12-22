@@ -81,9 +81,8 @@ function native(plan, { repo, env, git }) {
     if (path && !sources.has(path)) sources.set(path, { path, line: Number(number) })
     if (sources.size === plan.limit) break
   }
-  const words = plan.terms
   const commits = plan.history.length ? git(...plan.history).split("\n").map(row => row.split("\t"))
-    .filter(([sha, subject]) => sha && words.some(word => subject.toLowerCase().includes(word))).slice(0, plan.limit).map(([sha]) => ({ sha })) : []
+    .filter(([sha, subject]) => sha && plan.terms.some(word => subject.toLowerCase().includes(word))).slice(0, plan.limit).map(([sha]) => ({ sha })) : []
   return { id: plan.id, sources: [...sources.values()], commits, investigation: { action: "search", covered: [], bytes: 0, externalCalls: 0 } }
 }
 
@@ -105,12 +104,13 @@ function scouted(entry, cli, { repo, env, write }) {
     report = run(["show", report.id])
     reread = report.counts.scanned
   }
-  return { id: entry.id, sources: report.sources, commits: (report.history?.commits ?? report.commits ?? []).map(({ sha, commit }) => ({ sha: sha ?? commit })),
+  return { id: entry.id, sources: report.sources, commits: (report.commits ?? []).map(({ sha }) => ({ sha })),
     investigation: { action: report.action ?? "search", covered: covered(report), stale: report.stale?.length ?? 0, reread,
       gaps: report.gaps?.length ?? 0, bytes, externalCalls: report.counts.externalCalls ?? 0, ms: Math.round(performance.now() - started) } }
 }
 
-const covered = report => (report.criteria ?? []).filter(item => (item.leads ?? item.sources ?? []).length)
+// A fresh search names a criterion by key, a saved one by question and key.
+const covered = report => (report.criteria ?? []).filter(item => item.leads?.length)
   .map(item => String(item.id ?? item.key).replace(/^q\d+\./, ""))
 
 // Run each local case once per arm in its own disposable checkout.
