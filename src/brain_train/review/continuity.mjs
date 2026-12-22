@@ -1132,7 +1132,7 @@ export async function runCoordinatorReviewRound({
     await append({ ...event, laneId })
     if (event.details.unchecked?.length) {
       onEvent?.("could not check reviewer availability: " + event.details.unchecked.join(", ") + ". " +
-        "btrain does not select an unchecked reviewer or count it as unavailable, so it cannot open the same-lab fallback. " +
+        "btrain neither selects an unchecked reviewer nor counts it as unavailable, so a fallback that needs that proof stays closed. " +
         "The owner can assign that reviewer directly, or a human can choose another.")
     }
     if (event.type === "review-attempt-ended" &&
