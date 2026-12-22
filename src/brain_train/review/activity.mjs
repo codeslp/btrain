@@ -3,7 +3,8 @@
 //
 //   review-pickup    the open attempt's reviewer runs `btrain handoff` for
 //                    the lane the first time, or the session dispatched for
-//                    that attempt runs any lane-scoped command first; or the
+//                    that attempt first runs any command that records a
+//                    signal (not `handoff show-next` or `pr status`); or the
 //                    lane's owner runs `btrain handoff` for a
 //                    `fix-confirmation` lane with an unconfirmed fix
 //   review-progress  the open attempt's reviewer runs any other lane-scoped
@@ -81,7 +82,7 @@ function planReviewActivity({ kind, agentName, attemptId, lane, events, now }) {
     const attempt = activeAttempt(record)
     if (!attempt || keyOf(attempt.reviewer) !== agent || expiredPickup(events, attempt, nowMs)) return null
     // The caller already matched a dispatched session's attemptId to this
-    // attempt. Its first command is the pickup, whichever command it is:
+    // attempt. Its first recorded command is the pickup, whichever it is:
     // without one the request loop ignores progress and ends the reviewer.
     const signal = attemptId && !attempt.pickedUpAt ? "pickup" : kind
     if (signal === "pickup") {

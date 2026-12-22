@@ -290,8 +290,10 @@ reviewer's attempt starts at its dispatch or its pickup.
 runs `btrain handoff --lane <id>` under its own verified identity. A read by
 any other process, such as the Slack listener of spec 025, is not a pickup. A dispatched
 reviewer does not always run that command first. When its session names the
-open attempt, its first lane-scoped btrain command of any kind records the
-pickup, so pickup needs no extra step from the agent. A session started by
+open attempt, the first command that records activity for the lane is the
+pickup: `btrain handoff`, or a review command such as `btrain review code`.
+`btrain handoff show-next` and `btrain pr status` record nothing, so they are
+not a pickup. A session started by
 hand still picks up with `btrain handoff`. From pickup until the verdict, `btrain handoff`, `btrain status`,
 and the dashboard show the lane as `in-review`, with the reviewer and the
 time since pickup. Before pickup they show `needs-review` with the reviewer

@@ -214,7 +214,7 @@ pass removes its skip.
 | --- | --- | --- |
 | `review-request` | The lane enters `needs-review`, or the owner moves the lane's branch while it is there | `requestId`, `branch`, `head`, `requestedAt`, `otherLab` and `sameLab` candidate lists |
 | `review-attempt` | Before each dispatch, and at the pickup of a recorded reviewer that was not dispatched. Written by `updateHandoff` in the same write that sets the lane's reviewer. When the reviewer changes, the event's actor is the lane's owner and `details.by` is `btrain-system`, so the owner becomes the canonical actor | `attemptId`, `requestId`, `reviewer`, `previousReviewer`, `reason`, `tier`, `head`, `startedAt`, `opened` (`dispatch` or `pickup`), `by` |
-| `review-pickup` | The attempt's reviewer first runs `btrain handoff` for the lane, or the session dispatched for the attempt first runs any lane-scoped command | `attemptId`, `at` |
+| `review-pickup` | The attempt's reviewer first runs `btrain handoff` for the lane, or the session dispatched for the attempt first runs a command that records activity, such as `btrain review code` | `attemptId`, `at` |
 | `review-progress` | Any other lane-scoped btrain command by the attempt's reviewer, at most once a minute | `attemptId`, `at` |
 | `review-attempt-ended` | The attempt stops without a verdict | `attemptId`, `outcome`, `detail` |
 | `review-escalation` | No reviewer at any tier, a second same-lab request for changes, or a linked PR that blocks reassignment | `requestId`, `reason` |
@@ -551,8 +551,9 @@ open.
    `verified`, the lane has an open attempt, and the agent is that attempt's
    reviewer: `btrain handoff` writes `review-pickup` once, and any other
    command writes `review-progress`, at most once a minute. A session
-   dispatched for the open attempt writes the pickup with its first command,
-   whichever it is. One identity
+   dispatched for the open attempt writes the pickup with the first command
+   that would record either signal. `handoff show-next` and `pr status`
+   record neither. One identity
    rule covers a dispatched runner, which has `BTRAIN_AGENT`, and a session
    started by hand, which is verified by runtime hints. Each write takes the
    lane's handoff lock with `withFileLock` and calls `appendWorkflowEvent`,
