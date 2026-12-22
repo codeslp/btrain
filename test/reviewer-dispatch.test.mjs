@@ -1083,11 +1083,14 @@ describe("needs-review reviewer dispatch", () => {
     it(`records a read-only Codex review's ${verdict} verdict after the runner exits`, async () => {
       const { tmpDir } = await setupRepo()
       try {
+        await exec("git", ["-C", tmpDir, "add", "src"])
+        await exec("git", ["-C", tmpDir, "commit", "-qm", "base"])
         await enablePrFlow(tmpDir)
         const codexBin = path.join(tmpDir, "bin", "codex")
         const message = JSON.stringify({ verdict, summary: "Review complete", reasonCode: "spec-mismatch" })
         const event = JSON.stringify({ type: "item.completed", item: { type: "agent_message", text: message } })
         await writeExecutable(codexBin, `#!/usr/bin/env node
+if (process.argv[2] === "--version") { console.log("codex 1.0"); process.exit(0) }
 const assert = require("node:assert/strict")
 assert.ok(process.argv.includes("read-only"))
 assert.ok(!process.argv.includes("--dangerously-bypass-approvals-and-sandbox"))
@@ -1095,7 +1098,7 @@ assert.equal(process.env.BTRAIN_PEER_REVIEW, "1")
 console.log(${JSON.stringify(event)})
 `)
         await setRunnerConfig(tmpDir, [`"owner" = "notify"`, `"claude" = "${codexBin} exec --dangerously-bypass-approvals-and-sandbox"`])
-        const result = await runBtrain(needsReviewArgs(tmpDir), tmpDir)
+        const result = await runBtrain(needsReviewArgs(tmpDir, { base: "HEAD" }), tmpDir)
         assert.equal(result.code, 0, result.stdout + result.stderr)
         assert.match(await readLane(tmpDir), verdict === "resolve" ? /Status: ready-for-pr/ : /Status: changes-requested/)
       } finally {

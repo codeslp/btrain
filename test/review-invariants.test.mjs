@@ -333,6 +333,9 @@ describe("the invariant harness itself", () => {
     assert.ok((await readFakeRunnerStarts(repo.logPath)).length > 0)
     assert.deepEqual(await verdicts(repo), [])
     assert.match(await repo.handoffFile(), /^Status: needs-review$/m)
+    const shown = await repo.btrain(["handoff", "--lane", "a"])
+    const [, head] = shown.stdout.match(/git diff [a-f0-9]{40}\.\.\.([a-f0-9]{40})/)
+    assert.ok(shown.stdout.includes(`btrain handoff resolve --lane a --reviewed-head ${head} --summary`), shown.stdout)
   })
 
   it("drives an in-memory request world with the fake clock", async () => {
