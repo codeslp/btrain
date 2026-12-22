@@ -92,27 +92,55 @@ async function evaluate(root, p, options) {
 // The owner also acts on a change request, and decisions expire with each commit.
 const authoring = (lane) => ["in-progress", "changes-requested"].includes(lane?.status)
 const decisionKey = (id, lane, contract, sha) => hash([id, lane.owner, lane.task, contract, sha])
-async function writerClaim(root,config,id,lane){
-  const events=await readWorkflowEvents(root,config,id)
-  const claim=events.findLast(event=>event.type==="claim")
-  if(!claim) throw Error("No active writer claim")
-  return hash([claim,lane.owner,lane.task, [...(lane.lockedFiles||[])].sort()])
+async function writerClaim(root, config, id, lane) {
+  const events = await readWorkflowEvents(root, config, id)
+  const claim = events.findLast((event) => event.type === "claim")
+  if (!claim) throw Error("No active writer claim")
+  return hash([claim, lane.owner, lane.task, [...(lane.lockedFiles || [])].sort()])
 }
 
-function writerDraft(root,key,decision){
-  const name=decision.claim?hash([key,decision.claim,decision.base]):key
-  return path.join(directory(root),"drafts",name+".json")
+function writerDraft(root, key, decision) {
+  const name = decision.claim ? hash([key, decision.claim, decision.base]) : key
+  return path.join(directory(root), "drafts", name + ".json")
 }
 
-async function matchingDraft(file,digest){
-  const draft=await read(file)
-  if(!draft||hash(draft)!==digest) return null
-  for(const [ext,content] of [["tla",draft.bundle.model],["cfg",draft.bundle.cfg]]){
-    const target=file+"."+ext
-    await secure(target)
-    if(await fs.readFile(target,"utf8")!==content) return null
+// Returns the draft only while its record and generated files are unchanged.
+async function matchingDraft(file, digest) {
+  try {
+    const draft = await read(file)
+    if (!draft || hash(draft) !== digest) return null
+    for (const [ext, content] of [
+      ["tla", draft.bundle.model],
+      ["cfg", draft.bundle.cfg],
+    ]) {
+      const target = file + "." + ext
+      await secure(target)
+      if ((await fs.readFile(target, "utf8")) !== content) return null
+    }
+    return draft
+  } catch {
+    return null
   }
-  return draft
+}
+
+// An interrupted author may leave a complete draft without its decision.
+// Finish the same submission. Never adopt a draft that a decision already
+// covers, because its contents must have changed since then.
+async function resumeDraft(file, prior, decisionFile, decision, supplied) {
+  const saved = await read(decisionFile)
+  if (saved?.proposalDigest && saved.claim === decision.claim) return null
+  if (hash(prior.bundle?.mapping ?? null) !== hash(supplied.mapping)) return null
+  if (hash(prior.brief?.decision ?? null) !== hash(decision)) return null
+  const digest = hash(prior)
+  if (!(await matchingDraft(file, digest))) return null
+  await write(decisionFile, { ...decision, proposalDigest: digest })
+  return {
+    status: prior.status,
+    draft: file,
+    resumed: true,
+    model: prior.model.status,
+    control: prior.control.invariant || prior.control.status,
+  }
 }
 
 async function annotate(root, config, id, lane, assessment) {
@@ -126,14 +154,17 @@ async function annotate(root, config, id, lane, assessment) {
     if (decision.proposalDigest) {
       // A private candidate is evidence of an authoring attempt only. Never
       // promote it or substitute its TLC result for implementation coverage.
-      claim ??= await writerClaim(root,config,id,lane)
+      claim ??= await writerClaim(root, config, id, lane)
       if (decision.claim !== claim || decision.base !== assessment.base) continue
-      const draft=await matchingDraft(writerDraft(root,key,decision),decision.proposalDigest).catch(()=>null)
+      const draft = await matchingDraft(writerDraft(root, key, decision), decision.proposalDigest)
       if (!draft) continue
       finding.proposal = {
         digest: decision.proposalDigest,
-        status: draft.status, model: draft.model.status, states: draft.model.distinct,
-        controls: draft.controls.length, implementation:"unverified",
+        status: draft.status,
+        model: draft.model.status,
+        states: draft.model.distinct,
+        controls: draft.controls.length,
+        implementation: "unverified",
       }
     }
     finding.decision = decision
@@ -154,9 +185,14 @@ export async function preflightPlan(root, config, id, lane, actor, base, head) {
   if ((actor && actor !== lane?.owner) || !authoring(lane) || !base) return null
   const p = await policy(root, config)
   if (!p) return null
-  const assessment = await assess(root, { base, head:head||"HEAD", local:p.contracts, objective:planningText(lane) })
-  await annotate(root,config,id,lane,assessment)
-  const plan = writerPlan(assessment,id)
+  const assessment = await assess(root, {
+    base,
+    head: head || "HEAD",
+    local: p.contracts,
+    objective: planningText(lane),
+  })
+  await annotate(root, config, id, lane, assessment)
+  const plan = writerPlan(assessment, id)
   if (plan && !actor) plan.identity = "Set BTRAIN_AGENT to the lane owner before recording decisions."
   return plan
 }
@@ -231,11 +267,10 @@ export async function readPacket(root, config, id, lane) {
     body.created > Date.now()
   )
     return { status: "stale" }
-  for(const finding of body.findings||[]){
-    if(!finding.proposal) continue
-    const key=decisionKey(id,lane,finding.id,body.head)
-    const file=writerDraft(root,key,finding.decision)
-    if(!await matchingDraft(file,finding.proposal.digest).catch(()=>null)) return {status:"stale"}
+  for (const finding of body.findings || []) {
+    if (!finding.proposal) continue
+    const draft = writerDraft(root, decisionKey(id, lane, finding.id, body.head), finding.decision)
+    if (!(await matchingDraft(draft, finding.proposal.digest))) return { status: "stale" }
   }
   if (!(await currentReceipts(root, body))) return { status: "stale" }
   for (const check of body.checks || []) {
@@ -318,14 +353,25 @@ export function summary(packet, id) {
     )
   }
   const findings = packet.findings || []
-  if (packet.status === "preview") parts.push(planningInstruction(findings,id))
-  for (const {proposal} of findings.filter(f=>f.proposal).slice(0,4)) {
-    parts.push("Writer draft " + publicStatus(proposal.status) + ", TLC " + publicStatus(proposal.model) +
-      " (" + publicCount(proposal.states) + " states), controls " + publicCount(proposal.controls) +
-      ", implementation unverified. Review the proposed rule and its assumptions.")
+  if (packet.status === "preview") parts.push(planningInstruction(findings, id))
+  for (const { proposal } of findings.filter((f) => f.proposal).slice(0, 4)) {
+    parts.push(
+      "Writer draft " +
+        publicStatus(proposal.status) +
+        ", TLC " +
+        publicStatus(proposal.model) +
+        " (" +
+        publicCount(proposal.states) +
+        " states), controls " +
+        publicCount(proposal.controls) +
+        ", implementation unverified. Review the proposed rule and its assumptions.",
+    )
   }
   const missing = pending(findings)
-  if (packet.status==="review"&&missing.length) parts.push(missing.length+" open formal decisions. Check whether a model or an explicit deferral is needed.")
+  if (packet.status === "review" && missing.length)
+    parts.push(
+      missing.length + " open formal decisions. Check whether a model or an explicit deferral is needed.",
+    )
   if (findings.length)
     parts.push(findings.length + " signals: " + findings.slice(0, 3).map(publicFinding).join(" / "))
   if (packet.status !== "preview" && packet.status !== "not_applicable") {
@@ -387,7 +433,7 @@ export async function runFormal(request) {
   const { root, command, options } = request
   if (
     (["init", "import", "promote", "migrate"].includes(command) && options.apply === true) ||
-    ["draft", "decide","author"].includes(command)
+    ["draft", "decide", "author"].includes(command)
   ) {
     const lock = path.join(directory(root), "author.lock")
     await secure(path.join(directory(root), "policy.json"), true)
@@ -522,7 +568,7 @@ async function executeFormal({ root, config, command, options, lane, actor }) {
       "probe-sha": options["probe-sha"],
     })
   }
-  if (!["draft", "decide","author"].includes(command) || !valid(id))
+  if (!["draft", "decide", "author"].includes(command) || !valid(id))
     throw Error("Expected formal command and valid contract identifier")
   if (!actor || actor !== lane?.owner || !authoring(lane))
     throw Error("Only the active lane owner can author a decision")
@@ -559,17 +605,25 @@ async function executeFormal({ root, config, command, options, lane, actor }) {
   }
   let decision = await read(decisionFile)
   let supplied
-  if(command==="author"){
-    if(options.repair || options.template || options.machine || !options.base || options.head!==sha ||
-        sha!==await revision(root,"HEAD") || options.input?.schemaVersion!==2)
+  if (command === "author") {
+    if (
+      options.repair ||
+      options.template ||
+      options.machine ||
+      !options.base ||
+      options.head !== sha ||
+      sha !== (await revision(root, "HEAD")) ||
+      options.input?.schemaVersion !== 2
+    )
       throw Error("Use the final commit and the guarded machine from the current writer plan")
-    const plan=await preflightPlan(root,config,options.lane,lane,actor,options.base,sha)
-    if(!plan?.findings.some(f=>f.id===id&&f.next==="author"))
+    const plan = await preflightPlan(root, config, options.lane, lane, actor, options.base, sha)
+    if (!plan?.findings.some((f) => f.id === id && f.next === "author"))
       throw Error("No pending writer task for this finding (already staged or stale)")
-    const source={path:relative(options.source),heading:options.heading}
-    const pinned=await pin(root,sha,source)
-    supplied=machineDraft(options.input)
-    decision={action:"model",source,pinned,id,sha,actor,base:plan.base,claim:await writerClaim(root,config,options.lane,lane)}
+    const source = { path: relative(options.source), heading: options.heading }
+    const pinned = await pin(root, sha, source)
+    const claim = await writerClaim(root, config, options.lane, lane)
+    supplied = machineDraft(options.input)
+    decision = { action: "model", source, pinned, id, sha, actor, base: plan.base, claim }
   }
   if (decision?.action !== "model") throw Error("Confirm the rule with formal decide --action model first")
   const brief = {
@@ -588,23 +642,11 @@ async function executeFormal({ root, config, command, options, lane, actor }) {
       "implementation adapter",
     ],
   }
-  const original = writerDraft(root,key,decision)
+  const original = writerDraft(root, key, decision)
   const prior = await read(original)
   if (prior && supplied) {
-    // An interrupted author may leave a complete draft without its decision.
-    // Finish the same submission. Never adopt a draft that a decision already
-    // covers, because its contents must have changed since then.
-    const saved = await read(decisionFile)
-    const recorded = saved?.proposalDigest && saved.claim === decision.claim
-    const same =
-      hash(prior.bundle?.mapping ?? null) === hash(supplied.mapping) && hash(prior.brief?.decision ?? null) === hash(decision)
-    if (!recorded && same && (await matchingDraft(original, hash(prior)))) {
-      await write(decisionFile, { ...decision, proposalDigest: hash(prior) })
-      return {
-        status: prior.status, draft: original, resumed: true, model: prior.model.status,
-        control: prior.control.invariant || prior.control.status,
-      }
-    }
+    const resumed = await resumeDraft(original, prior, decisionFile, decision, supplied)
+    if (resumed) return resumed
   }
   if (prior && !options.repair)
     throw Error("Draft already staged. Preserve and review existing edits. Record a replacement with formal decide.")
@@ -691,7 +733,7 @@ async function executeFormal({ root, config, command, options, lane, actor }) {
   }
   const artifact = { brief, bundle, model, control, controls, status, previous }
   await write(draft, artifact)
-  if (supplied) await write(decisionFile,{...decision,proposalDigest:hash(artifact)})
+  if (supplied) await write(decisionFile, { ...decision, proposalDigest: hash(artifact) })
   return { status, draft, previous, model: model.status, control: control.invariant || control.status }
 }
 

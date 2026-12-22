@@ -42,8 +42,9 @@ export function classify(text) {
   return classifyAll(text)[0] || { kind: "ordinary", reason: "No paired state and failure signal" }
 }
 export function classifyAll(text) {
-  return rules.filter(([state,hazard])=>state.test(text)&&hazard.test(text))
-    .map(([, ,question])=>({kind:"candidate",question}))
+  return rules
+    .filter(([state, hazard]) => state.test(text) && hazard.test(text))
+    .map(([, , question]) => ({ kind: "candidate", question }))
 }
 // Test edits describe risks but do not create runtime behavior to model.
 // They still count when a contract declares them as inputs.
@@ -184,8 +185,9 @@ export async function assess(root, { head = "HEAD", base, scan = false, local = 
       selected.push(c)
       findings.push({ id: c.id, kind: semantic ? "semantic" : "revalidate", paths: matches.slice(0, 30) })
     }
-    for (const [index,plan] of classifyAll(objective).entries()) {
-      findings.push({...plan,id:index===0?"objective":"objective-"+hash(plan.question).slice(0,12)})
+    for (const [index, plan] of classifyAll(objective).entries()) {
+      const id = index === 0 ? "objective" : "objective-" + hash(plan.question).slice(0, 12)
+      findings.push({ ...plan, id })
     }
   } catch {
     for (const contract of local) if (!selected.includes(contract)) selected.push(contract)
