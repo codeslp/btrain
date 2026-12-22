@@ -262,6 +262,14 @@ from the reviewer of the lane's active attempt, and:
 
 A duplicate verdict changes nothing.
 
+**Deliberate verdicts.** A dispatched reviewer's first verdict is final, so
+its command must state a decision: `--summary` with what was checked and
+decided, and `--reviewed-head` with the commit under review. A command
+missing either, or naming another commit, records nothing and prints the
+complete command. The dispatch prompt gives that command. For a reviewer
+that answers with a final JSON verdict, btrain supplies the head. Sessions
+started by hand and late verdicts are unchanged.
+
 **The lane's head.** The review request records the branch the owner was on
 and its commit. Later checks read that branch, so a reviewer working from
 another checkout of the repository sees the same head. With a detached

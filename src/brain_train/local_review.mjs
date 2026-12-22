@@ -1,4 +1,5 @@
 import fs from "node:fs/promises"
+import { reviewedHeadFlag } from "./review/verdict-intent.mjs"
 import path from "node:path"
 import { BtrainError, appendWorkflowEvent, consumeOverride, detectCurrentAgent, getRepoPaths, listActiveOverrides, patchHandoff } from "./core.mjs"
 import { getReviewPolicy, parseDuration, stripTomlComment } from "./review/review-config.mjs"
@@ -182,14 +183,17 @@ export const REVIEWER_DISPATCH_POLICY_LINES = Object.freeze([
  * policy above. Pure, so the CLI-level test can compare it with the argv the
  * runner was given.
  */
-export function buildReviewerDispatchPrompt(basePrompt, { laneId = "" } = {}) {
+export function buildReviewerDispatchPrompt(basePrompt, { laneId = "", reviewHead = "" } = {}) {
   const base = String(basePrompt || "").trim()
   const lane = String(laneId || "").trim()
   const laneArg = lane ? ` --lane ${lane}` : ""
+  const headFlag = reviewedHeadFlag(reviewHead)
+  const verdictArg = headFlag ? `${laneArg} ${headFlag}` : laneArg
   const lines = REVIEWER_DISPATCH_POLICY_LINES.map((line) => (
     line.startsWith("End this job")
-      ? `End this job with \`btrain handoff resolve${laneArg}\` or `
-        + `\`btrain handoff request-changes${laneArg}\`. Stop after recording the verdict, even if the lane shows another action.`
+      ? `End this job with \`btrain handoff resolve${verdictArg} --summary "..."\` or `
+        + `\`btrain handoff request-changes${verdictArg} --reason-code <code> --summary "..."\`. `
+        + `The first verdict is final, so never run either to test it. Stop after recording the verdict, even if the lane shows another action.`
       : line
   ))
   lines.unshift(`For reproducible local tests use \`btrain review check${laneArg} -- npm test\` or \`btrain review check${laneArg} -- node --test <files>\`. Repeat each command on retry to validate and reuse matching results. Use --fresh before -- to rerun. Run other checks directly.`)
@@ -909,7 +913,7 @@ export async function assignBackupReviewer(repoRoot, { laneId = "", reviewer = "
 export function dispatchPromptFor(loopPrompt, { laneId = "", status = "", reviewHead, reviewBase, formal = "" } = {}) {
   if (["in-progress", "changes-requested"].includes(status) && formal) return [loopPrompt, formal].join("\n")
   if (status !== "needs-review") return loopPrompt
-  const prompt = [buildReviewerDispatchPrompt(loopPrompt, { laneId }), formal].filter(Boolean).join("\n")
+  const prompt = [buildReviewerDispatchPrompt(loopPrompt, { laneId, reviewHead }), formal].filter(Boolean).join("\n")
   if (!reviewHead || !reviewBase) return prompt
   return `${prompt}\nReview the pinned commits with \`git diff ${reviewBase}...${reviewHead}\`.`
 }
@@ -934,7 +938,7 @@ export function codexPeerReviewArgs(args, { model, npx, repoRoot, prompt }) {
 
 // Codex cannot write the repository in its read-only sandbox. The parent
 // accepts only the final agent message and routes it through the scoped CLI.
-export function codexPeerVerdictArgs(events) {
+export function codexPeerVerdictArgs(events, { reviewHead = "" } = {}) {
   let message
   for (const line of events.split("\n")) {
     try {
@@ -950,6 +954,8 @@ export function codexPeerVerdictArgs(events) {
     if (!["resolve", "request-changes"].includes(verdict) || typeof summary !== "string"
       || !summary.trim() || summary.trim().startsWith("--")) return
     const args = ["handoff", verdict, "--summary", summary.trim()]
+    // The final JSON answer is already a deliberate verdict on this head.
+    if (reviewHead) args.push("--reviewed-head", reviewHead)
     if (verdict === "request-changes") {
       const reason = typeof reasonCode === "string" && /^[a-z][a-z-]*$/.test(reasonCode) ? reasonCode : "spec-mismatch"
       args.push("--reason-code", reason)
