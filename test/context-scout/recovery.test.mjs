@@ -1,6 +1,7 @@
 import "../helpers/session-env.mjs"
 import test from "node:test"
 import assert from "node:assert/strict"
+import { dispatch } from "../../src/brain_train/context/dispatch.mjs"
 import { report, redundantCalls, simulated } from "../../src/brain_train/harness/scout-score.mjs"
 import { simulation } from "../../src/brain_train/harness/scout-simulation.mjs"
 import { answer, day, hour, minute, provider, start } from "./provider.mjs"
@@ -75,12 +76,20 @@ test("a plan or login refusal waits for an owner, and each recheck allows one at
     x.config.context_provider.monthly_calls = "100"
     assert.equal((await x.ask("q")).reason, reason, "neither time nor a new budget restores access")
     assert.equal(await x.recheck(), true)
-    await x.ask("q")
-    await x.ask("q")
+    // Requests that arrive together, and one that never reports back.
+    let finish
+    const send = () => { x.calls.push("q"); return new Promise(done => { finish = () => done({ availability: "unknown" }) }) }
+    const trial = x.ask("q", { send })
+    while (!finish) await new Promise(setImmediate)
+    x.at += day
+    for (const investigation of ["b", "c"]) assert.equal((await x.ask("q", { scope: x.scope({ investigation }) })).reason, reason)
+    finish()
+    await trial
     assert.equal(x.calls.length, 2, reason)
+    x.at += hour
     x.reply = () => answer
     await x.recheck()
-    assert.equal((await x.ask("q")).status, "ok")
+    assert.equal((await x.ask("q", { scope: x.scope({ investigation: "d" }) })).status, "ok")
     assert.equal(await x.recheck(), false)
   }
 })
@@ -100,7 +109,6 @@ test("a login refusal covers every operation, a quota only its own", async t => 
     x.reply = () => ({ availability: reason })
     await x.ask("q")
     x.reply = () => answer
-    const { dispatch } = await import("../../src/brain_train/context/dispatch.mjs")
     const [other] = await dispatch([{ operation: "search-code", query: "q" }], x.options())
     assert.equal(other.reason, expected)
   }

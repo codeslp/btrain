@@ -43,7 +43,7 @@ const key = [
 async function simulate({ id, service, steps }, dir) {
   const store = ledger(join(dir, id)), outcomes = [], baseline = [], candidate = []
   await store.create()
-  const policy = { ...providerPolicy({ context_provider: { mode: "connected", tier: "deep", monthly_calls: "50" } }) }
+  const policy = providerPolicy({ context_provider: { mode: "connected", tier: "deep", monthly_calls: "50" } })
   let accessChanged = false
   const record = (log, at, project, query, answer) => {
     // A missing program sends nothing, so it is not an external call.

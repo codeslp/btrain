@@ -1,7 +1,7 @@
 import "../helpers/session-env.mjs"
 import test from "node:test"
 import assert from "node:assert/strict"
-import { readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import { readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { ledger, providerPolicy } from "../../src/brain_train/context/budget.mjs"
 import { dispatch } from "../../src/brain_train/context/dispatch.mjs"
@@ -105,7 +105,7 @@ test("a new month restores calls, and a clock set back does not", async t => {
 test("a lost, damaged or linked store closes access and is never rebuilt", async t => {
   for (const damage of [
     file => rmSync(file), file => writeFileSync(file, "{}"), file => writeFileSync(file, '{"state":{"schema":1,"entries":[]},"checksum":"x"}'),
-    (file, dir) => { rmSync(file); symlinkSync(join(dir, "elsewhere"), file) },
+    (file, dir) => { renameSync(file, join(dir, "elsewhere")); symlinkSync(join(dir, "elsewhere"), file) },
   ]) {
     const x = await provider(t), dir = join(x.dir, "store")
     damage(join(dir, "ledger.json"), x.dir)

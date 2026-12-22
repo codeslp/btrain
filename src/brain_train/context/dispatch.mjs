@@ -38,7 +38,7 @@ const keyOf = (policy, scope, { operation, query, effort = "low", limit = 5 }) =
   digest(JSON.stringify([policy.provider, policy.account, policy.revision, scope.project, scope.investigation, operation, query, effort, limit]))
 
 const permitted = ({ summary = "", sources = [] }) => ({ summary: String(summary).slice(0, 4000),
-  sources: sources.slice(0, maxSources).map(({ title, url, sourceType }) => ({ title, url, sourceType })) })
+  sources: sources.filter(Boolean).slice(0, maxSources).map(({ title, url, sourceType }) => ({ title, url, sourceType })) })
 
 // Issue and message searches are chosen together, so they share one round.
 export const feedbackPair = query => ["query-issues", "search-messages"].map(operation => ({ operation, query }))
@@ -155,7 +155,6 @@ export function providerStatus(state, { policy, scope, operation, now }) {
 
 const normalize = text => String(text ?? "").trim().replace(/\s+/g, " ")
 const isFeedback = ({ task, files }) => /\bfeedback\b|\bFB-\d+/i.test(task) || files.some(file => path.basename(file) === "FEEDBACK_LOG.md")
-export const storeFor = () => ledger(path.join(getBrainTrainHome(), "context-provider"))
 
 // Entry point for claim and review research. Returns null when the project has
 // no `[context_provider]` table, which leaves the earlier direct helper alone.
@@ -181,7 +180,7 @@ export async function connectedResearch(repoRoot, { kind, owner, task, files = [
   // Claim and review share one allowance, and so does a repeat of the task.
   const project = digest(resolveStateRoot(repoRoot))
   const scope = { project, investigation: digest(JSON.stringify([project, String(owner).toLowerCase(), normalize(task).toLowerCase()])) }
-  const policy = await readPolicy(), store = storeFor(), operation = "research"
+  const policy = await readPolicy(), store = ledger(path.join(getBrainTrainHome(), "context-provider")), operation = "research"
   const text = normalize(query || [task, ...(policy.sharePaths ? files : [])].join(" "))
   const send = ({ query: approved }, { timeoutMs }) => runUnblockedHelper(repoRoot, [operation, approved, "--effort", effort, "--limit", String(limit)], { helperPath, timeoutMs })
   try {

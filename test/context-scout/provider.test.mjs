@@ -110,13 +110,22 @@ test("simultaneous equal requests share one call and one answer", async t => {
   const x = await provider(t)
   let open
   x.reply = () => new Promise(done => { open = () => done(answer) })
-  const first = x.ask("q"), second = x.ask("q", { wait: async () => { open?.(); await new Promise(setImmediate) } })
-  const results = await Promise.all([first, second])
+  // Either one can reserve first. The other lets the answer through while it waits.
+  const wait = async () => { open?.(); await new Promise(setImmediate) }
+  const results = await Promise.all([x.ask("q", { wait }), x.ask("q", { wait })])
   assert.equal(x.calls.length, 1)
   assert.deepEqual(results.map(result => [result.status, result.summary]), [["ok", "Prior decision"], ["ok", "Prior decision"]])
   assert.deepEqual(results.map(result => result.shared).sort(), [false, true])
   const pair = await dispatch([{ operation: "research", query: "z" }, { operation: "research", query: "z" }], x.options({ send: async () => { x.calls.push("z"); return answer } }))
   assert.deepEqual([x.calls.length, pair.length, pair[1].status], [2, 2, "ok"])
+})
+
+test("an answer is trimmed to its permitted fields, and an odd entry is dropped", async t => {
+  const x = await provider(t)
+  const source = { title: "A", url: "https://example.invalid/a", sourceType: "doc" }
+  x.reply = () => ({ ...answer, summary: "s".repeat(5000), sources: [null, ...Array(30).fill({ ...source, body: "private passage" })] })
+  const result = await x.ask("q")
+  assert.deepEqual([result.status, result.summary.length, result.sources.length, result.sources[0]], ["ok", 4000, 20, source])
 })
 
 test("another project, investigation, policy or a later day does not inherit an answer", async t => {
@@ -188,6 +197,22 @@ test("a claim and its reviewer share one accounted request", async t => {
   assert.match(x.ok(["review", "context", "--lane", "a", "--unblocked-helper", x.fake]), /coverage here: answered/)
   assert.match(x.review("gemini").skippedReason, /permission withdrawn/, "another agent sees nothing")
   assert.equal(x.asked().length, 1)
+})
+
+test("an agent cannot spend on another owner's claim", async t => {
+  const x = await connected(t)
+  x.btrain(["handoff", "claim", "--lane", "a", "--task", "Retry work a", "--owner", "claude", "--reviewer", "codex", "--files", "src/", "--base", "HEAD",
+    "--unblocked-context", "--unblocked-helper", x.fake], { BTRAIN_AGENT: "gemini" })
+  assert.deepEqual(x.asked(), [])
+})
+
+test("an answer is withheld when the lane's task changed while it was fetched", async t => {
+  const x = await connected(t)
+  x.ok(["handoff", "claim", "--lane", "a", "--task", "Retry work a", "--owner", "claude", "--reviewer", "codex", "--files", "src/", "--base", "HEAD"])
+  writeFileSync(x.fake, `#!/bin/sh\nBTRAIN_AGENT=claude '${process.execPath}' '${btrainCli}' handoff update --lane a --actor claude --task 'Other work' >/dev/null 2>&1\necho '{"summary":"Prior decision","sources":[]}'\n`)
+  const view = x.review()
+  assert.match(x.handoff(), /Other work/)
+  assert.deepEqual([view.summary, /permission withdrawn/.test(view.skippedReason)], ["", true], JSON.stringify(view))
 })
 
 test("reviewers in separate processes ask once", async t => {
