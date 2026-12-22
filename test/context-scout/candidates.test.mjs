@@ -1,3 +1,4 @@
+import "../helpers/session-env.mjs"
 import { execFileSync } from "node:child_process"
 import { fileURLToPath } from "node:url"
 import test from "node:test"
