@@ -21,7 +21,7 @@ import { isSlackEnabled, isSlackListenEnabled } from "../src/brain_train/slack/c
 
 const exec = promisify(execFile)
 const CLI_PATH = path.resolve("src/brain_train/cli.mjs")
-const EXPLICIT = ["slack", "slack_listen"]
+const EXPLICIT = ["slack", "slack_listen", "context_scout"]
 
 const roots = []
 after(async () => Promise.all(roots.map((root) => fs.rm(root, { recursive: true, force: true }))))
@@ -106,7 +106,7 @@ describe("btrain features with the explicit-only toggles", () => {
     assert.equal(map.formal, true, "older toggles keep the legacy rule")
     const text = await btrain(["features", "list", "--repo", repo], { cwd: repo, home })
     assert.doesNotMatch(text.stdout, /every feature is on \(/)
-    assert.match(text.stdout, /except slack and slack_listen/)
+    assert.match(text.stdout, /except slack, slack_listen, context_scout/)
     assert.match(text.stdout, /\[ \] slack /)
     assert.match(text.stdout, /\[ \] slack_listen /)
   })

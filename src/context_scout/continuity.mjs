@@ -74,6 +74,9 @@ export async function continuity(operation, options) {
   if (options.revision !== undefined && String(record.revision) !== options.revision) {
     throw new ScoutError("Revision changed. Reopen first.", 1)
   }
+  if (options.expectedTask && !record.questions.some(q => q.taskHash === digest(options.expectedTask))) {
+    throw new ScoutError("The question does not match this investigation.")
+  }
   let counts = { bytes: 0, scanned: 0, externalCalls: 0 }
   let changed = false
   const files = reader(context, record.scope, resources)

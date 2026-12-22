@@ -12,6 +12,7 @@
 // of test/helpers/fake-slack.mjs. Every test that creates a btrain home or a
 // repository puts it in a temporary directory, so none reads the real
 // slack.json or writes the real inbox.json.
+import "./helpers/session-env.mjs"
 import { describe, it, after } from "node:test"
 import assert from "node:assert/strict"
 import fs from "node:fs/promises"

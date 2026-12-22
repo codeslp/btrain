@@ -172,10 +172,11 @@ On a terminal, `btrain init` asks which optional features to enable and which ag
 | `handoff_history` | handoff-history watcher scripts | off |
 | `slack` | the Slack lane publisher (see [Slack lane publisher](#slack-lane-publisher)) | off, explicit only |
 | `slack_listen` | the Slack listener (spec 025, in progress) | off, explicit only |
+| `context_scout` | local context receipts on lanes (see [Context scout](docs/context-scout.md)) | off, explicit only |
 
 Change them later with `btrain features enable formal` or `btrain features disable cgraph,loop`. A repo
 with no `[features]` table (every repo initialized before spec 022) has every feature on, except the
-explicit-only features `slack` and `slack_listen`: each one is on only when its key is exactly `true`.
+explicit-only features `slack`, `slack_listen` and `context_scout`: each one is on only when its key is exactly `true`.
 
 ---
 

@@ -1,5 +1,6 @@
 // Spec 023 FR-1, FR-3, FR-4 doctor findings through
 // src/brain_train/review/doctor.mjs (part of task T007).
+import "./helpers/session-env.mjs"
 import { describe, it } from "node:test"
 import assert from "node:assert/strict"
 import { collectReviewDoctorFindings } from "../src/brain_train/review/doctor.mjs"

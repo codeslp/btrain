@@ -39,6 +39,9 @@ async function corpus(tree, scopes, staged, limit, gaps, counts) {
     else return true
   }).sort((a, b) => weight(a) - weight(b))
   const texts = new Map(), edited = []
+  // An edited working copy is replaced by its staged blob. Bound those discarded
+  // reads separately so one file is not charged twice against the allowance.
+  let kept = 0, discarded = 0
   const pause = pacer()
   function keep(file, text) {
     counts.scanned++
@@ -47,19 +50,21 @@ async function corpus(tree, scopes, staged, limit, gaps, counts) {
   for (const file of files) {
     await pause()
     if (limit.stop()) break
-    const data = readText(tree.root, file, limits, limits.totalBytes - counts.bytes)
+    const data = readText(tree.root, file, limits, limits.totalBytes - Math.max(kept, discarded))
     counts.bytes += data.bytes ?? 0
     if (staged && (data.text === undefined || blobId(data.text, tree.oids.get(file)) !== tree.oids.get(file))) {
       edited.push(file)
+      discarded += data.bytes ?? 0
       continue
     }
+    kept += data.bytes ?? 0
     if (data.gap) gaps.add("Skipped input: " + data.gap)
     if (data.text) keep(file, data.text)
     else counts.skipped++
   }
   if (edited.length && !limit.stop()) {
     let loaded = new Map()
-    try { loaded = await blobs(tree.root, edited.map(file => tree.oids.get(file)), limit, limits.totalBytes - counts.bytes) }
+    try { loaded = await blobs(tree.root, edited.map(file => tree.oids.get(file)), limit, limits.totalBytes - kept) }
     catch { gaps.add("Staged content unavailable") }
     for (const file of edited) {
       const data = loaded.get(tree.oids.get(file)) ?? { gap: "unavailable" }
@@ -307,6 +312,7 @@ function obligations(files, texts, facts, add, limit, gaps) {
       const number = file.path.match(/(?:^|\/)specs\/(\d{3})[-/]/)?.[1]
       if (!number) continue
       for (const [path, body] of texts) {
+        if (limit.stop()) return
         if (!isCode(path)) continue
         const at = body.split("\n").findIndex(line => [...line.matchAll(citation)].some(m => m[1] === number))
         if (at < 0) continue

@@ -28,6 +28,7 @@ import {
   listActiveOverrides,
   listLocks,
   listRepos,
+  parseCsvList,
   patchHandoff,
   pruneRepos,
   readProjectConfig,
@@ -175,6 +176,12 @@ Usage:
                                                                                 Owner records a verified stopped review without approving
   btrain review code --lane <id> [--repo <path>] [--base <ref>] [--head <ref>] [--format json|summary]
                                                                                 Run deterministic code-review rules (hardcoded-secret, cors-wildcard, unprotected-route, env-var-required, new-dependency) against the lane diff. Exit 2 if any hard violation. Per-line "// btrain-allow: <rule-id>" suppresses.
+  btrain review context --lane <id> --local [--format json|summary]
+                                                                                Recheck the lane's attached local receipt. Read-only, with no provider call or Slack delivery. Needs [features].context_scout.
+  btrain context attach <saved-id> --lane <id> [--task <original question>]
+                                                                                Owner only: bind a saved context-scout investigation to the active claim.
+  btrain context recheck --lane <id> --failed <path>
+                                                                                Owner only: mark the criteria that cite a failing file for another look.
   btrain review context --lane <id> [--repo <path>] [--effort low|medium|high] [--limit <n>] [--format json|summary]
                                                                                 Fetch reviewer-side Unblocked context for the lane task and locked files without mutating handoff state.
   btrain pr create --lane <id> [--base <ref>] [--bots all|codex,unblocked|none] [--draft]
@@ -1831,14 +1838,16 @@ const LANE_LOCKED_ALLOWED_COMMANDS = new Set([
 
 // Commands that deliver nothing afterwards: `btrain slack` delivers itself,
 // and the others are not about one repository's lanes.
-const NO_DELIVERY_COMMANDS = new Set(["slack", "init", "help", "--help", "-h", "--version", "-v"])
+const NO_DELIVERY_COMMANDS = new Set(["slack", "context", "init", "help", "--help", "-h", "--version", "-v"])
 
 // The repository the command ran in, for Slack delivery after it (spec 024
 // WS4), or null. deliverAfterCommand catches a failure to resolve it.
 async function slackDeliveryRepo() {
   const [command, ...rest] = process.argv.slice(2)
   if (!command || NO_DELIVERY_COMMANDS.has(command)) return null
-  return resolveRepoRoot(parseOptions(rest).repo)
+  const options = parseOptions(rest)
+  if (command === "review" && rest[0] === "context" && options.local) return null
+  return resolveRepoRoot(options.repo)
 }
 
 // Scoped reviewer sessions can inspect the lane and record one local verdict.
@@ -2090,7 +2099,7 @@ async function run() {
       console.log(`storage: ${getStorageMode(config)}`)
       if (!hasFeaturesTable(config)) {
         const explicitOnly = FEATURES.filter((feature) => feature.explicitOnly).map((feature) => feature.id)
-        console.log(`features: no [features] table, so every feature except ${explicitOnly.join(" and ")} is on (pre-022 behavior); those are on only when set to true`)
+        console.log(`features: no [features] table, so every feature except ${explicitOnly.join(", ")} is on (pre-022 behavior); those are on only when set to true`)
       }
       for (const feature of FEATURES) {
         console.log(`  [${currentMap[feature.id] ? "x" : " "}] ${feature.id.padEnd(16)} ${feature.label} — ${feature.description}`)
@@ -2126,7 +2135,8 @@ async function run() {
       featureMap: nextMap,
       scaffoldBundledSkills: scaffoldSkills,
       scaffoldDevTools: scaffoldTools,
-      skipInstructionRefresh: !scaffoldSkills,
+      // These two change what the managed instructions say.
+      skipInstructionRefresh: !scaffoldSkills && !ids.some((id) => ["context_scout", "unblocked"].includes(id)),
     })
     if (result.hookResult) {
       console.log(`installed managed hooks: ${Object.keys(result.hookResult).join(", ")}`)
@@ -2707,6 +2717,12 @@ async function run() {
       console.log("Stopped attempt recorded. Review remains pending.")
       return
     }
+    if (subcommand === "context" && options.local) {
+      const { localReviewContext, formatLocalReviewContext } = await import("./review/context.mjs")
+      const result = await localReviewContext(repoRoot, { lane: options.lane })
+      console.log(options.format === "json" ? JSON.stringify(result, null, 2) : formatLocalReviewContext(result))
+      return
+    }
     await recordLaneActivity(repoRoot, options, "review", subcommand)
 
     if (subcommand === "check") {
@@ -2871,6 +2887,31 @@ async function run() {
       ...buildSlackReaders({ cliPath: fileURLToPath(import.meta.url) }),
     })
     return
+  }
+
+  if (command === "context") {
+    const options = parseOptions(rest.slice(1))
+    const repoRoot = await resolveRepoRoot(options.repo)
+    await assertFeatureEnabled(repoRoot, "context_scout", "btrain context")
+    const laneId = typeof options.lane === "string" ? options.lane.trim().toLowerCase() : ""
+    const { attach, reportFailure } = await import("./context/attach.mjs")
+    if (rest[0] === "attach" && options._.length === 1) {
+      const { status, receipt } = await attach(repoRoot, {
+        laneId, id: options._[0], question: typeof options.task === "string" ? options.task : "",
+      })
+      console.log(status === "unchanged" ? `Already attached to lane ${laneId} at revision ${receipt.revision}.`
+        : `Attached ${receipt.sources.length} references to lane ${laneId} at revision ${receipt.revision}.`)
+      return
+    }
+    if (rest[0] === "recheck" && options.failed && options.failed !== true) {
+      await reportFailure(repoRoot, { laneId, paths: [options.failed].flat().flatMap(parseCsvList) })
+      console.log(`Failure recorded. Affected criteria need another look: btrain review context --lane ${laneId} --local`)
+      return
+    }
+    throw new BtrainError({
+      message: "Use `btrain context attach <id> --lane <id>` or `btrain context recheck --lane <id> --failed <path>`.",
+      reason: "The subcommand, saved investigation or failing path is missing.",
+    })
   }
 
   if (command === "loop") {

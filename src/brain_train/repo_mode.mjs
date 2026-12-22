@@ -275,6 +275,13 @@ export const FEATURES = [
     localDefault: false,
     explicitOnly: true,
   },
+  {
+    id: "context_scout",
+    label: "Local context receipts",
+    description: "`btrain context attach` and local review context, with no provider or index (spec 028)",
+    localDefault: false,
+    explicitOnly: true,
+  },
 ]
 
 export const FEATURE_IDS = FEATURES.map((feature) => feature.id)
@@ -294,6 +301,7 @@ const FEATURE_ALIASES = new Map([
   ["git-hooks", "hooks"],
   ["zvec-grep", "zvec"],
   ["code-graph", "cgraph"],
+  ["context-scout", "context_scout"],
 ])
 
 export function normalizeFeatureId(value) {
@@ -746,4 +754,14 @@ export function localizeStateText(content) {
     next = next.replace(pattern, replacement)
   }
   return next
+}
+
+// The managed instructions name only the context routes this repo has on.
+export function contextGuidance(config) {
+  const tiers = "- Use the `context-scout` skill to classify organizational context as `none`, `targeted`, or `deep`"
+  const provider = isFeatureEnabled(config, "unblocked")
+    ? "; use `--unblocked-context` on targeted/deep claims and record provider failures as explicit soft gaps."
+    : ". The external context provider is off, so use local sources and record what they cannot answer as a gap."
+  const receipts = "\n- Bind a saved local investigation to your claim with `btrain context attach <id> --lane <id>`. Check it with `btrain review context --lane <id> --local` before repeating research. Keep the saved ID private."
+  return tiers + provider + (isFeatureEnabled(config, "context_scout") ? receipts : "")
 }

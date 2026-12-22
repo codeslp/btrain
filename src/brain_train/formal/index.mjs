@@ -156,8 +156,14 @@ async function annotate(root, config, id, lane, assessment) {
       // promote it or substitute its TLC result for implementation coverage.
       claim ??= await writerClaim(root, config, id, lane)
       if (decision.claim !== claim || decision.base !== assessment.base) continue
-      const draft = await matchingDraft(writerDraft(root, key, decision), decision.proposalDigest)
-      if (!draft) continue
+      const file = writerDraft(root, key, decision)
+      const draft = await matchingDraft(file, decision.proposalDigest)
+      if (!draft) {
+        // Author refuses to replace a draft that is still there. A deleted one
+        // can be authored again. An unreadable one is still there.
+        if (await read(file).catch(() => true)) finding.draftChanged = true
+        continue
+      }
       finding.proposal = {
         digest: decision.proposalDigest,
         status: draft.status,

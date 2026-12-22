@@ -2,6 +2,7 @@
 // dispatch or pickup, the tier, and the fallback reason, in `btrain status`,
 // the lane guidance of `btrain handoff`, and the dashboard. The stored
 // status is never replaced: the handoff file keeps `needs-review`.
+import "./helpers/session-env.mjs"
 import { after, describe, it } from "node:test"
 import assert from "node:assert/strict"
 import fs from "node:fs/promises"

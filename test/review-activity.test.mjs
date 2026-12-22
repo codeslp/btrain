@@ -2,6 +2,7 @@
 // pickup and progress signals, and the owner's pickup of a fix-confirmation
 // lane. `recordReviewActivity` owns no I/O: these tests pass it an in-memory
 // event log, a lane, and a lock, the way `cli.mjs` passes the core functions.
+import "./helpers/session-env.mjs"
 import { describe, it } from "node:test"
 import assert from "node:assert/strict"
 import {

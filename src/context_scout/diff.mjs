@@ -56,7 +56,12 @@ export async function blobs(root, ids, limit, remaining = limits.totalBytes) {
   let at = 0
   for (const id of fetch) {
     const end = body.indexOf(10, at)
-    const size = Number(body.subarray(at, end).toString().split(" ")[2])
+    const [found, , length] = body.subarray(at, Math.max(at, end)).toString().split(" ")
+    const size = Number(length)
+    if (end < 0 || found !== id || !Number.isSafeInteger(size)) {
+      result.set(id, { gap: "unavailable" })
+      break
+    }
     const data = body.subarray(end + 1, end + 1 + size)
     result.set(id, data.includes(0) ? { binary: true } : { text: data.toString("utf8"), bytes: size })
     at = end + 2 + size

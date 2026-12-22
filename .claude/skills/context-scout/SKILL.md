@@ -30,9 +30,23 @@ and `context-scout gaps ID` before repeating discovery. Use `ask ID "specific ta
 for a new question, `refresh ID` for changed locations and `refresh ID --task "original question"`
 to revisit unresolved criteria. Respect the saved scope and remaining budget.
 Treat stale, missing or refused references as gaps. A lead never proves execution.
-Use `forget ID` on explicit deletion. Do not use private records as lane receipts,
-attach them to another audience or run standalone commands in a locked or peer-review session.
+Use `forget ID` on explicit deletion. Do not paste private records into a lane
+or attach them for another audience. Use the managed path below. Do not run standalone commands in a locked or peer-review session.
 The organizational context workflow below still applies.
+
+## Managed lanes
+
+**Local receipt first** · When the repo's `context_scout` feature is on and you hold a lane, run
+`btrain review context --lane <id> --local` and reuse what still applies. When the `unblocked`
+feature is off (`btrain features list`), do not call, install or enable its helper. Continue with
+local sources and record what they cannot answer as a context gap.
+
+With `context_scout` on, the lane owner can bind a saved investigation to the active claim:
+`btrain context attach <id> --lane <id> --task "original question"`. Attaching copies the question
+you pass, permitted locations and gaps. It never copies the saved ID or source text. Attach again
+after `ask` or `refresh`. After a failed check, run `btrain context recheck --lane <id> --failed <path>`
+and look again only at the criteria it names. A recycled lane or new owner needs its own attachment.
+Leads still need checking and never prove that a test passed.
 
 ## Workflow
 
@@ -59,7 +73,7 @@ The organizational context workflow below still applies.
    - Treat ranked passages as discovery leads. Verify decisive claims against exact source.
 3. Write one complete organizational question per unknown. Include task IDs, paths, routes, dates, or
    component names. Do not submit keyword-only searches.
-4. Use `.claude/scripts/unblocked-context.sh`:
+4. When the `unblocked` feature is on, use `.claude/scripts/unblocked-context.sh`:
    - `targeted`: run one source-specific search or `research ... --effort low --limit 5`.
    - `deep`: run `research ... --effort high --limit 5`, mine identifiers from the result,
      then expand only the strongest sources with a focused search or `get-urls`.
@@ -72,7 +86,7 @@ The organizational context workflow below still applies.
    skips, keep working if safe and record the reason as a context gap only when that source
    was needed. Provider availability is a soft gate.
 7. For btrain work:
-   - Use `btrain handoff claim --unblocked-context` for `targeted` and `deep` lanes.
+   - With `unblocked` on, use `btrain handoff claim --unblocked-context` for `targeted` and `deep` lanes.
    - Put the compact receipt in the handoff pre-flight/why context, use `--gap` for missing
      context, and turn constraints into specific `--review-ask` bullets.
    - Reviewers may run `btrain review context --lane <id>` when the receipt is missing,

@@ -1,3 +1,4 @@
+import "./helpers/session-env.mjs"
 import { describe, it, before, after } from "node:test"
 import assert from "node:assert/strict"
 import fs from "node:fs/promises"

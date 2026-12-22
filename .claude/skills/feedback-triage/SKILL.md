@@ -38,7 +38,12 @@ Turn raw user feedback into a triaged log entry, a failing reproduction test, an
 
 Invoke `context-scout` at `targeted` tier before logging a new entry. Check whether the issue
 is already tracked or has related user discussion, then retain the receipt with the feedback
-assessment. The focused commands below implement that pass:
+assessment. The focused commands below implement that pass when Unblocked is on.
+
+**Local receipt first** · When the repo's `context_scout` feature is on and you hold a lane, run
+`btrain review context --lane <id> --local` and reuse what still applies. When the `unblocked`
+feature is off (`btrain features list`), do not call, install or enable its helper. Continue with
+local sources and record what they cannot answer as a context gap.
 
 1. **Issue dedup** — structured query against connected issue trackers, scoped to the project:
    ```bash

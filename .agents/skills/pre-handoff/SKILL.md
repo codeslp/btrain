@@ -17,6 +17,11 @@ Block bad review handoffs before they reach the reviewer.
 2. If needed, run `btrain locks` or `btrain status` to confirm lane and lock state. Do not read `HANDOFF_*.md` directly.
 3. Check the locked-file diff that `needs-review` reviews, the committed change plus any uncommitted edits: `git diff <Base>...HEAD -- <locked files>` and `git diff -- <locked files>`. If both are empty, whitespace-only, or superseded by a priority change, do not hand it off. Mark it stale or keep working.
 4. **Context receipt gate** — classify the lane with `context-scout`:
+   **Local receipt first** · When the repo's `context_scout` feature is on and you hold a lane, run
+   `btrain review context --lane <id> --local` and reuse what still applies. When the `unblocked`
+   feature is off (`btrain features list`), do not call, install or enable its helper. Continue with
+   local sources and record what they cannot answer as a context gap.
+
    - For `none`, record in `--preflight` why current local evidence fully answers the task.
    - For `targeted` or `deep`, confirm the receipt names questions, cited sources,
      constraints, gaps, and durable writeback. Reuse claim-time `--unblocked-context` when it
