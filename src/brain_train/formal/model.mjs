@@ -203,7 +203,7 @@ class Offline {
     await fs.rm(cwd, { recursive: true, force: true })
   }
 }
-export async function pin(root, sha, { path: file, heading }) {
+export async function ruleSection(root, sha, { path: file, heading }) {
   const lines = (await blob(root, sha, file)).split(/\r?\n/).map((l) => l.trimEnd())
   const start = lines.filter((l) => /^#{1,6}\s/.test(l) && l.replace(/^#+\s+/, "") === heading)
   if (start.length !== 1) throw Error("Missing or ambiguous rule")
@@ -213,7 +213,10 @@ export async function pin(root, sha, { path: file, heading }) {
     if (/^#{1,6}\s/.test(line) && line.indexOf(" ") <= level) break
     section.push(line)
   }
-  return hash(section.join("\n").trimEnd() + "\n")
+  return section.join("\n").trimEnd() + "\n"
+}
+export async function pin(root, sha, source) {
+  return hash(await ruleSection(root, sha, source))
 }
 export async function localText(file) {
   await secure(file)

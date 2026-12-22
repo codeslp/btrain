@@ -91,6 +91,45 @@ Inspect pin status, TLC bounds, the expected invariant failure in the negative c
 
 This advisory release has no automatic promotion, cross-repository sharing or enforcement. See the [release checklist](../specs/027-native-formal-verification-tasks.md) for outstanding validation.
 
+## Generate a model from a rule
+
+For a new workflow, ask the active writer to translate the confirmed rule into variables, actions and forbidden outcomes. The writer can include this block under a unique Markdown heading in the specification. Here the heading is `Publication`. The rule says that a document can only be sent after approval.
+
+```btrain-machine
+{
+  "schemaVersion": 2,
+  "actors": ["author", "publisher"],
+  "variables": {"approved": [false, true], "sent": [false, true]},
+  "initial": {"approved": false, "sent": false},
+  "actions": [
+    {"id":"approve", "actor":"author", "when":{"sent":false}, "set":{"approved":true}},
+    {"id":"send", "actor":"publisher", "when":{"approved":true}, "set":{"sent":true}}
+  ],
+  "rules": [
+    {"id":"Approval", "action":"send", "forbidden":{"sent":true,"approved":false},
+     "fault":{"approved":false}, "observation":"Every sent document retains its approval"}
+  ],
+  "assumptions": ["Approval and sending are atomic"],
+  "bounds": "A single document suffices to expose a missing approval",
+  "exclusions": ["Revocation", "Eventual delivery"]
+}
+```
+
+Commit the rule under the lane's normal locks. As the active owner, confirm that exact section and generate a private draft.
+
+```sh
+btrain formal decide --lane a --contract Publication --action model --source rules.md --heading Publication --machine @source --head HEAD
+btrain formal draft --lane a --contract Publication --head HEAD
+```
+
+Use exactly one `btrain-machine` block in the selected section. You can also commit the JSON in a separate file and replace `@source` with its path. Without a machine or template the CLI returns instructions for the writer. It never infers missing requirements from prose.
+
+Each variable has a finite domain of distinct nonempty strings up to 256 UTF-16 units, safe integers or booleans. Every field in `when` must match. An empty guard allows the action at any time. Each enabled action is one possible next step. Its `set` updates happen together and untouched fields keep their values. Actors label actions. Represent permissions, ownership and timing explicitly in the state. The checker assumes no fairness.
+
+The generator explores reachable combinations and rejects any that match all fields in a forbidden pattern. The example reaches three states. For each rule, the generator finds a shortest sequence to a matching action where applying `fault` after the normal update would violate only that rule. Inspect `bundle.adapter` in the draft JSON for the steps, starting state of the last action, expected outcome and faulty outcome. The proposed observation still needs an implementation test.
+
+TLC checks the generated model and a separate mutant per rule. A candidate requires agreement on the reachable state count and a counterexample for every intended invariant. The generator refuses unreachable actions and unsupported progress claims. Limits are 16 variables, 32 values per domain, 32 actors, 64 actions, 12 rules and 256 reachable states. Split larger problems along independent rules while preserving any shared state that affects safety.
+
 ## Draft a finite safety machine
 
 Commit a JSON transition table alongside the written rule, then confirm both on the same revision. For example, use this table for a single-use receipt.

@@ -17,7 +17,7 @@ import {
   exec,
 } from "./storage.mjs"
 import { assess, classify, contracts, publicFinding, footprint } from "./discovery.mjs"
-import { allowedBundle, jar, jarHash, leaseDraft, pin, tlc } from "./model.mjs"
+import { allowedBundle, jar, jarHash, leaseDraft, pin, ruleSection, tlc } from "./model.mjs"
 import { adapterPath, importPilot, verify } from "./verify.mjs"
 import { getEffectiveFeatureMap } from "../repo_mode.mjs"
 
@@ -307,6 +307,15 @@ export async function recordDisposition(root, config, id, lane, details) {
   }
 }
 
+async function confirmedMachine(root, sha, source, machine) {
+  if (machine !== "@source") return machineDraft(JSON.parse(await blob(root, sha, relative(machine))))
+  const section = await ruleSection(root, sha, source)
+  const blocks = [...section.matchAll(/^```btrain-machine\n([\s\S]*?)^```$/gm)]
+  if (blocks.length !== 1 || section.match(/^```btrain-machine\b/gm)?.length !== 1)
+    throw Error("Expected exactly one btrain-machine block in the confirmed section")
+  return machineDraft(JSON.parse(blocks[0][1]))
+}
+
 export async function runFormal(request) {
   const { root, command, options } = request
   if (
@@ -463,7 +472,10 @@ async function executeFormal({ root, config, command, options, lane, actor }) {
         ? { path: relative(options.source), heading: options.heading }
         : undefined
     const pinned = source && (await pin(root, sha, source))
-    if (options.machine) machineDraft(JSON.parse(await blob(root, sha, relative(options.machine))))
+    if (options.machine) {
+      if (options.action !== "model") throw Error("A machine requires a model decision")
+      await confirmedMachine(root, sha, source, options.machine)
+    }
     const decision = {
       machine: options.machine ? relative(options.machine) : undefined,
       action: options.action,
@@ -482,6 +494,7 @@ async function executeFormal({ root, config, command, options, lane, actor }) {
   if (decision?.action !== "model") throw Error("Confirm the rule with formal decide --action model first")
   const brief = {
     decision,
+    writer: "From the confirmed section, describe actors, finite variables, initial values, guarded actions and forbidden outcomes. For each safety rule give a faulty update and an implementation observation. Resolve ambiguities before generation. See docs/formal-advisory.md for schemaVersion 2. Commit the machine JSON under normal locks, then confirm with --machine <path> or --machine @source for an embedded btrain-machine block.",
     required: [
       "actors",
       "state",
@@ -529,7 +542,7 @@ async function executeFormal({ root, config, command, options, lane, actor }) {
     return { status: "writer_pending", draft, brief }
   }
   const bundle = decision.machine
-    ? machineDraft(JSON.parse(await blob(root, sha, decision.machine)))
+    ? await confirmedMachine(root, sha, decision.source, decision.machine)
     : leaseDraft()
   const { source, pinned } = decision
   bundle.model = bundle.model.replace(
