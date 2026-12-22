@@ -4,7 +4,7 @@
 
 **Start with T001–T003 and T013.** Establish a controlled checkout and a failing installed-command test before writing the executable. Alpha 1 exercises a thin vertical slice of the preview. T035 finishes the broader discovery preview. A curator can prepare the frozen comparison separately. Keep all results unscored until the split is frozen. No task authorizes a live provider, paid evaluation, public release or project enrollment.
 
-**Alpha 1.11 · [Usage and pilot report](../docs/context-scout.md) · independent review pending.** Run `./src/context_scout/cli.mjs scout --task "How does btrain recover a failed reviewer?"` from this checkout, or use the installed `context-scout` command from a newly packed copy. Optional flags include `--kind`, repeatable `--criterion`, `--history`, repeated `--profile`, `--mode auto|exact|discover`, `--explain`, `--compact`, `--no-syntax`, `--read-limit`, `--progressive --json`, `--candidates --json`, `--timeout-ms`, `--repo`, repeatable `--scope`, `--limit` and `--json`. Only the scout operation is available. A ranked lead does not verify behavior. T019 covers standalone resource controls. T009 remains open for the broader record contract. See slice 2l for the new evidence gate.
+**Alpha 1.11 · [Usage and pilot report](../docs/context-scout.md) · independent review pending.** Run `./src/context_scout/cli.mjs scout --task "How does btrain recover a failed reviewer?"` from this checkout, or use the installed `context-scout` command from a newly packed copy. Optional flags include `--kind`, repeatable `--criterion`, `--history`, repeated `--profile`, `--mode auto|exact|discover`, `--explain`, `--compact`, `--no-syntax`, `--read-limit`, `--progressive --json`, `--candidates --json`, `--timeout-ms`, `--repo`, repeatable `--scope`, `--limit` and `--json`. Only the scout operation is available. A ranked lead does not verify behavior. T019 covers standalone resource controls. T009 defines the in-memory record contract. See slice 2l for the new evidence gate.
 
 ## Review slices and milestones
 
@@ -28,7 +28,7 @@ Use these slices for review. Task IDs remain stable. A partial implementation le
 | 2l | Alpha 1.11 · final standalone evaluation | T225–T233. Freeze before deciding on Alpha 2. |
 | 3 | Profiles and terminology | After 2, T016, T020–026, T126. |
 | 4 | Structure and history | After 2, T015, T027–030, T127–128. Run alongside 3 using separate modules. Join for T031–035 and finish deferred preview checks. |
-| 5 | Alpha 2 · implementation, test and coverage discovery | After 3–4, T036, T039–040, T047 briefing and T129. |
+| 5 | Alpha 2 · implementation, test and coverage discovery | After 3–4, T009 and peer review. T036, T039–040, T047 briefing and T129. Stop under §26. |
 | 6 | Alpha 3 · resume and follow-ups | After 5, remaining T037–049. |
 | 7 | Alpha 4 · reverse impact | After 4–6, T050–061 and T130–132. The co-change comparison needs frozen cases. |
 | 8 | Beta · managed integration | After 6, T062–084. Can run alongside 7. |
@@ -77,7 +77,7 @@ Freeze before tuning. Curators work separately from implementers. Use private in
 
 - [x] T007 [P] Record the pinned native-search baseline, allowed sources, commands and passages for replay in `src/brain_train/harness/scout-baseline.mjs`.
 - [x] T008 [P] Score top-five retrieval, missing results and per-criterion coverage outside the reader in `src/brain_train/harness/scout-score.mjs`.
-- [ ] T009 [P] Define schema 1 question, criterion, origin, gap, limits and receipt records in `src/context_scout/contract.mjs`.
+- [x] T009 [P] Define schema 1 question, criterion, origin, gap, limits and receipt records in `src/context_scout/contract.mjs`.
 - [x] T010 [P] Deny out-of-root access, peer or locked standalone use and automatic external actions in `src/context_scout/policy.mjs`.
 - [x] T011 Check a curator-supplied frozen manifest has six groups of five and no future evidence in `test/context-scout/freeze.test.mjs`.
 - [x] T012 Freeze independent case IDs and digests for 25 local and five simulated cases using the validator in `src/brain_train/harness/scout-manifest.mjs`.
@@ -434,4 +434,17 @@ The approved closeout replaces the 50/50 production-file threshold in T224 and p
 - [x] T232 Freeze Alpha 1. Retain demonstrated improvements, roll back unsuccessful experiments, document remaining gaps. No further Alpha 1 tuning cycle. Defer briefing-token and engineering-outcome studies to Alpha 2.
 - [ ] T233 Obtain peer review and decide on Alpha 2 separately. Do not silently relax a missed gate or activate providers, persistence or managed integration.
 
-[Final evidence](../docs/context-scout.md#alpha-111--final-standalone-evaluation) records 45 production files, 38 tests, 35 file pairs and eight exact pairs on 50 cases. The frozen reliability build preserves 1.10 retrieval. T227, T231 and T233 remain open. No further Alpha 1 iteration is planned.
+[Final evidence](../docs/context-scout.md#alpha-111--final-standalone-evaluation) records 45 production files, 38 tests, 35 file pairs and eight exact pairs on 50 cases. The frozen reliability build preserves 1.10 retrieval. T227 and T231 remain release requirements under §26. T233 tracks independent review. No further Alpha 1 iteration is planned.
+
+## 26 · Phase decision and Alpha 2 stopping rule
+
+The owner approved closing standalone discovery at `60a52ee`. Preserve the frozen 1.11 retrieval baseline. T227 and T231 remain open **release requirements**. Record the 38/50 test files, 35/50 file pairs, eight exact pairs without improvement and 0/5 reasoned routine skips as known shortfalls. They no longer block development of coverage accounting. Keep 40/40 development, file and line measures, 0/10 unsafe skips, independent review and all safety obligations visible. A peer verdict on the preview does not approve deployment, expanded access or a release.
+
+Before starting coverage implementation complete T009 and obtain the T233 peer verdict. Do not restart retrieval tuning. The first Alpha 2 slice covers T036, T039, T040, T047 and T129 only. Exclude saved state, lifecycle operations, external calls, enrollment, new ranking work and automatic verification. Pronto supplies vocabulary and a proposed synthetic example. Btrain owns the criteria, observations, checks and decision.
+
+**Stop after one complete evaluation and at most two focused correction rounds.** Each round may only repair a failing frozen check, a regression or a blocking review finding. Rerun affected checks and regression tests. Stop earlier on success. At the cap record all remaining failures and stop for a decision. No new criteria, larger benchmark, automatic follow-on milestone or release.
+
+- [ ] T234 Close the Alpha 1 prerequisites. T009 passed all three schema tests and the focused suite. Record the independent verdict before opening the implementation gate. Keep the release carryovers visible.
+- [x] T235 Freeze the offline Alpha 2 acceptance cases before implementation. Require the mirror → check → dirty input sequence to produce 1/2 → 2/2 → 1/2, with only dependent support invalidated. Require zero stale or unknown-origin proof, zero leads counted as execution, preserved contradictions, deterministic minimum support on small sets and explicit gaps on truncated scans or selection.
+- [ ] T236 Verify equivalent briefing, sources and audit views with warnings intact, stable references, no automatic checks, no writes and no external calls. Run focused regressions, offline installation and the unchanged 40 development questions. Record results and correction count.
+- [ ] T237 Stop and submit the bounded slice for peer review. Record pass or remaining gaps against T235–236. Defer additional retrieval, briefing-token optimization, provider work and engineering-outcome studies to separate decisions.
