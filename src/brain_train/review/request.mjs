@@ -317,7 +317,13 @@ export async function runReviewRequest({
   }
 
   const escalate = async (lane, record, reason) => {
-    await writeEvent(systemEvent(lane, "review-escalation", { requestId: record.request?.id || "", reason }))
+    // Name the candidates an inconclusive probe held back. This explains the
+    // escalation only: it is never evidence that a reviewer is unavailable.
+    const unchecked = reason === ESCALATION_REASONS.NO_REVIEWER
+      ? [...otherLab, ...sameLab].filter(name => !eligible(name)) : []
+    await writeEvent(systemEvent(lane, "review-escalation", {
+      requestId: record.request?.id || "", reason, ...(unchecked.length ? { unchecked } : {}),
+    }))
     return { outcome: "escalation", reason }
   }
 

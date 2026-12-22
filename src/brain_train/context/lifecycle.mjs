@@ -4,7 +4,7 @@ import { checkout } from "../../context_scout/identity.mjs"
 import { reader } from "../../context_scout/freshness.mjs"
 import { budget } from "../../context_scout/limits.mjs"
 import { isFeatureEnabled } from "../repo_mode.mjs"
-import { claimOf, mergeLines, receiptLines, receiptsFor, sameAgent } from "./receipt.mjs"
+import { claimOf, hasReceiptLines, mergeLines, receiptLines, receiptSections, receiptsFor, sameAgent, supported } from "./receipt.mjs"
 
 const timeoutMs = 5000
 const open = new Set(["in-progress", "changes-requested", "needs-review"])
@@ -18,6 +18,11 @@ export async function inspect(repoRoot, { lane, events, now = Date.now() }) {
   const resources = budget(timeoutMs)
   const context = await checkout(repoRoot, resources)
   for (const receipt of attached) {
+    // A receipt written by another version is withheld, never guessed at.
+    if (!supported(receipt)) {
+      gaps.push("Receipt withheld · unsupported format")
+      continue
+    }
     for (const key of Object.keys(spend)) spend[key] += receipt.spend[key] ?? 0
     // The audience is the owner who attached it and the assigned reviewer.
     if (!sameAgent(receipt.owner, lane.owner)) {
@@ -33,10 +38,11 @@ export async function inspect(repoRoot, { lane, events, now = Date.now() }) {
     const sources = []
     for (const { hash: recorded, ...source } of receipt.sources) {
       const failed = receipt.failed.includes(source.path)
+      const unchanged = files.read(source.path)?.hash === recorded
       if (failed) gaps.push(`${source.id} · reported failing`)
-      if (files.read(source.path)?.hash === recorded) sources.push(source)
+      if (unchanged) sources.push(source)
       else gaps.push(`${source.id} · changed or unavailable`)
-      if (failed || sources.at(-1) !== source) source.keys.forEach(key => changed.add(key))
+      if (failed || !unchanged) source.keys.forEach(key => changed.add(key))
     }
     for (const key of changed) revisit.add(key)
     const added = (lane.lockedFiles ?? []).filter(path => !within(path, receipt.files))
@@ -51,8 +57,15 @@ export async function inspect(repoRoot, { lane, events, now = Date.now() }) {
 // Refresh the lane's receipt lines on an owner update while work is open. A
 // failed recheck becomes a gap and never blocks the update. The caller supplies
 // its section parser and builder, so this module stays independent of core.
+// After a rollback nothing refreshes the lines, so the next update drops them.
 export async function withReceipt({ repoRoot, config, actor, lane, text, parse, build, readEvents }) {
-  if (!isFeatureEnabled(config, "context_scout") || !sameAgent(actor, lane.owner) || !open.has(lane.status)) return text
+  if (!sameAgent(actor, lane.owner) || !open.has(lane.status)) return text
+  if (!isFeatureEnabled(config, "context_scout")) {
+    if (!hasReceiptLines(text)) return text
+    const sections = parse(text)
+    for (const key of receiptSections) sections[key] = mergeLines(sections[key] ?? [])
+    return build(sections)
+  }
   const events = await readEvents()
   if (!receiptsFor(events, claimOf(events)).length) return text
   let view

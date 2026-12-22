@@ -4,7 +4,7 @@
 
 **Start with T001–T003 and T013.** Establish a controlled checkout and a failing installed-command test before writing the executable. Alpha 1 exercises a thin vertical slice of the preview. T035 finishes the broader discovery preview. A curator can prepare the frozen comparison separately. Keep all results unscored until the split is frozen. No task authorizes a live provider, paid evaluation, public release or project enrollment.
 
-**Beta · [Usage and evaluation](../docs/context-scout.md) · managed integration implemented and awaiting review. Alpha 4 merged in [#291](https://github.com/codeslp/btrain/pull/291).** Run `./src/context_scout/cli.mjs scout --task "How does btrain recover a failed reviewer?"` from this checkout, or use the installed `context-scout` command from a newly packed copy. Optional flags include `--kind`, repeatable `--criterion`, `--history`, repeated `--profile`, `--mode auto|exact|discover`, `--explain`, `--compact`, `--no-syntax`, `--read-limit`, `--progressive --json`, `--candidates --json`, `--timeout-ms`, `--repo`, repeatable `--scope`, `--limit` and `--json`. See §27 for standalone continuity. A ranked lead does not verify behavior. T019 covers standalone resource controls. T009 defines the in-memory record contract. See §27 for the stopping rule.
+**Beta · [Usage and evaluation](../docs/context-scout.md) · managed integration merged in [#294](https://github.com/codeslp/btrain/pull/294). Local qualification ran and does not support a wider release. Alpha 4 merged in [#291](https://github.com/codeslp/btrain/pull/291).** Run `./src/context_scout/cli.mjs scout --task "How does btrain recover a failed reviewer?"` from this checkout, or use the installed `context-scout` command from a newly packed copy. Optional flags include `--kind`, repeatable `--criterion`, `--history`, repeated `--profile`, `--mode auto|exact|discover`, `--explain`, `--compact`, `--no-syntax`, `--read-limit`, `--progressive --json`, `--candidates --json`, `--timeout-ms`, `--repo`, repeatable `--scope`, `--limit` and `--json`. See §27 for standalone continuity. A ranked lead does not verify behavior. T019 covers standalone resource controls. T009 defines the in-memory record contract. See §27 for the stopping rule.
 
 ## Review slices and milestones
 
@@ -178,13 +178,13 @@ Open an attached receipt without launching research. Reject cross-claim reuse an
 
 Stop here for the P1 release decision. No optional work can substitute for a missing local check.
 
-- [ ] T085 [P] Simulate 31 offline days across all tiers, restarts and reset dates with zero provider attempts in `test/context-scout/month.test.mjs`.
-- [ ] T086 [P] Disable managed use mid-run and verify legacy behavior, no queued dispatch and unchanged mandatory gates in `test/context-scout/rollback.test.mjs`.
-- [ ] T087 [P] Measure cold and repeated operations across the three E1 sizes with 20 runs, p95, memory and truncation in `src/brain_train/harness/scout-performance.mjs`.
-- [ ] T088 Report retrieval and investigation separately with all 25 local cases, denominators and paired losses in `src/brain_train/harness/scout-score.mjs`.
-- [ ] T089 Compare shadow and baseline briefings without exposing candidate prompts or changing verdicts in `src/brain_train/harness/scout-pilot.mjs`.
-- [ ] T090 Run local controls including mixed monorepo, cap expiry and interrupted refresh against the packed binary in `test/context-scout/qualification.test.mjs`.
-- [ ] T091 Record offline results, rollback procedure and whether measurements justify a disposable map experiment in `docs/context-scout.md`.
+- [x] T085 [P] Simulate 31 offline days across all tiers, restarts and reset dates with zero provider attempts in `test/context-scout/month.test.mjs`.
+- [x] T086 [P] Disable managed use mid-run and verify legacy behavior, no queued dispatch and unchanged mandatory gates in `test/context-scout/rollback.test.mjs`.
+- [x] T087 [P] Measure cold and repeated operations across the three E1 sizes with 20 runs, p95, memory and truncation in `src/brain_train/harness/scout-performance.mjs`.
+- [x] T088 Report retrieval and investigation separately with all 25 local cases, denominators and paired losses in `src/brain_train/harness/scout-score.mjs`.
+- [x] T089 Compare shadow and baseline briefings without exposing candidate prompts or changing verdicts in `src/brain_train/harness/scout-pilot.mjs`.
+- [x] T090 Run local controls including mixed monorepo, cap expiry and interrupted refresh against the packed binary in `test/context-scout/qualification.test.mjs`.
+- [x] T091 Record offline results, rollback procedure and whether measurements justify a disposable map experiment in `docs/context-scout.md`.
 
 ## 8 · Budget owner · F · P2 simulation
 
@@ -236,11 +236,11 @@ After E, run a local test client. Match CLI evidence, scope denials and gaps wit
 
 Apply relevant checks to each increment. Keep live comparisons separately authorized.
 
-- [ ] T118 Publish CLI and JSON examples, scope rules, partial results and optional adapter requirements in `docs/context-scout.md`.
+- [x] T118 Publish CLI and JSON examples, scope rules, partial results and optional adapter requirements in `docs/context-scout.md`.
 - [ ] T119 Rehearse failed attempts and missing budgets with fake outcomes and no paid calls in `test/context-scout/outcomes.test.mjs`.
 - [ ] T120 Define the three-arm engineering comparison with fixed verifier, cost accounting and default refusal of unauthorized runs in `src/brain_train/harness/scout-outcomes.mjs`.
-- [ ] T121 Check packed CLI isolation, skill parity and adapter regressions, then run the complete repository suite in `test/context-scout/release.test.mjs`.
-- [ ] T122 Record commands, exact revisions, remaining gaps and independent review results separately from design checks in `specs/checklists/028-context-scout.md`.
+- [x] T121 Check packed CLI isolation, skill parity and adapter regressions, then run the complete repository suite in `test/context-scout/release.test.mjs`.
+- [x] T122 Record commands, exact revisions, remaining gaps and independent review results separately from design checks in `specs/checklists/028-context-scout.md`.
 
 ## 13 · Additional acceptance tasks by slice
 
@@ -256,7 +256,7 @@ Apply relevant checks to each increment. Keep live comparisons separately author
 - [x] T132 [US7] Render direct dependencies, obligations, suggested verification and historical leads with provenance in `src/context_scout/impact.mjs`.
 - [x] T133 Capture only aggregate results of permitted, read-only btrain and Pronto pilots in `docs/context-scout.md`.
 - [x] T134 Run equivalent Python, application and domain vocabulary pilots on permitted Calliebrain, ai_sales and mech_ai checkouts, recording unavailable pilots separately in `docs/context-scout.md`.
-- [ ] T135 Add a synthetic regression fixture for each confirmed retrieval failure without publishing private inputs in `test/context-scout/regressions.test.mjs`.
+- [x] T135 Add a synthetic regression fixture for each confirmed retrieval failure without publishing private inputs in `test/context-scout/regressions.test.mjs`.
 
 ## 14 · Alpha 1.1 hardening before Alpha 2
 
@@ -490,8 +490,23 @@ The owner authorized the remaining slices on 2026-12-22. T062–T084 implement t
 - [x] T247 Freeze the acceptance cases as failing tests in `test/context-scout/{attach,managed,sync}.test.mjs` before implementation.
 - [x] T248 Try the managed flow once on a full-size clone. Record discovery, attachment and recheck time, provider calls and the effect of one edit.
 - [x] T249 Fix the two deferred Alpha 4 review notes. Tracing a changed specification now obeys the time limit. Staged mode no longer charges an edited file twice.
-- [ ] T250 Record the correction count and obtain independent review.
+- [x] T250 Record the correction count and obtain independent review.
 
 **Scope note on T071.** Spec 026 has no approved recall policy or production caller. Local review shows no lesson pointer. Connecting one needs its own authorization.
 
 **Results.** See the [Beta evaluation](../docs/context-scout.md#beta-managed-integration-evaluation).
+
+**Review.** Approved at `3bbd5af` by a same-lab reviewer under an owner-confirmed override and merged in [PR #294](https://github.com/codeslp/btrain/pull/294). No correction round was used. No other-lab review or GitHub bot review ran. The five non-blocking notes moved to section 30.
+
+## 30 · Local release qualification
+
+T085–T091, T135 and the applicable parts of T118, T121 and T122 implement this slice. One scored run, then at most two focused correction rounds. No retrieval change, provider call, live model or activation.
+
+- [x] T251 Close the Beta review notes. State the staged read limit and the lane-lock rule for attachment. Withhold a receipt in an unknown format with a gap. Use an explicit check for changed sources. Line formatting in `core.mjs` waits, because other lanes need that file.
+- [x] T252 Drop `[scout]` lines on the owner's next review-field update once the feature is off. Nothing refreshes them after a rollback.
+- [x] T253 Have an independent curator freeze 25 fresh local cases and their key without reading the scout. Fix the code and digests before one scored run.
+- [ ] T254 Obtain independent review of the reviewed commit.
+
+**Release decision.** Hold. Discovery found 0/5 production files and trivial edits were skipped 0/3 times. The preview and the managed path stay opt-in. T227 and T231 stay open. See the [results](../docs/context-scout.md#local-qualification).
+
+**Digests.** Cases `525e4e156c313a4d8e89d5682a5565a39ee9fdefc35f4d9a3dc005ad15f617e5`. Key `bc98d96bcb78a672e3f123a62f2aa23c4f8b488fb0899f6734a4a964bcfcdb16`. Scored code `89a3157`.

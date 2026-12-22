@@ -121,7 +121,7 @@ btrain review context --lane a --local
 btrain context recheck --lane a --failed test/reviewer-dispatch.test.mjs
 ```
 
-**Attach** is for the verified owner of an active claim, from the lane's own branch and worktree. The lane receives the question you pass, permitted file locations, fingerprints, gaps and prior spend. It never receives the saved ID, storage path or source text. `--task` must match a saved question. Repeating the command changes nothing. After `ask` or `refresh`, attach again to publish the new revision. One investigation belongs to one claim. A recycled lane starts without a receipt, and a new owner must attach their own.
+**Attach** is for the verified owner of an active claim, from the lane's own branch and worktree. A session locked to one lane cannot attach, because saved investigations are refused there. Attach from an unlocked session. The lane receives the question you pass, permitted file locations, fingerprints, gaps and prior spend. It never receives the saved ID, storage path or source text. `--task` must match a saved question. Repeating the command changes nothing. After `ask` or `refresh`, attach again to publish the new revision. One investigation belongs to one claim. A recycled lane starts without a receipt, and a new owner must attach their own.
 
 **Local review context** is for the owner and the assigned reviewer, including scoped sessions. It checks each cited file in the current checkout, withholds changed ones and lists only the affected criteria under `Revisit`. It writes nothing. Receipts expire with the saved investigation, seven days after creation. Without `--local` the command behaves as before.
 
@@ -130,6 +130,16 @@ btrain context recheck --lane a --failed test/reviewer-dispatch.test.mjs
 **Claims** with `--unblocked-context` are checked for duplicates, a busy lane and missing files before research starts, then again under the claim lock.
 
 `context-scout forget` removes the private copy only. The lane keeps its record of what was attached.
+
+### Turn it off again
+
+```sh
+btrain features disable context_scout
+```
+
+Attach, recheck and local review then refuse to run, and claims and handoffs behave as they did before. The owner's next update of any review field removes the `[scout]` lines, because nothing refreshes them any more. An update that changes only other fields leaves them in place. Text you wrote stays. Required fields, reviewer identity and approval rules are the same in both states. Nothing is queued, so there is nothing to cancel.
+
+Saved investigations stay readable with `context-scout show` until they expire. Enabling the feature again reopens an unexpired receipt from the same claim and rechecks every file it cites. It repeats no search and no attachment.
 
 ## Trace the impact of a change
 
@@ -168,7 +178,7 @@ The parser reads JavaScript, TypeScript and Python structure without a type chec
 
 With `--json`, check `searchMode`, `partial`, `gaps` and `sources` before acting. Only primary hits count toward `counts.matches`. Alternatives never establish an exact hit. The score orders candidates within one search. It is not a probability. `verified` and `persisted` are false. A successful inspection can have no hits. Exit codes are 0 for completed inspection including partial results, 1 for unavailable operations, 2 for rejected arguments or scope and 130 for an interrupted scan.
 
-The default deadline is 15 seconds. Lower it with `--timeout-ms` (1–15000). Ctrl-C requests cancellation. Checks occur between reads and periodically during matching. Git children share the scan deadline. On cancellation or overflow Scout terminates the isolated Git process group on POSIX and discards unfinished command output. The Windows path terminates the direct child only. Each child may return up to 32 MiB of stdout. A synchronous file read or parse can still delay a cancellation check. For partial results the JSON field `incomplete` distinguishes `deadline`, `cancelled`, `child-bytes`, `file-bytes`, `total-bytes`, `line-length`, `read-limit` and a general `incomplete` reason. Read `gaps` for details. Files over 2 MiB and lines over 8,192 characters are skipped. The aggregate read limit is 32 MiB. The scanner checks up to 8 KiB for a NUL before reading the rest. It rejects later NULs too. Only bytes read count against the budget. A file must fit in the remaining budget before the probe. A gap can mean the answer lies outside the scanned portion. `counts.scanned` counts nonempty text files examined, `skipped` counts eligible files without usable text and `excluded` counts out-of-scope or filtered regular files. Line skips are recorded separately as a gap.
+The default deadline is 15 seconds. Lower it with `--timeout-ms` (1–15000). Ctrl-C requests cancellation. Checks occur between reads and periodically during matching. Git children share the scan deadline. On cancellation or overflow Scout terminates the isolated Git process group on POSIX and discards unfinished command output. The Windows path terminates the direct child only. Each child may return up to 32 MiB of stdout. A synchronous file read or parse can still delay a cancellation check. For partial results the JSON field `incomplete` distinguishes `deadline`, `cancelled`, `child-bytes`, `file-bytes`, `total-bytes`, `line-length`, `read-limit` and a general `incomplete` reason. Read `gaps` for details. Files over 2 MiB and lines over 8,192 characters are skipped. The aggregate read limit is 32 MiB. `impact --staged` is the exception: it may read up to 32 MiB of working files and 32 MiB of staged content, about 64 MiB in total. The scanner checks up to 8 KiB for a NUL before reading the rest. It rejects later NULs too. Only bytes read count against the budget. A file must fit in the remaining budget before the probe. A gap can mean the answer lies outside the scanned portion. `counts.scanned` counts nonempty text files examined, `skipped` counts eligible files without usable text and `excluded` counts out-of-scope or filtered regular files. Line skips are recorded separately as a gap.
 
 The hidden-path exceptions are tracked `SKILL.md` files one directory below `.agents/skills` or `.claude/skills`, direct YAML files in `.github/workflows`, direct Markdown templates in `.specify/templates` and `.specify/memory/constitution.md`. Protected filenames still win. No implicit access to private handoffs, hidden settings or indexes. Untracked files, symlinks, submodules and binary data are outside discovery. Filename exclusions are not content classification. Use only authorized repositories and destinations. Standalone mode refuses locked-lane and peer-review sessions.
 
@@ -1008,3 +1018,66 @@ After an edit to one of five cited files, the other four stayed visible and one 
 **Found on the way.** Refreshing one skill by name installed the Unblocked helper even with that feature off. Helpers now follow the settings.
 
 **Not included.** Spec 026 lesson pointers have no approved recall policy or caller, so local review shows none.
+
+## Local qualification
+
+Slice 9 checks the standalone and managed paths together, offline. No model, provider or live comparison ran.
+
+**Result.** The safety, offline and rollback controls pass. Discovery and automatic skips do not meet their targets, so this evidence does not support a wider release. The preview stays opt-in.
+
+### Controls
+
+| Control | Observation |
+| --- | --- |
+| 31 offline days | Every tier answered each day in new processes across a month end and a year end. No attempt left the checkout. Saved answers expired after seven days and were renewed. |
+| Managed month | Four claims with scope changes and reviews made no provider call while the provider feature was on. No claim inherited a receipt. |
+| Rollback | After the feature was turned off mid-lane, nine lane commands gave the same exit codes and refusals as a repository that never enabled it. |
+| Packed command | A mixed monorepo, read, question and age limits, a rename, a revoked file and an interrupted refresh behaved as documented. |
+| Isolation | The packed scout ran with btrain's own source removed. The packed btrain attached and opened a receipt with network and provider tools blocked. |
+| Past failures | Five confirmed retrieval failures have a synthetic fixture. Each fails on the original command and passes now. |
+
+### Timing
+
+Each value covers 20 new processes at `89a3157` on an Apple M4 with 16 GiB, macOS 25.6 and Node 25.9. Operations ran in turn, and the filesystem cache was not cleared. The first launch of each operation is excluded and stayed within 150 ms of p95, except history at 1,210 ms on the monorepo. Repeat it with `node src/brain_train/harness/scout-performance.mjs`.
+
+| Median / p95 ms | Target | Small, 50 files | Mixed monorepo, 10,000 files | btrain, 816 files |
+| --- | ---: | ---: | ---: | ---: |
+| Startup | 250 | 63 / 68 | 64 / 69 | 65 / 67 |
+| Exact identifier | 500 | 97 / 99 | 499 / **530** | 229 / 236 |
+| Routine investigation | 2,000 | 104 / 108 | 497 / 546 | 349 / 361 |
+| Several local sources | 5,000 | 103 / 105 | 512 / 545 | 353 / 356 |
+| Deep history | 15,000 | 177 / 182 | 931 / 972 | 503 / 512 |
+| Reopen a saved answer | 500 | 102 / 107 | 110 / 117 | 106 / 121 |
+
+The exact identifier search misses its target by 30 ms at p95 on the monorepo. Peak memory of the Node process was 124 MiB. Git child processes are not included. No run failed or made an external call. Every btrain search reported one or more oversized files, and monorepo history was reported incomplete.
+
+**No map experiment.** Direct search takes about half a second on 10,000 files, and a saved answer reopens in about 0.1 second. A disposable map would still need the same Git inventory and content checks. The measured miss does not justify its build cost and stale-input risk.
+
+### Fresh local cases
+
+A separate agent wrote 25 new cases and their key without opening the scout's source, tests or documents. Inputs, key and code were fixed before the single scored run at `89a3157`. The native arm is the pinned ripgrep plan, which lists files in path order. It is a weak baseline, so a gain over it says little.
+
+| Retrieval, first five results | Native | Scout |
+| --- | ---: | ---: |
+| Discovery · production file | 0/5 | 0/5 |
+| Discovery · exact line | 0/5 | 0/5 |
+| Discovery · test file | 0/4 | 2/4 |
+| History · original commit | 1/4 | 3/4 |
+| Evidence · production file | 4/5 | 5/5 |
+| Evidence · exact line | 3/5 | 5/5 |
+| Reuse · production file | 3/3 | 3/3 |
+
+| Investigation | Scout |
+| --- | ---: |
+| Correct skips of trivial edits | 0/3 |
+| Unsafe skips | 0/2 |
+| Criteria with a lead | 14/16 |
+| Changed or deleted files withheld after saving | 3/3 |
+| Unrelated distractors kept out | 6/12 |
+| External calls | 0 |
+
+No case lost a retrieval result the native arm had. In two evidence cases the scout listed a distractor that native did not.
+
+**Why discovery missed.** The five questions describe behavior without the words used in the code. Scout matches words, so it returned files that share common terms. Earlier frozen sets scored higher, 45/50 production files, on different questions. Five cases are too few for a rate. Search with a word you expect in the code, and treat an empty or odd result as unanswered. Doubled consonants are a related gap: "shipped" does not match `ship`.
+
+No retrieval change followed. These cases are now known and cannot be scored again as fresh. T227 and T231 stay open.
