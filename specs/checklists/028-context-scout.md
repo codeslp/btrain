@@ -1,0 +1,79 @@
+# 028 — Specification quality checklist
+
+[Context-scout requirements](../028-context-scout.md) · 2026-12-21
+
+These checks assess the draft. The Pronto rehearsal tests synthetic evidence only. A live btrain integration remains out of scope.
+
+## Content quality
+
+- [x] The decision explains the value of fewer repeated searches and visible gaps.
+- [x] Writer, reviewer and owner stories describe observable results.
+- [x] The import example explains evidence coverage without assuming product knowledge.
+- [x] Scope, requirements and outcomes leave implementation choices open.
+
+## Requirement completeness
+
+- [x] No unresolved placeholders remain.
+- [x] FR-01 and FR-02 specify routing, stopping conditions and repeat-search controls.
+- [x] FR-03 and FR-04 distinguish source count, coverage, current inputs and approval.
+- [x] FR-05 covers withheld queries, permissions and redisclosure.
+- [x] FR-06 separates publication, local adoption, expiry and withdrawal.
+- [x] FR-07 distinguishes verified outcomes from observations and missing data.
+- [x] Success measures include counts, paired losses and cost per verified success.
+- [x] Optional dependencies, disabled behavior and rollback have defined boundaries.
+- [x] FR-08 and FR-09 cover standalone work, scope changes, attachment and shallow history.
+- [x] FR-10 and FR-11 preserve visible warnings and coordinate concurrent requests and spend.
+- [x] FR-12 distinguishes service health, coverage, subscription refusals and quota recovery.
+- [x] FR-13 separates local evaluation, simulated providers, partner comparisons and live adoption.
+
+## Feature readiness
+
+- [x] Each requirement has an observable acceptance condition.
+- [x] The shared case covers partial, complete and stale evidence.
+- [x] Additional local controls cover reuse, conflicts and revoked access.
+- [x] The draft distinguishes proposed budgets and outcomes from measured results.
+
+## Implementation plan review
+
+[Standalone implementation plan](../028-context-scout-implementation-plan.md) · These checks cover the design. Execution remains pending.
+
+- [x] A defines six groups of five, separates held-out families and scores local work independently.
+- [x] B starts in a fresh checkout without btrain initialization, automatic execution or optional services.
+- [x] C defines private save, cross-session validation, selective invalidation and deletion.
+- [x] D binds eligible evidence to one claim without relaxing lane or peer authority.
+- [x] E requires local qualification and rollback before expanding managed use.
+- [x] F and G keep provider simulations and Pronto comparisons outside the local release gate.
+
+## Task breakdown
+
+[Implementation tasks](../028-context-scout-tasks.md) · The checks below concern planning only.
+
+- [x] B1 covers deterministic retrieval, profiles and the optional co-change experiment.
+- [x] C1 and C2 specify scoped follow-ups and change impact with direct and inferred evidence separated.
+- [x] E1 separates performance targets, offline evaluation and authorized outcome comparisons.
+- [x] H preserves CLI permissions and evidence parity for optional MCP use.
+- [x] Task IDs, story labels, phase order and parallel batches identify a local preview and independent release gate.
+
+## Alpha 1 development evidence · 2026-12-21
+
+- The initial offline package test failed because npm had no context-scout executable. The next run exposed a guide repeating the question ahead of the handler. A separate failing test exposed silently skipped long lines. All six tests passed after the fixes with `node --import ./test/helpers/git-test-env.mjs --test test/context-scout/*.test.mjs`.
+- Packed into a temporary home and installed offline in the test. The isolated checkout retained its files and Git metadata. The provider, hook and network tripwires stayed quiet. A targeted run of local-init, Unblocked, review-checkpoint, harness-knowledge and Jev knowledge passed 51 tests.
+- Development smoke test on the working btrain checkout based on `3b9e4eb` with Alpha 1 staged. The reviewer-recovery question returned [readReviewerRecovery](../../src/brain_train/local_review.mjs#L832) and [restoreLateRecoveredReviewer](../../src/brain_train/review/continuity.mjs#L347) first. The first reads prior fallback state and the second restores a late assignment. Neither alone proves how every provider failure is handled. The tool reported an oversized input and also returned a task document repeating the question.
+- Ranking is lexical and heuristic. Only eligible tracked working files are searched. Hidden paths, binary inputs and selected generated or private paths are excluded. No persisted investigation, historical traversal, impact command, managed activation, independent benchmark score or release qualification is claimed.
+
+## Alpha 1.1 · Development checks
+
+[Usage, comparison method and results](../../docs/context-scout.md)
+
+- [x] Reproduced missing identifier, literal, guidance, explanation and cancellation failures before changing the command.
+- [x] All 14 standalone tests and 51 related tests passed, including the installed binary in a temporary unmanaged repository. No full repository suite or independent release benchmark was run.
+- [x] An in-flight SIGINT returned exit 130 with partial JSON and a cancellation gap. A 1 ms deadline returned an incomplete scan. Linked checkout and nested-directory controls passed.
+- [x] Fixed 40-case suite and five read-only repository comparisons completed. The original 30 held-out cases remain separate. No external provider or model was needed for the pilot.
+- [ ] T146 requires an independent verdict before Alpha 2. Review the exact-hit boundary, protected exclusions and incomplete coverage, especially the ai_sales resource limit. Graph audit unavailable.
+
+## Final standalone Alpha 1.11 closeout
+
+- [x] The frozen comparison covers 50 fresh discovery questions, 25 retained controls and ten separate risky lookalikes. The curator retained the key. The experimental retrieval changes did not improve primary outcomes and were removed from the final build.
+- [x] Shared Git child deadlines, byte limits, partial results and offline installation passed focused testing. Both reference and retained builds passed the 40 development cases.
+- [ ] Independent targets remain open for test files, complete pairs, improved exact pairs and correct routine skips. The 45/50 production file count meets the revised file milestone only.
+- [ ] Independent peer disposition on the full branch is required for T233. Benchmark scoring does not confer approval. See the [decision and evidence](../../docs/context-scout.md#alpha-111--final-standalone-evaluation).
