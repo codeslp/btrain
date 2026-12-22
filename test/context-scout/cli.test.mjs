@@ -42,7 +42,7 @@ test("filters private files, symlinks, missing files and oversized inputs", t =>
 
 test("refuses out-of-root, unsupported, locked and peer requests before discovery", t => {
   const f = fixture(t, example)
-  for (const args of [["--scope", "../"], ["--save"], ["--limit", "0"], ["--task", ""]]) {
+  for (const args of [["--scope", "../"], ["--save", "--progressive"], ["--limit", "0"], ["--task", ""]]) {
     assert.equal(invoke(f, ["--task", "delivery", ...args], 2).schemaVersion, 1)
   }
   for (const key of ["BTRAIN_LANE_LOCKED", "BTRAIN_PEER_REVIEW"]) {

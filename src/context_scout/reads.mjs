@@ -1,7 +1,8 @@
 import { closeSync, constants, fstatSync, openSync, readSync, realpathSync } from "node:fs"
+import { digest } from "./identity.mjs"
 import path from "node:path"
 
-export function readText(root, file, limits, remaining, read = readSync) {
+export function readText(root, file, limits, remaining, read = readSync, fingerprint = false) {
   let fd
   let bytes = 0
   try {
@@ -24,7 +25,7 @@ export function readText(root, file, limits, remaining, read = readSync) {
       return { gap: "changed during read", bytes }
     }
     if (binary || buffer.includes(0, prefix)) return { bytes }
-    return { text: buffer.toString("utf8"), bytes }
+    return { text: buffer.toString("utf8"), bytes, ...(fingerprint && { fingerprint: digest(buffer) }) }
   } catch {
     return { gap: "unavailable", bytes }
   } finally {

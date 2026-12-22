@@ -69,11 +69,16 @@ These checks assess the draft. The Pronto rehearsal tests synthetic evidence onl
 - [x] All 14 standalone tests and 51 related tests passed, including the installed binary in a temporary unmanaged repository. No full repository suite or independent release benchmark was run.
 - [x] An in-flight SIGINT returned exit 130 with partial JSON and a cancellation gap. A 1 ms deadline returned an incomplete scan. Linked checkout and nested-directory controls passed.
 - [x] Fixed 40-case suite and five read-only repository comparisons completed. The original 30 held-out cases remain separate. No external provider or model was needed for the pilot.
-- [ ] T146 requires an independent verdict before Alpha 2. Review the exact-hit boundary, protected exclusions and incomplete coverage, especially the ai_sales resource limit. Graph audit unavailable.
+- [x] T146 was superseded by the full branch review under T233. Review the exact-hit boundary, protected exclusions and incomplete coverage, especially the ai_sales resource limit. Graph audit unavailable.
 
 ## Final standalone Alpha 1.11 closeout
 
 - [x] The frozen comparison covers 50 fresh discovery questions, 25 retained controls and ten separate risky lookalikes. The curator retained the key. The experimental retrieval changes did not improve primary outcomes and were removed from the final build.
 - [x] Shared Git child deadlines, byte limits, partial results and offline installation passed focused testing. Both reference and retained builds passed the 40 development cases.
 - [ ] Independent targets remain open for test files, complete pairs, improved exact pairs and correct routine skips. The 45/50 production file count meets the revised file milestone only.
-- [ ] Independent peer disposition on the full branch is required for T233. Benchmark scoring does not confer approval. See the [decision and evidence](../../docs/context-scout.md#alpha-111--final-standalone-evaluation).
+- [x] T233 closed with independent approval of c37e469 in [PR #286](https://github.com/codeslp/btrain/pull/286). Benchmark scoring does not confer approval. See the [decision and evidence](../../docs/context-scout.md#alpha-111--final-standalone-evaluation).
+
+## Alpha 2 closeout
+
+- [x] [PR #287](https://github.com/codeslp/btrain/pull/287) merged as 5a12d11. Claude approved 68b2055 after the rank correction. Five coverage tests, 188 focused tests, 40 development questions and 3,565 full-suite tests with zero failures. Node 22 passed on retry after a reviewer-dispatch fixture lock timeout. The graph advisory remained degraded.
+- [x] The accounting controls used synthetic observations. Discovery supplies leads only. T227 and T231 remain release requirements.

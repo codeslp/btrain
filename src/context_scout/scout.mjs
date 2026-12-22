@@ -36,7 +36,7 @@ function selectFiles(files, scopes, query, limit, counts, gaps, stop) {
 
 export async function scout({ repo = ".", task, scope = [], limit = 5, signal,
   timeoutMs = limits.timeoutMs, mode = "auto", explain = false, profile = [], history = false,
-  kind, criterion = [], leads = [], syntax = true, candidates: collect = false, readLimit, onPreview }) {
+  kind, criterion = [], leads = [], syntax = true, candidates: collect = false, readLimit, onPreview, fingerprints }) {
   checkStandalone(process.env)
   const query = queryFor(task, mode)
   query.facts = new WeakMap()
@@ -91,7 +91,8 @@ export async function scout({ repo = ".", task, scope = [], limit = 5, signal,
       continue
     }
     files.push(file)
-    const result = readText(listing.root, file, limits, limits.totalBytes - counts.bytes)
+    const result = readText(listing.root, file, limits, limits.totalBytes - counts.bytes, undefined, !!fingerprints)
+    if (result.fingerprint) fingerprints.set(file, result.fingerprint)
     counts.bytes += result.bytes || 0
     if (result.gap) gaps.add("Skipped input: " + result.gap)
     if (!result.text) {
