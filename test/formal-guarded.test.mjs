@@ -74,8 +74,6 @@ it("refuses conflicting, unsafe, unbounded, vacuous or misspelled input", () => 
   bad({ progress: true })
   bad({ initial: { sent: false } })
   bad({ actors: ["author"] })
-  bad({ variables: { ...publish.variables, flag: [0, 0] } })
-  bad({ variables: { ...publish.variables, unused: Array.from({ length: 257 }, (_, i) => i) } })
   bad({ actions: [{ ...publish.actions[0], unless: { sent: true } }, ...publish.actions.slice(1)] })
   bad({
     actions: [
@@ -94,11 +92,61 @@ it("refuses conflicting, unsafe, unbounded, vacuous or misspelled input", () => 
   }
 })
 
+it("checks each identity and required field independently", () => {
+  const reject = (part, message) => assert.throws(() => machineDraft({ ...publish, ...part }), message)
+  reject({ actors: [...publish.actors, "author"] }, /bounded/)
+  for (const name of ["bounds", "assumptions", "exclusions"]) reject({ [name]: undefined }, /bounded/)
+  reject({ variables: { ...publish.variables, sent: [false, true, true] } }, /Invalid finite domain/)
+  reject({ actions: [...publish.actions, { ...publish.actions[0] }] }, /Invalid action/)
+  const [first, second] = publish.rules
+  reject({ rules: [first, { ...second, id: first.id }] }, /Invalid safety rule/)
+  reject({ rules: [{ ...first, observation: undefined }, second] }, /Invalid safety rule/)
+})
+
+it("accepts exactly 16 variables, 64 actions and 12 independent rules", () => {
+  const make = (variableCount, actionCount, ruleCount) => {
+    const names = Array.from({ length: variableCount }, (_, i) => "flag" + i)
+    const input = {
+      ...publish,
+      variables: Object.fromEntries(names.map((k) => [k, [false, true]])),
+      initial: Object.fromEntries(names.map((k) => [k, false])),
+      actions: Array.from({ length: actionCount }, (_, i) => ({
+        id: "step" + i,
+        actor: "author",
+        when: {},
+        set: { flag0: false },
+      })),
+      rules: Array.from({ length: ruleCount }, (_, i) => ({
+        id: "protect" + i,
+        action: "step" + i,
+        observation: "Remains unset",
+        forbidden: { [names[i]]: true },
+        fault: { [names[i]]: true },
+      })),
+    }
+    return machineDraft(input)
+  }
+  assert.equal(make(16, 64, 12).controls.length, 12)
+  assert.throws(() => make(17, 64, 12), /bounded/)
+  assert.throws(() => make(16, 65, 12), /bounded/)
+  assert.throws(() => make(16, 64, 13), /bounded/)
+})
+
+it("requires a fault that violates only its intended invariant", () => {
+  const [first, second] = publish.rules
+  const overlapping = { ...second, forbidden: { archived: true, approved: false }, fault: { approved: false } }
+  // After archive, clearing approval violates both retention and approval.
+  assert.throws(
+    () => machineDraft({ ...publish, rules: [first, overlapping] }),
+    /No isolated negative control for Retention/,
+  )
+})
+
 it("refuses state explosion without dropping actions or shrinking bounds", () => {
   const variables = {},
     initial = {},
     actions = []
-  for (let i = 0; i < 9; i++) {
+  for (let i = 0; i < 8; i++) {
     const bit = "bit" + i
     variables[bit] = [false, true]
     initial[bit] = false
@@ -123,6 +171,12 @@ it("refuses state explosion without dropping actions or shrinking bounds", () =>
   variables.invalid = [false, true]
   initial.invalid = false
   input.rules[0].forbidden = input.rules[0].fault = { invalid: true }
+  assert.equal(machineDraft(input).expectedStates, 256)
+  // Add one terminal state from the all-zero initial state.
+  variables.done = [false, true]
+  initial.done = false
+  for (const action of actions) action.when = { done: false }
+  actions.push({ id: "finish", actor: "author", when: { ...initial }, set: { done: true } })
   assert.throws(() => machineDraft(input), /256 reachable/)
 })
 
