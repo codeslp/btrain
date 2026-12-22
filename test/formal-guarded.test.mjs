@@ -68,6 +68,33 @@ it("models independent interleavings, typed values and retry self-loops", () => 
   assert.deepEqual(machineDraft(machine).adapter[0].witness, ["consume", "retry"])
 })
 
+it("accepts 32 domain values and rejects the 33rd with a complete initial state", () => {
+  const machine = (length) => ({
+    ...publish,
+    variables: { ...publish.variables, sequence: Array.from({ length }, (_, i) => i) },
+    initial: { ...publish.initial, sequence: 0 },
+  })
+  assert.equal(machineDraft(machine(32)).expectedStates, 4)
+  assert.throws(() => machineDraft(machine(33)), /Invalid finite domain/)
+})
+
+it("accepts 32 distinct actors and rejects the 33rd", () => {
+  const actors = [...publish.actors, ...Array.from({ length: 30 }, (_, i) => "observer" + i)]
+  assert.equal(machineDraft({ ...publish, actors }).expectedStates, 4)
+  assert.throws(() => machineDraft({ ...publish, actors: [...actors, "extra"] }), /bounded/)
+})
+
+it("rejects mixed domain objects, unsafe numbers and strings over 256 units", () => {
+  const machine = (value) => ({
+    ...publish,
+    variables: { ...publish.variables, label: [value] },
+    initial: { ...publish.initial, label: value },
+  })
+  assert.equal(machineDraft(machine("x".repeat(256))).expectedStates, 4)
+  for (const value of ["x".repeat(257), "", null, {}, Number.MAX_SAFE_INTEGER + 1])
+    assert.throws(() => machineDraft(machine(value)), /Invalid finite domain/)
+})
+
 it("refuses conflicting, unsafe, unbounded, vacuous or misspelled input", () => {
   const bad = (part) => assert.throws(() => machineDraft({ ...publish, ...part }))
   bad({ conflicts: ["ambiguous"] })
