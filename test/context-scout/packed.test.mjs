@@ -3,20 +3,14 @@ import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
 import { writeFileSync } from "node:fs"
 import { join } from "node:path"
-import { fileURLToPath } from "node:url"
 import { fixture } from "./repo.mjs"
 import { example } from "./examples.mjs"
 import { guard } from "./guards.mjs"
+import { install } from "./pack.mjs"
 
 test("packed command finds tracked implementation in an unmanaged checkout without writes", t => {
   const f = fixture(t, { ...example, "src/order.js": "function trackOrder(input) {\n  if (input.limit) return false\n}" })
-  const root = fileURLToPath(new URL("../../", import.meta.url))
-  const npm = (...args) => execFileSync("npm", [...args, "--ignore-scripts", "--offline", "--no-audit", "--no-fund"], {
-    cwd: f.base, env: { ...f.env, npm_config_update_notifier: "false" }, encoding: "utf8", timeout: 30000,
-  })
-  const [{ filename }] = JSON.parse(npm("pack", root, "--json"))
-  npm("install", "--prefix", f.base, join(f.base, filename))
-  const cli = join(f.base, "node_modules", ".bin", "context-scout")
+  const cli = install(f).bin("context-scout")
   const trip = guard(f)
   const run = (...args) => execFileSync(cli, ["scout", "--task", "Where is a missed delivery retried?", ...args], {
     cwd: f.repo, env: trip.env, encoding: "utf8", timeout: 5000,

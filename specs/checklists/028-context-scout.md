@@ -100,4 +100,11 @@ These checks assess the draft. The Pronto rehearsal tests synthetic evidence onl
 
 - [x] T062–T084 and T247–T249 are covered by `attach`, `managed`, `receipt` and `sync` under `test/context-scout/`. See the [usage](../../docs/context-scout.md#use-a-private-investigation-on-a-btrain-lane) and [evaluation](../../docs/context-scout.md#beta-managed-integration-evaluation).
 - [x] The feature is off unless its key is true. Existing review, claim and handoff behavior is unchanged without it, apart from managed instructions and helper installs that now follow the feature settings.
-- [ ] T250 needs independent review.
+- [x] T250 closed. Approved at `3bbd5af` by a same-lab reviewer under an owner-confirmed override. No other-lab or GitHub bot review ran.
+
+## Local release qualification
+
+- [x] T085, T086, T090, T121 and T135 are covered by `month`, `rollback`, `qualification`, `release` and `regressions` under `test/context-scout/`. T087–T089 are covered by `harness`.
+- [x] T253 scored 25 fresh cases once at `89a3157`. See the [results](../../docs/context-scout.md#local-qualification). The cases and key stay private. Their digests are in the [task record](../028-context-scout-tasks.md#30--local-release-qualification).
+- [x] Safety, offline and rollback controls pass. Release targets for discovery and correct skips do not. The release decision is hold.
+- [ ] T254 needs independent review.
