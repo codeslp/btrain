@@ -4,7 +4,7 @@
 
 **Start with T001–T003 and T013.** Establish a controlled checkout and a failing installed-command test before writing the executable. Alpha 1 exercises a thin vertical slice of the preview. T035 finishes the broader discovery preview. A curator can prepare the frozen comparison separately. Keep all results unscored until the split is frozen. No task authorizes a live provider, paid evaluation, public release or project enrollment.
 
-**Alpha 3 · [Usage and pilot report](../docs/context-scout.md) · local continuity evaluation complete.** Run `./src/context_scout/cli.mjs scout --task "How does btrain recover a failed reviewer?"` from this checkout, or use the installed `context-scout` command from a newly packed copy. Optional flags include `--kind`, repeatable `--criterion`, `--history`, repeated `--profile`, `--mode auto|exact|discover`, `--explain`, `--compact`, `--no-syntax`, `--read-limit`, `--progressive --json`, `--candidates --json`, `--timeout-ms`, `--repo`, repeatable `--scope`, `--limit` and `--json`. See §27 for standalone continuity. A ranked lead does not verify behavior. T019 covers standalone resource controls. T009 defines the in-memory record contract. See §27 for the stopping rule.
+**Alpha 4 · [Usage and evaluation](../docs/context-scout.md) · reverse impact built, awaiting independent review under T246.** Run `./src/context_scout/cli.mjs scout --task "How does btrain recover a failed reviewer?"` from this checkout, or use the installed `context-scout` command from a newly packed copy. Optional flags include `--kind`, repeatable `--criterion`, `--history`, repeated `--profile`, `--mode auto|exact|discover`, `--explain`, `--compact`, `--no-syntax`, `--read-limit`, `--progressive --json`, `--candidates --json`, `--timeout-ms`, `--repo`, repeatable `--scope`, `--limit` and `--json`. See §27 for standalone continuity. A ranked lead does not verify behavior. T019 covers standalone resource controls. T009 defines the in-memory record contract. See §27 for the stopping rule.
 
 ## Review slices and milestones
 
@@ -133,18 +133,18 @@ Save outside the checkout, resume after a restart, ask a narrower question and i
 
 Start from a local diff. Surface an overlooked requirement and negative test with inspectable paths. Missing bases and incomplete analysis never imply safety.
 
-- [ ] T050 [P] [US7] Cover staged, unstaged, committed, renamed and deleted files plus missing and ambiguous bases in `test/context-scout/impact.test.mjs`.
-- [ ] T051 [P] [US7] Cover cycles, misleading neighbors, stale graph data, restricted targets and no observed links in `test/context-scout/impact-links.test.mjs`.
-- [ ] T052 [P] [US7] Create unrelated bulk edits, repeated pairs, sparse history and rename controls in `test/context-scout/cochange.test.mjs`.
-- [ ] T053 [US7] Pin the local merge base, enumerate tracked changes and report excluded paths in `src/context_scout/diff.mjs`.
-- [ ] T054 [US7] Extract changed symbols and old-side deletion references, detecting mid-read edits in `src/context_scout/diff.mjs`.
-- [ ] T055 [US7] Traverse verified callers, tests and requirement links with a visited set and two-hop cap in `src/context_scout/impact.mjs`.
-- [ ] T056 [US7] Link locally cited incidents and documentation, labeling inference separately from direct evidence in `src/context_scout/impact.mjs`.
-- [ ] T057 [US7] Implement the bounded joint-commit experiment under B1 with counts and default-off hints in `src/context_scout/cochange.mjs`.
-- [ ] T058 [US7] Merge eligible graph leads, retain multiple explanations and count unique targets per category in `src/context_scout/impact.mjs`.
-- [ ] T059 [US7] Add impact --base with schema 1 and explicit empty, partial and missing-base outcomes in `src/context_scout/cli.mjs`.
-- [ ] T060 [US7] Verify the packed impact command leaves tests, locks and approvals untouched in `test/context-scout/impact-cli.test.mjs`.
-- [ ] T061 [US7] Compare precision, recall and time on identical frozen inputs and leave hints off on inconclusive results in `src/brain_train/harness/scout-cochange.mjs`.
+- [x] T050 [P] [US7] Cover staged, unstaged, committed, renamed and deleted files plus missing and ambiguous bases in `test/context-scout/impact.test.mjs`.
+- [x] T051 [P] [US7] Cover cycles, misleading neighbors, stale graph data, restricted targets and no observed links in `test/context-scout/impact-links.test.mjs`.
+- [x] T052 [P] [US7] Create unrelated bulk edits, repeated pairs, sparse history and rename controls in `test/context-scout/cochange.test.mjs`.
+- [x] T053 [US7] Pin the local merge base, enumerate tracked changes and report excluded paths in `src/context_scout/diff.mjs`.
+- [x] T054 [US7] Extract changed symbols and old-side deletion references, detecting mid-read edits in `src/context_scout/diff.mjs`.
+- [x] T055 [US7] Traverse verified callers, tests and requirement links with a visited set and two-hop cap in `src/context_scout/impact.mjs`.
+- [x] T056 [US7] Link locally cited incidents and documentation, labeling inference separately from direct evidence in `src/context_scout/impact.mjs`.
+- [x] T057 [US7] Implement the bounded joint-commit experiment under B1 with counts and default-off hints in `src/context_scout/cochange.mjs`.
+- [x] T058 [US7] Merge eligible graph leads, retain multiple explanations and count unique targets per category in `src/context_scout/impact.mjs`.
+- [x] T059 [US7] Add impact --base with schema 1 and explicit empty, partial and missing-base outcomes in `src/context_scout/cli.mjs`.
+- [x] T060 [US7] Verify the packed impact command leaves tests, locks and approvals untouched in `test/context-scout/impact-cli.test.mjs`.
+- [x] T061 [US7] Compare precision, recall and time on identical frozen inputs and leave hints off on inconclusive results in `src/brain_train/harness/scout-cochange.mjs`.
 
 ## 6 · Reviewer · D · P1 managed adapter
 
@@ -251,9 +251,9 @@ Apply relevant checks to each increment. Keep live comparisons separately author
 - [x] T127 [P] [US1] Follow a moved and renamed function where history permits, leaving a gap otherwise, in `test/context-scout/history.test.mjs`.
 - [x] T128 [P] [US1] Disambiguate two retry systems and reject a test that never exercises the target branch as proof in `test/context-scout/discovery.test.mjs`.
 - [x] T129 [US5] Keep mirror collapse and dirty implementation invalidation as permanent controls in `test/context-scout/coverage.test.mjs`.
-- [ ] T130 [US7] Test three mutually exclusive impact modes, unrelated co-changes and four distinct result groups in `test/context-scout/impact-cli.test.mjs`.
-- [ ] T131 [US7] Compare the index alone to HEAD for --staged and trace an unchanged tracked --file without a diff in `src/context_scout/diff.mjs`.
-- [ ] T132 [US7] Render direct dependencies, obligations, suggested verification and historical leads with provenance in `src/context_scout/impact.mjs`.
+- [x] T130 [US7] Test three mutually exclusive impact modes, unrelated co-changes and four distinct result groups in `test/context-scout/impact-cli.test.mjs`.
+- [x] T131 [US7] Compare the index alone to HEAD for --staged and trace an unchanged tracked --file without a diff in `src/context_scout/diff.mjs`.
+- [x] T132 [US7] Render direct dependencies, obligations, suggested verification and historical leads with provenance in `src/context_scout/impact.mjs`.
 - [x] T133 Capture only aggregate results of permitted, read-only btrain and Pronto pilots in `docs/context-scout.md`.
 - [x] T134 Run equivalent Python, application and domain vocabulary pilots on permitted Calliebrain, ai_sales and mech_ai checkouts, recording unavailable pilots separately in `docs/context-scout.md`.
 - [ ] T135 Add a synthetic regression fixture for each confirmed retrieval failure without publishing private inputs in `test/context-scout/regressions.test.mjs`.
@@ -473,3 +473,12 @@ T037–038, T041–046 and T048–049 implement this slice. Freeze one evaluatio
 **Correction 1 of 2.** The full-suite reviewer found a stale bundled skill manifest. The generator's check reproduced it. Regenerating added four entries for the two changed skill surfaces and localized variants. The manifest check, skill parity and 158 skill-refresh and scout tests passed. Pilot code did not change.
 
 **Correction 2 of 2.** [PR #289](https://github.com/codeslp/btrain/pull/289) identified a deadline gap during relocation. A failing test reproduced the missing interruption. The scanner now yields and consults the shared budget every 2,048 lines. The 1.8-million-blank-line reproduction completed in 204 ms wall time including startup, previously 791 ms. A separate 900,000-nonempty-line case stopped during relocation and preserved the saved file byte for byte. All 159 skill-refresh and scout tests passed. The pilot used unchanged refreshes and did not enter the affected loop. Both correction rounds are spent. Stop on any remaining blocker.
+
+## 28 · Alpha 4 reverse impact
+
+The owner authorized Alpha 4 on 2026-12-22 after Alpha 3 merged in [PR #289](https://github.com/codeslp/btrain/pull/289). T050–T061 and T130–T132 implement this slice. The acceptance cases below were frozen before implementation. Stop at success or after two focused correction rounds. No provider, persistence, managed integration, test execution or skill manifest edits.
+
+- [x] T243 Freeze the acceptance cases. An overlooked negative-path test and a cited requirement must appear with an inspectable path from the changed symbol. A caller of a removed symbol must be flagged. An unrelated file sharing a common name must not be reported as direct. Empty, missing-base, ambiguous-base and partial results must stay distinguishable.
+- [x] T244 Freeze the co-change comparison before running it. Cases are the latest 20 non-merge btrain commits at `2762056` that change 2–12 eligible paths including at least one source file. The seed is the first changed source file in path order that exists in the parent. The remaining changed paths that exist in the parent are the expected set. Score the first ten distinct targets of each arm at the parent commit. Hints stay off unless recall improves with no loss of precision and at most 500 ms added median time.
+- [x] T245 Run one read-only pilot per available repository without tuning on the results. Record misses, partial scans, time and unchanged Git metadata.
+- [ ] T246 Record results, remaining gaps and correction count, then obtain independent review.

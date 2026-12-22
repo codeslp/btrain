@@ -51,7 +51,7 @@ export function queryFor(task, mode = "auto") {
     suggest: mode === "auto" && whole && terms.length >= 2 && terms.length <= 32 }
 }
 
-function category(file) {
+export function category(file) {
   if (/\.(md|rst|txt|adoc)$/i.test(file)) return "documentation"
   if (/(^|\/)(__tests__|tests?|spec)\/|(^|\/)test_|_test\.py$|\.(spec|test)\./i.test(file)) return "test"
   return "source"

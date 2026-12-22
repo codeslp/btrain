@@ -1,4 +1,4 @@
-# Context-scout · Alpha 3
+# Context-scout · Alpha 4
 
 Search tracked working files from a local Git checkout with Node and Git. No btrain initialization, account, optional index or service is needed. The command reads current files, including uncommitted edits. It reports leads without executing the project. Ordinary searches are unsaved. On POSIX systems you can explicitly save a private investigation.
 
@@ -108,6 +108,39 @@ A successful save returns schema 1 JSON with `id`, `revision`, `questions`, `cri
 **Storage** defaults to `~/.context-scout`. Set `CONTEXT_SCOUT_HOME` in a trusted environment to an absolute private directory outside working trees with an existing parent. Directories and files are owner-only. References include paths, scope, line and file fingerprints, task digests, counters and gaps. Treat these as private metadata. No raw task, transcript, source body or provider output is saved. IDs are bound to the current user, local clone, worktree and policy. Access expires seven days after creation. Use `forget` to remove a record, including an expired one. Repeating deletion is safe. A forced kill during publication can leave a private temporary file or lock. The previous revision remains readable.
 
 The offline allowance is 12 questions, 16 discovery runs and 256 MiB of cumulative discovery reads. Each new run needs room for a full 32 MiB scan. Each revalidation pass has a separate 32 MiB read cap. `counts.checkedBytes` and `counts.captureBytes` report reference checks separately from scanning. No operation spends a provider budget, runs tests or grants approval.
+
+## Trace the impact of a change
+
+`impact` starts from a local change and looks backward for the code, requirements, tests and history that may depend on it. It reads the checkout. It does not run tests, change locks or save a report.
+
+```sh
+context-scout impact --base main             # merge base to working tree
+context-scout impact --staged                # HEAD to the index
+context-scout impact --file src/worker.mjs   # one unchanged tracked file
+context-scout impact --base main --scope src --limit 20 --json
+```
+
+Choose exactly one mode. `--base` needs a local ref and never fetches. It includes committed, staged and unstaged tracked changes. Untracked files are counted, not read. `--staged` reads callers from the index too.
+
+| Group | Contents |
+| --- | --- |
+| Direct dependencies | Files that import and use a changed symbol, followed for up to two hops. |
+| Documented obligations | Requirements cited by the changed code, and documents that name it. |
+| Suggested verification | Tests linked to the change. None were run. |
+| Historical associations | Prior fixes, incidents and optional co-change leads. |
+
+Each finding has a `basis`. `direct` means an import binds the reference to the changed module, or the changed code cites the requirement. `inferred` covers second-hop callers, wildcard imports, path mentions and naming conventions. `historical` is association only. Read the `chain` in JSON to inspect each step. `removed: true` marks a remaining reference to a deleted symbol. A name with several definitions is listed under `unresolved`.
+
+| Outcome | Meaning |
+| --- | --- |
+| `empty` | The comparison has no tracked change. |
+| `no-analyzable-changes` | Every changed file was excluded. See the counts in `excluded`. |
+| `no-observed-links` | The scan finished and found no link. This does not prove that a change is safe. |
+| `partial` | A limit, unreadable file or concurrent edit reduced coverage. Read `gaps`. |
+| `unavailable` | The base is missing or ambiguous, or Git could not be read. Exit status 1. |
+| `analyzed` | The scan finished with at least one link. |
+
+The parser reads JavaScript, TypeScript and Python structure without a type checker. It does not follow dependency injection, inherited methods or calls on instances. An import through a project alias such as `@/worker` is listed under `unresolved` and makes the result partial. Changes to comments alone are not traced to callers. Configured Git content filters never run, so files that use one are compared as raw bytes and reported as a gap. `--co-change` adds up to three files that changed with this one in at least two of the latest 200 commits. It is off by default.
 
 ## Reading JSON and incomplete scans
 
@@ -903,3 +936,32 @@ All 15 reopens and five unchanged refreshes retained the same paths and lines wi
 All follow-ups retained prior spend, both expected files were found per checkout, deletion emptied all five private stores, and the Git index listing and tracked size and modification time checks stayed stable. All reported zero external calls. Pronto was a Git fixture only. Four original scans reported partial results. Those warnings still apply.
 
 Fresh search always ran first. Uncontrolled filesystem caches and one first search per repository preclude a reliable speedup estimate. Saves on ai_sales and mech_ai were expensive. The benefit demonstrated here applies to repeated inspection of the same references. New questions may still scan the original scope.
+
+## Alpha 4 reverse impact evaluation
+
+**Acceptance.** The frozen T243 cases pass. An overlooked negative-path test and a cited requirement appear with their paths from the changed symbol. A remaining caller of a removed symbol is flagged. A same-named function elsewhere is not reported as a dependency. Empty, missing-base, ambiguous-base and partial results stay distinct.
+
+**Parser check.** At `5438e9e` the tokenizer matched Acorn on all 5,286 top-level declarations and 2,449 static imports in parseable JavaScript across five checkouts. One of 1,922 source files had brackets it could not pair. Such a file produces a gap.
+
+**Read-only pilots.** One run per checkout compared the working tree to `HEAD~1`. HEAD, index bytes, tracked sizes and modification times were unchanged. No tuning followed these results. An earlier round exposed lost findings on mech_ai, which correction 1 fixed.
+
+| Checkout | Outcome | Seconds | Changed files | Dependencies / obligations / tests / history |
+| --- | --- | ---: | ---: | ---: |
+| btrain | analyzed | 0.9 | 7 | 4 / 5 / 5 / 0 |
+| Calliebrain | analyzed | 3.1 | 3 | 0 / 1 / 0 / 1 |
+| Pronto | analyzed | 3.9 | 1 | 0 / 2 / 0 / 0 |
+| ai_sales | partial | 9.6 | 28 | 6 / 27 / 6 / 3 |
+| mech_ai | partial | 13.6 | 189 of 816 | 3 / 36 / 18 / 0 |
+
+Very large changes reach the file, symbol and time limits. Split them with `--scope` or use `--staged`. No one labeled these findings, so the pilots do not measure accuracy.
+
+**Co-change comparison.** The 20 frozen btrain commits had 75 other changed files. This measures files that changed together, which is weaker than true impact.
+
+| First ten targets | Found | Precision | Recall |
+| --- | ---: | ---: | ---: |
+| Direct trace | 14/75 | 7.7% | 18.7% |
+| With co-change hints | 16/75 | 8.6% | 21.3% |
+
+Hints added 34 ms at the median and lost no direct hit. Eight of the 20 cases were partial. The result meets the frozen rule by two files in one repository. Hints remain opt-in through `--co-change` until a second repository confirms the gain. Both arms miss most files that changed together, so do not treat the list as complete.
+
+**Corrections.** Round 1 kept verified links when a phase ran out of time. Round 2 followed an adversarial review that found false `direct` labels, dropped exports and inputs that ignored the deadline. It replaced line matching with one linear tokenizer. Both allowed rounds are used.
