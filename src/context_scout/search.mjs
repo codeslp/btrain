@@ -68,12 +68,13 @@ function basisFor(kind, defined, literal) {
 }
 
 // Keep the best line per file. A lexical suggestion can never outscore an exact hit.
-export function bestMatch(file, text, query, gaps, checkStop) {
+export function bestMatch(file, text, query, gaps, checkStop, sparse) {
   const kind = category(file)
   const pathWords = new Set(words(file))
   const wanted = query.terms
   const contains = (set, term) => set.has(term) || (query.aliases.size && set.has(query.aliases.get(term)))
-  let best, selected, selectedRole
+  let best, selected, selectedRole, previous, nearby
+  const collect = sparse && /\.(?:[cm]?[jt]sx?|py)$/.test(file)
   const imports = []
   let number = 0
   for (const line of text.split("\n")) {
@@ -100,7 +101,16 @@ export function bestMatch(file, text, query, gaps, checkStop) {
       const matches = wanted.filter(term => contains(tokens, term))
       if (!query.phrases.length && !matches.length) continue
       const covered = wanted.filter(term => contains(tokens, term) || contains(pathWords, term))
-      if (!query.phrases.length && covered.length < Math.min(2, wanted.length)) continue
+      if (!query.phrases.length && covered.length < Math.min(2, wanted.length)) {
+        if (collect && !best && !nearby && !["comment", "import"].includes(relation(line, null, query, kind))) {
+          const term = matches[0]
+          if (previous && number - previous.line <= 12 && previous.term !== term) {
+            nearby = { line: previous.line, matched: [previous.term], contextLine: number, contextTerm: term }
+          }
+          previous = { line: number, term }
+        }
+        continue
+      }
       const identifiers = symbol && new Set(words(symbol))
       const symbolHits = identifiers ? wanted.filter(term => contains(identifiers, term)).length : 0
       named = symbolHits > 0
@@ -127,8 +137,32 @@ export function bestMatch(file, text, query, gaps, checkStop) {
       selectedRole = role
     }
   }
+  if (!best && previous) {
+    const lead = { path: file, kind, exact: false }
+    if (nearby) sparse.push({ ...lead, ...nearby, basis: "nearby", score: 2 })
+    else if (kind === "test") sparse.push({ ...lead, line: previous.line, matched: [previous.term], basis: "counterpart", score: 1 })
+  }
   if (best && query.facts) query.facts.set(best, evidence(file, selected, imports, selectedRole))
   return best
+}
+
+// Use only vacant result slots. A filename convention suggests a lead, never
+// an import binding or a verified relationship.
+export function fillSparse(sources, sparse, limit) {
+  if (sources.length >= limit || !sparse.length) return
+  const names = new Map()
+  for (const h of sources) {
+    if (h.kind !== "source") continue
+    const name = h.path.split("/").at(-1)
+    names.set(name, (names.get(name) ?? 0) + 1)
+  }
+  const eligible = sparse.filter(h => {
+    if (h.basis === "nearby") return true
+    const file = h.path.split("/").at(-1)
+    const name = file.replace(/^test_/, "").replace(/(?:_test|\.(?:spec|test))(?=\.[^.]+$)/, "")
+    return name !== file && names.get(name) === 1
+  })
+  sources.push(...eligible.sort(compare).slice(0, limit - sources.length))
 }
 
 export function rank(hits, limit, split = false, facts = new Map(), preferTests = false) {

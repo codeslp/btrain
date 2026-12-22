@@ -10,7 +10,7 @@ import { associate, cite } from "./verification.mjs"
 import { profiles } from "./profiles.mjs"
 import { historyLeads } from "./history.mjs"
 import { readText } from "./reads.mjs"
-import { bestMatch, queryFor, rank, words } from "./search.mjs"
+import { bestMatch, fillSparse, queryFor, rank, words } from "./search.mjs"
 
 // Path scoring is optional. Filter permissions before spending any of the read budget.
 function selectFiles(files, scopes, query, limit, counts, gaps, stop) {
@@ -52,6 +52,7 @@ export async function scout({ repo = ".", task, scope = [], limit = 5, signal,
   const deadline = Date.now() + timeoutMs
   const candidates = syntax ? shortlist(query, collect) : null
   const hits = []
+  const sparse = !history && !query.exact && !query.phrases.length && query.terms.length > 1 ? [] : null
   const suggestions = []
   const gaps = new Set()
   const counts = { scanned: 0, skipped: 0, excluded: 0, bytes: 0, matches: 0, externalCalls: 0 }
@@ -102,7 +103,7 @@ export async function scout({ repo = ".", task, scope = [], limit = 5, signal,
       continue
     }
     counts.scanned++
-    const hit = bestMatch(file, result.text, query, gaps, stop)
+    const hit = bestMatch(file, result.text, query, gaps, stop, hits.length < limit ? sparse : null)
     if (!hit) continue
     if (history && hit.kind === "source") {
       const header = "blob " + result.bytes + "\0"
@@ -129,6 +130,7 @@ export async function scout({ repo = ".", task, scope = [], limit = 5, signal,
   associate(hits, detected, query.facts)
   candidates?.refine("test", stop)
   const sources = rank(hits, limit, !query.exact, query.facts, query.test)
+  if (sparse && !stop()) fillSparse(sources, sparse, limit)
   cite(sources, query.facts, detected)
   annotate(sources, leads)
   const commits = history && listing && !stop()
@@ -136,7 +138,7 @@ export async function scout({ repo = ".", task, scope = [], limit = 5, signal,
   stop()
   const partial = gaps.size > 0
   const alternatives = !hits.length ? rank(suggestions, limit) : []
-  counts.matches = hits.length
+  counts.matches = Math.max(hits.length, sources.length)
   if (!sources.length) {
     if (partial) gaps.add("Incomplete scan without a match")
     else if (!counts.scanned) gaps.add("No eligible tracked text in scope")

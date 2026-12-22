@@ -1,4 +1,4 @@
-import { javascriptChoices } from "./candidates.mjs"
+import { javascriptChoices, localWindow } from "./candidates.mjs"
 import { citeBlock, sourceBlock, testBlocks, testBlockAt, pythonBlock } from "./blocks.mjs"
 import { createRequire } from "node:module"
 import { words } from "./search.mjs"
@@ -30,6 +30,10 @@ export function shortlist(query, collect) {
   if (query.exact || query.phrases.length) return
   const buckets = { source: [], test: [] }
   function consider(hit, result) {
+    if (collect && hit.kind === "source" && /\.(?:[cm]?[jt]sx?|py)$/.test(hit.path)) {
+      const rows = localWindow(hit, result.text.split("\n"), query)
+      if (rows.length) hit.candidates = [{ line: hit.line, role: hit.role ?? hit.basis }, ...rows]
+    }
     const bucket = buckets[hit.kind]
     if (!bucket || !/\.(?:[cm]?[jt]s|py)$/.test(hit.path)) return
     if (bucket.length === maxFiles && hit.score <= bucket.at(-1).hit.score) return
