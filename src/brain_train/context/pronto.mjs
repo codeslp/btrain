@@ -47,7 +47,10 @@ export function readExercise(value) {
     const { id, add, revisions: current } = fields(step, ["id", "add", "revisions"], "step")
     const added = names(add, "add")
     if (added.some(name => !results.has(name))) refuse("step adds an unknown result")
-    if (added.some(name => seen.has(name) || !seen.add(name))) refuse("step repeats a result")
+    for (const name of added) {
+      if (seen.has(name)) refuse("step repeats a result")
+      seen.add(name)
+    }
     return { id: text(id, "step"), add: added, revisions: revisions(current, "revisions") }
   })
   return { question: text(given.question, "question"), required, origins, results, steps }

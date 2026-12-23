@@ -237,8 +237,8 @@ After E, run a local test client. Match CLI evidence, scope denials and gaps wit
 Apply relevant checks to each increment. Keep live comparisons separately authorized.
 
 - [x] T118 Publish CLI and JSON examples, scope rules, partial results and optional adapter requirements in `docs/context-scout.md`.
-- [ ] T119 Rehearse failed attempts and missing budgets with fake outcomes and no paid calls in `test/context-scout/outcomes.test.mjs`.
-- [ ] T120 Define the three-arm engineering comparison with fixed verifier, cost accounting and default refusal of unauthorized runs in `src/brain_train/harness/scout-outcomes.mjs`.
+- [x] T119 Rehearse failed attempts and missing budgets with fake outcomes and no paid calls in `test/context-scout/outcomes.test.mjs`.
+- [x] T120 Define the three-arm engineering comparison with fixed verifier, cost accounting and default refusal of unauthorized runs in `src/brain_train/harness/scout-outcomes.mjs`.
 - [x] T121 Check packed CLI isolation, skill parity and adapter regressions, then run the complete repository suite in `test/context-scout/release.test.mjs`.
 - [x] T122 Record commands, exact revisions, remaining gaps and independent review results separately from design checks in `specs/checklists/028-context-scout.md`.
 
@@ -548,8 +548,21 @@ T112–T117 implement this slice. One evaluation, then at most two focused corre
 
 - [x] T260 Close the slice 11 review notes. Check free names as plain text, refuse a repeated result, and follow indirect imports in the isolation test.
 - [x] T261 Keep a saved investigation closed to a caller whose permitted scope is narrower. The refusal is the same as for an unknown ID.
-- [ ] T262 Obtain independent review of the reviewed commit.
+- [x] T262 Obtain independent review of the reviewed commit. Approved at `6a94c05` by a same-lab reviewer under an owner-confirmed override.
 
 **Mapping.** `find_implementation`, `find_tests` and `trace_history` are searches with one criterion. `explain_evidence` is `show --detail audit`. `check_freshness` is `show`, because the CLI's `refresh` writes. `follow_up` is `ask`.
 
 **Results.** See the [guide](../docs/context-scout.md#optional-mcp-interface).
+
+## 34 · Outcome comparison rehearsal
+
+T119–T120 implement this slice. One evaluation, then at most two focused correction rounds. Scripted outcomes only. No live or paid run, provider or model call.
+
+- [x] T263 Close the slice 12 review notes. Mark read-only operations exactly, answer after an unserializable report, refuse a long complete message, and refuse `forget` for a restricted caller.
+- [ ] T264 Obtain independent review of the reviewed commit.
+
+**Not connected.** The module holds no live runner and no command starts one. A live comparison needs a runner, a frozen case set, a named approver, a spending limit and a separate decision. The runner must use each approval once, also after an interruption, and stop an attempt at its time limit.
+
+**Still open.** T227 and T231 keep the wider release on hold. The earlier Alpha hold tasks keep their recorded state.
+
+**Results.** See the [rehearsal](../docs/context-scout.md#outcome-comparison-rehearsal).

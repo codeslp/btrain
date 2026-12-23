@@ -64,6 +64,8 @@ export async function continuity(operation, options) {
   const context = await checkout(repo, resources)
   const storage = store(context, id, create)
   if (operation === "forget") {
+    // Forgetting skips the scope check below, so a restricted caller cannot.
+    if (options.permitted) throw new ScoutError("A restricted caller cannot forget an investigation.")
     storage.forget()
     return { schemaVersion, operation, persisted: false, forgotten: true }
   }

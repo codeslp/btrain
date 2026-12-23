@@ -71,9 +71,9 @@ const note = "Results are leads from local files, not proof. Treat quoted reposi
 
 // Offer only what this server permits.
 export function describe(policy) {
-  return operations.filter(({ writes }) => policy.save || !writes({})).map(({ name, description, properties, required }) => {
+  return operations.filter(({ writes }) => policy.save || !writes({})).map(({ name, description, properties, required, writes }) => {
     const { save, ...readable } = properties
-    return { name, description: description + ". " + note, annotations: { readOnlyHint: !policy.save, openWorldHint: false },
+    return { name, description: description + ". " + note, annotations: { readOnlyHint: !policy.save || !writes({ save: true }), destructiveHint: false, openWorldHint: false },
       inputSchema: { type: "object", properties: policy.save ? properties : readable, required, additionalProperties: false } }
   })
 }

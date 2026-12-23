@@ -204,7 +204,7 @@ Each operation returns the CLI's JSON report. Some CLI options, such as `--profi
 - **Changed checkout.** If the folder is replaced or linked elsewhere, the server refuses each request.
 - **Cancellation.** A cancelled request gets no answer. Its save stops too, unless the save was already complete.
 
-The server uses standard input and output only. It opens no port, calls no provider or model, and runs no test. Requests run one at a time. It is tested with a local test client and MCP version 2025-06-18. No other client has been tested.
+The server uses standard input and output only. It opens no port, calls no provider or model, and runs no test. Requests run one at a time. The search time limit applies to each search. The two checkout checks around it have their own limit. It is tested with a local test client and MCP version 2025-06-18. No other client has been tested.
 
 ## Trace the impact of a change
 
@@ -1192,3 +1192,21 @@ The reader refuses a record that carries expected answers, private reports or an
 - A disconnected project sees the status as unconfirmed. Use ends at the approved offline expiry, or at once when none was approved.
 - A new version never replaces the adopted one without a new decision.
 - A reference to a Pronto record is shown only after its owner confirms it for that reader. It can be read, not run or refreshed.
+
+## Outcome comparison rehearsal
+
+Slice 13 defines how to compare engineering results for native tools, local context-scout, and context-scout with one provider. **No real comparison has run.** The numbers in the rehearsal are made up and show only that the rules work.
+
+```bash
+node src/brain_train/harness/scout-outcomes.mjs
+```
+
+- **Fixed plan.** The cases, tasks, base commits, provider, model, reviewer, tools, verifier and limits are set before the first attempt. The arms take turns to go first.
+- **Approval.** A run needs a named approver, a spending limit and an end time for that exact plan. Without them, nothing starts. A changed plan needs a new approval.
+- **Spending.** The added subscription cost counts first. An attempt starts only if its maximum charge still fits. An unknown charge counts as the maximum. The run stops if a charge is higher than the maximum.
+- **Success.** Only the fixed verifier decides. A failed, abstained, late or unverified attempt keeps its cost and never counts as a success.
+- **Report.** The report shows results, interventions, time, usage and subscription cost for each arm, and the cases each arm won or lost. With no success, the cost per success is undefined. A missing number makes the comparison incomplete.
+
+A wider pilot is suggested only for more verified results at no greater cost each, or a lower cost each with no fewer results, and no losses. The report approves nothing.
+
+This module starts no agent and calls no provider. It keeps no record of a used approval, so a restarted run could spend up to the limit again. A live comparison needs a separate decision and a runner that uses each approval once and stops an attempt at its time limit.
