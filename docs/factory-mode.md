@@ -77,6 +77,9 @@ a Slack channel. Add others with `--also <folder>,<folder>`.
 Slack does not notify you about an edit. When a new blocker stays for two
 updates, btrain mentions you once in the thread of the message.
 
+If btrain cannot read a project, the run or the record of the models, the message
+says so. It never calls work unblocked that it could not check.
+
 The update runs on this computer. If the time in the message is old, the
 computer was off or asleep, or Slack could not be reached. While no factory run
 is active, nobody tests the models that are out, so the message says when they

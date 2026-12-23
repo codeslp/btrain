@@ -5,6 +5,7 @@
 // model is used, and nothing in a project changes. Titles and texts of
 // sessions stay on this computer: only their number is shown.
 
+import { createHash } from "node:crypto"
 import { existsSync } from "node:fs"
 import fs from "node:fs/promises"
 import path from "node:path"
@@ -28,8 +29,10 @@ const LIVE_MS = 30 * MINUTE
 const PULL_DAYS = 7
 const LANE_DAYS = 14
 const OLD_CHECK_MS = 2 * HOUR
-// A blocker that leaves for less than this is the same blocker when it returns.
+// A blocker that is gone for less than this is the same blocker when it returns.
 const FORGET_MS = HOUR
+// Two updates with more time between them are not "in a row".
+const IN_A_ROW_MS = 15 * MINUTE
 const MAX_LINES = 8
 export const REFRESH_SECONDS = 300
 export const DASHBOARD_LABEL = "btrain.dashboard"
@@ -40,6 +43,8 @@ const dashboardFolder = (env) => path.join(btrainHome(env), "slack-dashboard")
 const say = (value, maxChars = 140) => prepareAgentText(value, { maxChars, singleLine: true })
 const name = (project) => say(path.basename(project), 60)
 const count = (number, noun) => `${number} ${noun}${number === 1 ? "" : "s"}`
+/** Tells two texts apart. Numbers in them can change with each update. */
+const mark = (value) => createHash("sha256").update(String(value ?? "").replace(/\d+/g, "#")).digest("hex").slice(0, 8)
 const title = (word) => word[0].toUpperCase() + word.slice(1)
 
 /** Projects that btrain knows, plus the ones with a Slack channel or named by the owner. */
@@ -57,12 +62,13 @@ export async function listProjects({ env, settings, also = [] }) {
 export function readChecks(rollup) {
   const latest = new Map()
   for (const check of rollup ?? []) {
-    const key = check.name ?? check.context
+    // Two workflows can have a check with the same name.
+    const key = JSON.stringify([check.workflowName ?? "", check.name ?? check.context])
     const at = check.startedAt ?? ""
-    if (!latest.has(key) || latest.get(key).at <= at) latest.set(key, { at, result: check.conclusion || check.state || "", open: check.status ? check.status !== "COMPLETED" : ["PENDING", "EXPECTED"].includes(check.state) })
+    if (!latest.has(key) || latest.get(key).at <= at) latest.set(key, { name: check.name ?? check.context, at, result: check.conclusion || check.state || "", open: check.status ? check.status !== "COMPLETED" : ["PENDING", "EXPECTED"].includes(check.state) })
   }
-  const names = (test) => [...latest].filter(([, check]) => test(check)).map(([key]) => key)
-  return { failed: names(({ open, result }) => !open && ["FAILURE", "ERROR", "TIMED_OUT", "STARTUP_FAILURE", "ACTION_REQUIRED"].includes(result)), pending: names(({ open }) => open) }
+  const names = (test) => [...latest].filter(([, check]) => test(check)).map(([, check]) => check.name)
+  return { failed: names(({ open, result }) => !open && ["FAILURE", "ERROR", "CANCELLED", "TIMED_OUT", "STARTUP_FAILURE", "ACTION_REQUIRED"].includes(result)), pending: names(({ open }) => open) }
 }
 
 /** Who must act next on a lane, and for what. */
@@ -76,13 +82,14 @@ async function nextStep(lane, project, run) {
 }
 
 export async function collectDashboard({ home, root, projects, now = Date.now(), run = runCommand, btrain = readBtrain, config = readProjectConfig }) {
-  const notes = []
+  // What could not be read. Its blockers are unknown, not gone.
+  const unread = []
   const [record, runDir, sessions] = await Promise.all([
-    readProviders(root).catch(() => { notes.push("the model providers"); return { providers: {} } }),
-    activeRun(root),
+    readProviders(root).catch(() => { unread.push({ source: "providers", label: "the model providers" }); return { providers: {} } }),
+    activeRun(root).catch(() => { unread.push({ source: "factory", label: "the factory run" }); return "" }),
     collectSessions({ home, since: now - LIVE_MS, notes: [] }),
   ])
-  const factory = runDir ? await readStatus(root, runDir, { now }).catch(() => { notes.push("the factory run"); return null }) : null
+  const factory = runDir ? await readStatus(root, runDir, { now }).catch(() => { unread.push({ source: "factory", label: "the factory run" }); return null }) : null
   const live = new Map()
   for (const { cwd } of sessions) {
     const project = await projectOf(cwd, run)
@@ -91,7 +98,7 @@ export async function collectDashboard({ home, root, projects, now = Date.now(),
   const read = await mapLimit(projects, async (project) => {
     const settings = await config(project).catch(() => null)
     const facts = await readProject(project, [], { offline: false, since: now, now, run, btrain, unsaved: false, fields: `${PULL_FIELDS},statusCheckRollup` })
-    if (facts.notes.length) notes.push(name(project))
+    if (facts.notes.length) unread.push({ source: project, label: name(project) })
     const isOld = ({ lastUpdated }) => now - Date.parse(lastUpdated) > LANE_DAYS * 24 * HOUR
     const lanes = await Promise.all(facts.lanes.filter((lane) => !isOld(lane)).map(async (lane) => {
       const { agent, step } = await nextStep(lane, project, run)
@@ -101,7 +108,7 @@ export async function collectDashboard({ home, root, projects, now = Date.now(),
       .map((pull) => ({ number: pull.number, ...readChecks(pull.statusCheckRollup) }))
     return { project, sessions: live.get(project) ?? 0, lanes, old: facts.lanes.filter(isOld).length, pulls }
   })
-  return { now, projects: read, providers: record.providers, factory, notes }
+  return { now, projects: read, providers: record.providers, factory, unread }
 }
 
 const clock = (at, timeZone) => new Date(at).toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZone }).replace(/\s/g, " ")
@@ -109,11 +116,11 @@ const clock = (at, timeZone) => new Date(at).toLocaleString("en-US", { month: "s
 /** Blocked means that it cannot move without the owner or a change outside. */
 export function findBlockers({ now, projects, providers, factory }, { timeZone } = {}) {
   const found = []
-  if (factory?.silent) found.push({ key: "factory:silent", text: "*Factory run*: it stopped responding. Reply `recover` in its thread." })
-  else if (factory?.status === "running" && factory.blocked) found.push({ key: "factory:blocked", text: `*Factory run*: nothing new starts. ${say(factory.blocked)}` })
-  else if (factory?.status === "paused") found.push({ key: "factory:paused", text: `*Factory run*: paused. ${say(factory.reason)}` })
-  for (const feature of factory?.features ?? []) {
-    if (feature.state === "parked") found.push({ key: `question:${factory.run}:${feature.id}`, text: `*Question* on ${say(feature.repo)} ${say(feature.id)}: ${say(feature.parked?.question, 240)}` })
+  if (factory?.silent) found.push({ source: "factory", key: "factory:silent", text: "*Factory run*: it stopped responding. Reply `recover` in its thread." })
+  else if (factory?.status === "running" && factory.blocked) found.push({ source: "factory", key: `factory:blocked:${mark(factory.blocked)}`, text: `*Factory run*: nothing new starts. ${say(factory.blocked)}` })
+  else if (factory?.status === "paused") found.push({ source: "factory", key: "factory:paused", text: `*Factory run*: paused. ${say(factory.reason)}` })
+  for (const feature of factory?.status === "ended" ? [] : factory?.features ?? []) {
+    if (feature.state === "parked") found.push({ source: "factory", key: `question:${factory.run}:${feature.id}:${mark(feature.parked?.question)}`, text: `*Question* on ${say(feature.repo)} ${say(feature.id)}: ${say(feature.parked?.question, 240)}` })
   }
   for (const [provider, entry] of Object.entries(providers)) {
     if (entry.status !== "out") continue
@@ -121,18 +128,18 @@ export function findBlockers({ now, projects, providers, factory }, { timeZone }
     const back = entry.resetAt ? `, ${entry.resetAt > now ? "back by" : "was due back"} ${clock(entry.resetAt, timeZone)}` : ""
     const checked = now - entry.observedAt > OLD_CHECK_MS ? ` (last checked ${clock(entry.observedAt, timeZone)})` : ""
     const waits = held.length ? ` Waiting for it: ${held.map(([project, ids]) => `${project} ${ids.length === 1 ? "lane" : "lanes"} ${ids.join(", ")}`).join("; ")}.` : ""
-    found.push({ key: `provider:${provider}`, text: `*${title(say(provider))} is out*: ${REASONS[entry.reason] ?? "it does not work"}${back}${checked}.${waits}` })
+    found.push({ source: "providers", key: `provider:${provider}`, text: `*${title(say(provider))} is out*: ${REASONS[entry.reason] ?? "it does not work"}${back}${checked}.${waits}` })
   }
   for (const { project, pulls } of projects) {
     for (const { number, failed } of pulls) {
-      if (failed.length) found.push({ key: `checks:${project}:${number}`, text: `*${name(project)}* pull request ${number}: ${count(failed.length, "check")} failed (${failed.slice(0, 3).map((check) => say(check, 40)).join(", ")}${failed.length > 3 ? ", …" : ""})` })
+      if (failed.length) found.push({ source: project, key: `checks:${project}:${number}`, text: `*${name(project)}* pull request ${number}: ${count(failed.length, "check")} failed (${failed.slice(0, 3).map((check) => say(check, 40)).join(", ")}${failed.length > 3 ? ", …" : ""})` })
     }
   }
   return found
 }
 
 export function renderDashboard(facts, { timeZone } = {}) {
-  const { now, projects, providers, factory, notes } = facts
+  const { now, projects, providers, factory, unread } = facts
   const isOut = (provider) => providers[provider]?.status === "out"
   const running = []
   const waiting = []
@@ -146,6 +153,8 @@ export function renderDashboard(facts, { timeZone } = {}) {
   }
   const ready = (factory?.features ?? []).filter(({ state }) => state === "ready").length
   if (ready) waiting.push(`*Factory run*: ${count(ready, "finished feature")} for you to look at`)
+  const open = factory?.status === "ended" ? factory.features.filter(({ state }) => state === "parked").length : 0
+  if (open) waiting.push(`*Factory run*: ended with ${count(open, "open question")}`)
   const quiet = []
   const old = []
   for (const { project, sessions, lanes, old: untouched, pulls } of projects) {
@@ -169,25 +178,34 @@ export function renderDashboard(facts, { timeZone } = {}) {
   const blockers = findBlockers(facts, { timeZone }).map(({ text }) => text)
   return capMessage([
     `*btrain dashboard* · updated ${clock(now, timeZone)}`,
-    section(blockers.length ? ":red_circle:" : ":white_check_mark:", blockers.length ? `Blocked (${blockers.length})` : "Blocked:", blockers, "nothing"),
+    section(blockers.length ? ":red_circle:" : unread.length ? ":warning:" : ":white_check_mark:", blockers.length ? `Blocked (${blockers.length})` : "Blocked:", blockers, unread.length ? "nothing found, but the check is not complete" : "nothing")
+      + (unread.length ? `\n:warning: Could not read all of: ${[...new Set(unread.map(({ label }) => label))].join(", ")}` : ""),
     section(":large_green_circle:", running.length ? "Running" : "Running:", running, "nothing"),
     waiting.length ? section(":white_circle:", "Waiting", waiting, "") : "",
-    [old.length ? `_Lanes with no change in ${LANE_DAYS} days: ${old.join(", ")}_` : "", quiet.length ? `_Quiet: ${quiet.join(", ")}_` : "", notes.length ? `_Could not read all of: ${[...new Set(notes)].join(", ")}_` : ""].filter(Boolean).join("\n"),
+    [old.length ? `_Lanes with no change in ${LANE_DAYS} days: ${old.join(", ")}_` : "", quiet.length ? `_Quiet: ${quiet.join(", ")}_` : ""].filter(Boolean).join("\n"),
   ].filter(Boolean).join("\n\n"))
 }
 
 /**
  * Which blockers to announce. A blocker must be there twice in a row, because a
- * failed check is often run again at once.
+ * failed check is often run again at once. It is new again only after btrain
+ * saw that it was gone. A sleeping computer or an unread source proves nothing.
  */
-export function nextAlerts(seen, blockers, now) {
-  const next = Object.fromEntries(Object.entries(seen).filter(([, entry]) => now - entry.last < FORGET_MS).map(([key, entry]) => [key, { ...entry, times: 0 }]))
+export function nextAlerts(seen, blockers, now, unread = []) {
+  const next = {}
   const alerts = []
-  for (const { key, text } of blockers) {
-    const times = (seen[key]?.times ?? 0) + 1
-    const told = next[key]?.told ?? false
+  const present = new Set(blockers.map(({ key }) => key))
+  for (const [key, entry] of Object.entries(seen)) {
+    if (present.has(key)) continue
+    const gone = unread.some(({ source }) => source === entry.source) ? entry.gone : entry.gone ?? now
+    if (gone === null || now - gone < FORGET_MS) next[key] = { ...entry, times: 0, gone }
+  }
+  for (const { source, key, text } of blockers) {
+    const last = seen[key]
+    const times = last && now - last.last <= IN_A_ROW_MS ? last.times + 1 : 1
+    const told = last?.told ?? false
     if (times > 1 && !told) alerts.push({ key, text })
-    next[key] = { last: now, times, told }
+    next[key] = { source, last: now, times, told, gone: null }
   }
   return { seen: next, alerts }
 }
@@ -201,6 +219,7 @@ export async function publishDashboard(facts, { file, channel, token, operator, 
   await fs.mkdir(path.dirname(file), { recursive: true, mode: 0o700 })
   return withFileLock(`${file}.lock`, async () => {
     let state = await readJsonOr(file, null)
+    if (!state?.ts || !state.seen) state = null
     const save = () => writeJsonAtomic(file, state)
     if (state) {
       const result = await updateMessage({ ...slack, ts: state.ts, text })
@@ -210,14 +229,15 @@ export async function publishDashboard(facts, { file, channel, token, operator, 
     if (!state) {
       const { ts } = must(await postMessage({ ...slack, text })).body
       // The new message shows these blockers, so they need no reply.
-      state = { ts, pinned: false, seen: Object.fromEntries(blockers.map(({ key }) => [key, { last: facts.now, times: 1, told: true }])) }
+      state = { ts, pinned: false, seen: Object.fromEntries(blockers.map(({ source, key }) => [key, { source, last: facts.now, times: 1, told: true, gone: null }])) }
       await save()
     }
     if (!state.pinned) {
       const pin = await addPin({ ...slack, timestamp: state.ts })
       state.pinned = pin.ok || pin.error === "already_pinned"
+      state.pinError = state.pinned ? "" : pin.error
     }
-    const { seen, alerts } = nextAlerts(state.seen, blockers, facts.now)
+    const { seen, alerts } = nextAlerts(state.seen, blockers, facts.now, facts.unread)
     state.seen = seen
     await save()
     for (const { key, text: blocker } of alerts) {
@@ -225,31 +245,33 @@ export async function publishDashboard(facts, { file, channel, token, operator, 
       seen[key].told = true
       await save()
     }
-    return { ts: state.ts, pinned: state.pinned, alerts: alerts.length }
+    return { ts: state.ts, pinned: state.pinned, pinError: state.pinError, alerts: alerts.length }
   })
 }
 
-export async function runDashboard(root, options, { env }) {
-  const list = (value) => (typeof value === "string" ? value.split(",").map((item) => item.trim()).filter(Boolean) : [])
+export async function runDashboard(root, options, { env, publish = publishDashboard, install = installEntry, pin = pinRuntime }) {
   if (options.remove) { await removeEntry(DASHBOARD_LABEL); return "The dashboard is no longer refreshed. Its message stays in Slack." }
-  const channel = typeof options.channel === "string" ? options.channel : ""
-  if ((options.post || options.install) && !/^[CG][A-Z0-9]+$/.test(channel)) throw new Error("Use --channel <Slack channel ID>.")
-  if (options.install) {
-    const folder = dashboardFolder(env)
-    await fs.mkdir(folder, { recursive: true, mode: 0o700 })
-    const cli = await pinRuntime(folder)
-    const also = list(options.also).map((project) => path.resolve(project))
-    await installEntry({
-      label: DASHBOARD_LABEL, env: launchEnv(root, env), log: logFor(DASHBOARD_LABEL), interval: REFRESH_SECONDS,
-      args: [process.execPath, cli, "factory", "dashboard", "--post", "--channel", channel, ...also.length ? ["--also", also.join(",")] : []],
-    })
-    return `The dashboard is refreshed every ${REFRESH_SECONDS / 60} minutes. To stop it: btrain factory dashboard --remove`
-  }
+  const also = typeof options.also === "string" ? options.also.split(",").map((item) => path.resolve(item.trim())) : []
+  for (const project of also) if (!existsSync(path.join(project, ".btrain", "project.toml"))) throw new Error(`${project} does not use btrain. Separate folders with a comma.`)
   const credentials = await loadSlackCredentials({ env })
-  const projects = await listProjects({ env, settings: credentials.settings, also: list(options.also) })
-  const facts = await collectDashboard({ home: env.HOME, root, projects })
-  if (!options.post) return renderDashboard(facts)
-  if (!credentials.token) throw new Error("btrain has no Slack token. Run: btrain slack setup")
-  const { alerts } = await publishDashboard(facts, { file: path.join(dashboardFolder(env), `${channel}.json`), channel, token: credentials.token, operator: operatorId(credentials.settings) })
-  return `Updated the dashboard${alerts ? ` and announced ${count(alerts, "new blocker")}` : ""}.`
+  const { channel } = options
+  const operator = operatorId(credentials.settings)
+  if (options.post || options.install) {
+    if (!/^[CG][A-Z0-9]+$/.test(channel ?? "")) throw new Error("Use --channel <Slack channel ID>.")
+    if (!credentials.token) throw new Error("btrain has no Slack token that it can use. Run: btrain slack setup")
+    if (!operator) throw new Error("btrain does not know whom to mention. Run: btrain slack setup")
+  }
+  const facts = await collectDashboard({ home: env.HOME, root, projects: await listProjects({ env, settings: credentials.settings, also }) })
+  if (!options.post && !options.install) return renderDashboard(facts)
+  const folder = dashboardFolder(env)
+  const { alerts, pinned, pinError } = await publish(facts, { file: path.join(folder, `${channel}.json`), channel, token: credentials.token, operator })
+  const done = `Updated the dashboard${alerts ? ` and announced ${count(alerts, "new blocker")}` : ""}.${pinned ? "" : ` Slack did not pin it: ${pinError}.`}`
+  if (!options.install) return done
+  // The first update worked, so the job can do the same.
+  const cli = await pin(folder)
+  await install({
+    label: DASHBOARD_LABEL, env: { ...launchEnv(root, env), ...env.BRAIN_TRAIN_HOME ? { BRAIN_TRAIN_HOME: env.BRAIN_TRAIN_HOME } : {} }, log: logFor(DASHBOARD_LABEL), interval: REFRESH_SECONDS,
+    args: [process.execPath, cli, "factory", "dashboard", "--post", "--channel", channel, ...also.length ? ["--also", also.join(",")] : []],
+  })
+  return `${done} It is refreshed every ${REFRESH_SECONDS / 60} minutes. To stop it: btrain factory dashboard --remove`
 }
