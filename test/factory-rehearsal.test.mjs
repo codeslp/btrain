@@ -1,0 +1,188 @@
+// Spec 029, the rehearsal checks in the plan that need no real provider.
+// Checks 2, 3 and 7 are in factory-tick.test.mjs. Checks 1 and 12 use real
+// runners and are recorded in docs/factory-mode.md.
+import { describe, it } from "node:test"
+import assert from "node:assert/strict"
+import fs from "node:fs/promises"
+import path from "node:path"
+import { clonePaths } from "../src/brain_train/factory/clone.mjs"
+import { isCombining, readCombined, runCombined } from "../src/brain_train/factory/combined.mjs"
+import { hiddenPath } from "../src/brain_train/factory/hidden.mjs"
+import { installEntry, isLoaded, labelFor, removeEntry } from "../src/brain_train/factory/launchd.mjs"
+import { readProviders, reportSuccess } from "../src/brain_train/factory/providers.mjs"
+import { recoverRun } from "../src/brain_train/factory/run.mjs"
+import { active, BUILD } from "./helpers/factory-active.mjs"
+import { git } from "./helpers/factory-run.mjs"
+
+const HOUR = 3_600_000
+const later = (ms) => () => Date.now() + ms
+const feature = (id, extra = "") => `[[features]]
+id = "${id}"
+repo = "app"
+goal = "Goal ${id}"
+files = ["src/${id}"]
+exclude = []
+acceptance = ["It works"]
+slices = ["Only slice"]
+${extra}`
+const OWN = 'const mine = "src/" + /src\\/(\\w+)/.exec(prompt)[1];'
+const apiError = (result, status) => `console.log(JSON.stringify({ type: "result", is_error: true, terminal_reason: "api_error", api_error_status: ${status}, result: ${JSON.stringify(result)} })); process.exit(1)`
+async function finish(run, rounds = 14) {
+  for (let i = 0; i < rounds; i += 1) { await run.tick(); await run.work() }
+  return run.ledger()
+}
+const chicago = (ms, options) => new Intl.DateTimeFormat("en-US", { timeZone: "America/Chicago", ...options }).format(ms)
+
+describe("rehearsal", { concurrency: 4 }, () => {
+  const reset = Math.ceil((Date.now() + 3 * 24 * HOUR) / HOUR) * HOUR
+  const soon = Math.ceil((Date.now() + 2 * HOUR) / HOUR) * HOUR
+  const at = (ms) => chicago(ms, { hour: "numeric" }).replace(" ", "").toLowerCase()
+  for (const [name, message, expected] of [
+    ["weekly limit with a date", `You've hit your weekly limit · resets ${chicago(reset, { month: "short", day: "numeric" })} at ${at(reset)} (America/Chicago)`, reset],
+    ["weekly limit with a time", `You've hit your weekly limit · resets ${at(soon)} (America/Chicago)`, soon],
+    ["session limit", `You've hit your session limit · resets ${at(soon)} (America/Chicago)`, soon],
+  ]) {
+    it(`4: starts nothing before a ${name} ends, then continues`, async (t) => {
+      const run = await active(t, { builder: `if (!fs.existsSync(process.env.HOME + "/hit")) { fs.writeFileSync(process.env.HOME + "/hit", ""); ${apiError(message, 429)} } else { ${BUILD} }` })
+      await run.tick()
+      await run.work()
+      await run.tick()
+      const { providers: { claude } } = await readProviders(run.root)
+      assert.equal(claude.resetAt, expected)
+      assert.ok(claude.nextCheckAt <= Date.now() + HOUR)
+      for (const ms of [5 * 60_000, HOUR / 2]) await run.tick({ now: later(ms) })
+      assert.deepEqual(run.asked, [])
+      await reportSuccess(run.root, "claude", { now: Date.now(), startedAt: Date.now() })
+      const { features: { one }, jobs } = await finish(run)
+      assert.equal(one.state, "ready")
+      assert.equal(Object.values(jobs).filter((job) => job.outcome === "failed").length, 1)
+    })
+  }
+
+  it("5: tests a lost connection with one request, not with every job", async (t) => {
+    const run = await active(t, { features: ["one", "two", "three"].map((id) => feature(id)).join("\n"), builder: apiError("API Error: Unable to connect to API: certificate has expired", null) })
+    await run.tick()
+    assert.equal(run.asked.length, 2)
+    await run.work()
+    await run.tick()
+    assert.equal((await readProviders(run.root)).providers.claude.reason, "connection")
+    assert.deepEqual(run.asked, [])
+    await run.tick({ now: later(2 * 60_000) })
+    await run.tick({ now: later(3 * 60_000) })
+    assert.deepEqual(run.asked.map((args) => args[0]), ["probe"])
+    assert.ok(Object.values((await run.ledger()).features).every((entry) => entry.retries === 0))
+  })
+
+  it("6: reviews with the same lab in the same pass when the others are out, and lists the debt", async (t) => {
+    const limit = 'console.log(JSON.stringify({ type: "turn.failed", error: { message: "You\\u2019ve hit your usage limit." } })); process.exit(1)'
+    const run = await active(t, { features: feature("one"), builder: `${OWN} commit(mine + "/a.txt", "x"); finish()`, review: `if (me === "codex-reviewer") { ${limit} } else approve()` })
+    const { features: { one }, debt } = await finish(run, 6)
+    assert.equal(one.state, "ready")
+    assert.equal(debt.length, 1)
+    assert.match(await fs.readFile(path.join(run.root, "report.md"), "utf8"), /Not yet checked by another lab[\s\S]*Approved only by the builder's own lab\n- one/)
+    const text = await fs.readFile(path.join(run.runDir, "features", "one", "pull-request.md"), "utf8")
+    assert.match(text, /Same lab as the builder/)
+    // Codex returns and approves the exact commit.
+    const codex = path.join(run.bin, "codex")
+    await fs.writeFile(codex, (await fs.readFile(codex, "utf8")).replace('if (me === "codex-reviewer")', "if (false)"))
+    await reportSuccess(run.root, "codex", { now: Date.now(), startedAt: Date.now() })
+    const after = await finish(run, 3)
+    assert.equal(after.debt[0].paidBy, "codex-reviewer", JSON.stringify(after.jobs))
+    assert.deepEqual((await fs.readdir(path.join(run.runDir, "clones"))), ["app"])
+  })
+
+  it("repairs work in which another lab later finds a problem", async (t) => {
+    const limit = 'console.log(JSON.stringify({ type: "turn.failed", error: { message: "You\\u2019ve hit your usage limit." } })); process.exit(1)'
+    const run = await active(t, { features: feature("one"), builder: `fs.appendFileSync(process.env.HOME + "/prompts", prompt); ${OWN} commit(mine + "/a.txt", prompt.includes("It leaks") ? "sealed" : "x"); finish()`,
+      review: `const home = process.env.HOME; if (me === "codex-reviewer" && !fs.existsSync(home + "/back")) { ${limit} } else if (me === "codex-reviewer" && git("show", "HEAD:src/one/a.txt") !== "sealed") askChanges("It leaks"); else approve()` })
+    await finish(run, 6)
+    await fs.writeFile(path.join(run.root, "back"), "")
+    await reportSuccess(run.root, "codex", { now: Date.now(), startedAt: Date.now() })
+    const { features: { one }, debt } = await finish(run, 8)
+    assert.deepEqual([one.state, debt[0].finding, one.verdict.reviewer], ["ready", "It leaks", "codex-reviewer"])
+  })
+
+  it("8: parks a feature that needs a refused command while another one finishes", async (t) => {
+    const run = await active(t, { features: feature("one") + feature("two"), builder: `${OWN} if (mine === "src/one") { finish({}, { permission_denials: [{ tool_name: "Bash", tool_input: { command: "npx vercel deploy" } }] }); process.exit(0) } commit(mine + "/a.txt", "x"); finish()` })
+    const { features, refused } = await finish(run, 8)
+    assert.deepEqual([features.one.state, features.one.parked.reason, features.two.state], ["parked", "denied", "ready"])
+    assert.ok(refused.length)
+    assert.match(await fs.readFile(path.join(run.root, "report.md"), "utf8"), /Refused commands\n- one: `Bash: npx vercel deploy`/)
+  })
+
+  it("10: keeps a feature's files when its btrain lane is long released", async (t) => {
+    const run = await active(t, { features: feature("one") })
+    run.env.X = "1"
+    const { reservations } = await import("../src/brain_train/factory/ledger.mjs")
+    const { listLocks } = await import("../src/brain_train/core.mjs")
+    await fs.writeFile(path.join(run.bin, "claude"), (await fs.readFile(path.join(run.bin, "claude"), "utf8")).replace(BUILD, 'commit("src/one/a.txt", "x"); finish()'))
+    const state = await finish(run, 6)
+    assert.equal(state.features.one.state, "ready")
+    assert.deepEqual(await listLocks(clonePaths(run.runDir, "app").main), [])
+    assert.deepEqual(reservations(state).map((entry) => entry.files), [["src/one"]])
+  })
+
+  it("11: restores an unloaded tick, and does nothing else", { skip: process.platform !== "darwin" || !process.env.BTRAIN_TEST_LAUNCHD }, async (t) => {
+    const run = await active(t)
+    const label = labelFor(run.root)
+    t.after(() => removeEntry(label))
+    // It only writes a file, so no factory work can start.
+    await fs.writeFile(path.join(run.root, "stand-in.mjs"), `import fs from "node:fs"; fs.appendFileSync(${JSON.stringify(path.join(run.root, "beats"))}, process.argv.slice(2).join(" ") + "\\n")`)
+    await fs.writeFile(path.join(run.root, "schedule.json"), JSON.stringify({ cli: path.join(run.root, "stand-in.mjs"), env: { PATH: process.env.PATH, HOME: run.root } }))
+    assert.equal(await isLoaded(label), false)
+    assert.match(await recoverRun(run.root), /restarted/)
+    assert.equal(await isLoaded(label), true)
+    for (let i = 0; i < 100 && !await fs.access(path.join(run.root, "beats")).then(() => true, () => false); i += 1) await new Promise((resolve) => setTimeout(resolve, 100))
+    assert.equal(await fs.readFile(path.join(run.root, "beats"), "utf8"), "factory tick\n")
+    await fs.writeFile(path.join(run.root, "heartbeat.json"), JSON.stringify({ at: new Date().toISOString() }))
+    assert.match(await recoverRun(run.root), /is working/)
+    await removeEntry(label)
+    assert.equal(await isLoaded(label), false)
+    void installEntry
+  })
+
+  it("runs hidden scenarios without showing them, and tells the builder only the behavior", async (t) => {
+    const run = await active(t, { hidden: true, features: feature("one", 'hidden = "h.json"'), review: "fs.appendFileSync(process.env.HOME + '/prompts', prompt + btrain('handoff')); approve()",
+      builder: `fs.appendFileSync(process.env.HOME + "/prompts", prompt); ${OWN} commit(mine + "/a.txt", prompt.includes("Says hello") ? "hello" : "x"); finish()` })
+    const file = hiddenPath(run.runDir, "one")
+    await fs.mkdir(path.dirname(file), { recursive: true })
+    await fs.writeFile(file, JSON.stringify({ scenarios: [{ behavior: "Says hello", command: ["node", "secret-test.mjs"], files: { "secret-test.mjs": 'import fs from "node:fs"; console.log("TOP-SECRET"); process.exit(fs.readFileSync("src/one/a.txt", "utf8") === "hello" ? 0 : 1)' } }] }))
+    const { features: { one }, jobs } = await finish(run, 12)
+    assert.equal(one.state, "ready", JSON.stringify(jobs))
+    assert.equal(Object.values(jobs).filter((job) => job.kind === "hidden").length, 2)
+    const prompts = await fs.readFile(path.join(run.root, "prompts"), "utf8")
+    assert.match(prompts, /Says hello/)
+    assert.doesNotMatch(prompts, /secret-test|TOP-SECRET|h\.json/)
+    assert.match(await fs.readFile(path.join(run.runDir, "features", "one", "pull-request.md"), "utf8"), /Hidden scenarios\n- All passed/)
+    assert.doesNotMatch(git(path.join(clonePaths(run.runDir, "app").features, "one"), "log", "--name-only"), /secret-test/)
+  })
+
+  it("reports which finished features conflict, and changes no branch", async (t) => {
+    const run = await active(t, { features: feature("one") + feature("two"), builder: `${OWN} commit(mine + "/a.txt", "x"); finish()` })
+    const state = await finish(run, 9)
+    assert.ok(Object.values(state.features).every((entry) => entry.state === "ready"))
+    const asked = run.asked.length ? run.asked : (await run.tick(), run.asked)
+    const args = asked.find(([name]) => name === "combine")
+    assert.ok(args, JSON.stringify(asked))
+    const main = clonePaths(run.runDir, "app").main
+    const branches = git(main, "for-each-ref", "refs/heads")
+    const found = await runCombined(run.runDir, { state, charter: run.charter, repo: "app", job: args.at(-1), env: run.env })
+    assert.deepEqual([found.conflicts, found.passed], [[], true])
+    run.asked.length = 0
+    await run.tick()
+    assert.deepEqual([run.asked, await isCombining(run.runDir)], [[], false])
+    // The same file in both branches conflicts.
+    const other = git(main, "commit-tree", `${state.features.one.head}^{tree}`, "-p", run.base, "-m", "x")
+    const tree = path.join(run.root, "scratch")
+    git(main, "worktree", "add", "-q", "--detach", tree, other)
+    await fs.writeFile(path.join(tree, "src", "one", "a.txt"), "different")
+    git(tree, "commit", "-qam", "different")
+    state.features.two.head = git(tree, "rev-parse", "HEAD")
+    const conflict = await runCombined(run.runDir, { state, charter: run.charter, repo: "app", job: "combined-app-2", env: run.env })
+    assert.deepEqual(conflict.conflicts, [{ feature: "two", files: ["src/one/a.txt"] }])
+    assert.equal(git(main, "for-each-ref", "refs/heads"), branches)
+    assert.deepEqual((await readCombined(run.runDir, "app")).conflicts.length, 1)
+    await run.tick()
+    assert.match(await fs.readFile(path.join(run.root, "report.md"), "utf8"), /two conflicts in src\/one\/a\.txt/)
+  })
+})

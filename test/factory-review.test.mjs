@@ -43,7 +43,7 @@ async function checked(t, options) {
   return run
 }
 
-describe("a review", () => {
+describe("a review", { concurrency: 4 }, () => {
   it("goes to another lab first, and its approval starts the next slice", async (t) => {
     const run = await checked(t, { review: "require('fs').writeFileSync(process.env.HOME + '/seen', btrain('handoff') + JSON.stringify(process.env)); approve()" })
     const home = path.join(run.root, "home")
@@ -200,7 +200,7 @@ describe("a review", () => {
   })
 })
 
-describe("a review that was cut off", () => {
+describe("a review that was cut off", { concurrency: 4 }, () => {
   // Kill a real wrapper, then let the next job continue.
   async function killedAt(run, condition) {
     const job = await run.plan("review", await choose(run))
@@ -238,7 +238,7 @@ if (!fs.existsSync(mark)) { btrain("handoff"); fs.writeFileSync(mark, ""); setIn
   })
 })
 
-describe("the rules around a review", () => {
+describe("the rules around a review", { concurrency: 4 }, () => {
   it("refuses a reviewer that cannot record a verdict", async (t) => {
     const run = await factoryRun(t)
     const repo = { ...run.charter.repos.app, reviewers: ["cursor-reviewer"] }

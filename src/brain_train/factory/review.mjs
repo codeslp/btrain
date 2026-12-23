@@ -174,7 +174,7 @@ export async function runReview(context) {
   }
 
   const task = `Factory ${path.basename(runDir)} ${feature.id} slice ${job.slice}`
-  const findLane = async () => (await checkHandoff(tree, {})).lanes.find((lane) => lane.task === task)
+  const findLanes = async () => (await checkHandoff(tree, {})).lanes.filter((lane) => lane.task === task)
   const readVerdict = async (lane, since) => verdictOn(await readWorkflowEvents(tree, config, lane), { head: job.head, reviewers: repo.reviewers, since })
   const accept = (lane, { reviewer, tier, decision, reason, summary }, extra) => ({
     event: { type: "verdict-recorded", job: job.job, feature: feature.id, head: job.head, reviewer, tier, lane, decision, ...extra }, reason, summary,
@@ -182,21 +182,26 @@ export async function runReview(context) {
   })
 
   // An earlier attempt can have stopped after any of these steps.
-  let lane = await findLane()
+  const lanes = await findLanes()
   const earlier = Object.values(ledger.jobs).filter((past) => past.kind === "review" && past.feature === feature.id && past.slice === job.slice && past.job !== job.job)
-  if (lane && !earlier.length) throw new Error(`Lane ${lane._laneId} already has this slice, but no review was started. Something other than the factory made it.`)
+  if (lanes.length && !earlier.length) throw new Error(`Lane ${lanes[0]._laneId} already has this slice, but no review was started. Something other than the factory made it.`)
   // Only the last attempt can have a verdict that nobody has read. It counts
   // only if that attempt started the reviewer's program.
   const past = earlier.at(-1)
-  if (lane && past?.outcome === "failed" && past.head === job.head) {
-    const verdict = await readVerdict(lane._laneId, past.plannedAt)
+  if (past?.outcome === "failed" && past.head === job.head) {
     const ran = await Promise.all((await listAttempts(jobDir(runDir, past.job))).map((attempt) => readText(path.join(attempt, "name"))))
-    if (verdict && ran.includes(runnerExecutable(runnerValueOf(config, verdict.reviewer)))) return accept(lane._laneId, verdict, { recoveredFrom: past.job })
+    for (const { _laneId } of lanes) {
+      const verdict = await readVerdict(_laneId, past.plannedAt)
+      if (verdict && ran.includes(runnerExecutable(runnerValueOf(config, verdict.reviewer)))) return accept(_laneId, verdict, { recoveredFrom: past.job })
+    }
   }
   const { claim, submit } = await describeSlice({ ...context, tree })
+  // An approval closed the slice's lane. A repair after that needs a new claim.
+  const isOpen = ({ status }) => status !== "resolved"
+  let lane = lanes.find(isOpen)
   if (!lane) {
     await btrain("handoff", "claim", "--task", task, "--owner", repo.builder, "--reviewer", job.reviewer, ...claim)
-    lane = await findLane()
+    lane = (await findLanes()).find(isOpen)
   }
   const id = lane._laneId
   // btrain does not repeat a review request that ended without a verdict, and

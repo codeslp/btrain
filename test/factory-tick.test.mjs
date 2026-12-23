@@ -7,47 +7,13 @@ import fs from "node:fs/promises"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
 import { clonePaths } from "../src/brain_train/factory/clone.mjs"
-import { appendEvent, readLedger } from "../src/brain_train/factory/ledger.mjs"
 import { isAlive } from "../src/brain_train/factory/process.mjs"
 import { readProviders, reportFailure } from "../src/brain_train/factory/providers.mjs"
 import { decideFeature, pauseRun, resumeRun, stopRun } from "../src/brain_train/factory/run.mjs"
-import { runTick } from "../src/brain_train/factory/tick.mjs"
-import { runJob } from "../src/brain_train/factory/worker.mjs"
-import { factoryRun, git } from "./helpers/factory-run.mjs"
+import { active, BUILD, exists, realWorker, SLOW, until } from "./helpers/factory-active.mjs"
+import { git } from "./helpers/factory-run.mjs"
 
 const CLI = fileURLToPath(new URL("../src/brain_train/cli.mjs", import.meta.url))
-const OWNER = { ".btrain/project.toml": '[agents.runners]\n"claude" = "claude -p"\n"codex-reviewer" = "codex -m x"\n' }
-const BOTH = ["codex-reviewer", "claude-reviewer"]
-const BUILD = 'commit("src/" + Date.now() + ".txt", prompt); finish()'
-const SLOW = 'fs.writeFileSync("src/draft.txt", "half"); fs.appendFileSync(process.env.HOME + "/started", "x"); setInterval(() => {}, 1000)'
-
-async function active(t, options = {}) {
-  const run = await factoryRun(t, { builder: BUILD, reviewers: BOTH, files: OWNER, review: "approve()", hidden: false, ...options })
-  const root = path.dirname(path.dirname(run.runDir))
-  await fs.writeFile(path.join(root, "active.json"), JSON.stringify({ run: "r1" }))
-  run.env = { ...run.env, HOME: root }
-  const asked = []
-  const launch = (_, args) => { asked.push(args) }
-  const tick = (extra = {}) => runTick(root, { env: run.env, launch, free: async () => Infinity, ...extra })
-  const work = async () => {
-    for (const args of asked.splice(0)) if (args[0] === "work") await runJob(run.runDir, args[4], { env: run.env })
-  }
-  t.after(async () => { for (const pid of run.pids ?? []) try { process.kill(-pid, "SIGKILL") } catch { /* It ended. */ } })
-  return { ...run, root, asked, launch, tick, work, ledger: () => readLedger(run.runDir) }
-}
-const until = async (test, what) => {
-  for (let i = 0; i < 600; i += 1) { if (await test()) return; await new Promise((resolve) => setTimeout(resolve, 50)) }
-  throw new Error(`Waited too long for ${what}.`)
-}
-const exists = (file) => fs.access(file).then(() => true, () => false)
-/** Start a real detached worker, as launchd's tick does. */
-function realWorker(run, job) {
-  const worker = new URL("../src/brain_train/factory/worker.mjs", import.meta.url).href
-  const child = spawn(process.execPath, ["-e", `import(${JSON.stringify(worker)}).then((m) => m.runJob(${JSON.stringify(run.runDir)}, ${JSON.stringify(job)}))`], { env: run.env, stdio: "ignore", detached: true })
-  ;(run.pids ??= []).push(child.pid)
-  return child
-}
-
 describe("the tick", { concurrency: 4 }, () => {
   it("takes a feature from the queue to the owner, and writes the page and the pull request text", async (t) => {
     const run = await active(t)

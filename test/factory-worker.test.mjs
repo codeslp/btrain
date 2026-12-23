@@ -22,7 +22,7 @@ const work = async (run, kind, extra) => {
   return { ...result, job, state: (await readLedger(run.runDir)).features.one }
 }
 
-describe("a job", () => {
+describe("a job", { concurrency: 4 }, () => {
   it("runs once, however many wrappers start", async (t) => {
     const run = await factoryRun(t, { builder: 'commit("src/a.txt", "two\\n" + process.pid); finish()' })
     const job = await run.plan("build")
@@ -47,7 +47,7 @@ describe("a job", () => {
   })
 })
 
-describe("a command", () => {
+describe("a command", { concurrency: 4 }, () => {
   it("does not outlive an error while it starts", async (t) => {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), "factory-command-"))
     t.after(() => fs.rm(dir, { recursive: true, force: true }))
@@ -60,7 +60,7 @@ describe("a command", () => {
   })
 })
 
-describe("a build", () => {
+describe("a build", { concurrency: 4 }, () => {
   it("builds one slice in the feature's own branch", async (t) => {
     const run = await factoryRun(t, { builder: 'commit("src/a.txt", "two\\n"); finish({ gaps: "None" })' })
     const { state, summary, event } = await work(run, "build")
@@ -257,7 +257,7 @@ commit2: { try { commit("src/a.txt", "two") } catch { fs.writeFileSync("src/a.tx
   })
 })
 
-describe("the builder's permissions", () => {
+describe("the builder's permissions", { concurrency: 4 }, () => {
   const command = (runner = "claude -p") => builderCommand({ runner, worktree: "/w/tree", checks: [["npm", "test"]], commands: ["npm run lint"] })
   it("allows only the listed tools and commands", () => {
     const { executable, args } = command("claude -p --model claude-opus-5-6")
@@ -280,7 +280,7 @@ describe("the builder's permissions", () => {
   })
 })
 
-describe("a check", () => {
+describe("a check", { concurrency: 4 }, () => {
   const built = async (t, options = {}) => {
     const run = await factoryRun(t, { builder: `commit("src/a.txt", ${JSON.stringify(options.text ?? "good")}); finish()`, ...options })
     await work(run, "build")
