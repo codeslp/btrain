@@ -1,3 +1,4 @@
+import "./helpers/session-env.mjs"
 import test from "node:test"
 import { activeAttempt, foldReviewRecord } from "../src/brain_train/review/record.mjs"
 import { loadRunner } from "./helpers/review-core.mjs"
