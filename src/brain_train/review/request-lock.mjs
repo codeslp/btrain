@@ -3,11 +3,11 @@
 // The legacy timer-only policy is used only without a serializer. Handoff
 // writes have a separate lock and never wait for a review to finish.
 
-import { createHash, randomUUID } from "node:crypto"
+import { randomUUID } from "node:crypto"
 import fs from "node:fs/promises"
 import { readdirSync, readFileSync } from "node:fs"
 import path from "node:path"
-import os from "node:os"
+import { lockOrigin, machineIdentity } from "./machine-identity.mjs"
 
 export const REQUEST_LOCK_STALE_MS = 60_000
 export const REQUEST_LOCK_HEARTBEAT_MS = 15_000
@@ -20,8 +20,6 @@ async function readNonce(lockPath) {
     return ""
   }
 }
-
-const host = createHash("sha256").update(os.hostname()).digest("hex")
 
 export function exited(pid, { platform = process.platform, proc = "/proc", signal = process.kill } = {}) {
   try {
@@ -82,8 +80,8 @@ function trackedGroup(worker) {
 
 // A voluntary release ends this dispatch even if the CLI remains alive.
 // Recovery still requires local proof that the tracked group stopped.
-function recoveryState(owner) {
-  const local = owner?.host === host && typeof owner.nonce === "string" && owner.nonce.length > 0
+function recoveryState(owner, self) {
+  const local = lockOrigin(owner, self) === "local" && typeof owner.nonce === "string" && owner.nonce.length > 0
     && Number.isSafeInteger(owner.pid) && owner.pid > 1
   if (owner?.retired === true) {
     if (!local || !trackedGroup(owner.worker)) return "uncertain"
@@ -123,11 +121,21 @@ export async function reconcileStopped(lockPath, nonce, endAttempt) {
   })
   if (owner) {
     if (owner.nonce !== nonce) throw new Error("The review lock belongs to a different attempt.")
-    if (owner.host === host) {
+    const self = await machineIdentity()
+    const origin = lockOrigin(owner, self)
+    if (origin === "local") {
       const running = owner.retired === true
-        ? recoveryState(owner) !== "stopped"
+        ? recoveryState(owner, self) !== "stopped"
         : !exited(owner.pid) || (Number.isSafeInteger(owner.worker) && !exited(-owner.worker))
       if (running) throw new Error("The dispatcher or its reviewer group is still running.")
+    } else if (origin === "unknown") {
+      // This machine may have been renamed since. The operator vouches for
+      // another machine, but not against a matching process that runs here.
+      const dispatcherRunning = owner.retired !== true && Number.isSafeInteger(owner.pid) && owner.pid > 1 && !exited(owner.pid)
+      const groupRunning = trackedGroup(owner.worker) && !exited(-owner.worker)
+      if (dispatcherRunning || groupRunning) {
+        throw new Error("The lock has a different hostname, but a process with its dispatcher or reviewer group id is still running on this machine.")
+      }
     }
   }
   await endAttempt()
@@ -168,12 +176,13 @@ export async function acquireRequestLock(lockPath, {
   serialize,
   now = Date.now,
 } = {}) {
+  const self = await machineIdentity()
   // Production serializes creation and orphan recovery only. Never hold
   // this short mutex across the runner or a handoff write.
   if (serialize) {
     return serialize(lockPath + ".reconcile", async () => {
       const previous = await fs.readFile(lockPath, "utf8").then(JSON.parse).catch(() => null)
-      const state = recoveryState(previous)
+      const state = recoveryState(previous, self)
       if (state === "stopped") await fs.unlink(lockPath)
       else if (state !== "observe") return { acquired: false, reason: state }
       const result = await acquireRequestLock(lockPath, { staleMs, heartbeatMs, now, guardReviewGroup, recoverStale: false })
@@ -185,7 +194,7 @@ export async function acquireRequestLock(lockPath, {
     })
   }
   const nonce = randomUUID()
-  const owner = { nonce, host, pid: process.pid, createdAt: new Date(now()).toISOString(), worker: "idle" }
+  const owner = { nonce, ...self, pid: process.pid, createdAt: new Date(now()).toISOString(), worker: "idle" }
   try {
     await createLock(lockPath, owner)
   } catch (error) {

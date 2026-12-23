@@ -132,13 +132,17 @@ describe("live review dispatch", () => {
 })
 
 describe("acquireRequestLock", () => {
+  // Another machine differs in every field. A different hostname alone can
+  // be this machine after a rename (test/review-lock-rename.test.mjs).
+  const elsewhere = { host: "another-host", machine: "another-machine", pidSpace: "another-pid-space" }
+
   it("requires a local process identity and a known worker group before recovery", async () => {
     const file = await lockPath()
     const serialize = (_file, fn) => fn()
     const holder = await acquireRequestLock(file, { serialize, heartbeatMs: 0 })
     const meta = JSON.parse(await fs.readFile(file, "utf8"))
     for (const item of [
-      { ...meta, host: "another-host", pid: 2147483647 },
+      { ...meta, ...elsewhere, pid: 2147483647 },
       { ...meta, pid: 2147483647, worker: "starting" },
       { ...meta, pid: 2147483647, worker: "untracked" },
       { ...meta, worker: "idle" },
@@ -157,7 +161,7 @@ describe("acquireRequestLock", () => {
     const serialize = (_path, fn) => fn()
     const lock = await acquireRequestLock(file, { serialize, heartbeatMs: 0 })
     const original = JSON.parse(await fs.readFile(file, "utf8"))
-    for (const changed of [{ host: "remote" }, { pid: 0 }, { worker: "starting" }, { nonce: "" }]) {
+    for (const changed of [elsewhere, { pid: 0 }, { worker: "starting" }, { nonce: "" }]) {
       const entry = { ...original, retired: true, worker: 2147483647, ...changed }
       await fs.writeFile(file, JSON.stringify(entry))
       assert.deepEqual(await acquireRequestLock(file, { serialize }), { acquired: false, reason: "uncertain" })
