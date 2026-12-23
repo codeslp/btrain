@@ -4,6 +4,7 @@ import { execFileSync, spawnSync } from "node:child_process"
 import { existsSync, mkdirSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { delimiter, join } from "node:path"
 import { setTimeout as sleep } from "node:timers/promises"
+import { continuity } from "../../src/context_scout/continuity.mjs"
 import { createSession } from "../../src/context_scout/mcp/server.mjs"
 import { bindPolicy } from "../../src/context_scout/mcp/policy.mjs"
 import { cli, setup } from "./continuity.mjs"
@@ -56,7 +57,9 @@ test("without permission to save, no operation can write", async t => {
   assert.equal(direct(f, ["show", id]).revision, 1)
   const writer = connect(t, f, ["--allow-save"])
   await writer.start()
-  assert.equal((await writer.request("tools/list")).result.tools.length, 9)
+  const offered = (await writer.request("tools/list")).result.tools
+  assert.equal(offered.length, 9)
+  assert.deepEqual(offered.filter(({ annotations }) => !annotations.readOnlyHint).map(({ name }) => name), ["investigate", "follow_up"])
 })
 
 test("a request can narrow the scope but never widen it", async t => {
@@ -87,6 +90,7 @@ test("a wider investigation saved from the CLI stays closed", async t => {
     }
   }
   assert.equal((await server.report("explain_evidence", { id: inside.id })).id, inside.id)
+  await assert.rejects(continuity("forget", { id: inside.id, repo: f.repo, permitted: [] }), /cannot forget/)
 })
 
 test("unknown operations and arguments are refused before any work", async t => {
@@ -188,8 +192,11 @@ test("malformed messages are answered safely and do not end the session", async 
   const answers = await Promise.all(Array.from({ length: 20 }, (_, i) => server.request("tools/call", search, "f" + i)))
   assert.ok(answers.some(({ error }) => /too many/.test(error?.message)))
   assert.ok(answers.some(({ result }) => result && !result.isError))
-  server.child.stdin.write("x".repeat(1024 * 1024 + 1))
-  const { code, errors } = await server.closed
-  assert.equal(code, 2)
-  assert.match(errors, /too long/)
+  // Too long with and without its line end.
+  for (const [end, target] of [["", server], ["\n", connect(t, f)]]) {
+    target.child.stdin.write("x".repeat(1024 * 1024 + 1) + end)
+    const { code, errors } = await target.closed
+    assert.equal(code, 2)
+    assert.match(errors, /too long/)
+  }
 })

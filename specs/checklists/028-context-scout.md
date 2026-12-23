@@ -125,4 +125,10 @@ These checks assess the draft. The Pronto rehearsal tests synthetic evidence onl
 
 - [x] T112–T117 are covered by `mcp-parity` and `mcp-policy` under `test/context-scout/`. See the [guide](../../docs/context-scout.md#optional-mcp-interface).
 - [x] The CLI needs no server. Nothing registers or starts the server automatically.
-- [ ] T262 needs independent review.
+- [x] T262 closed. Approved at `6a94c05` by a same-lab reviewer under an owner-confirmed override. No other-lab or GitHub bot review ran.
+
+## Outcome comparison rehearsal
+
+- [x] T119–T120 are covered by `outcomes` under `test/context-scout/`. See the [rules](../../docs/context-scout.md#outcome-comparison-rehearsal).
+- [x] No live or paid comparison ran. There is no evidence yet that context-scout improves engineering outcomes.
+- [ ] T264 needs independent review.

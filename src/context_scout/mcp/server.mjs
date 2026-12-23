@@ -26,15 +26,17 @@ export function createSession(policy, send) {
   }
 
   async function run(id, { name, arguments: args }, signal) {
-    let report, isError = false
+    let report, text, isError = false
     try {
       report = await call(policy, name, args, signal)
+      text = JSON.stringify(report)
     } catch (error) {
       isError = true
       report = { schemaVersion, error: error instanceof ScoutError ? error.message : "Local discovery failed." }
+      text = JSON.stringify(report)
     } finally { waiting.delete(id) }
     // A cancelled request gets no answer, so nothing partial leaves here.
-    if (!signal.aborted) reply(id, { content: [{ type: "text", text: JSON.stringify(report) }], structuredContent: report, isError })
+    if (!signal.aborted) reply(id, { content: [{ type: "text", text }], structuredContent: report, isError })
   }
 
   function request(id, method, params) {
@@ -87,8 +89,8 @@ export async function serve(args) {
     for await (const chunk of input) {
       const lines = (rest + chunk).split("\n")
       rest = lines.pop()
+      if ([rest, ...lines].some(line => line.length > maxLine)) throw new ScoutError("A message was too long.")
       for (const line of lines) if (line.trim()) session.receive(line)
-      if (rest.length > maxLine) throw new ScoutError("A message was too long.")
     }
   } catch (error) {
     if (!input.destroyed || error instanceof ScoutError) throw error
