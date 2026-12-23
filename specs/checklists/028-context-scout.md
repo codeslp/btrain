@@ -119,4 +119,10 @@ These checks assess the draft. The Pronto rehearsal tests synthetic evidence onl
 
 - [x] T104–T111 are covered by `pronto`, `pronto-stale`, `adoption` and `withdrawal` under `test/context-scout/`. See the [results](../../docs/context-scout.md#pronto-compatibility).
 - [x] Normal checks need no Pronto checkout. Without the pinned file, that one comparison is skipped with a stated reason.
-- [ ] T259 needs independent review.
+- [x] T259 closed. Approved at `22e86f7` by a same-lab reviewer under an owner-confirmed override. No other-lab or GitHub bot review ran.
+
+## Optional local MCP interface
+
+- [x] T112–T117 are covered by `mcp-parity` and `mcp-policy` under `test/context-scout/`. See the [guide](../../docs/context-scout.md#optional-mcp-interface).
+- [x] The CLI needs no server. Nothing registers or starts the server automatically.
+- [ ] T262 needs independent review.

@@ -225,12 +225,12 @@ Exercise synthetic local adoption independently of any live enrollment. Project 
 
 After E, run a local test client. Match CLI evidence, scope denials and gaps without connecting either provider.
 
-- [ ] T112 [P] [US8] Compare all nine proposed operations with their deterministic CLI equivalents in `test/context-scout/mcp-parity.test.mjs`.
-- [ ] T113 [P] [US8] Reject changed roots, broader audiences, unauthorized writes and cancellation leaks in `test/context-scout/mcp-policy.test.mjs`.
-- [ ] T114 [US8] Bind immutable roots, permissions, allowances and caller identity at opt-in startup in `src/context_scout/mcp/policy.mjs`.
-- [ ] T115 [US8] Map investigation, implementation, test and history queries to shared criteria in `src/context_scout/mcp/tools.mjs`.
-- [ ] T116 [US8] Map explanation, freshness, gaps, follow-ups and impact to the same core in `src/context_scout/mcp/tools.mjs`.
-- [ ] T117 [US8] Add optional local transport with explicit configuration and no automatic registration in `src/context_scout/mcp/server.mjs`.
+- [x] T112 [P] [US8] Compare all nine proposed operations with their deterministic CLI equivalents in `test/context-scout/mcp-parity.test.mjs`.
+- [x] T113 [P] [US8] Reject changed roots, broader audiences, unauthorized writes and cancellation leaks in `test/context-scout/mcp-policy.test.mjs`.
+- [x] T114 [US8] Bind immutable roots, permissions, allowances and caller identity at opt-in startup in `src/context_scout/mcp/policy.mjs`.
+- [x] T115 [US8] Map investigation, implementation, test and history queries to shared criteria in `src/context_scout/mcp/tools.mjs`.
+- [x] T116 [US8] Map explanation, freshness, gaps, follow-ups and impact to the same core in `src/context_scout/mcp/tools.mjs`.
+- [x] T117 [US8] Add optional local transport with explicit configuration and no automatic registration in `src/context_scout/mcp/server.mjs`.
 
 ## 12 · Release documentation and cross-cutting checks
 
@@ -534,10 +534,22 @@ T092–T103 implement this slice. One evaluation, then at most two focused corre
 T104–T111 implement this slice. One evaluation, then at most two focused correction rounds. Recorded inputs only. No Pronto install, service, enrollment or import.
 
 - [x] T258 Close the slice 10 review notes. Show the reviewer the query that the accounted path uses. Record the activation conditions above.
-- [ ] T259 Obtain independent review of the reviewed commit.
+- [x] T259 Obtain independent review of the reviewed commit. Approved at `22e86f7` by a same-lab reviewer under an owner-confirmed override.
 
 **Pinned exercise.** Pronto revision `00615ba`, `specs/008-cross-project-learning/example/context-scout.json`, SHA-256 `67e039bb626cf4dccfc2495f844cb8ae8e7e8eb7ec4e17a3d480999ff6edc51c`. The file is not copied into this repository. The comparison refuses any other content.
 
 **Not connected.** No command adopts, stores or recalls an example, and none exposes a Pronto reference. These modules are rules with tests. Connecting them needs a separate decision.
 
 **Results.** See the [comparison](../docs/context-scout.md#pronto-compatibility).
+
+## 33 · Optional local MCP interface
+
+T112–T117 implement this slice. One evaluation, then at most two focused correction rounds. Local standard input and output only. No provider, model, network listener, new dependency or automatic registration.
+
+- [x] T260 Close the slice 11 review notes. Check free names as plain text, refuse a repeated result, and follow indirect imports in the isolation test.
+- [x] T261 Keep a saved investigation closed to a caller whose permitted scope is narrower. The refusal is the same as for an unknown ID.
+- [ ] T262 Obtain independent review of the reviewed commit.
+
+**Mapping.** `find_implementation`, `find_tests` and `trace_history` are searches with one criterion. `explain_evidence` is `show --detail audit`. `check_freshness` is `show`, because the CLI's `refresh` writes. `follow_up` is `ask`.
+
+**Results.** See the [guide](../docs/context-scout.md#optional-mcp-interface).

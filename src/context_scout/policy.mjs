@@ -14,6 +14,13 @@ export function scopePath(input) {
   return path.normalize(input).replace(/\/$/, "")
 }
 
+// Whether every requested path stays inside the permitted ones. No request
+// means the whole checkout, which only an unrestricted permission covers.
+export function within(scopes, permitted) {
+  if (!permitted.length || permitted.includes(".")) return true
+  return scopes.length > 0 && scopes.every(s => permitted.some(p => s === p || s.startsWith(p + "/")))
+}
+
 const excluded = /^(?:node_modules$|vendor$|dist$|build$|coverage$|__pycache__$|HANDOFF_|secrets?(?:\.|$)|credentials?(?:\.|$)|id_(?:rsa|ed25519)|.*\.(?:key|pem|p12|pfx|jks|env)$)/i
 
 // Exception for tracked guidance only. Protected names win over a matching scope.

@@ -34,7 +34,8 @@ test("only the pinned exercise, version and known references are accepted", () =
     value => { value.inputs.criteria = [] }, value => { value.inputs.criteria.push("toString") },
     value => { value.inputs.origins.handbook.supports = "constructor" },
     value => { value.inputs.results.a = "missing" }, value => { value.inputs.steps[0].add = ["missing"] },
-    value => { value.inputs.steps = [] }, value => { value.inputs.steps = Array(17).fill(value.inputs.steps[2]) },
+    value => { value.inputs.steps = [] }, value => { value.inputs.steps[1].add = ["a"] }, value => { value.inputs.steps[0].add = ["a", "a"] },
+    value => { value.inputs.origins["x\u0007"] = value.inputs.origins.check }, value => { value.inputs.results["n".repeat(1001)] = "check" }, value => { value.inputs.steps = Array(17).fill(value.inputs.steps[2]) },
     value => { value.inputs.question = "line\nbreak" }, value => { value.inputs.origins.handbook.observation = "" },
     value => { value.inputs.origins.handbook.requires = { handbook: 1 } }, value => { value.inputs.origins = null },
     value => { value.inputs = [] },
@@ -47,12 +48,19 @@ test("only the pinned exercise, version and known references are accepted", () =
 })
 
 test("the reader and adoption modules can reach no file, process or network", () => {
-  for (const name of ["pronto", "adoption"]) {
-    const code = readFileSync(new URL(`../../src/brain_train/context/${name}.mjs`, import.meta.url), "utf8")
-    const imports = [...code.matchAll(/from "([^"]+)"/g)].map(match => match[1])
-    assert.ok(imports.length && imports.every(target => target.startsWith("../../context_scout/")), imports.join())
-    assert.doesNotMatch(code, /\bfetch\(|\bimport\(|\bprocess\.|\brequire\(/)
+  const seen = new Set()
+  const visit = url => {
+    if (seen.has(url.href)) return
+    seen.add(url.href)
+    const code = readFileSync(url, "utf8")
+    assert.doesNotMatch(code, /\bfetch\(|\bimport\(|\brequire\(|\bprocess\./, url.href)
+    for (const [, target] of code.matchAll(/(?:\bfrom|\bimport) "([^"]+)"/g)) {
+      if (target.startsWith(".")) visit(new URL(target, url))
+      else assert.equal(target, "node:crypto", url.href)
+    }
   }
+  for (const name of ["pronto", "adoption"]) visit(new URL(`../../src/brain_train/context/${name}.mjs`, import.meta.url))
+  assert.ok(seen.size > 3, "indirect imports are followed")
 })
 
 test("the scorer keeps the answers apart and reports a wrong step", () => {

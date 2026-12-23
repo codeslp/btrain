@@ -176,6 +176,36 @@ The time limit covers a whole investigation. One full timeout uses all 15 second
 
 **Not covered.** Skills that call `unblocked-context.sh` directly do not use this path, including the feedback pair. The path supports the pair, but no command sends it yet. Only `UNAUTHENTICATED` is a confirmed error code of the Unblocked CLI. The quota, plan, outage and partial markers are assumptions that need confirmation before a live pilot. Text screening catches known patterns and your `withhold` terms, not every private fact.
 
+## Optional MCP interface
+
+A local MCP client can use the same operations. You start the server and choose its limits. The CLI does not need it.
+
+```bash
+context-scout mcp --root /path/to/checkout --client my-client --scope src --scope test
+```
+
+`--root` must be the top folder of a checkout. `--client` must match the name that the client sends when it connects. This prevents a mix-up. It does not prove who the client is. Without `--scope`, the whole checkout is available.
+
+| Operation | CLI equivalent |
+| --- | --- |
+| `investigate` | `scout` |
+| `find_implementation`, `find_tests`, `trace_history` | `scout --criterion implementation`, `verification` or `history` |
+| `explain_evidence` | `show ID --detail audit` |
+| `check_freshness` | `show ID` |
+| `list_gaps` | `gaps ID` |
+| `follow_up` | `ask ID "question"` |
+| `impact` | `impact` |
+
+Each operation returns the CLI's JSON report. Some CLI options, such as `--profile` and `--timeout-ms`, are not available.
+
+- **Fixed at startup.** A request cannot change the root, client or write permission. It can narrow the scope and never widen it.
+- **Read-only by default.** Add `--allow-save` to let the client save investigations and ask follow-up questions. They use the same private storage and allowance as the CLI.
+- **Private investigations.** The server does not open an investigation that covers more than its scope.
+- **Changed checkout.** If the folder is replaced or linked elsewhere, the server refuses each request.
+- **Cancellation.** A cancelled request gets no answer. Its save stops too, unless the save was already complete.
+
+The server uses standard input and output only. It opens no port, calls no provider or model, and runs no test. Requests run one at a time. It is tested with a local test client and MCP version 2025-06-18. No other client has been tested.
+
 ## Trace the impact of a change
 
 `impact` starts from a local change and looks backward for the code, requirements, tests and history that may depend on it. It reads the checkout. It does not run tests, change locks or save a report.

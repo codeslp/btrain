@@ -20,8 +20,9 @@ function fields(value, allowed, name) {
   return value
 }
 const text = (value, name) => typeof value === "string" && value && value.length <= 1000 && !/\p{Cc}/u.test(value) ? value : refuse(name + " is not plain text")
-const entries = (value, name) => Object.entries(fields(value, Object.keys(value ?? {}), name))
-const revisions = (value, name) => Object.fromEntries(entries(value, name).map(([key, revision]) => [text(key, name), text(revision, name)]))
+// A record with free names. Each name becomes output, so it is plain text too.
+const entries = (value, name) => Object.entries(fields(value, Object.keys(value ?? {}), name)).map(([key, item]) => [text(key, name), item])
+const revisions = (value, name) => Object.fromEntries(entries(value, name).map(([key, revision]) => [key, text(revision, name)]))
 const names = (value, name) => Array.isArray(value) && value.length <= 64 ? value.map(item => text(item, name)) : refuse(name + " is not a list")
 
 // Accept the inputs of one pinned exercise. A record that still carries its
@@ -41,10 +42,12 @@ export function readExercise(value) {
   const results = new Map(entries(given.results, "results"))
   if ([...results.values()].some(origin => !origins.has(origin))) refuse("result has an unknown origin")
   if (!Array.isArray(given.steps) || !given.steps.length || given.steps.length > 16) refuse("steps is not a list")
+  const seen = new Set()
   const steps = given.steps.map(step => {
     const { id, add, revisions: current } = fields(step, ["id", "add", "revisions"], "step")
     const added = names(add, "add")
     if (added.some(name => !results.has(name))) refuse("step adds an unknown result")
+    if (added.some(name => seen.has(name) || !seen.add(name))) refuse("step repeats a result")
     return { id: text(id, "step"), add: added, revisions: revisions(current, "revisions") }
   })
   return { question: text(given.question, "question"), required, origins, results, steps }
