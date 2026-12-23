@@ -34,6 +34,19 @@ Use `forget ID` on explicit deletion. Do not paste private records into a lane
 or attach them for another audience. Use the managed path below. Do not run standalone commands in a locked or peer-review session.
 The organizational context workflow below still applies.
 
+Pass `--kind routine` to skip the search when you know the task is one narrow edit. The scanner
+sees only the wording, so this decision is yours. Open the exact place first and pass it only when
+all of these are true:
+
+- The task names one spot, and you have read it.
+- The edit cannot change behavior or meaning. Examples are a spelling fix in prose, whitespace that
+  nothing reads, a local name used only in that function, or a made-up value that no test checks.
+- No program, tool, agent or other file depends on the exact text.
+
+Do not pass it for a changed fact, command, unit, setting or promise, for legal, security, privacy
+or money wording, for agent instructions, prompts, templates, generated files or configuration, or
+for a name that a framework, shell or data format uses. Search when you are unsure.
+
 ## Managed lanes
 
 **Local receipt first** · When the repo's `context_scout` feature is on and you hold a lane, run
