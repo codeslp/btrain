@@ -1,0 +1,3 @@
+{"type": "system", "subtype": "api_retry", "attempt": 1, "max_retries": 1, "retry_delay_ms": 1000, "error_status": 429, "error": "rate_limit"}
+{"type": "assistant", "error": "rate_limit", "message": {"model": "<synthetic>", "content": [{"type": "text", "text": "API Error: Request rejected (429) · limited"}]}}
+{"type": "result", "subtype": "success", "is_error": true, "num_turns": 1, "terminal_reason": "api_error", "api_error_status": 429, "permission_denials": [], "result": "API Error: Request rejected (429) · limited"}

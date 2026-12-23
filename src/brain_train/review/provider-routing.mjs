@@ -58,21 +58,26 @@ export function planReview({ routes, authors, state = {}, overview, now = Date.n
   return { eligible, skipped }
 }
 
-// The Claude session message includes a wall clock and IANA zone. Search
-// forward across the date boundary, including DST transitions.
-function sessionReset(message, now) {
-  // Only parse the clock after runner-table recognized a captured quota signal.
-  const match = /(?:^| )(1[0-2]|[1-9])(?::([0-5]\d))?([ap])m \(([A-Za-z0-9_+./-]{1,64})\)$/.exec(message)
-  if (!match) return now + 15 * minute
-  const hour = Number(match[1]) % 12 + (match[3] === "p" ? 12 : 0)
-  const target = String(hour).padStart(2, "0") + ":" + (match[2] || "00")
+// A Claude limit message ends with a wall clock and IANA zone. It starts with a
+// date when the reset is more than a day away. Search forward minute by minute,
+// which handles midnight, the year end and DST. Returns null when unreadable.
+// Call it only after the runner table recognized a captured quota signal.
+export function limitReset(message, now) {
+  const match = /(?:^| )(?:([A-Z][a-z]{2}) (\d{1,2}) at )?(1[0-2]|[1-9])(?::([0-5]\d))?([ap])m \(([A-Za-z0-9_+./-]{1,64})\)$/.exec(message)
+  if (!match) return null
+  const [, month, date, clock, minutes, half, timeZone] = match
+  const hour = Number(clock) % 12 + (half === "p" ? 12 : 0)
+  const time = String(hour).padStart(2, "0") + ":" + (minutes || "00")
   try {
-    const format = new Intl.DateTimeFormat("en-GB", { timeZone: match[4], hourCycle: "h23", hour: "2-digit", minute: "2-digit" })
-    for (let t = now - now % minute; t <= now + 26 * 60 * minute; t += minute) {
+    const format = new Intl.DateTimeFormat("en-US", { timeZone, hourCycle: "h23", hour: "2-digit", minute: "2-digit",
+      ...(month && { month: "short", day: "numeric" }) })
+    const target = month ? `${month} ${Number(date)}, ${time}` : time
+    const end = now + (month ? 8 * 24 : 26) * 60 * minute
+    for (let t = now - now % minute; t <= end; t += minute) {
       if (format.format(t) === target) return Math.max(t, now)
     }
-  } catch { /* Unknown time zone. Use the bounded quota cooldown. */ }
-  return now + 15 * minute
+  } catch { /* Unknown time zone. */ }
+  return null
 }
 
 function failed(outcome, now, delay) {
@@ -100,7 +105,7 @@ export function readResult(route, { code, stdout = "", stderr = "", uncertain, a
     if (signal.kind === "authentication") return failed("auth", now, 15)
     if (signal.kind === "quota") {
       const quota = failed("quota", now, 15)
-      if (route.cli === "claude") quota.retryAt = sessionReset(message, now)
+      if (route.cli === "claude") quota.retryAt = limitReset(message, now) ?? quota.retryAt
       return quota
     }
     // Protocol status and POSIX codes only, never prose in a report.

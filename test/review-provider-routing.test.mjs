@@ -9,7 +9,7 @@ import { tmpdir } from "node:os"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
 import assert from "node:assert/strict"
-import { planReview, readResult, recordAttempt, switchHold } from "../src/brain_train/review/provider-routing.mjs"
+import { limitReset, planReview, readResult, recordAttempt, switchHold } from "../src/brain_train/review/provider-routing.mjs"
 
 const now = Date.parse("2026-12-17T03:00:00Z")
 const later = now + 3600000
@@ -88,6 +88,20 @@ test("Claude session reset uses the reported time zone, including the next midni
   assert.equal(result.retryAt, Date.parse("2026-12-17T06:00:00Z"))
   assert.equal(readResult(claude, { code: 1, stdout: limit }, now).outcome, "failure")
   assert.equal(readResult(claude, { code: null, uncertain: true }, now).outcome, "uncertain")
+})
+
+test("Claude weekly reset uses its date, the year end and the reported time zone", () => {
+  const reset = (text, at) => limitReset("You've hit your weekly limit · resets " + text, Date.parse(at))
+  assert.equal(reset("Dec 21 at 7pm (America/Chicago)", "2026-12-17T03:00:00Z"), Date.parse("2026-12-22T01:00:00Z"))
+  assert.equal(reset("7pm (America/Chicago)", "2026-12-21T03:00:00Z"), Date.parse("2026-12-22T01:00:00Z"))
+  assert.equal(reset("Jan 2 at 9:30am (America/Chicago)", "2026-12-28T00:00:00Z"), Date.parse("2027-01-02T15:30:00Z"))
+  assert.equal(reset("Mar 9 at 7pm (America/Chicago)", "2026-03-07T12:00:00Z"), Date.parse("2026-03-10T00:00:00Z"))
+  for (const text of ["Jun 21 at 7pm (America/Chicago)", "Dec 21 at 7pm (Nowhere/None)", "soon"]) {
+    assert.equal(reset(text, "2026-12-17T03:00:00Z"), null, text)
+  }
+  const result = readResult(claude, { code: 1, stderr: "You've hit your weekly limit · resets Dec 21 at 7pm (America/Chicago)" }, now)
+  assert.equal(result.outcome, "quota")
+  assert.equal(result.retryAt, Date.parse("2026-12-22T01:00:00Z"))
 })
 
 test("CLI performs one isolated fallback, persists recovery and never inherits API variables", t => {

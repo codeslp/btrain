@@ -1,0 +1,282 @@
+// Spec 029: the history of one run. `events.jsonl` is the only saved state.
+// Everything else is computed from it, so a crash can lose at most one write
+// that was never acknowledged.
+//
+// An event that would break a rule is refused before it is written. The rules
+// live here, not in the scheduler, so no caller can skip them.
+
+import fs from "node:fs/promises"
+import path from "node:path"
+import { withFileLock } from "../core.mjs"
+import { grantedPermissions } from "./charter.mjs"
+
+/** Every reason a job can fail. `free` ones wait without using a retry (FR-024). */
+export const FAILURES = Object.freeze({
+  quota: { free: true }, connection: { free: true }, auth: { free: true }, missing: { free: true },
+  crashed: { free: false }, stalled: { free: false }, overtime: { free: false }, denied: { free: false }, "no-pickup": { free: false },
+})
+const BUSY = { check: ["check_runs", "check"], build: ["workers", "worker"], fix: ["workers", "worker"], review: ["workers", "worker"] }
+const JOB_STATES = { build: ["queued", "building"], check: ["checking"], review: ["reviewing"], fix: ["fixing"] }
+const DECISIONS = ["approved", "changes-requested"]
+const DECIDED = ["accepted", "rejected"]
+const COMMIT = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/
+
+const need = (condition, message) => { if (!condition) throw new Error(message) }
+const sameName = (left, right) => String(left).trim().toLowerCase() === String(right).trim().toLowerCase()
+
+/** The first event of a run, taken from its confirmed charter. */
+export function runStarted(charter, { digest, startedAt }) {
+  return {
+    type: "run-started", digest, startedAt: new Date(startedAt).toISOString(),
+    permissions: grantedPermissions(charter), limits: charter.limits,
+    features: charter.features.map((feature) => ({
+      id: feature.id, repo: feature.repo, files: feature.files, slices: feature.slices.length,
+      builder: charter.repos[feature.repo].builder, dependsOn: feature.depends_on,
+    })),
+  }
+}
+
+/** Start a new stage. `base` is the commit that this stage must improve on. */
+function advance(feature, state) {
+  Object.assign(feature, { state, base: feature.head, retries: 0, recheck: false })
+}
+
+/** The running job of `kind`, which the event must end for the current commit. */
+function finishJob(state, event, kind) {
+  const job = state.jobs[event.job]
+  need(job && !job.endedAt, `Job ${event.job} is not running.`)
+  need(job.kind === kind && job.feature === event.feature, `Job ${event.job} cannot record this result.`)
+  const feature = state.features[job.feature]
+  need(event.head === feature.head, `The result is not for the current commit of ${feature.id}.`)
+  Object.assign(job, { endedAt: event.at, outcome: "completed" })
+  feature.job = null
+  return feature
+}
+
+const APPLY = {
+  "run-started"(state, event) {
+    need(state.status === "new", "The run already started.")
+    const { digest, startedAt, permissions, limits } = event
+    Object.assign(state, { status: "running", digest, startedAt, permissions, limits })
+    for (const feature of event.features) {
+      state.features[feature.id] = {
+        ...feature, state: "queued", slice: 1, approvedInBatch: 0, fixRounds: 0, retries: 0, head: null, base: null, job: null, recheck: false, parked: null, answer: "",
+      }
+    }
+  },
+  "run-paused"(state, event) {
+    need(state.status === "running", `The run is ${state.status}.`)
+    Object.assign(state, { status: "paused", reason: event.reason ?? "" })
+  },
+  "run-resumed"(state) {
+    need(state.status === "paused", `The run is ${state.status}.`)
+    Object.assign(state, { status: "running", reason: "" })
+  },
+  "run-ended"(state, event) {
+    need(state.status !== "ended", "The run already ended.")
+    Object.assign(state, { status: "ended", reason: event.reason ?? "" })
+  },
+
+  "job-planned"(state, event, feature) {
+    need(state.status === "running", `The run is ${state.status}.`)
+    need(!Object.hasOwn(state.jobs, event.job), `Job ${event.job} already exists.`)
+    need(!feature.job, `Job ${feature.job} is still running for ${feature.id}.`)
+    need(Object.hasOwn(JOB_STATES, event.kind), `Unknown job kind "${event.kind}".`)
+    const again = event.kind === "check" && feature.recheck
+    need(again || JOB_STATES[event.kind].includes(feature.state), `${feature.id} is ${feature.state}, so it cannot start a ${event.kind}.`)
+    need(event.slice === feature.slice, `${feature.id} is on slice ${feature.slice}.`)
+    need(COMMIT.test(event.head) && (!feature.head || event.head === feature.head), `The job is not for the current commit of ${feature.id}.`)
+    for (const id of feature.dependsOn) need(state.features[id].state === "accepted", `${feature.id} waits for the owner to accept ${id}.`)
+    const [limit, label] = BUSY[event.kind]
+    const running = Object.values(state.jobs).filter((job) => !job.endedAt && BUSY[job.kind][0] === limit).length
+    need(running < state.limits[limit], `The charter allows ${state.limits[limit]} ${label}${state.limits[limit] === 1 ? "" : "s"} at once.`)
+    if (event.kind === "fix") {
+      need(feature.fixRounds < state.limits.fix_rounds, `${feature.id} has no fix rounds left.`)
+    }
+    if (feature.state === "queued") feature.state = "building"
+    feature.head = event.head
+    feature.base ??= event.head
+    feature.job = event.job
+    const { job, kind, slice, attempt, head } = event
+    state.jobs[job] = { job, kind, feature: feature.id, slice, attempt, head, plannedAt: event.at }
+  },
+  "job-started"(state, event) {
+    const job = state.jobs[event.job]
+    need(job && !job.endedAt, `Job ${event.job} is not running.`)
+    Object.assign(job, { startedAt: event.at, process: event.process })
+  },
+  "job-ended"(state, event) {
+    const job = state.jobs[event.job]
+    need(job && !job.endedAt, `Job ${event.job} is not running.`)
+    const feature = state.features[job.feature]
+    if (event.outcome === "failed") {
+      need(Object.hasOwn(FAILURES, event.failure), `Unknown failure "${event.failure}".`)
+      if (!FAILURES[event.failure].free) feature.retries += 1
+      // A builder can commit and then crash. The next attempt starts there.
+      if (event.head !== undefined && ["build", "fix"].includes(job.kind)) {
+        need(COMMIT.test(event.head), "The last commit is not valid.")
+        feature.head = event.head
+      }
+    } else {
+      need(event.outcome === "completed", `Unknown outcome "${event.outcome}".`)
+      need(["build", "fix"].includes(job.kind), "Use check-recorded or verdict-recorded for this job.")
+      need(COMMIT.test(event.head ?? ""), "A finished build needs its commit.")
+      need(event.head !== feature.base, "A finished build needs a new commit.")
+      if (job.kind === "fix") feature.fixRounds += 1
+      feature.head = event.head
+      advance(feature, "checking")
+    }
+    Object.assign(job, { endedAt: event.at, outcome: event.outcome, failure: event.failure ?? null, evidence: event.evidence ?? null })
+    feature.job = null
+  },
+  "check-recorded"(state, event) {
+    need(typeof event.passed === "boolean", "A check result must say whether it passed.")
+    const feature = finishJob(state, event, "check")
+    feature.check = { head: event.head, passed: event.passed, evidence: event.evidence ?? null }
+    advance(feature, event.passed ? "reviewing" : "fixing")
+  },
+  "verdict-recorded"(state, event) {
+    need(["other-lab", "same-lab"].includes(event.tier), "A verdict must name the reviewer's lab tier.")
+    need(DECISIONS.includes(event.decision), `Unknown decision "${event.decision}".`)
+    const feature = finishJob(state, event, "review")
+    need(event.reviewer && !sameName(event.reviewer, feature.builder), "The author may not review this work.")
+    const sameLab = event.tier === "same-lab"
+    need(!sameLab || state.permissions.includes("allow.same_lab_review"), "The charter does not allow same-lab review.")
+    const { head, reviewer, tier, lane, decision } = event
+    feature.verdict = { head, reviewer, tier, lane, decision }
+    if (decision === "changes-requested") { advance(feature, "fixing"); return }
+    // FR-018. The approval and its debt are one event, so neither can be lost.
+    if (sameLab) state.debt.push({ feature: feature.id, head, reviewer, openedAt: event.at, paidBy: null })
+    feature.approvedInBatch += 1
+    feature.fixRounds = 0
+    const last = feature.slice >= feature.slices
+    if (last || feature.approvedInBatch >= state.limits.slices_per_feature) advance(feature, "finishing")
+    else { feature.slice += 1; advance(feature, "building") }
+  },
+  "debt-paid"(state, event) {
+    const debt = state.debt.find((entry) => entry.feature === event.feature && entry.head === event.head && !entry.paidBy)
+    need(debt, "There is no open review debt for this commit.")
+    need(event.tier === "other-lab", "Only another lab can repay review debt.")
+    need(event.reviewer && !sameName(event.reviewer, debt.reviewer), "The same reviewer may not repay this debt.")
+    need(!sameName(event.reviewer, state.features[debt.feature].builder), "The author may not review this work.")
+    need(DECISIONS.includes(event.decision), `Unknown decision "${event.decision}".`)
+    Object.assign(debt, { paidBy: event.reviewer, paidAt: event.at, decision: event.decision, finding: event.finding ?? "" })
+  },
+
+  "feature-ready"(state, event, feature) {
+    need(feature.state === "finishing" && event.head === feature.head, `${feature.id} is ${feature.state} and cannot be ready at this commit.`)
+    advance(feature, "ready")
+  },
+  "feature-parked"(state, event, feature) {
+    need(!feature.job, `Job ${feature.job} is still running for ${feature.id}.`)
+    need(!["ready", "parked", ...DECIDED].includes(feature.state), `${feature.id} is ${feature.state}.`)
+    for (const key of ["question", "tried", "suggestedDefault"]) need(String(event[key] ?? "").trim(), `A parked feature needs ${key}.`)
+    const { reason, question, tried, suggestedDefault } = event
+    feature.parked = { reason, question, tried, suggestedDefault, from: feature.state }
+    feature.state = "parked"
+  },
+  "owner-decision"(state, event, feature) {
+    need(["ready", "parked"].includes(feature.state), `${feature.id} is ${feature.state}, so there is nothing to decide.`)
+    feature.decision = event.decision
+    feature.answer = event.note ?? ""
+    if (event.decision === "accepted" || event.decision === "changed") { feature.state = "accepted"; return }
+    if (event.decision === "rejected") { feature.state = "rejected"; return }
+    need(event.decision === "continue", `Unknown decision "${event.decision}".`)
+    if (feature.state === "ready") {
+      need(feature.slice < feature.slices, `${feature.id} has no slice left.`)
+      feature.slice += 1
+      advance(feature, "building")
+    } else {
+      Object.assign(feature, { state: feature.parked.from, retries: 0 })
+      // A check can fail because of the machine. The owner may have fixed that,
+      // so the same commit can be checked once more.
+      feature.recheck = feature.state === "fixing"
+      feature.parked = null
+    }
+    Object.assign(feature, { approvedInBatch: 0, fixRounds: 0 })
+  },
+
+  "permission-used"(state, event) {
+    need(event.digest === state.digest && state.permissions.includes(event.charterKey), `The charter does not grant "${event.charterKey}".`)
+    const { action, charterKey, feature, at } = event
+    state.permissionsUsed.push({ action, charterKey, feature, at })
+  },
+  "action-refused"(state, event) {
+    const { action, reason, feature, at } = event
+    state.refused.push({ action, reason, feature, at })
+  },
+}
+
+function applyEvent(state, event) {
+  need(Object.hasOwn(APPLY, event.type), `Unknown event "${event.type}".`)
+  need(event.type === "run-started" || state.status !== "new", "The first event must be run-started.")
+  let feature
+  if (event.feature !== undefined) {
+    need(Object.hasOwn(state.features, event.feature), `Unknown feature "${event.feature}".`)
+    feature = state.features[event.feature]
+  }
+  APPLY[event.type](state, event, feature)
+  state.seq = event.seq
+}
+
+export function foldEvents(events) {
+  const state = { seq: 0, status: "new", reason: "", permissions: [], limits: {}, features: {}, jobs: {}, debt: [], permissionsUsed: [], refused: [] }
+  events.forEach((event, index) => {
+    try {
+      need(event?.seq === index + 1, "The event is out of order.")
+      applyEvent(state, event)
+    } catch (error) {
+      throw new Error(`Run history line ${index + 1}: ${error.message}`, { cause: error })
+    }
+  })
+  return state
+}
+
+const eventsPath = (runDir) => path.join(runDir, "events.jsonl")
+
+async function readEvents(runDir) {
+  const text = await fs.readFile(eventsPath(runDir), "utf8").catch((error) => {
+    if (error.code !== "ENOENT") throw error
+    return ""
+  })
+  // Each write ends with a newline, so text after the last one was cut off.
+  const whole = text.slice(0, text.lastIndexOf("\n") + 1)
+  const events = whole.split("\n").slice(0, -1).map((line, index) => {
+    try {
+      return JSON.parse(line)
+    } catch (error) {
+      throw new Error(`Run history line ${index + 1} is damaged.`, { cause: error })
+    }
+  })
+  return { events, bytes: Buffer.byteLength(whole) }
+}
+
+export async function readLedger(runDir) {
+  return foldEvents((await readEvents(runDir)).events)
+}
+
+/** Check one event against the current state, save it, and return the new state. */
+export async function appendEvent(runDir, event, { now = Date.now } = {}) {
+  return withFileLock(`${eventsPath(runDir)}.lock`, async () => {
+    const { events, bytes } = await readEvents(runDir)
+    const full = { ...event, seq: events.length + 1, at: new Date(now()).toISOString() }
+    const state = foldEvents(events)
+    applyEvent(state, full)
+    const file = await fs.open(eventsPath(runDir), "a", 0o600)
+    try {
+      await file.truncate(bytes)
+      await file.appendFile(`${JSON.stringify(full)}\n`)
+      await file.sync()
+    } finally {
+      await file.close()
+    }
+    return state
+  })
+}
+
+/** FR-029: files held for features the owner has not accepted or rejected. */
+export function reservations(state) {
+  return Object.values(state.features)
+    .filter((feature) => feature.state !== "queued" && !DECIDED.includes(feature.state))
+    .map(({ id, repo, files }) => ({ feature: id, repo, files }))
+}

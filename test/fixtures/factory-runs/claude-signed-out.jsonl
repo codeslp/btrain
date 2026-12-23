@@ -1,0 +1,3 @@
+{"type": "system", "subtype": "api_retry", "attempt": 1, "max_retries": 1, "retry_delay_ms": 555, "error_status": 401, "error": "authentication_failed"}
+{"type": "assistant", "error": "authentication_failed", "message": {"model": "<synthetic>", "content": [{"type": "text", "text": "Invalid API key · Fix external API key"}]}}
+{"type": "result", "subtype": "success", "is_error": true, "num_turns": 1, "terminal_reason": "api_error", "api_error_status": 401, "permission_denials": [], "result": "Invalid API key · Fix external API key"}
