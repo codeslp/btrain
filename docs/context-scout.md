@@ -1209,4 +1209,4 @@ node src/brain_train/harness/scout-outcomes.mjs
 
 A wider pilot is suggested only for more verified results at no greater cost each, or a lower cost each with no fewer results, and no losses. The report approves nothing.
 
-This module starts no agent and calls no provider. A live comparison needs a runner and a separate decision.
+This module starts no agent and calls no provider. It keeps no record of a used approval, so a restarted run could spend up to the limit again. A live comparison needs a separate decision and a runner that uses each approval once and stops an attempt at its time limit.

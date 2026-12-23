@@ -561,7 +561,7 @@ T119–T120 implement this slice. One evaluation, then at most two focused corre
 - [x] T263 Close the slice 12 review notes. Mark read-only operations exactly, answer after an unserializable report, refuse a long complete message, and refuse `forget` for a restricted caller.
 - [ ] T264 Obtain independent review of the reviewed commit.
 
-**Not connected.** The module holds no live runner and no command starts one. A live comparison needs a runner, a frozen case set, a named approver, a spending limit and a separate decision.
+**Not connected.** The module holds no live runner and no command starts one. A live comparison needs a runner, a frozen case set, a named approver, a spending limit and a separate decision. The runner must use each approval once, also after an interruption, and stop an attempt at its time limit.
 
 **Still open.** T227 and T231 keep the wider release on hold. The earlier Alpha hold tasks keep their recorded state.
 

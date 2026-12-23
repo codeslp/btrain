@@ -43,7 +43,8 @@ export function definePlan({ cases, repeats = 1, provider, model, reviewer, tool
   return Object.freeze({ ...fixed, digest: fingerprint(fixed) })
 }
 
-// Approval covers one exact plan, up to one amount, until one time.
+// Approval covers one exact plan, up to one amount, until one time. Nothing
+// here records that it was used. A live runner must use each approval once.
 function checkApproval(plan, approval, now) {
   if (!approval) refuse("no approval")
   if (!filled(approval.approvedBy)) refuse("no named approver")
