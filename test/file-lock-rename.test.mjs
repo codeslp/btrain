@@ -6,6 +6,7 @@ import { execFile } from "node:child_process"
 import fs from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
+import { setTimeout as delay } from "node:timers/promises"
 import { promisify } from "node:util"
 import { withFileLock } from "../src/brain_train/core.mjs"
 import { machineIdentity } from "../src/brain_train/review/machine-identity.mjs"
@@ -119,6 +120,30 @@ describe("file lock origin", posix, () => {
     await writeLock(lock, host, JSON.stringify(await machineIdentity()), process.pid)
     assert.equal(await timeout(), `Timed out waiting for file lock: ${lock}`)
   })
+
+  // The waiter's last look at the lock finds it released.
+  for (const [method, owner] of [["readFile", "local"], ["lstat", "foreign"]]) {
+    it(`gives no hint when a ${owner} lock is released during the last ${method}`, async t => {
+      const lock = await lockDir(t)
+      const self = await machineIdentity()
+      const identity = owner === "local" ? self : { host: self.host, machine: "f".repeat(64) }
+      await writeLock(lock, self.host, JSON.stringify(identity), process.pid)
+      const original = fs[method]
+      let looks = 0
+      t.after(() => { fs[method] = original })
+      fs[method] = async (target, ...args) => {
+        // The first lstat lets the waiter record the foreign owner.
+        if (String(target).startsWith(lock) && ++looks === (owner === "local" ? 1 : 2)) {
+          await delay(1600)
+          await fs.rm(lock, { recursive: true })
+        }
+        return original(target, ...args)
+      }
+      await assert.rejects(withFileLock(lock, () => assert.fail("entered after the deadline"), { timeoutMs: 1500 }),
+        { message: `Timed out waiting for file lock: ${lock}` })
+      assert.ok(looks > 0)
+    })
+  }
 
   it("keeps the owner name that an older btrain reads", async t => {
     const lock = await lockDir(t)

@@ -156,13 +156,14 @@ async function withFileLock(lockPath, fn, {
 
   // The name keeps the format that older btrain versions read. The file holds
   // the full identity, published together with the name. Older versions leave
-  // it empty, so only their name can say where the lock came from.
+  // it empty, so only their name can say where the lock came from. Null means
+  // that the lock was released meanwhile.
   const isLocal = async (name, nameHost) => {
     const content = await fs.readFile(path.join(lockPath, name), "utf8").catch((err) => {
       if (!missing(err)) throw err
       return null
     })
-    if (content === null) return false
+    if (content === null) return null
     if (content === "") return nameHost === host
     try {
       const identity = JSON.parse(content)
@@ -189,6 +190,8 @@ async function withFileLock(lockPath, fn, {
         if (!contention(err)) throw err
       }
 
+      legacyFile = false
+      uncheckedPid = null
       const current = await fs.lstat(lockPath).catch((err) => {
         if (!missing(err)) throw err
         return null
@@ -197,7 +200,6 @@ async function withFileLock(lockPath, fn, {
       // Older clients publish an ownerless file. Wait for their release;
       // age alone cannot establish that an older client has stopped writing.
       legacyFile = current.isFile()
-      uncheckedPid = null
       if (!current.isDirectory()) {
         await delay(retryMs)
         continue
@@ -219,7 +221,8 @@ async function withFileLock(lockPath, fn, {
         })
         if (stat && Date.now() - stat.mtimeMs > FILE_LOCK_STALE_MS) {
           // Only the originating machine can check whether this owner has exited.
-          if (await isLocal(name, match[1])) {
+          const local = await isLocal(name, match[1])
+          if (local) {
             let ownerExited = false
             try {
               process.kill(Number(match[2]), 0)
@@ -230,7 +233,7 @@ async function withFileLock(lockPath, fn, {
               await removeOwner(name)
               continue
             }
-          } else {
+          } else if (local === false) {
             uncheckedPid = match[2]
           }
         }
