@@ -5,6 +5,7 @@ import {
   mkdir,
   readdir,
   readFile,
+  rename,
   stat,
   watch,
   writeFile,
@@ -23,6 +24,10 @@ const watchConfigPath = process.env.HANDOFF_WATCH_CONFIG_PATH
   ? path.resolve(process.env.HANDOFF_WATCH_CONFIG_PATH)
   : '';
 const runOnce = process.argv.includes('--once');
+
+// Long enough to swallow the multi-event burst of one file write, short enough
+// that a reviewer sees the snapshot right after the handoff lands.
+const DEBOUNCE_MS = 150;
 
 if (!historyPath) {
   console.error('HANDOFF_HISTORY_PATH is required.');
@@ -230,15 +235,14 @@ async function collectWatchTargets(sources) {
   return targets;
 }
 
+// A half-written or hand-edited state file must not stop the watcher: an
+// unreadable state only costs a duplicate history entry, while refusing to run
+// would lose every later handoff. The next capture writes the file back out.
 async function readState() {
-  try {
-    const raw = await readFile(statePath, 'utf8');
-    const parsed = JSON.parse(raw);
-    if (typeof parsed === 'object' && parsed) {
-      return parsed;
-    }
+  let raw;
 
-    return {};
+  try {
+    raw = await readFile(statePath, 'utf8');
   } catch (error) {
     if (error && typeof error === 'object' && 'code' in error && error.code === 'ENOENT') {
       return {};
@@ -246,11 +250,34 @@ async function readState() {
 
     throw error;
   }
+
+  let parsed;
+
+  try {
+    parsed = JSON.parse(raw);
+  } catch (error) {
+    console.warn(
+      `Ignoring unreadable handoff history state at ${statePath}: ${error instanceof Error ? error.message : String(error)}`,
+    );
+    return {};
+  }
+
+  if (typeof parsed === 'object' && parsed) {
+    return parsed;
+  }
+
+  return {};
 }
 
+// Written through a sibling temp file and a rename so a reader (another copy of
+// this watcher, or the next run) never sees a half-written state. The temp file
+// shares the folder, which keeps the rename inside one filesystem and atomic.
 async function writeState(nextState) {
   await mkdir(path.dirname(statePath), { recursive: true });
-  await writeFile(statePath, JSON.stringify(nextState, null, 2) + '\n', 'utf8');
+
+  const tempPath = `${statePath}.${process.pid}.tmp`;
+  await writeFile(tempPath, JSON.stringify(nextState, null, 2) + '\n', 'utf8');
+  await rename(tempPath, statePath);
 }
 
 async function ensureHistoryFile() {
@@ -289,11 +316,17 @@ function formatEntry({ content, handoff, target, timestamp, trigger }) {
   ].join('\n');
 }
 
+// Captures run one at a time: they share the history file and the state file,
+// and a second writer would drop an entry. A failed capture is reported and
+// dropped, never rethrown, so one unreadable lane cannot end the watch loop or
+// block the lanes queued behind it.
 let serialize = Promise.resolve();
 
 function enqueueCapture(target, trigger) {
   serialize = serialize.then(() => captureIfReady(target, trigger)).catch((error) => {
-    console.error(error);
+    console.error(
+      `Failed to capture handoff snapshot for ${target.handoffPath}: ${error instanceof Error ? error.stack || error.message : String(error)}`,
+    );
   });
 
   return serialize;
@@ -404,24 +437,42 @@ async function main() {
     watcher: watch(collabDir, { signal: controller.signal }),
   }));
 
+  // A supervisor (launchd, `npm run collab:watch-handoff-history`, a test)
+  // stops the watcher with a signal, which is an ordinary end of service and
+  // must read as success. The watchers close first, then the capture already in
+  // flight finishes writing its entry and state before the process ends.
+  let stopping = false;
   const close = () => {
+    if (stopping) {
+      return;
+    }
+
+    stopping = true;
     controller.abort();
+    void serialize.then(
+      () => process.exit(0),
+      () => process.exit(0),
+    );
   };
 
   process.on('SIGINT', close);
   process.on('SIGTERM', close);
 
   console.log(
-    `Watching ${targets.length} handoff file(s): ${targets.map((target) => target.handoffPath).join(', ')}`,
+    `Watching ${folders.size} handoff folder(s) for ${targets.length} handoff file(s): ${targets.map((target) => target.handoffPath).join(', ')}`,
   );
 
   await Promise.all(
     watchers.map(async ({ folderSources, watcher }) => {
+      // One timer per lane file, not per folder: a burst of events on lane A
+      // must not postpone or cancel the capture of lane B in the same folder.
       const debounceTimers = new Map();
 
       try {
         for await (const event of watcher) {
           const filename = event.filename?.toString() ?? '';
+          // A repo entry accepts every lane file in its folder, including one
+          // created after startup; an explicit lane path accepts only itself.
           const source = folderSources.find((candidate) => sourceAccepts(candidate, filename));
 
           if (!source) {
@@ -433,12 +484,19 @@ async function main() {
             clearTimeout(pending);
           }
 
+          // An editor or `btrain handoff update` writes a lane file in several
+          // steps; waiting out the burst reads the finished file once.
           debounceTimers.set(
             filename,
             setTimeout(() => {
               debounceTimers.delete(filename);
+
+              if (stopping) {
+                return;
+              }
+
               void enqueueCapture(targetFor(source, filename), event.eventType || 'change');
-            }, 150),
+            }, DEBOUNCE_MS),
           );
         }
       } catch (error) {

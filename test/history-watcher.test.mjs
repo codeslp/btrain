@@ -103,13 +103,20 @@ function start(space, watchPaths, args = []) {
   child.stderr.on("data", chunk => {
     stderr += chunk
   })
+  let exited = false
   const exit = new Promise((resolve, reject) => {
     child.on("error", reject)
-    child.on("close", code => resolve(code))
+    child.on("close", code => {
+      exited = true
+      resolve(code)
+    })
   })
   return {
     child,
     exit,
+    get exited() {
+      return exited
+    },
     get output() {
       return stdout + stderr
     },
@@ -151,6 +158,9 @@ async function historyEntries(space) {
     }))
 }
 
+// Watch mode has no completion to await, so every watch assertion polls to a
+// deadline instead of sleeping a guessed interval: the test passes as soon as
+// the watcher reacts, and reports what it waited for when it never does.
 async function waitFor(check, { label, timeoutMs = 15_000 }) {
   const deadline = Date.now() + timeoutMs
   for (;;) {
@@ -163,6 +173,39 @@ async function waitFor(check, { label, timeoutMs = 15_000 }) {
     }
     await delay(50)
   }
+}
+
+// The watcher logs `Watching ...` only after every startup capture has run, so
+// a test that waits for it knows the startup pass is finished and anything the
+// history file still lacks came from a later event.
+async function startWatching(space, watchPaths) {
+  const run = start(space, watchPaths)
+  try {
+    await waitFor(
+      () => {
+        if (run.exited) {
+          throw new Error(`Watcher exited before it started watching: ${run.output}`)
+        }
+        return run.output.includes("Watching") || null
+      },
+      { label: "the watcher to start watching" },
+    )
+  } catch (error) {
+    run.child.kill("SIGKILL")
+    throw error
+  }
+  return run
+}
+
+async function waitForLane(space, filename) {
+  const entries = await waitFor(
+    async () => {
+      const found = await historyEntries(space)
+      return found.some(entry => path.basename(entry.handoff) === filename) ? found : null
+    },
+    { label: `${filename} to be recorded` },
+  )
+  return entries.find(entry => path.basename(entry.handoff) === filename)
 }
 
 describe("handoff history watcher, --once", () => {
@@ -366,32 +409,126 @@ describe("handoff history watcher, watch mode", () => {
       reviewer: "codex-reviewer",
     }))
 
-    const run = start(space, [repoRoot])
-    t.after(() => {
+    const run = await startWatching(space, [repoRoot])
+    try {
+      await writeLane(repoRoot, "HANDOFF_D.md", currentFormat({
+        task: "Lane D work",
+        owner: "codex",
+        reviewer: "claude-reviewer",
+      }))
+
+      const laneD = await waitForLane(space, "HANDOFF_D.md")
+      assert.equal(laneD.task, "Lane D work")
+      assert.equal(laneD.owner, "codex")
+      assert.equal(laneD.reviewer, "claude-reviewer")
+      assert.equal(laneD.repoRoot, repoRoot)
+
+      run.child.kill("SIGTERM")
+      assert.equal(await run.exit, 0, run.output)
+    } finally {
       run.child.kill("SIGKILL")
-    })
+    }
+  })
 
-    await waitFor(() => run.output.includes("Watching") || null, { label: "the watcher to start" })
+  it("records a lane that turns to needs-review while it watches", async t => {
+    const space = await workspace(t)
+    const repoRoot = path.join(space.root, "repo-flip")
+    const lane = { task: "Lane B work", owner: "claude", reviewer: "codex-reviewer" }
+    await writeLane(repoRoot, "HANDOFF_B.md", currentFormat({ ...lane, status: "in-progress" }))
 
-    await writeLane(repoRoot, "HANDOFF_D.md", currentFormat({
-      task: "Lane D work",
-      owner: "codex",
-      reviewer: "claude-reviewer",
+    const run = await startWatching(space, [repoRoot])
+    try {
+      assert.deepEqual(await historyEntries(space), [], run.output)
+
+      await writeLane(repoRoot, "HANDOFF_B.md", currentFormat(lane))
+
+      const laneB = await waitForLane(space, "HANDOFF_B.md")
+      assert.equal(laneB.task, "Lane B work")
+      assert.equal(laneB.owner, "claude")
+      assert.equal(laneB.reviewer, "codex-reviewer")
+      assert.equal(laneB.status, "needs-review")
+    } finally {
+      run.child.kill("SIGKILL")
+    }
+  })
+
+  it("keeps watching after a capture fails", async t => {
+    const space = await workspace(t)
+    const repoRoot = path.join(space.root, "repo-broken")
+    await writeLane(repoRoot, "HANDOFF_A.md", currentFormat({
+      task: "Lane A work",
+      owner: "claude",
+      reviewer: "codex-reviewer",
     }))
 
-    const entries = await waitFor(
-      async () => {
-        const found = await historyEntries(space)
-        return found.some(entry => path.basename(entry.handoff) === "HANDOFF_D.md") ? found : null
-      },
-      { label: "lane D to be recorded" },
-    )
-    const laneD = entries.find(entry => path.basename(entry.handoff) === "HANDOFF_D.md")
-    assert.equal(laneD.task, "Lane D work")
-    assert.equal(laneD.owner, "codex")
-    assert.equal(laneD.reviewer, "claude-reviewer")
+    const run = await startWatching(space, [repoRoot])
+    try {
+      // A lane path that cannot be read as a file at all: the capture throws
+      // where a file being replaced would, and the watcher has to survive it.
+      await fs.mkdir(path.join(repoRoot, ".claude", "collab", "HANDOFF_E.md"), { recursive: true })
+      await waitFor(() => run.output.includes("Failed to capture handoff snapshot") || null, {
+        label: "the failed capture to be logged",
+      })
 
-    run.child.kill("SIGTERM")
-    assert.equal(await run.exit, 0, run.output)
+      await writeLane(repoRoot, "HANDOFF_F.md", currentFormat({
+        task: "Lane F work",
+        owner: "codex",
+        reviewer: "claude-reviewer",
+      }))
+
+      const laneF = await waitForLane(space, "HANDOFF_F.md")
+      assert.equal(laneF.task, "Lane F work")
+      assert.ok(!run.exited, `watcher exited after a failed capture: ${run.output}`)
+    } finally {
+      run.child.kill("SIGKILL")
+    }
+  })
+
+  it("warns about a corrupt state file, records anyway and rewrites it", async t => {
+    const space = await workspace(t)
+    const repoRoot = path.join(space.root, "repo-corrupt")
+    await writeLane(repoRoot, "HANDOFF_A.md", currentFormat({
+      task: "Lane A work",
+      owner: "claude",
+      reviewer: "codex-reviewer",
+    }))
+    await fs.mkdir(path.dirname(space.statePath), { recursive: true })
+    await fs.writeFile(space.statePath, '{"entries": {"half', "utf8")
+
+    const run = await startWatching(space, [repoRoot])
+    try {
+      const laneA = await waitForLane(space, "HANDOFF_A.md")
+      assert.equal(laneA.task, "Lane A work")
+      assert.match(run.output, /Ignoring unreadable handoff history state/)
+
+      const state = JSON.parse(await fs.readFile(space.statePath, "utf8"))
+      const keys = Object.keys(state.entries ?? {})
+      assert.equal(keys.length, 1, JSON.stringify(state))
+      assert.ok(keys[0].endsWith("HANDOFF_A.md"), keys[0])
+
+      // No temp file is left behind by the rename the state write goes through.
+      const stateDir = await fs.readdir(path.dirname(space.statePath))
+      assert.deepEqual(stateDir, [path.basename(space.statePath)])
+    } finally {
+      run.child.kill("SIGKILL")
+    }
+  })
+
+  it("exits 0 on SIGINT", async t => {
+    const space = await workspace(t)
+    const repoRoot = path.join(space.root, "repo-sigint")
+    await writeLane(repoRoot, "HANDOFF_A.md", currentFormat({
+      task: "Lane A work",
+      owner: "claude",
+      reviewer: "codex-reviewer",
+    }))
+
+    const run = await startWatching(space, [repoRoot])
+    try {
+      run.child.kill("SIGINT")
+      assert.equal(await run.exit, 0, run.output)
+    } finally {
+      run.child.kill("SIGKILL")
+    }
   })
 })
