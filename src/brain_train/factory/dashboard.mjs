@@ -43,8 +43,8 @@ const dashboardFolder = (env) => path.join(btrainHome(env), "slack-dashboard")
 const say = (value, maxChars = 140) => prepareAgentText(value, { maxChars, singleLine: true })
 const name = (project) => say(path.basename(project), 60)
 const count = (number, noun) => `${number} ${noun}${number === 1 ? "" : "s"}`
-/** Tells two texts apart. Numbers in them can change with each update. */
-const mark = (value) => createHash("sha256").update(String(value ?? "").replace(/\d+/g, "#")).digest("hex").slice(0, 8)
+/** Tells two texts apart. */
+const mark = (value) => createHash("sha256").update(String(value ?? "")).digest("hex").slice(0, 8)
 const title = (word) => word[0].toUpperCase() + word.slice(1)
 
 /** Projects that btrain knows, plus the ones with a Slack channel or named by the owner. */
@@ -64,8 +64,10 @@ export function readChecks(rollup) {
   for (const check of rollup ?? []) {
     // Two workflows can have a check with the same name.
     const key = JSON.stringify([check.workflowName ?? "", check.name ?? check.context])
-    const at = check.startedAt ?? ""
-    if (!latest.has(key) || latest.get(key).at <= at) latest.set(key, { name: check.name ?? check.context, at, result: check.conclusion || check.state || "", open: check.status ? check.status !== "COMPLETED" : ["PENDING", "EXPECTED"].includes(check.state) })
+    const open = check.status ? check.status !== "COMPLETED" : ["PENDING", "EXPECTED"].includes(check.state)
+    // A check that waits to run again has no start time yet, or a zero one.
+    const at = open ? "9" : check.startedAt ?? ""
+    if (!latest.has(key) || latest.get(key).at <= at) latest.set(key, { name: check.name ?? check.context, at, result: check.conclusion || check.state || "", open })
   }
   const names = (test) => [...latest].filter(([, check]) => test(check)).map(([, check]) => check.name)
   return { failed: names(({ open, result }) => !open && ["FAILURE", "ERROR", "CANCELLED", "TIMED_OUT", "STARTUP_FAILURE", "ACTION_REQUIRED"].includes(result)), pending: names(({ open }) => open) }
@@ -117,7 +119,8 @@ const clock = (at, timeZone) => new Date(at).toLocaleString("en-US", { month: "s
 export function findBlockers({ now, projects, providers, factory }, { timeZone } = {}) {
   const found = []
   if (factory?.silent) found.push({ source: "factory", key: "factory:silent", text: "*Factory run*: it stopped responding. Reply `recover` in its thread." })
-  else if (factory?.status === "running" && factory.blocked) found.push({ source: "factory", key: `factory:blocked:${mark(factory.blocked)}`, text: `*Factory run*: nothing new starts. ${say(factory.blocked)}` })
+  else if (factory?.status === "running" && factory.blocked) found.push({ source: "factory", // Numbers in the reason, such as free space, change with each update.
+    key: `factory:blocked:${mark(factory.blocked.replace(/\d+/g, "#"))}`, text: `*Factory run*: nothing new starts. ${say(factory.blocked)}` })
   else if (factory?.status === "paused") found.push({ source: "factory", key: "factory:paused", text: `*Factory run*: paused. ${say(factory.reason)}` })
   for (const feature of factory?.status === "ended" ? [] : factory?.features ?? []) {
     if (feature.state === "parked") found.push({ source: "factory", key: `question:${factory.run}:${feature.id}:${mark(feature.parked?.question)}`, text: `*Question* on ${say(feature.repo)} ${say(feature.id)}: ${say(feature.parked?.question, 240)}` })
@@ -251,7 +254,7 @@ export async function publishDashboard(facts, { file, channel, token, operator, 
 
 export async function runDashboard(root, options, { env, publish = publishDashboard, install = installEntry, pin = pinRuntime }) {
   if (options.remove) { await removeEntry(DASHBOARD_LABEL); return "The dashboard is no longer refreshed. Its message stays in Slack." }
-  const also = typeof options.also === "string" ? options.also.split(",").map((item) => path.resolve(item.trim())) : []
+  const also = typeof options.also === "string" ? options.also.split(",").map((item) => item.trim()).filter(Boolean).map((item) => path.resolve(item)) : []
   for (const project of also) if (!existsSync(path.join(project, ".btrain", "project.toml"))) throw new Error(`${project} does not use btrain. Separate folders with a comma.`)
   const credentials = await loadSlackCredentials({ env })
   const { channel } = options
@@ -259,6 +262,7 @@ export async function runDashboard(root, options, { env, publish = publishDashbo
   if (options.post || options.install) {
     if (!/^[CG][A-Z0-9]+$/.test(channel ?? "")) throw new Error("Use --channel <Slack channel ID>.")
     if (!credentials.token) throw new Error("btrain has no Slack token that it can use. Run: btrain slack setup")
+    if (options.install && credentials.source !== "file") throw new Error("The job can use only a Slack token that is saved in the btrain folder. Run: btrain slack setup")
     if (!operator) throw new Error("btrain does not know whom to mention. Run: btrain slack setup")
   }
   const facts = await collectDashboard({ home: env.HOME, root, projects: await listProjects({ env, settings: credentials.settings, also }) })

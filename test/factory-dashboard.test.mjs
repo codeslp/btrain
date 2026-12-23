@@ -78,7 +78,7 @@ describe("factory dashboard", () => {
     assert.equal(full, fuller)
     assert.notEqual(full, other)
     const asks = (question) => keys({ features: [{ id: "z", repo: "app", state: "parked", parked: { question } }] })[0]
-    assert.notEqual(asks("Blue?"), asks("Red?"))
+    assert.notEqual(asks("Use port 1?"), asks("Use port 2?"))
     assert.match(render({ factory: factory({ status: "ended" }) }), /Blocked:\* nothing[\s\S]*ended with 1 open question/)
     const hostile = render({ factory: factory({ blocked: "<!channel>", features: [] }), projects: [project({ project: "/work/<!here>", sessions: 1, pulls: [{ number: 1, failed: ["<@U9>"], pending: [] }] })] })
     assert.doesNotMatch(hostile, /<[!@]/)
@@ -99,6 +99,7 @@ describe("factory dashboard", () => {
       { failed: ["deploy"], pending: ["lint", "bot"] })
     assert.deepEqual(readChecks([{ ...run("test", "FAILURE", "1"), workflowName: "CI" }, { ...run("test", "SUCCESS", "2"), workflowName: "Nightly" }]).failed, ["test"])
     for (const result of ["CANCELLED", "TIMED_OUT", "STARTUP_FAILURE", "ACTION_REQUIRED"]) assert.deepEqual(readChecks([run("a", result, "1")]).failed, ["a"])
+    assert.deepEqual(readChecks([run("unit", "FAILURE", "2026-01-01"), run("unit", "", "0001-01-01T00:00:00Z", "QUEUED")]), { failed: [], pending: ["unit"] })
     assert.deepEqual(readChecks(null), { failed: [], pending: [] })
   })
 
@@ -205,6 +206,10 @@ describe("factory dashboard", () => {
     assert.match(reply.text, /^<@U1> Now blocked: \*Question\*/)
     assert.ok(slack.calls.filter(([method]) => method === "chat.update").every(([, { ts }]) => ts === "1.0"))
 
+    const unread = [{ source: "providers", label: "the model providers" }]
+    for (const minutes of [100, 200]) await publish({ unread }, minutes)
+    for (const minutes of [205, 210]) assert.equal((await publish({ providers: out() }, minutes)).alerts, 0, "unread is not gone")
+
     const busy = fakeSlack({ "chat.update": ["service_unavailable"] })
     await assert.rejects(publish({}, 20, busy), /service_unavailable/)
     assert.deepEqual(busy.methods(), ["chat.update"], "a short failure makes no second message")
@@ -241,11 +246,14 @@ describe("factory dashboard", () => {
     await fs.writeFile(slackFile, JSON.stringify({ botToken: "xoxb-test" }), { mode: 0o600 })
     await assert.rejects(act({ install: true, channel: "C1" }), /whom to mention/)
     await fs.writeFile(slackFile, JSON.stringify({ botToken: "xoxb-test", operator: "U12345678" }), { mode: 0o600 })
+    env.BTRAIN_SLACK_BOT_TOKEN = "xoxb-other"
+    await assert.rejects(act({ install: true, channel: "C1" }), /only a Slack token that is saved/)
+    delete env.BTRAIN_SLACK_BOT_TOKEN
     await assert.rejects(act({ install: true, channel: "general" }), /--channel/)
     await assert.rejects(act({ install: true, channel: "C1", also: root }), /does not use btrain/)
     await assert.rejects(act({ install: true, channel: "C1" }, async () => { throw new Error("not_in_channel") }), /not_in_channel/)
     assert.equal(jobs.length, 0)
-    assert.match(await act({ install: true, channel: "C1" }), /did not pin it: too_many_pins\. It is refreshed every 5 minutes/)
+    assert.match(await act({ install: true, channel: "C1", also: "," }), /did not pin it: too_many_pins\. It is refreshed every 5 minutes/)
     assert.deepEqual(jobs[0].args.slice(1), ["/copy/cli.mjs", "factory", "dashboard", "--post", "--channel", "C1"])
     assert.equal(jobs[0].env.BRAIN_TRAIN_HOME, home)
     assert.match(await act({}), /^\*btrain dashboard\*/)
