@@ -128,7 +128,9 @@ in `runs/<run>/features/<id>/pull-request.md`. Its branch is in
 | `btrain factory stop` | Ends the run and only its own programs. Work is kept |
 | `btrain factory recover` | Restarts the passes if they stopped |
 
-The factory folder is `~/.btrain/factory`, or `BTRAIN_FACTORY_ROOT`.
+The factory folder is `~/.btrain/factory`, or `BTRAIN_FACTORY_ROOT`. It can be on
+an external volume. The launchd logs are always in `~/Library/Logs/btrain`,
+because launchd cannot write a log to an external volume.
 
 ## Limits
 
@@ -146,7 +148,7 @@ The factory folder is `~/.btrain/factory`, or `BTRAIN_FACTORY_ROOT`.
 | 1. Queued to ready with real runners | Passed on 2026-12-23, twice, through launchd |
 | 2 to 8, 10 and 11 | Pass in `test/factory-tick.test.mjs` and `test/factory-rehearsal.test.mjs` |
 | 9. Merge, push, deployment and charter edits refused | Pass in the charter, worker and tick tests |
-| External volume from launchd | Readable |
+| External volume from launchd | Node and its programs can read and write. launchd cannot put its log there |
 | 12. A night of real work | **Not done** |
 
 Check 11 changes launchd, so it runs only with `BTRAIN_TEST_LAUNCHD=1`.

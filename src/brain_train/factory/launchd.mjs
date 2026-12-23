@@ -20,6 +20,11 @@ const xml = (text) => String(text).replace(/[&<>]/g, (sign) => ({ "&": "&amp;", 
 /** One name for each factory folder, so a rehearsal cannot replace a real run. */
 export const labelFor = (root) => `btrain.factory.${createHash("sha256").update(path.resolve(root)).digest("hex").slice(0, 10)}`
 const plistPath = (label, folder) => path.join(folder, `${label}.plist`)
+/**
+ * launchd opens the log itself, and it may not write to an external volume. The
+ * job then never starts, so logs stay in the home folder of the owner.
+ */
+export const logFor = (name) => path.join(os.homedir(), "Library", "Logs", "btrain", `${name}.log`)
 const agentsFolder = () => path.join(os.homedir(), "Library", "LaunchAgents")
 
 export function plistText({ label, args, env, log, interval = 0 }) {
@@ -56,6 +61,10 @@ export function launchEnv(root, env = process.env) {
 
 export const isLoaded = (label) => exec("launchctl", ["print", `${domain()}/${label}`]).then(() => true, () => false)
 
+/** The exit code in the text of `launchctl print`, or "" while the job can still work. */
+export const exitCodeOf = (text) => (/^\tstate = not running$/m.test(text) ? /^\tlast exit code = (\d+)/m.exec(text)?.[1] ?? "" : "")
+export const readExitCode = (label) => exec("launchctl", ["print", `${domain()}/${label}`]).then(({ stdout }) => exitCodeOf(stdout), () => "")
+
 export async function removeEntry(label, { folder = agentsFolder() } = {}) {
   await exec("launchctl", ["bootout", `${domain()}/${label}`]).catch(() => {})
   // launchd can need a moment, and a new entry with this name would fail.
@@ -67,12 +76,13 @@ export async function removeEntry(label, { folder = agentsFolder() } = {}) {
 export async function installEntry(entry, { folder = agentsFolder() } = {}) {
   await removeEntry(entry.label, { folder })
   await fs.mkdir(folder, { recursive: true })
+  await fs.mkdir(path.dirname(entry.log), { recursive: true, mode: 0o700 })
   await fs.writeFile(plistPath(entry.label, folder), plistText(entry), { mode: 0o600 })
   await exec("launchctl", ["bootstrap", domain(), plistPath(entry.label, folder)])
 }
 
 export const tickEntry = (root, cli, env) => ({
-  label: labelFor(root), args: [process.execPath, cli, "factory", "tick"], env: launchEnv(root, env), log: path.join(root, "tick.log"), interval: TICK_SECONDS,
+  label: labelFor(root), args: [process.execPath, cli, "factory", "tick"], env: launchEnv(root, env), log: logFor(labelFor(root)), interval: TICK_SECONDS,
 })
 
 /** Why this copy may not run the factory, or "". */

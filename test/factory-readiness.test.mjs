@@ -4,7 +4,7 @@ import assert from "node:assert/strict"
 import fs from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
-import { labelFor, launchEnv, pinRuntime, plistText, runtimeProblem } from "../src/brain_train/factory/launchd.mjs"
+import { exitCodeOf, labelFor, launchEnv, pinRuntime, plistText, runtimeProblem, tickEntry } from "../src/brain_train/factory/launchd.mjs"
 import { charterDigest, powerFindings, renderReadiness, runReadiness, startProblem, storageFindings, triggerFindings } from "../src/brain_train/factory/readiness.mjs"
 import { checkProvider } from "../src/brain_train/factory/probe.mjs"
 import { readProviders, reportFailure } from "../src/brain_train/factory/providers.mjs"
@@ -155,6 +155,15 @@ describe("the start", () => {
     await fs.writeFile(cli, "// changed\n")
     assert.match(await runtimeProblem(dir, path.basename(dir)), /was changed/)
     assert.match(await runtimeProblem(path.join(root, "none"), "none"), /missing/)
+  })
+
+  it("keeps the launchd log out of the factory folder and sees a job that ended", () => {
+    const { log } = tickEntry("/Volumes/other/factory", "/cli.mjs", { HOME: "/h" })
+    assert.equal(log, path.join(os.homedir(), "Library", "Logs", "btrain", `${labelFor("/Volumes/other/factory")}.log`))
+    assert.equal(exitCodeOf("x = {\n\tstate = not running\n\tlast exit code = 78: EX_CONFIG\n}"), "78")
+    assert.equal(exitCodeOf("x = {\n\tstate = not running\n\tlast exit code = 0\n}"), "0")
+    assert.equal(exitCodeOf("x = {\n\tstate = running\n\tlast exit code = (never exited)\n}"), "")
+    assert.equal(exitCodeOf("x = {\n\tstate = not running\n\tlast exit code = (never exited)\n}"), "")
   })
 
   it("gives launchd no key, and lets workers outlive a tick", () => {

@@ -7,7 +7,7 @@ import readline from "node:readline/promises"
 import { setTimeout as delay } from "node:timers/promises"
 import { describeCharter, readCharter, readConfirmedCharter } from "./charter.mjs"
 import { runCombined } from "./combined.mjs"
-import { installEntry, labelFor, launchEnv, pinRuntime, removeEntry } from "./launchd.mjs"
+import { installEntry, labelFor, launchEnv, logFor, pinRuntime, readExitCode, removeEntry } from "./launchd.mjs"
 import { readLedger } from "./ledger.mjs"
 import { checkProvider } from "./probe.mjs"
 import { defaultFactoryRoot } from "./providers.mjs"
@@ -63,17 +63,21 @@ export async function checkCharter(root, { file, body, env = process.env, waitMs
   await fs.writeFile(path.join(dir, "charter.toml"), body, { mode: 0o600 })
   const label = `${labelFor(root)}.check`
   const answer = path.join(dir, "result.json")
-  const log = path.join(dir, "check.log")
+  const log = logFor(`${label}-${id}`)
   const cancel = () => removeEntry(label).finally(() => process.exit(130))
   for (const signal of ["SIGINT", "SIGTERM"]) process.once(signal, cancel)
   await installEntry({ label, env: launchEnv(root, env), log, args: [process.execPath, cli, "factory", "check-here", "--id", id, "--folder", path.dirname(file)] })
   try {
-    for (const end = Date.now() + waitMs; Date.now() < end; await delay(500)) {
+    let code = ""
+    for (const end = Date.now() + waitMs; Date.now() < end; await delay(1000)) {
+      // Read the code first: a job writes its answer before it ends.
+      code = await readExitCode(label)
       const found = await fs.readFile(answer, "utf8").catch(() => "")
       if (found) return JSON.parse(found)
       if (/BTRAIN-CHECK-FAILED/.test(await fs.readFile(log, "utf8").catch(() => ""))) break
+      if (code) break
     }
-    throw new Error(`The readiness check gave no result. Read ${log}.`)
+    throw new Error(`The readiness check gave no result${code ? ` and ended with code ${code}` : ""}. Read ${log}.`)
   } finally {
     for (const signal of ["SIGINT", "SIGTERM"]) process.off(signal, cancel)
     await removeEntry(label)
