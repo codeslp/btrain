@@ -19,6 +19,7 @@ import {
 
 const exec = promisify(execFile)
 const CLI_PATH = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../src/brain_train/cli.mjs")
+const CLOCK_JUMP_PRELOAD = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "helpers/clock-jump-after-event.mjs")
 const FLIP_STATUS_PRELOAD = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "helpers/flip-status-after-needs-review.mjs")
 
 async function makeTmpDir() {
@@ -1740,12 +1741,19 @@ describe("lane-scope stripping keeps pace with the runner env", () => {
           await exec("git", ["-C", tmpDir, "add", "src"])
           await exec("git", ["-C", tmpDir, "commit", "-qm", "base"])
           const args = needsReviewArgs(tmpDir, { base: "HEAD" })
-          if (action === "hang" || action === "slow version") args[args.indexOf("--timeout") + 1] = "2"
+          if (action === "slow version") args[args.indexOf("--timeout") + 1] = "2"
           const mark = path.join(tmpDir, "probe")
           if (action === "slow version") await fs.writeFile(path.join(tmpDir, "slow-version"), "")
           const result = await runBtrain(args, tmpDir, {
             WRITER_SESSION: "fixture", FIXTURE_API_TOKEN: "fixture", REVIEWER_ACTION: action,
-          })
+            // The 30 s caller deadline passes once the hung reviewer is running.
+            ...(action === "hang" ? {
+              REVIEWER_SPAWN_MARK: path.join(tmpDir, "hanging"),
+              BTRAIN_TEST_JUMP_FILE: path.join(tmpDir, "hanging"),
+              BTRAIN_TEST_JUMP_TEXT: "spawned",
+              BTRAIN_TEST_JUMP_MS: "30000",
+            } : {}),
+          }, { nodeArgs: action === "hang" ? ["--import", CLOCK_JUMP_PRELOAD] : [] })
           if (action === "slow version") {
             await assert.rejects(fs.access(mark), { code: "ENOENT" })
             assert.match(result.stderr, /Reviewer dispatch timed-out/)

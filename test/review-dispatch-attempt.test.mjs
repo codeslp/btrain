@@ -14,7 +14,7 @@ import {
 } from "../src/brain_train/review/dispatch-attempt.mjs"
 import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises"
 import { basename, join } from "node:path"
-import { tmpdir } from "node:os"
+import os, { tmpdir } from "node:os"
 import { setTimeout as delay } from "node:timers/promises"
 import { acquireRequestLock, exited, requestLockPath } from "../src/brain_train/review/request-lock.mjs"
 import { loadRunner } from "./helpers/review-core.mjs"
@@ -31,6 +31,10 @@ import {
 import { ESCALATION_REASONS, FALLBACK_REASONS, runReviewRequest } from "../src/brain_train/review/request.mjs"
 import { eventsSinceLastClaim, foldReviewRecord } from "../src/brain_train/review/record.mjs"
 
+// The lock identifies this machine by its hostname, read as the module loads.
+// macOS can rename the machine during a run (DHCP, a Bonjour conflict), so the
+// child dispatcher below is given the name this process used.
+const HOSTNAME = os.hostname()
 const OWNER = "claude"
 const A = "codex-reviewer"
 const B = "gem"
@@ -1906,17 +1910,20 @@ describe("one automatic coordinator round", () => {
     const file = requestLockPath(join(root, ".btrain", "reviews"), otherLane ? "b" : "a")
     // Let a real dispatcher and a detached process group exit without a release.
     const prior = manual ? "" : execFileSync(process.execPath, ["--input-type=module", "-e", `
-      import { acquireRequestLock } from "./src/brain_train/review/request-lock.mjs"
       import { spawn } from "node:child_process"
       import { once } from "node:events"
+      import os from "node:os"
+      os.hostname = () => process.argv[2]
+      const { acquireRequestLock } = await import("./src/brain_train/review/request-lock.mjs")
       const holder = await acquireRequestLock(process.argv[1], { heartbeatMs: 0 })
       const worker = spawn(process.execPath, ["-e", ""], { detached: true, stdio: "ignore" })
       const done = once(worker, "close")
       await holder.setWorker(worker.pid)
       await done
       process.stdout.write(holder.nonce)
-    `, file], { encoding: "utf8" })
+    `, file, HOSTNAME], { encoding: "utf8" })
     options.lock = await acquireRequestLock(file, { serialize: (_, fn) => fn(), guardReviewGroup: true })
+    assert.equal(options.lock.acquired, true, options.lock.reason)
     const holder = options.lock
     t.after(() => holder.release())
     const at = new Date(options.now()).toISOString()
