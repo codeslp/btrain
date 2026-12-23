@@ -122,7 +122,8 @@ async function describeSlice({ runDir, ledger, job, feature, state, tree }) {
   const slice = feature.slices[job.slice - 1]
   const results = checks.map(({ command, exitCode }) => line("btrain ran", `${command.join(" ")} on ${job.head}. Exit ${exitCode}`))
   // `btrain handoff` prints this part to the reviewer. The rest is in the lane file.
-  const packet = [...results, ...feature.acceptance.map((item) => line("The whole feature", item))].flatMap((item) => ["--acceptance", item])
+  const direction = state.answer ? [line("The owner's direction, which wins over the slice", state.answer)] : []
+  const packet = [...results, ...direction, ...feature.acceptance.map((item) => line("The whole feature", item))].flatMap((item) => ["--acceptance", item])
   return {
     claim: [
       ...feature.files.flatMap((file) => ["--files", file]), "--objective", line("Goal", feature.goal), "--deliverable", line("Slice", slice),

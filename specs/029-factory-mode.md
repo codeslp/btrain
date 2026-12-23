@@ -162,7 +162,7 @@ The owner can attach acceptance scenarios that the builder is not shown. The fac
 - **FR-002**: A charter MUST name its projects, permitted actions, limits, work queue and end date. The end date MUST be no more than 10 days after the start.
 - **FR-003**: The confirmed charter MUST NOT change during a run.
 - **FR-004**: The system MUST refuse any action, project or command the charter does not list.
-- **FR-005**: No charter may permit merging, pushing to a base or protected branch, force-pushing, deploying, spending money, changing permissions or credentials, bypassing repository checks, releasing another session's claim, or messaging anyone.
+- **FR-005**: No charter may permit merging, pushing to a base or protected branch, force-pushing, deploying, spending money, changing permissions or credentials, bypassing repository checks, releasing another session's claim, or messaging anyone except the owner under FR-042.
 - **FR-006**: Each use of a charter permission MUST be recorded with the action, the time, the work it applied to and the charter it relied on.
 - **FR-007**: Workers MUST NOT be able to create, change or approve a charter through the commands available to them.
 
@@ -214,6 +214,10 @@ The owner can attach acceptance scenarios that the builder is not shown. The fac
 - **FR-036**: One page MUST show the time of the last activity, features waiting for the owner, parked questions, approvals awaiting another lab, providers that are out and denied commands.
 - **FR-037**: A separate check MUST detect that the factory has stopped and restart it. That check MUST have no other authority.
 - **FR-038**: The owner MUST be able to pause, resume or stop a run at any time.
+- **FR-042**: A charter MAY name one Slack channel. The system MUST then post finished features, questions, problems found later, and changes in the run or in provider availability there. Without it, nothing is posted. Workers MUST NOT be able to post.
+- **FR-043**: The owner MUST be able to pause, resume, stop and recover the run, decide on a feature, answer its question and give direction to its builder from that channel. Direction MUST also reach the reviewer. It cannot change the charter.
+- **FR-044**: Only messages that the owner typed may count. Messages from other people, apps and bots MUST be ignored. A model may answer questions and propose one command, without tools, and the owner MUST confirm it. Stopping a run MUST always be confirmed.
+- **FR-045**: A Slack failure MUST NOT stop or delay work. News MUST be sent when Slack works again. The readiness check MUST fail when the app cannot read the channel.
 
 ### Key Entities
 

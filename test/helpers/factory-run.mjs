@@ -9,12 +9,13 @@ import { appendEvent, readLedger, runStarted } from "../../src/brain_train/facto
 
 export const git = (cwd, ...args) => execFileSync("git", args, { cwd, encoding: "utf8" }).trim()
 
-const charterText = ({ project, setup, checks, features, reviewers, sameLab, hidden }) => `
+const charterText = ({ project, setup, checks, features, reviewers, sameLab, hidden, extra }) => `
 version = 1
 expires = "${new Date(Date.now() + 5 * 86_400_000).toISOString()}"
 confirmed_by = "Owner"
 [allow]
 same_lab_review = ${sameLab}
+${extra}
 [repos.app]
 path = ${JSON.stringify(project)}
 base = "main"
@@ -38,7 +39,7 @@ ${hidden ? 'hidden = "secret-scenario.json"' : ""}`}
  * `builder` is the body of a script that stands in for `claude`. `review` is
  * the body for a dispatched reviewer, for `claude` and `codex` alike.
  */
-export async function factoryRun(t, { builder = "", setup = [], checks = [["node", "check.mjs"]], features, files = {}, review = "", reviewers = ["claude-reviewer"], sameLab = true, codex = true, hidden = true } = {}) {
+export async function factoryRun(t, { builder = "", setup = [], checks = [["node", "check.mjs"]], features, files = {}, review = "", reviewers = ["claude-reviewer"], sameLab = true, codex = true, hidden = true, extra = "" } = {}) {
   const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "factory-run-")))
   // A last tick can still be writing.
   t.after(() => fs.rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }))
@@ -65,7 +66,7 @@ process.exit(fs.readFileSync("src/a.txt", "utf8").includes("bad") ? 1 : 0)\n`)
 
   const runDir = path.join(root, "factory", "runs", "r1")
   const startedAt = Date.now()
-  const { charter, digest } = await confirmCharter(runDir, charterText({ project, setup, checks, features, reviewers, sameLab, hidden }), { startedAt })
+  const { charter, digest } = await confirmCharter(runDir, charterText({ project, setup, checks, features, reviewers, sameLab, hidden, extra }), { startedAt })
   await appendEvent(runDir, runStarted(charter, { digest, startedAt }))
   await prepareClone(runDir, "app", charter.repos.app)
   const base = git(project, "rev-parse", "HEAD")

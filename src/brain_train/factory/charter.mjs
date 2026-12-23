@@ -13,11 +13,12 @@ export const MAX_RUN_DAYS = 10
 const DAY_MS = 86_400_000
 const ID = /^[a-z0-9][a-z0-9-]{0,47}$/
 const AGENT = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/
+const SLACK_CHANNEL = /^[CG][A-Z0-9]{6,20}$/
 const BRANCH = /^(?!.*(?:\.\.|\/\/|@\{))[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$/
 const TIMESTAMP = /^(\d{4}-\d\d-\d\d)T\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)$/
 
 const LIMITS = { workers: [2, 1, 4], check_runs: [1, 1, 2], slices_per_feature: [3, 1, 10], fix_rounds: [2, 1, 5] }
-const TOP_KEYS = ["version", "expires", "confirmed_by", "allow", "limits", "repos", "features"]
+const TOP_KEYS = ["version", "expires", "confirmed_by", "allow", "limits", "slack", "repos", "features"]
 const REPO_KEYS = ["path", "base", "builder", "reviewers", "push", "draft_pr", "setup", "checks", "commands"]
 const FEATURE_KEYS = ["id", "repo", "goal", "files", "exclude", "acceptance", "slices", "depends_on", "hidden"]
 
@@ -248,6 +249,10 @@ export function readCharter(text, { startedAt }) {
     }
   }
 
+  const slack = section("slack")
+  unknownKeys(slack, ["channel"], "slack", problems)
+  if (raw.slack !== undefined && !SLACK_CHANNEL.test(slack.channel ?? "")) problems.push("slack.channel must be a Slack channel ID")
+
   const repos = {}
   const places = new Map()
   for (const [name, value] of Object.entries(section("repos"))) {
@@ -267,7 +272,7 @@ export function readCharter(text, { startedAt }) {
   checkFeatureSet(features, problems)
 
   if (problems.length) throw new CharterError(problems)
-  return { ...raw, allow: { same_lab_review: allow.same_lab_review ?? false }, limits: cleanLimits, repos, features }
+  return { ...raw, allow: { same_lab_review: allow.same_lab_review ?? false }, slack: raw.slack === undefined ? null : { channel: slack.channel }, limits: cleanLimits, repos, features }
 }
 
 const ACTION_KEYS = {
@@ -299,7 +304,8 @@ export function describeCharter(charter) {
     `Ends: ${charter.expires}`,
     `Same-lab review when every other lab is out: ${yes(charter.allow.same_lab_review)}`,
     `Limits: ${charter.limits.workers} workers, ${charter.limits.slices_per_feature} slices before a pause, ${charter.limits.fix_rounds} fix rounds`,
-    "Never: merge, push to a base branch, deploy, spend money, change permissions or credentials, skip checks, message anyone",
+    "Never: merge, push to a base branch, deploy, spend money, change permissions or credentials, skip checks, message anyone else",
+    `Updates and your replies in Slack: ${charter.slack ? `channel ${charter.slack.channel}` : "off"}`,
   ]
   for (const [name, repo] of Object.entries(charter.repos)) {
     lines.push("", `${name} (${repo.path}, base ${repo.base})`)

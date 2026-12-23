@@ -14,6 +14,7 @@ import { defaultFactoryRoot } from "./providers.mjs"
 import { charterDigest, readinessPath, renderReadiness, runReadiness, saveReadiness, startProblem } from "./readiness.mjs"
 import { readStatus, renderReport } from "./report.mjs"
 import { createRun, currentRun, decideFeature, pauseRun, recoverRun, resumeRun, scheduleRun, stopRun } from "./run.mjs"
+import { runSlackLink } from "./slack.mjs"
 import { runTick, runnerFor } from "./tick.mjs"
 import { runJob } from "./worker.mjs"
 
@@ -153,6 +154,7 @@ export async function runFactoryCommand(command, options, { env = process.env } 
 
     // The factory starts these itself.
     case "tick": await runTick(root, { env }); return 0
+    case "slack": await runSlackLink(root, path.join(root, "runs", path.basename(text(options.run, "run"))), { env }); return 0
     case "check-here": await checkHere(root, options, env); return 0
     case "probe": {
       const runDir = path.join(root, "runs", path.basename(text(options.run, "run")))

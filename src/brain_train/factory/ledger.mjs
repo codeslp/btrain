@@ -271,6 +271,13 @@ const APPLY = {
     Object.assign(feature, { approvedInBatch: 0, fixRounds: 0 })
   },
 
+  // FR-043: direction for work that goes on. The next builder reads it.
+  "owner-note"(state, event, feature) {
+    need(![...DECIDED, "ready", "parked"].includes(feature.state), `${feature.id} is ${feature.state}. Use continue with your answer.`)
+    need(String(event.note ?? "").trim(), "A note needs text.")
+    feature.answer = [feature.answer, event.note.trim()].filter(Boolean).join("\n\n")
+  },
+
   "permission-used"(state, event) {
     need(event.digest === state.digest && state.permissions.includes(event.charterKey), `The charter does not grant "${event.charterKey}".`)
     const { action, charterKey, feature, at } = event
@@ -309,7 +316,7 @@ export function foldEvents(events) {
 
 const eventsPath = (runDir) => path.join(runDir, "events.jsonl")
 
-async function readEvents(runDir) {
+export async function readEvents(runDir) {
   const text = await fs.readFile(eventsPath(runDir), "utf8").catch((error) => {
     if (error.code !== "ENOENT") throw error
     return ""

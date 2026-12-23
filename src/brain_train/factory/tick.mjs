@@ -23,6 +23,7 @@ import { endGroup, isAlive, startedAfter } from "./process.mjs"
 import { claimChecks, providerOfAgent, readProviders, reportFailure, reportSuccess } from "./providers.mjs"
 import { hasWork, jobLimit, judgeJob, nextStep, STALL_MS } from "./reconcile.mjs"
 import { writePullRequest, writeReport } from "./report.mjs"
+import { needsSlackLink } from "./slack.mjs"
 import { debtClone, stopReviewers } from "./review.mjs"
 
 const CLI = fileURLToPath(new URL("../cli.mjs", import.meta.url))
@@ -273,6 +274,7 @@ async function pass(root, runDir, { env, now: clock, launch, step, free, unsched
   await writeJsonAtomic(path.join(root, "heartbeat.json"), beat)
   await step("after-heartbeat")
   await writeReport(root, runDir, { now })
+  if (await needsSlackLink(runDir, charter)) launch(root, ["slack", "--run", path.basename(runDir)], { env })
   // Last, because launchd ends this process with its entry.
   if (state.status === "ended" && !open().length) await unschedule(root)
   return beat
@@ -301,7 +303,7 @@ async function clearOldLocks(places) {
 export async function runTick(root, { env = process.env, now = Date.now, launch = launchDetached, step = async () => {}, free = freeBytes, unschedule = removeSchedule, waitMs = 2000 } = {}) {
   const runDir = await activeRun(root)
   if (!runDir) return null
-  await clearOldLocks([path.join(root, "tick.lock"), path.join(root, "providers.json.lock"), path.join(runDir, "events.jsonl.lock")])
+  await clearOldLocks([path.join(root, "tick.lock"), path.join(root, "providers.json.lock"), path.join(runDir, "events.jsonl.lock"), path.join(runDir, "slack-process.json.lock")])
   let entered = false
   try {
     return await withFileLock(path.join(root, "tick.lock"), () => {

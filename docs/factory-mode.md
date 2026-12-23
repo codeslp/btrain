@@ -132,6 +132,32 @@ The factory folder is `~/.btrain/factory`, or `BTRAIN_FACTORY_ROOT`. It can be o
 an external volume. The launchd logs are always in `~/Library/Logs/btrain`,
 because launchd cannot write a log to an external volume.
 
+## Slack
+
+Add this to the charter to get updates and give direction from Slack. The app and
+your user ID come from `~/.btrain/slack.json`, and the app must be in the channel.
+
+```toml
+[slack]
+channel = "<channel ID>"
+```
+
+The first message shows the state of the run. Each finished feature or question
+gets its own thread and mentions you. A reply takes up to about a minute.
+
+| You type | Effect |
+| --- | --- |
+| `status`, `pause`, `resume`, `recover`, `help` | At once |
+| `stop` | Ends the run, after you confirm with `yes` |
+| `accept`, `reject`, `continue` or `continue: <answer>` | In the feature's thread, or with its name: `accept <feature>` |
+| `note: <direction>` | For work in progress. The builder gets it at its next step, and the reviewer sees it |
+| Anything else | Claude answers without tools. It can propose a command, which you confirm with `yes` |
+
+In the channel itself, mention the app first. Only messages that you type count.
+The charter stays fixed, so Slack cannot add work, merge, push or deploy. If Slack
+fails, the work continues and the news is sent later. Everyone in the channel can
+read the names, goals and questions of your projects.
+
 ## Limits
 
 - Claude can build. Claude and Codex can review. Cursor cannot review here.
