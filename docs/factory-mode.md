@@ -1,0 +1,139 @@
+# Factory mode
+
+Factory mode builds and reviews features while you are away. You confirm one
+file, the charter. It says which projects, features, files and commands the run
+may use. Everything else is refused.
+
+Specification: [specs/029-factory-mode.md](../specs/029-factory-mode.md).
+
+## What it does
+
+For each slice of a feature, the factory builds, runs your checks in a clean
+copy, and asks a reviewer from another lab. After the last slice, the feature
+waits for you with a branch and a pull request text.
+
+It works in its own clones. Your working folders, branches and btrain lanes do
+not change. It never merges, pushes, deploys or buys anything. This version
+cannot push or open a draft pull request, so finished work stays on this
+computer.
+
+## Before you start
+
+1. Update btrain, and commit any change to it. The run uses a fixed copy.
+2. Install waiting macOS updates. Then turn off automatic installation. After a
+   restart, an encrypted Mac waits at the login window and the run cannot continue.
+3. Connect power and stay logged in. The computer must not sleep.
+4. Run each project's checks once. They must pass on the base branch.
+5. Check that each runner uses a model that your account can use.
+
+## The charter
+
+```toml
+version = 1
+expires = "2026-01-16T12:00:00Z"   # At most 10 days after the start
+confirmed_by = "Your name"
+
+[allow]
+same_lab_review = true   # Claude may review Claude when no other lab is available
+
+[limits]                 # Optional. These are the defaults
+workers = 2
+check_runs = 1
+slices_per_feature = 3   # Then the feature waits for you
+fix_rounds = 2
+
+[repos.app]
+path = "/absolute/path/to/app"
+base = "main"
+builder = "claude"
+reviewers = ["codex-reviewer", "claude-reviewer"]   # In order of preference
+setup = [["npm", "ci"]]
+checks = [["npm", "test"]]
+commands = ["npm run lint"]   # More commands that the builder may use
+
+[[features]]                  # In order of priority
+id = "greeting"
+repo = "app"
+goal = "Greet a person by name"
+files = ["src/greet.mjs", "test/greet.test.mjs"]
+exclude = []
+acceptance = ["greet('Ann') returns 'hi Ann'"]
+slices = ["Add the name argument with a test", "Trim spaces around the name"]
+# depends_on = ["other-feature"]   Starts after you accept that feature
+# hidden = "greeting-hidden.json"  See below
+```
+
+**Know what each command runs.** The command rules prevent mistakes. They are
+not a sandbox. A package script can do anything that your user account can do.
+
+`hidden` names a file next to the charter. Its scenarios run after the last
+approval. The builder never sees them, and learns only which behavior failed.
+
+```json
+{ "scenarios": [{ "behavior": "An empty name gives the plain greeting",
+  "command": ["node", "hidden.mjs"],
+  "files": { "hidden.mjs": "import { greet } from './src/greet.mjs'\nprocess.exit(greet('') === 'hi' ? 0 : 1)\n" } }] }
+```
+
+## Start
+
+```bash
+btrain factory check --charter charter.toml
+```
+
+The check runs setup, checks and one small request for each runner. It starts
+them the same way as the run will. Correct every `FAIL`. Read every `WARNING`
+and `UNKNOWN`. It fails when a runner could use an API key or paid extra usage.
+
+```bash
+btrain factory start --charter charter.toml
+```
+
+Use your own terminal. Agents cannot start or resume a run, or decide on a
+feature. The start needs a check from the last 12 hours for the same charter.
+
+## While you are away
+
+A pass runs every five minutes and after each job. If a job dies, the next pass
+starts it again from its last commit. When a step fails too often, only that
+feature stops, with one question for you.
+
+A provider that reaches a limit, signs out or loses its connection is marked as
+out. Its work waits without using an attempt. The factory checks it at least
+once an hour with one small request. While other labs are out, the builder's lab
+reviews if the charter allows it. Another lab reviews that work when it returns.
+btrain tells agents who is out and who is back.
+
+## When you return
+
+```bash
+btrain factory status
+```
+
+The same page is in `report.md` in the factory folder. Then decide on each
+feature with `--accept`, `--changed`, `--reject` or `--continue "<your answer>"`:
+
+```bash
+btrain factory decide greeting --accept
+```
+
+`--changed` means that you took it after changing it. Each feature has its text
+in `runs/<run>/features/<id>/pull-request.md`. Its branch is in
+`runs/<run>/clones/<project>`.
+
+| Command | Effect |
+| --- | --- |
+| `btrain factory pause` | Starts no new work. Running work continues |
+| `btrain factory resume` | Continues |
+| `btrain factory stop` | Ends the run and only its own programs. Work is kept |
+| `btrain factory recover` | Restarts the passes if they stopped |
+
+The factory folder is `~/.btrain/factory`, or `BTRAIN_FACTORY_ROOT`.
+
+## Limits
+
+- Claude can build. Claude and Codex can review. Cursor cannot review here.
+- btrain cannot see whether Codex uses paid credits. Turn them off in your
+  ChatGPT settings.
+- The factory cannot unlock the computer, sign in, or free storage. It starts no
+  new work when less than 5 GB is free.

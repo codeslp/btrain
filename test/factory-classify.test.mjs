@@ -27,6 +27,33 @@ describe("why a job ended", () => {
     }
   })
 
+  it("reads why Codex failed only from its own event", () => {
+    const codex = (stdout, extra = {}) => classifyRun({ executable: "codex", exitCode: 1, stdout, ...extra }, now)
+    const refused = codex(file("factory-runs/codex-model-refused.jsonl"))
+    assert.equal(refused.failure, "model")
+    assert.match(refused.evidence, /gpt-6\.2-sol/)
+    const failed = (message) => lines({ type: "turn.failed", error: { message } })
+    const status = (code) => failed(JSON.stringify({ type: "error", status: code, error: { message: "No" } }))
+    assert.deepEqual([401, 503, 400].map((code) => codex(status(code)).failure), ["auth", "connection", "crashed"])
+    assert.equal(codex(failed("Something new")).evidence, "Something new")
+    const limit = (words) => codex(failed(`You\u2019ve hit your usage limit. Visit https://chatgpt.com/settings/usage to purchase more credits or try again at ${words}.`))
+    assert.deepEqual([limit("Dec 26th, 2026 5:40 PM").failure, limit("Dec 26th, 2026 5:40 PM").resetAt], ["quota", new Date(2026, 11, 26, 17, 40).getTime()])
+    const today = limit("5:40 PM").resetAt
+    assert.ok(today > now && today - now <= 86_400_000)
+    assert.equal(limit("some time").resetAt, null)
+    // A worker can write the same words.
+    const said = { type: "item.completed", item: { type: "agent_message", text: file("factory-runs/codex-model-refused.jsonl") } }
+    assert.equal(codex(lines(said)).failure, "crashed")
+  })
+
+  it("notices paid usage only in the CLI's own event", () => {
+    const paid = { type: "rate_limit_event", rate_limit_info: { isUsingOverage: true } }
+    const done = { exitCode: 0, completed: true }
+    assert.equal(run(lines(paid, good), done).paid, true)
+    const said = { type: "assistant", message: { content: [{ type: "text", text: JSON.stringify(paid) }] } }
+    assert.equal(run(lines(said, good), done).paid, false)
+  })
+
   it("reads the reset time of each limit message", () => {
     assert.equal(run(limited("claude-weekly-limit-dated.txt")).resetAt, Date.parse("2026-12-22T01:00:00Z"))
     assert.equal(run(limited("claude-weekly-limit.txt")).resetAt, Date.parse("2026-12-18T01:00:00Z"))

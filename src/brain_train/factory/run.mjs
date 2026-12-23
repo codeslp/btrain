@@ -6,8 +6,9 @@ import { setTimeout as delay } from "node:timers/promises"
 import { writeJsonAtomic } from "../slack/outbox.mjs"
 import { confirmCharter } from "./charter.mjs"
 import { clonePaths, prepareClone, saveUncommitted } from "./clone.mjs"
+import { runningCombinations } from "./combined.mjs"
 import { hiddenPath, readHidden } from "./hidden.mjs"
-import { askToStop, jobDir, readJobFile } from "./job.mjs"
+import { askToStop, jobDir, readJobFile, stopPrograms } from "./job.mjs"
 import { installEntry, isLoaded, labelFor, removeEntry, tickEntry } from "./launchd.mjs"
 import { appendEvent, readLedger, runStarted } from "./ledger.mjs"
 import { endGroup } from "./process.mjs"
@@ -75,13 +76,13 @@ export async function stopRun(root, { reason = "The owner stopped it.", waitMs =
   let state = await readLedger(runDir)
   if (state.status !== "ended") state = await appendEvent(runDir, { type: "run-ended", reason })
   await removeEntry(labelFor(root))
-  await Promise.all(openJobs(state).map(async ({ job }) => {
+  await Promise.all([...openJobs(state).map(({ job }) => job), ...await runningCombinations(runDir)].map(async (job) => {
     await fs.mkdir(jobDir(runDir, job), { recursive: true, mode: 0o700 })
     await askToStop(runDir, job, "stopped")
     const claim = await readJobFile(runDir, job, "claim.json")
     // Its wrapper can start one more program before it sees the request.
     for (const end = Date.now() + waitMs; Date.now() < end && claim.pid && !(await readJobFile(runDir, job, "result.json")).event;) {
-      await endGroup(await readJobFile(runDir, job, "process.json"))
+      await stopPrograms(runDir, job, { ask: true })
       await stopReviewers(jobDir(runDir, job))
       await delay(250)
     }

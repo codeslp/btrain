@@ -123,7 +123,7 @@ export async function prepareClone(runDir, name, repo) {
     // A push by mistake must not reach the owner's checkout.
     await git(partial, ["remote", "set-url", "--push", "origin", "factory-push-is-off"])
     // No background git process may outlive a job.
-    for (const [key, value] of [["gc.auto", "0"], ["maintenance.auto", "false"]]) await git(partial, ["config", key, value])
+    for (const [key, value] of [["gc.auto", "0"], ["maintenance.auto", "false"], ["commit.gpgsign", "false"]]) await git(partial, ["config", key, value])
     for (const key of ["user.name", "user.email"]) {
       const value = await git(repo.path, ["config", "--get", key]).catch(() => "")
       if (value) await git(partial, ["config", key, value])

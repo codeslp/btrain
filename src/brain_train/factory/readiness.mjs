@@ -11,23 +11,23 @@ import { promisify } from "node:util"
 import { readProjectConfig } from "../core.mjs"
 import { runnerValueOf } from "../review/labs.mjs"
 import { writeJsonAtomic } from "../slack/outbox.mjs"
-import { pathsOverlap, readCharter } from "./charter.mjs"
+import { pathContains, pathsOverlap, readCharter } from "./charter.mjs"
 import { clonePaths, git, prepareClone } from "./clone.mjs"
 import { runtimeProblem } from "./launchd.mjs"
 import { readLedger } from "./ledger.mjs"
 import { probeRunner } from "./probe.mjs"
 import { processIdentity } from "./process.mjs"
-import { reportFailure, reportSuccess } from "./providers.mjs"
+import { chooseReviewer, reportFailure, reportSuccess } from "./providers.mjs"
 import { readHidden } from "./hidden.mjs"
 import { activeRun } from "./tick.mjs"
-import { runChecks } from "./worker.mjs"
+import { builderCommand, runChecks } from "./worker.mjs"
 
 const exec = promisify(execFile)
 const GB = 1024 ** 3
 const NEED_BYTES = 10 * GB
 export const VALID_MS = 12 * 3_600_000
 const CHECK_MS = 30 * 60_000
-const REASONS = { quota: "its usage limit is reached", auth: "it is signed out", connection: "the connection failed", missing: "it is not installed", overtime: "it did not answer in time" }
+const REASONS = { quota: "its usage limit is reached", auth: "it is signed out", connection: "the connection failed", missing: "it is not installed", model: "its model is not available", overtime: "it did not answer in time" }
 const AUTO_START = /^\s*(?:-\s*)?(?:push|pull_request|pull_request_target)\s*:?|on:\s*\[?[^#\n]*\b(?:push|pull_request)/m
 
 export const charterDigest = (text) => createHash("sha256").update(text).digest("hex")
@@ -40,7 +40,7 @@ export function powerFindings({ battery, settings, updates }) {
   findings.push(/AC Power/.test(battery) ? tell("Power", "pass", "On AC power.") : tell("Power", "fail", "The computer runs on its battery.", "Connect the power adapter."))
   findings.push(value("SleepDisabled") === 1 || value("sleep") === 0 ? tell("Sleep", "pass", "The computer does not sleep.")
     : tell("Sleep", "fail", "The computer can go to sleep.", "Turn on \"Prevent automatic sleeping\" in System Settings, Energy."))
-  if (updates === null) findings.push(tell("Updates", "unknown", "The macOS update settings cannot be read.", "Turn off automatic macOS updates."))
+  if (!updates || updates.automatic === null) findings.push(tell("Updates", "unknown", "The macOS update settings cannot be read.", "Turn off automatic macOS updates."))
   else {
     findings.push(updates.automatic
       ? tell("Updates", "fail", `macOS can restart to install an update${updates.waiting ? " and one is waiting" : ""}. The run ends at the login window.`,
@@ -53,10 +53,12 @@ export function powerFindings({ battery, settings, updates }) {
 async function readPower() {
   if (process.platform !== "darwin") return [tell("Power", "unknown", "Only macOS power settings can be checked.")]
   const settings = await run("defaults", ["export", "/Library/Preferences/com.apple.SoftwareUpdate", "-"]).catch(() => null)
-  const automatic = settings && /<key>AutomaticallyInstallMacOSUpdates<\/key>\s*<(?:true\/|integer>1)/.test(settings)
+  const choice = /<key>AutomaticallyInstallMacOSUpdates<\/key>\s*<(true|false|integer>[01])/.exec(settings ?? "")?.[1]
+  // Without the key, macOS uses a default that differs between versions.
+  const automatic = choice ? ["true", "integer>1"].includes(choice) : null
   const waiting = settings && /<key>AutoInstallProductKeys<\/key>\s*<array>[^/]*<string>MSU_UPDATE/.test(settings.replace(/<string>(?!MSU_UPDATE)[^<]*<\/string>/g, ""))
   return powerFindings({
-    battery: await run("pmset", ["-g", "batt"]), settings: await run("pmset", ["-g"]), updates: settings === null ? null : { automatic: Boolean(automatic), waiting: Boolean(waiting) },
+    battery: await run("pmset", ["-g", "batt"]), settings: await run("pmset", ["-g"]), updates: settings === null ? null : { automatic, waiting: Boolean(waiting) },
   })
 }
 
@@ -146,20 +148,29 @@ async function runnerFindings(root, work, charter, configs, env) {
   for (const [name, repo] of Object.entries(charter.repos)) {
     const config = configs[name]
     if (!config) continue
-    const ready = []
+    try {
+      builderCommand({ runner: runnerValueOf(config, repo.builder), worktree: "/", checks: repo.checks, commands: repo.commands })
+    } catch (error) {
+      findings.push(tell(`${name}: ${repo.builder}`, "fail", error.message, "Correct the runner in the project's .btrain/project.toml."))
+      continue
+    }
+    const record = { providers: {}, changes: [] }
     for (const agent of [repo.builder, ...repo.reviewers]) {
       const { failure, provider, evidence, resetAt, billing } = await ask(agent, config)
       const now = Date.now()
       if (!failure) await reportSuccess(root, provider, { now, startedAt })
       else if (Object.hasOwn(REASONS, failure) && failure !== "overtime") await reportFailure(root, { provider, reason: failure, evidence, resetAt }, { now, startedAt })
+      if (billing || failure) record.providers[provider] = { status: "out", observedAt: now }
       if (billing) findings.push(tell(`${name}: ${agent}`, "fail", billing, "Sign in with your subscription and turn paid extra usage off."))
-      else if (!failure) { findings.push(tell(`${name}: ${agent}`, "pass", "It answered on your subscription.")); ready.push(agent) }
+      else if (!failure) findings.push(tell(`${name}: ${agent}`, "pass", "It answered on your subscription."))
       else {
         const detail = `It did not work, because ${REASONS[failure] ?? "it stopped with an error"}. ${evidence}`
         findings.push(tell(`${name}: ${agent}`, agent === repo.builder ? "fail" : "warning", detail, failure === "auth" ? "Sign in again." : ""))
       }
     }
-    if (!repo.reviewers.some((agent) => ready.includes(agent))) findings.push(tell(`${name}: reviewers`, "fail", "No reviewer works.", "Sign in to one of them."))
+    if (!chooseReviewer(config, record, { owner: repo.builder, sameLabAllowed: charter.allow.same_lab_review, now: Date.now() })) {
+      findings.push(tell(`${name}: reviewers`, "fail", "No reviewer works that the charter permits.", "Sign in to one of them, or allow same_lab_review."))
+    }
   }
   return findings
 }
@@ -193,8 +204,18 @@ export async function runReadiness(root, { text, charterFolder, runtime, env, no
   await gather("Projects", () => placeFindings(root, charter))
   await gather("Limits", async () => limitFinding(charter, await activeRun(root)))
   await gather("Hidden scenarios", async () => {
-    for (const feature of charter.features) if (feature.hidden) await readHidden(path.join(charterFolder, feature.hidden))
-    return []
+    const found = []
+    for (const { id, hidden } of charter.features) {
+      if (!hidden) continue
+      const file = path.join(charterFolder, hidden)
+      await readHidden(file)
+      const real = await fs.realpath(file)
+      for (const repo of Object.values(charter.repos)) {
+        const project = await fs.realpath(repo.path).catch(() => "")
+        if (project && pathContains(project, real)) found.push(tell("Hidden scenarios", "fail", `The file for ${id} is inside a project, where the builder can read it.`, "Move the charter and its scenarios out of the project."))
+      }
+    }
+    return found
   })
   const configs = {}
   for (const [name, repo] of Object.entries(charter.repos)) {

@@ -64,6 +64,8 @@ export async function checkCharter(root, { file, body, env = process.env, waitMs
   const label = `${labelFor(root)}.check`
   const answer = path.join(dir, "result.json")
   const log = path.join(dir, "check.log")
+  const cancel = () => removeEntry(label).finally(() => process.exit(130))
+  for (const signal of ["SIGINT", "SIGTERM"]) process.once(signal, cancel)
   await installEntry({ label, env: launchEnv(root, env), log, args: [process.execPath, cli, "factory", "check-here", "--id", id, "--folder", path.dirname(file)] })
   try {
     for (const end = Date.now() + waitMs; Date.now() < end; await delay(500)) {
@@ -73,6 +75,7 @@ export async function checkCharter(root, { file, body, env = process.env, waitMs
     }
     throw new Error(`The readiness check gave no result. Read ${log}.`)
   } finally {
+    for (const signal of ["SIGINT", "SIGTERM"]) process.off(signal, cancel)
     await removeEntry(label)
   }
 }
@@ -114,6 +117,7 @@ async function start(root, options, env) {
 export async function runFactoryCommand(command, options, { env = process.env } = {}) {
   const root = path.resolve(typeof options.root === "string" ? options.root : defaultFactoryRoot(env))
   const say = (message) => { console.log(message); return 0 }
+  if (options.help || options.h) return say(HELP)
   switch (command) {
     case "check": {
       const { file, body } = await readCharterFile(options)

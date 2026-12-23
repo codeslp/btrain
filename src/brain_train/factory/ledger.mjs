@@ -12,7 +12,7 @@ import { grantedPermissions } from "./charter.mjs"
 
 /** Every reason a job can fail. `free` ones wait without using a retry (FR-024). */
 export const FAILURES = Object.freeze({
-  quota: { free: true }, connection: { free: true }, auth: { free: true }, missing: { free: true }, question: { free: true },
+  quota: { free: true }, connection: { free: true }, auth: { free: true }, missing: { free: true }, model: { free: true }, billing: { free: true }, question: { free: true },
   crashed: { free: false }, stalled: { free: false }, overtime: { free: false }, denied: { free: false }, "no-pickup": { free: false },
 })
 const BUSY = { check: ["check_runs", "check"], hidden: ["check_runs", "check"], debt: ["workers", "worker"], build: ["workers", "worker"], fix: ["workers", "worker"], review: ["workers", "worker"] }
@@ -46,7 +46,7 @@ export function runStarted(charter, { digest, startedAt }) {
 
 /** Start a new stage. `base` is the commit that this stage must improve on. */
 function advance(feature, state) {
-  Object.assign(feature, { state, base: feature.head, retries: 0, recheck: false, lastFailure: null })
+  Object.assign(feature, { state, base: feature.head, retries: 0, interrupted: 0, recheck: false, lastFailure: null })
 }
 
 /** The running job of `kind`, which the event must end for the current commit. */
@@ -81,7 +81,7 @@ const APPLY = {
     Object.assign(state, { status: "running", digest, startedAt, permissions, limits })
     for (const feature of event.features) {
       state.features[feature.id] = {
-        ...feature, state: "queued", slice: 1, approvedInBatch: 0, fixRounds: 0, retries: 0, head: null, base: null, job: null, recheck: false, lastFailure: null, hidden: null, hiddenFails: 0, repair: "", parked: null, answer: "",
+        ...feature, state: "queued", slice: 1, approvedInBatch: 0, fixRounds: 0, retries: 0, head: null, base: null, job: null, recheck: false, lastFailure: null, hidden: null, hiddenFails: 0, repair: "", otherLab: false, interrupted: 0, parked: null, answer: "",
       }
     }
   },
@@ -154,6 +154,7 @@ const APPLY = {
     if (event.outcome === "failed") {
       need(Object.hasOwn(FAILURES, event.failure), `Unknown failure "${event.failure}".`)
       if (!FAILURES[event.failure].free) feature.retries += 1
+      else feature.interrupted += 1
       feature.lastFailure = { job: event.job, failure: event.failure, evidence: event.evidence ?? "" }
       // A builder can commit and then crash. The next attempt starts there.
       if (event.head !== undefined && ["build", "fix"].includes(job.kind)) {
@@ -205,7 +206,7 @@ const APPLY = {
     if (decision === "changes-requested") { advance(feature, "fixing"); return }
     // FR-018. The approval and its debt are one event, so neither can be lost.
     if (sameLab) state.debt.push({ feature: feature.id, slice: feature.slice, head, reviewer, openedAt: event.at, job: null, tries: 0, paidBy: null })
-    feature.repair = ""
+    Object.assign(feature, { repair: "", otherLab: false })
     feature.approvedInBatch += 1
     feature.fixRounds = 0
     const last = feature.slice >= feature.slices
@@ -260,10 +261,11 @@ const APPLY = {
       feature.slice += 1
       advance(feature, "building")
     } else {
-      Object.assign(feature, { state: feature.parked.from, retries: 0, lastFailure: null, hidden: null, hiddenFails: 0 })
+      Object.assign(feature, { state: feature.parked.from, otherLab: feature.parked.reason === "other-lab", retries: 0, interrupted: 0, lastFailure: null, hidden: null, hiddenFails: 0 })
       // A check can fail because of the machine. The owner may have fixed that,
-      // so the same commit can be checked once more.
-      feature.recheck = feature.state === "fixing"
+      // so the same commit can be checked once more. A reviewer's finding needs
+      // a change, and the builder then gets the owner's answer.
+      feature.recheck = feature.state === "fixing" && !feature.repair && feature.check?.head === feature.head && !feature.check.passed
       feature.parked = null
     }
     Object.assign(feature, { approvedInBatch: 0, fixRounds: 0 })

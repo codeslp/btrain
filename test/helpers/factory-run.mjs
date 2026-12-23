@@ -40,7 +40,8 @@ ${hidden ? 'hidden = "secret-scenario.json"' : ""}`}
  */
 export async function factoryRun(t, { builder = "", setup = [], checks = [["node", "check.mjs"]], features, files = {}, review = "", reviewers = ["claude-reviewer"], sameLab = true, codex = true, hidden = true } = {}) {
   const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "factory-run-")))
-  t.after(() => fs.rm(root, { recursive: true, force: true }))
+  // A last tick can still be writing.
+  t.after(() => fs.rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }))
   const project = path.join(root, "project")
   const bin = path.join(root, "bin")
   await fs.mkdir(path.join(project, "src"), { recursive: true })

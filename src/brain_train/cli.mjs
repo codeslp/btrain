@@ -170,6 +170,8 @@ Usage:
   btrain harness eval inspect --scenario <id> [--repo <path>]                    Inspect one benchmark scenario manifest
   btrain loop [--repo <path>] [--lane <id>] [--dry-run] [--max-rounds <n>] [--timeout <sec>]
                                                                                 Relay one lane between configured agent runners
+  btrain factory check|start --charter <file>                                   Test and start unattended work under your charter
+  btrain factory status|pause|resume|stop|decide|recover                        Follow and control a factory run
   btrain review run [--repo <path>] [--mode <manual|parallel|hybrid>] [--base <ref>]   Run the configured review workflow
   btrain review status [--repo <path>]                                           Show review mode and latest review artifact
   btrain review check --lane <id> [--fresh] -- npm test | node --test [files]     Verify or resume a dispatched review check

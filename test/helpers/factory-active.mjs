@@ -24,7 +24,8 @@ export async function active(t, options = {}) {
     for (const args of asked.splice(0)) if (args[0] === "work") await runJob(run.runDir, args[4], { env: run.env })
   }
   t.after(async () => { for (const pid of run.pids ?? []) try { process.kill(-pid, "SIGKILL") } catch { /* It ended. */ } })
-  return { ...run, root, asked, launch, tick, work, ledger: () => readLedger(run.runDir) }
+  // The same object, so that the cleanup above sees `pids`.
+  return Object.assign(run, { root, asked, launch, tick, work, ledger: () => readLedger(run.runDir) })
 }
 export const until = async (test, what) => {
   for (let i = 0; i < 600; i += 1) { if (await test()) return; await new Promise((resolve) => setTimeout(resolve, 50)) }

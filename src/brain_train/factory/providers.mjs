@@ -16,7 +16,7 @@ import { providerOf } from "./classify.mjs"
 
 const MINUTE = 60_000
 const HOUR = 60 * MINUTE
-const REASONS = { quota: "usage limit reached", auth: "signed out", connection: "connection lost", missing: "not installed" }
+const REASONS = { quota: "usage limit reached", auth: "signed out", connection: "connection lost", missing: "not installed", model: "its model is not available", billing: "it would use paid usage or an API key" }
 const CONNECTION_WAITS = [1, 5, 15, 30].map((minutes) => minutes * MINUTE)
 // One lost connection can be chance. A second one this soon is an outage.
 const CONNECTION_PAIR_MS = 10 * MINUTE
@@ -179,7 +179,7 @@ const shortTime = (ms) => `${new Date(ms).toISOString().slice(0, 16)}Z`
  * FR-041: what an agent needs to know about its reviewers. Holds no provider
  * output. `config` adds the names of the project's agents.
  */
-export function availabilityNotice(record, { now, config }) {
+export function availabilityNotice(record, { now, config, all = false }) {
   const lines = []
   const named = (provider) => {
     const agents = config ? listConfiguredAgents(config).filter((agent) => providerOfAgent(config, agent) === provider) : []
@@ -187,7 +187,7 @@ export function availabilityNotice(record, { now, config }) {
   }
   for (const [provider, entry] of Object.entries(record.providers)) {
     // After a run ends nobody checks, so old news is not shown.
-    if (!isOut(entry) || now - entry.observedAt > NOTICE_MS) continue
+    if (!isOut(entry) || (!all && now - entry.observedAt > NOTICE_MS)) continue
     const expected = entry.resetAt ? ` Expected back by ${shortTime(entry.resetAt)}.` : ""
     lines.push(`${named(provider)} is out: ${REASONS[entry.reason]}. Last checked ${shortTime(entry.observedAt)}.${expected}`)
   }

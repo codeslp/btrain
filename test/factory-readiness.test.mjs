@@ -6,6 +6,8 @@ import os from "node:os"
 import path from "node:path"
 import { labelFor, launchEnv, pinRuntime, plistText, runtimeProblem } from "../src/brain_train/factory/launchd.mjs"
 import { charterDigest, powerFindings, renderReadiness, runReadiness, startProblem, storageFindings, triggerFindings } from "../src/brain_train/factory/readiness.mjs"
+import { checkProvider } from "../src/brain_train/factory/probe.mjs"
+import { readProviders, reportFailure } from "../src/brain_train/factory/providers.mjs"
 import { factoryRun, git } from "./helpers/factory-run.mjs"
 
 const OWNER = { ".btrain/project.toml": '[agents.runners]\n"claude" = "claude -p"\n"codex-reviewer" = "codex -m x"\n' }
@@ -46,6 +48,9 @@ describe("readiness", { concurrency: 4 }, () => {
     ["an unknown billing state", { builder: answer(INIT, DONE) }, /did not say whether paid extra usage/],
     ["Codex with an API key", { review: 'if (args[0] === "login") console.log("Logged in using an API key"); else console.log("{}")' }, /not signed in with a ChatGPT plan/],
     ["a builder that is signed out", { builder: answer({ type: "result", is_error: true, terminal_reason: "api_error", api_error_status: 401, result: "API Error: 401" }) + "; process.exit(1)" }, /claude: It did not work, because it is signed out/],
+    ["a builder that this version cannot use", { files: { ".btrain/project.toml": OWNER[".btrain/project.toml"].replace("claude -p", "claude -p --verbose") } }, /The builder's runner must be/],
+    ["no permitted reviewer", { reviewers: ["claude-reviewer"], sameLab: false }, /No reviewer works that the charter permits/],
+    ["a scenario file inside the project", { files: { ...OWNER, "h.json": '{"scenarios":[{"behavior":"b","command":["node","x.mjs"]}]}' }, change: (text) => text.replace("[[features]]", '[[features]]\nhidden = "project/h.json"') }, /inside a project/],
     ["a push that this version cannot do", { change: (text) => text.replace("setup =", "push = true\nsetup =") }, /cannot push/],
     ["a project that does not exist", { change: (text) => text.replace(/^path = .*$/m, 'path = "/nowhere/at/all"') }, /cannot be opened/],
     ["a higher slice limit without a good run before", { change: (text) => text.replace("[repos.app]", "[limits]\nslices_per_feature = 5\n[repos.app]") }, /above 3 only after a run/],
@@ -68,6 +73,13 @@ describe("readiness", { concurrency: 4 }, () => {
     assert.match(failures(alone).join(), /No reviewer works/)
   })
 
+  it("keeps a provider out while it would use paid usage", async (t) => {
+    const run = await ready(t, { builder: answer(INIT, { ...LIMITS, rate_limit_info: { isUsingOverage: false, overageStatus: "allowed" } }, DONE) })
+    await reportFailure(run.root, { provider: "claude", reason: "quota" }, { now: Date.now() - 60_000 })
+    await checkProvider(run.root, { provider: "claude", check: "x", runner: "claude -p", env: run.env })
+    assert.equal((await readProviders(run.root)).providers.claude.reason, "billing")
+  })
+
   it("finds a factory folder inside a project, also through a link", async (t) => {
     const run = await ready(t)
     const link = path.join(run.root, "link")
@@ -88,6 +100,7 @@ describe("the computer", () => {
     assert.deepEqual(bad({ settings: " sleep                0" }), [])
     assert.deepEqual(bad({ updates: { automatic: true, waiting: true } }), ["Updates fail"])
     assert.deepEqual(bad({ updates: null }), ["Updates unknown"])
+    assert.deepEqual(bad({ updates: { automatic: null, waiting: false } }), ["Updates unknown"])
     assert.deepEqual(storageFindings([{ name: "A", free: 20 * 1024 ** 3 }, { name: "B", free: 1024 ** 3 }]).map(({ status }) => status), ["pass", "fail"])
   })
 

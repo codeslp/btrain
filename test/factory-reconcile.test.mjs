@@ -169,6 +169,67 @@ describe("the next step", () => {
   })
 })
 
+describe("what reviewers broke", () => {
+  it("lets a slice finish before it repairs an earlier one", () => {
+    // Another lab answers for slice 1 while slice 2 is in work.
+    const same = play([start({ features: [feature("one")] })], { record: out("codex") }, (event) => (event.slice === 1 ? succeed(event) : []))
+    const [debt] = same.state.debt
+    const found = [
+      { type: "job-planned", job: "d", kind: "debt", feature: "one", slice: 1, attempt: 1, head: debt.head, reviewer: "codex-reviewer", tier: "other-lab", unavailable: [] },
+      { type: "debt-paid", job: "d", feature: "one", head: debt.head, reviewer: "codex-reviewer", tier: "other-lab", decision: "changes-requested", finding: "It leaks" },
+    ]
+    const rest = play([...same.history, ...found, ...succeed(same.steps.at(-1))], {}, succeed)
+    assert.deepEqual(plans(rest).slice(0, 6), ["check one", "review one", "repair-started one", "fix one", "check one", "review one"])
+    assert.equal(rest.state.features.one.state, "ready")
+    assert.equal(rest.state.debt[0].handled, true)
+  })
+
+  it("keeps a repair and the owner's answer after a pause", () => {
+    const one = start({ features: [feature("one", { slices: 1 })] })
+    const same = play([one], { record: out("codex") }, succeed)
+    const broken = (event) => (event.kind === "debt" ? [{ ...succeed(event)[0], decision: "changes-requested", finding: "It leaks" }] : event.kind === "fix" ? failing("crashed")(event) : succeed(event))
+    const parked = play(same.history, {}, broken)
+    assert.equal(parked.state.features.one.state, "parked")
+    const next = play([...parked.history, { type: "owner-decision", feature: "one", decision: "continue" }], {}, succeed)
+    assert.deepEqual(plans(next).slice(0, 2), ["fix one", "check one"])
+
+    const refuse = (event) => (event.kind === "review" ? [{ ...succeed(event)[0], decision: "changes-requested" }] : succeed(event))
+    const refused = play([one], {}, refuse)
+    const answered = play([...refused.history, { type: "owner-decision", feature: "one", decision: "continue", note: "Do it so" }], {}, succeed)
+    assert.equal(plans(answered)[0], "fix one")
+    // A failed check can be the computer's fault, so the same commit is checked again.
+    const red = play([one], {}, (event) => (event.kind === "check" ? [{ ...succeed(event)[0], passed: false }] : succeed(event)))
+    assert.equal(plans(play([...red.history, { type: "owner-decision", feature: "one", decision: "continue" }], {}, succeed))[0], "check one")
+  })
+
+  it("does not wait for ever on a provider that works in between", () => {
+    const one = start({ features: [feature("one")] })
+    for (const [failure, tries] of [["connection", 6], ["model", 6], ["quota", 20]]) {
+      const played = play([one], {}, failing(failure))
+      assert.equal(played.steps.filter((event) => event.kind === "build").length, tries, failure)
+      assert.match(played.state.features.one.parked.question, /interrupted/)
+    }
+  })
+
+  it("parks a question with empty fields, and skips a feature whose event was refused", () => {
+    const blank = new Proxy({}, { get: () => ({ question: { question: " ", tried: " ", suggestedDefault: "\n" } }) })
+    const asked = play([start({ features: [feature("one")] })], { results: blank }, failing("question"))
+    assert.equal(asked.state.features.one.parked.suggestedDefault, "Reject the feature.")
+    assert.deepEqual(plans(play([start()], { skip: new Set(["one"]) })), ["build two", "build three"])
+  })
+
+  it("waits for another lab after the same lab refused twice", () => {
+    const limit = new Proxy({}, { get: () => ({ question: { otherLab: true, question: "Continue?", tried: "Two rounds.", suggestedDefault: "Wait." } }) })
+    const world = { record: out("codex"), results: limit }
+    const parked = play([start({ features: [feature("one")] })], world, (event) => (event.kind === "review" ? failing("question")(event) : succeed(event)))
+    assert.equal(parked.state.features.one.parked.reason, "other-lab")
+    const history = [...parked.history, { type: "owner-decision", feature: "one", decision: "continue" }]
+    const waiting = play(history, world, succeed)
+    assert.deepEqual([waiting.steps, waiting.waits.one], [[], "waits for a reviewer from another lab"])
+    assert.equal(play(history, {}, succeed).steps[0].tier, "other-lab")
+  })
+})
+
 describe("one open job", () => {
   const judge = (kind, seen, extra = {}) => judgeJob({ kind, plannedAt: new Date(now).toISOString() }, { progressAt: now, ...seen }, { now, limitMs: 80 * MINUTE, ...extra })
   it("is recorded, started, ended or left alone", () => {

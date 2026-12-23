@@ -14,15 +14,16 @@ import { listLocks, readProjectConfig, withFileLock } from "../core.mjs"
 import { listConfiguredAgents, runnerValueOf } from "../review/labs.mjs"
 import { writeJsonAtomic } from "../slack/outbox.mjs"
 import { readConfirmedCharter } from "./charter.mjs"
-import { clonePaths, git } from "./clone.mjs"
+import { clonePaths, discardClone, git } from "./clone.mjs"
 import { dueCombination, isCombining } from "./combined.mjs"
-import { askToStop, claimJob, failed, jobDir, readJobFile } from "./job.mjs"
+import { askToStop, claimJob, failed, jobDir, readJobFile, stopPrograms } from "./job.mjs"
+import { labelFor, removeEntry } from "./launchd.mjs"
 import { appendEvent, hasPlace, readLedger } from "./ledger.mjs"
-import { endGroup, isAlive, stopGroup } from "./process.mjs"
+import { endGroup, isAlive, startedAfter } from "./process.mjs"
 import { claimChecks, providerOfAgent, readProviders, reportFailure, reportSuccess } from "./providers.mjs"
-import { jobLimit, judgeJob, nextStep } from "./reconcile.mjs"
+import { hasWork, jobLimit, judgeJob, nextStep, STALL_MS } from "./reconcile.mjs"
 import { writePullRequest, writeReport } from "./report.mjs"
-import { stopReviewers } from "./review.mjs"
+import { debtClone, stopReviewers } from "./review.mjs"
 
 const CLI = fileURLToPath(new URL("../cli.mjs", import.meta.url))
 const MIN_FREE_BYTES = 5 * 1024 ** 3
@@ -75,30 +76,34 @@ async function workMark(tree) {
   return createHash("sha256").update([head, ...stats].join("\n")).digest("hex")
 }
 
-async function progressAt(runDir, state, job, now) {
+async function progressAt({ runDir, state, now, slept }, job) {
   const file = path.join(jobDir(runDir, job.job), "progress.json")
   const mark = await workMark(path.join(clonePaths(runDir, state.features[job.feature].repo).features, job.feature))
   const seen = await readJson(file)
-  if (seen?.mark === mark) return seen.at
+  // Nothing works while the computer sleeps, so that time does not count.
+  if (seen?.mark === mark && !slept) return seen.at
   await writeJsonAtomic(file, { mark, at: now })
   return now
 }
 
-async function observeJob(runDir, state, job, now) {
+async function observeJob(context, job) {
+  const { runDir, now } = context
   const claim = await readJobFile(runDir, job.job, "claim.json")
   // Look at the process first. It can write its result and end in between.
   const alive = claim.pid ? await isAlive(claim) : false
-  const result = await readJobFile(runDir, job.job, "result.json")
+  const found = await readJobFile(runDir, job.job, "result.json")
+  // While its wrapper runs, a result can come from the project's own code.
+  const result = alive && claim.pid !== process.pid ? {} : found
   const stop = await fs.stat(path.join(jobDir(runDir, job.job), "stop")).catch(() => null)
   const builds = alive && !result.event && ["build", "fix"].includes(job.kind)
   return {
-    claim: claim.pid ? alive ? "alive" : "dead" : "none", identity: claim, result: result.event ? result : null, stopAskedAt: stop?.mtimeMs ?? 0,
-    progressAt: builds ? await progressAt(runDir, state, job, now) : now,
+    claim: alive ? "alive" : claim.pid || claim.damaged ? "dead" : "none", identity: claim, result: result.event ? result : null, stopAskedAt: stop?.mtimeMs ?? 0,
+    progressAt: builds ? await progressAt(context, job) : now,
   }
 }
 
 /** Save what a finished job learned about its provider, then its event. */
-async function recordResult({ root, runDir, state, configs, now }, job, result) {
+async function recordResult({ root, runDir, state, charter, configs, now }, job, result) {
   const feature = state.features[job.feature]
   const startedAt = Date.parse(job.plannedAt)
   for (const report of result.providers ?? []) await reportFailure(root, report, { now, startedAt })
@@ -110,34 +115,39 @@ async function recordResult({ root, runDir, state, configs, now }, job, result) 
     if (event.job !== job.job) throw new Error("The result names another job.")
     await appendEvent(runDir, event)
   } catch (error) {
+    // A full disk or a busy lock says nothing about the result. Try it again later.
+    if (error.code || /Timed out/.test(error.message)) throw error
     // The job must end, or the feature would wait for ever.
     await appendEvent(runDir, failed(job.job, "crashed", `The result was refused. ${error.message}`).event)
   }
-  for (const action of result.denied ?? []) {
+  if (event.type === "debt-paid" && feature.state === "ready" && charter) await writePullRequest(runDir, { state: await readLedger(runDir), charter, feature: feature.id })
+  const denied = result.denied ?? []
+  for (const action of [...denied.slice(0, 20), ...(denied.length > 20 ? [`and ${denied.length - 20} more`] : [])]) {
     await appendEvent(runDir, { type: "action-refused", action, reason: "The charter does not allow it.", feature: feature.id })
   }
 }
 
 async function endLostJob(runDir, job, evidence) {
-  await stopGroup(await readJobFile(runDir, job.job, "process.json"))
+  await stopPrograms(runDir, job.job)
   if (["review", "debt"].includes(job.kind)) await stopReviewers(jobDir(runDir, job.job))
+  if (job.kind === "debt") await discardClone(runDir, debtClone(job.job))
   await appendEvent(runDir, failed(job.job, "crashed", evidence).event)
 }
 
 async function settleJob(context, job) {
   const { runDir, state, charter, now, launch, step } = context
   const limitMs = charter ? jobLimit(job.kind, charter.repos[state.features[job.feature].repo]) : UNKNOWN_LIMIT_MS
-  let seen = await observeJob(runDir, state, job, now)
+  let seen = await observeJob(context, job)
   let action = judgeJob(job, seen, { now, limitMs, ended: state.status === "ended" })
   if (action === "start") launch(["work", "--run", path.basename(runDir), "--job", job.job])
   if (action === "stop") {
     await askToStop(runDir, job.job, "stalled")
-    await endGroup(await readJobFile(runDir, job.job, "process.json"))
+    await stopPrograms(runDir, job.job, { ask: true })
   }
   if (action === "abandon" && await claimJob(jobDir(runDir, job.job))) await endLostJob(runDir, job, "The job could not start.")
   if (action === "kill") {
     await endGroup(seen.identity)
-    seen = await observeJob(runDir, state, job, now)
+    seen = await observeJob(context, job)
     action = seen.result ? "record" : "lost"
   }
   if (action === "record") await recordResult(context, job, seen.result)
@@ -181,7 +191,11 @@ export async function runnerFor(runDir, provider) {
   throw new Error(`No agent of this run uses ${provider}.`)
 }
 
-async function pass(root, runDir, { env, now: clock, launch, step, free }) {
+async function removeSchedule(root) {
+  if (await readJson(path.join(root, "schedule.json"))) await removeEntry(labelFor(root))
+}
+
+async function pass(root, runDir, { env, now: clock, launch, step, free, unschedule }) {
   const now = clock()
   const errors = []
   const attempt = async (label, action) => {
@@ -205,7 +219,9 @@ async function pass(root, runDir, { env, now: clock, launch, step, free }) {
       ;[configs[repo], heads[repo]] = [await readProjectConfig(main), await git(main, ["rev-parse", "HEAD"])]
     })
   }
-  const context = { root, runDir, state, charter, configs, now, step, launch: (args) => launch(root, args, { env }) }
+  const lastBeat = await readJson(path.join(root, "heartbeat.json")).catch(() => null)
+  const slept = lastBeat !== null && now - Date.parse(lastBeat.at) > STALL_MS
+  const context = { slept, root, runDir, state, charter, configs, now, step, launch: (args) => launch(root, args, { env }) }
 
   await Promise.all(Object.values(state.jobs).filter((job) => !job.endedAt).map((job) => attempt(job.job, () => settleJob(context, job))))
   state = await readLedger(runDir)
@@ -224,13 +240,20 @@ async function pass(root, runDir, { env, now: clock, launch, step, free }) {
   if (!blocked) {
     const locks = Object.fromEntries(await Promise.all(repos.map(async (repo) => [repo, await ownerLocks(charter.repos[repo])])))
     const combining = await isCombining(runDir)
+    const skip = new Set()
     await attempt("Next step", async () => {
       for (let count = 0; count < MAX_STEPS; count += 1) {
-        const next = nextStep({ state, configs, record: await readProviders(root), heads, ownerLocks: locks, results: await readResults(runDir, state), combining, now })
+        const next = nextStep({ state, configs, record: await readProviders(root), heads, ownerLocks: locks, results: await readResults(runDir, state), combining, skip, now })
         waits = next.waits
         if (!next.event) return
-        if (next.event.type === "feature-ready") await writePullRequest(runDir, { state, charter, feature: next.event.feature })
-        state = await appendEvent(runDir, next.event, { now: clock })
+        const { feature } = next.event
+        const saved = await attempt(feature, async () => {
+          if (next.event.type === "feature-ready") await writePullRequest(runDir, { state, charter, feature })
+          return appendEvent(runDir, next.event, { now: clock })
+        })
+        // One feature that cannot go on must not stop the others.
+        if (!saved) { skip.add(feature); continue }
+        state = saved
         await step(`after-${next.event.type}`)
         if (next.event.type === "job-planned") context.launch(["work", "--run", path.basename(runDir), "--job", next.event.job])
         await step("after-start")
@@ -245,26 +268,45 @@ async function pass(root, runDir, { env, now: clock, launch, step, free }) {
     })
   }
 
-  const beat = { at: new Date(now).toISOString(), run: path.basename(runDir), status: state.status, running: open().map((job) => job.job), blocked, waits, errors }
+  const beat = { at: new Date(now).toISOString(), run: path.basename(runDir), status: state.status, running: open().map((job) => job.job), blocked, waits, errors, done: !hasWork(state) }
   await fs.appendFile(path.join(runDir, "ticks.jsonl"), `${JSON.stringify(beat)}\n`, { mode: 0o600 })
   await writeJsonAtomic(path.join(root, "heartbeat.json"), beat)
   await step("after-heartbeat")
   await writeReport(root, runDir, { now })
+  // Last, because launchd ends this process with its entry.
+  if (state.status === "ended" && !open().length) await unschedule(root)
   return beat
 }
 
 /**
- * Run one pass. Returns null when there is no run or another pass is active.
- * `launch`, `step`, `now` and `free` are replaced only in tests.
+ * Remove locks whose process number belongs to a newer program. btrain's lock
+ * looks only at the number, so it would wait for that program.
  */
-export async function runTick(root, { env = process.env, now = Date.now, launch = launchDetached, step = async () => {}, free = freeBytes, waitMs = 2000 } = {}) {
+async function clearOldLocks(places) {
+  for (const place of places) {
+    for (const name of await fs.readdir(place).catch(() => [])) {
+      const file = path.join(place, name)
+      const stat = await fs.stat(file).catch(() => null)
+      const pid = Number(/^owner-[0-9a-f]+-(\d+)-/.exec(name)?.[1])
+      // Start times are in whole seconds.
+      if (stat && pid && await startedAfter(pid, stat.mtimeMs + 2000)) await fs.unlink(file).catch(() => {})
+    }
+  }
+}
+
+/**
+ * Run one pass. Returns null when there is no run or another pass is active.
+ * `launch`, `step`, `now`, `free` and `unschedule` are replaced only in tests.
+ */
+export async function runTick(root, { env = process.env, now = Date.now, launch = launchDetached, step = async () => {}, free = freeBytes, unschedule = removeSchedule, waitMs = 2000 } = {}) {
   const runDir = await activeRun(root)
   if (!runDir) return null
+  await clearOldLocks([path.join(root, "tick.lock"), path.join(root, "providers.json.lock"), path.join(runDir, "events.jsonl.lock")])
   let entered = false
   try {
     return await withFileLock(path.join(root, "tick.lock"), () => {
       entered = true
-      return pass(root, runDir, { env, now, launch, step, free })
+      return pass(root, runDir, { env, now, launch, step, free, unschedule })
     }, { timeoutMs: waitMs })
   } catch (error) {
     if (entered || !/Timed out waiting for file lock/.test(error.message)) throw error

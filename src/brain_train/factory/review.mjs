@@ -144,7 +144,7 @@ async function describeSlice({ runDir, ledger, job, feature, state, tree }) {
 }
 
 export async function runReview(context) {
-  const { runDir, dir, ledger, job, feature, repo, env, timeoutMs, onStart } = context
+  const { runDir, dir, ledger, job, feature, repo, env, timeoutMs, onStart, onDetached } = context
   const tree = await openWorktree(runDir, feature.repo, feature.id, job.head)
   const branch = await git(tree, ["symbolic-ref", "--quiet", "HEAD"]).catch(() => "")
   if (!branch || await statusOf(tree)) {
@@ -219,7 +219,7 @@ export async function runReview(context) {
     const seconds = Math.ceil((timeoutMs - (Date.now() - started)) / 1000)
     if (seconds <= 0) break
     run = await runCommand([path.join(bin, "btrain"), "loop", "--lane", id, "--max-rounds", "1", "--timeout", String(seconds)], {
-      cwd: tree, env: programs, stdout: log, stderr: log, timeoutMs: seconds * 1000 + LOOP_GRACE_MS, onStart,
+      cwd: tree, env: programs, stdout: log, stderr: log, timeoutMs: seconds * 1000 + LOOP_GRACE_MS, onStart, onDetached,
     })
     if (await readVerdict(id, job.plannedAt)) break
   }
@@ -237,10 +237,10 @@ export async function runReview(context) {
   const outage = providers.at(-1)
   if (outage) return { ...failed(job.job, outage.reason, outage.evidence), providers }
   if (record.escalations.slice(before.escalations.length).at(-1)?.reason === "same-lab-limit") {
-    const question = "A reviewer from the builder's own lab asked for changes twice. Should this work continue?"
+    const question = "A reviewer from the builder's own lab asked for changes twice. Should this work continue? If you continue, it waits for a reviewer from another lab."
     return {
       ...failed(job.job, "question", question),
-      question: { question, tried: "Two rounds of fixes and same-lab review.", suggestedDefault: "Wait for a reviewer from another lab." },
+      question: { otherLab: true, question, tried: "Two rounds of fixes and same-lab review.", suggestedDefault: "Wait for a reviewer from another lab." },
     }
   }
   if (late) return failed(job.job, "overtime", "The review took too long.")
@@ -248,13 +248,15 @@ export async function runReview(context) {
   return { ...failed(job.job, "crashed", `${job.reviewer} ended without a verdict.`), denied: outcomes.at(-1).denied }
 }
 
+export const debtClone = (job) => `debt-${job}`
+
 /**
  * FR-019: another lab reviews a commit that the builder's own lab approved. It
  * uses a clone of its own, because the feature can be in work at a later commit.
  */
 export async function runDebtReview(context) {
   const { runDir, job, feature, repo } = context
-  const name = `debt-${job.job}`
+  const name = debtClone(job.job)
   const { main } = clonePaths(runDir, feature.repo)
   const own = await prepareClone(runDir, name, repo)
   try {

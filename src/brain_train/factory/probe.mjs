@@ -7,7 +7,7 @@ import path from "node:path"
 import { promisify } from "node:util"
 import { splitRunnerWords } from "../review/runner-table.mjs"
 import { classifyRun, providerOf } from "./classify.mjs"
-import { readTail, workerEnv } from "./job.mjs"
+import { PROVIDER_FAILURES, readTail, workerEnv } from "./job.mjs"
 import { runCommand } from "./process.mjs"
 import { reportFailure, reportInconclusive, reportSuccess } from "./providers.mjs"
 
@@ -17,8 +17,8 @@ const parse = (line) => { try { return JSON.parse(line) } catch { return null } 
 
 function probeCommand(runner) {
   const [executable, ...words] = splitRunnerWords(runner)
-  const at = words.findIndex((word) => word === "--model" || word === "-m")
-  const model = at < 0 ? [] : [words[at], words[at + 1]]
+  const at = words.findIndex((word) => /^(?:--model|-m)(?:=|$)/.test(word))
+  const model = at < 0 ? [] : words[at].includes("=") ? [words[at]] : [words[at], words[at + 1]]
   const provider = providerOf(executable)
   if (provider === "claude") {
     return [executable, "-p", ...model, "--strict-mcp-config", "--setting-sources", "", "--tools", "", "--no-session-persistence", "--output-format", "stream-json", "--verbose"]
@@ -64,8 +64,10 @@ export async function checkProvider(root, { provider, check, runner, env }) {
   const startedAt = Date.now()
   const outcome = await probeRunner(runner, { dir: path.join(root, "checks", `${provider}-${check}`), env })
   const now = Date.now()
-  if (!outcome.failure) await reportSuccess(root, provider, { now, startedAt })
-  else if (["quota", "auth", "connection", "missing"].includes(outcome.failure)) {
+  // A plan at its limit can continue on paid usage. The work must wait instead.
+  if (outcome.billing) await reportFailure(root, { provider, reason: "billing", evidence: outcome.billing }, { now, startedAt, check })
+  else if (!outcome.failure) await reportSuccess(root, provider, { now, startedAt })
+  else if (PROVIDER_FAILURES.includes(outcome.failure)) {
     await reportFailure(root, { provider, reason: outcome.failure, evidence: outcome.evidence, resetAt: outcome.resetAt }, { now, startedAt, check })
   } else await reportInconclusive(root, provider, { now, check })
   return outcome

@@ -15,6 +15,10 @@ const STOP_WAIT_MS = 5 * MINUTE
 const UNCLAIMED_MS = 15 * MINUTE
 const SPARE_MS = 20 * MINUTE
 const MAX_DEBT_TRIES = 2
+const MAX_DEBT_ATTEMPTS = 8
+// Waiting is free, but a feature that always ends this way would use quota for ever.
+const MAX_WAITS = { quota: 20 }
+const OTHER_WAITS = 6
 const RETRIES = { crashed: 2, stalled: 2, overtime: 2, denied: 1, "no-pickup": 1 }
 // Finish what is nearly done before starting something new.
 const ORDER = ["finishing", "reviewing", "checking", "fixing", "building", "queued"]
@@ -51,8 +55,13 @@ function needsOwner(feature, { limits, results }) {
   const last = feature.lastFailure
   const result = results[last?.job] ?? {}
   if (last?.failure === "question") {
-    const { question, tried, suggestedDefault } = result.question ?? {}
-    return park(feature, "question", question || last.evidence || "The builder needs an answer.", tried || "Nothing was recorded.", suggestedDefault || "Reject the feature.")
+    const { otherLab, ...asked } = result.question ?? {}
+    const text = (key, other) => String(asked[key] ?? "").trim() || other
+    return park(feature, otherLab ? "other-lab" : "question", text("question", last.evidence.trim() || "The builder needs an answer."), text("tried", "Nothing was recorded."), text("suggestedDefault", "Reject the feature."))
+  }
+  if (last && FAILURES[last.failure].free && feature.interrupted >= (MAX_WAITS[last.failure] ?? OTHER_WAITS)) {
+    return park(feature, last.failure, `This step was interrupted ${feature.interrupted} times, although the provider worked in between. ${last.evidence} Should it be tried again?`,
+      `Read jobs/${last.job} in the run folder.`, "Fix the cause, then continue.")
   }
   if (last && !FAILURES[last.failure].free && feature.retries > RETRIES[last.failure]) {
     const place = `Read jobs/${last.job} in the run folder.`
@@ -73,18 +82,22 @@ function needsOwner(feature, { limits, results }) {
   return null
 }
 
+/** False when every feature waits for the owner or is decided. */
+export const hasWork = (state) => Object.values(state.features).some((feature) => ORDER.includes(feature.state))
+
 const hasFinding = (state, { id }) => state.debt.some((entry) => entry.feature === id && entry.decision === "changes-requested" && !entry.handled)
 
 /** FR-019: the oldest same-lab approval that another lab can check now, or null. */
-function nextDebt({ state, configs, record, now }) {
+function nextDebt({ state, configs, record, skip, now }) {
   if (!hasPlace(state, "debt")) return null
   for (const debt of state.debt) {
     const feature = state.features[debt.feature]
     const running = debt.job && !state.jobs[debt.job].endedAt
-    if (debt.paidBy || running || debt.tries >= MAX_DEBT_TRIES || ["accepted", "rejected"].includes(feature.state)) continue
+    if (debt.paidBy || running || skip.has(feature.id) || debt.tries >= MAX_DEBT_TRIES || ["accepted", "rejected"].includes(feature.state)) continue
     const choice = chooseReviewer(configs[feature.repo], record, { owner: feature.builder, sameLabAllowed: false, now })
     if (!choice) continue
     const attempt = Object.values(state.jobs).filter((job) => job.kind === "debt" && job.feature === feature.id && job.head === debt.head).length + 1
+    if (attempt > MAX_DEBT_ATTEMPTS) continue
     return { type: "job-planned", job: `${feature.id}-s${debt.slice}-debt-${attempt}-${debt.head.slice(0, 12)}`, kind: "debt", feature: feature.id, slice: debt.slice, attempt, head: debt.head, ...choice }
   }
   return null
@@ -105,19 +118,20 @@ function firstHead(feature, state, heads) {
  * The next event to record, or null, and why each other feature waits.
  * `ownerLocks[repo]` lists the paths that the owner's sessions hold, or is null
  * when it cannot be read. `results` holds the result of each feature's last
- * failed job.
+ * failed job. `skip` holds features whose last event was refused.
  */
-export function nextStep({ state, configs, record, heads, ownerLocks, results, combining = false, now }) {
+export function nextStep({ state, configs, record, heads, ownerLocks, results, combining = false, skip = new Set(), now }) {
   const waits = {}
-  const repair = Object.values(state.features).find((feature) => feature.state === "ready" && hasFinding(state, feature))
+  const repair = Object.values(state.features).find((feature) => feature.state === "ready" && !skip.has(feature.id) && hasFinding(state, feature))
   if (repair) return { event: { type: "repair-started", feature: repair.id }, waits }
-  const features = Object.values(state.features).filter((feature) => !feature.job && ORDER.includes(feature.state))
+  const features = Object.values(state.features).filter((feature) => !feature.job && !skip.has(feature.id) && ORDER.includes(feature.state))
   features.sort((left, right) => ORDER.indexOf(left.state) - ORDER.indexOf(right.state))
   for (const feature of features) {
     const wait = (reason) => { waits[feature.id] = reason }
     const question = needsOwner(feature, { limits: state.limits, results })
     if (question) return { event: question, waits }
-    if (hasFinding(state, feature)) return { event: { type: "repair-started", feature: feature.id }, waits }
+    // During a slice, the finding waits until that slice is approved.
+    if (feature.state === "finishing" && hasFinding(state, feature)) return { event: { type: "repair-started", feature: feature.id }, waits }
     const checked = feature.hidden?.head === feature.head
     if (feature.state === "finishing" && (!feature.hasHidden || feature.slice < feature.slices || checked)) {
       return { event: { type: "feature-ready", feature: feature.id, head: feature.head }, waits }
@@ -138,8 +152,8 @@ export function nextStep({ state, configs, record, heads, ownerLocks, results, c
     if (kind === "review") {
       const open = Object.values(state.jobs).some((job) => !job.endedAt && job.kind === "review" && state.features[job.feature].repo === feature.repo)
       if (open) { wait("another review is running in this project"); continue }
-      extra = chooseReviewer(config, record, { owner: feature.builder, sameLabAllowed: state.permissions.includes("allow.same_lab_review"), now })
-      if (!extra) { wait("no permitted reviewer is available"); continue }
+      extra = chooseReviewer(config, record, { owner: feature.builder, sameLabAllowed: !feature.otherLab && state.permissions.includes("allow.same_lab_review"), now })
+      if (!extra) { wait(feature.otherLab ? "waits for a reviewer from another lab" : "no permitted reviewer is available"); continue }
     } else if (["build", "fix"].includes(kind) && !isAvailable(record, providerOfAgent(config, feature.builder))) {
       wait(`${providerOfAgent(config, feature.builder)} is out`)
       continue
@@ -149,5 +163,5 @@ export function nextStep({ state, configs, record, heads, ownerLocks, results, c
     const job = `${feature.id}-s${feature.slice}-${kind}-${attempt}-${head.slice(0, 12)}`
     return { event: { type: "job-planned", job, kind, feature: feature.id, slice: feature.slice, attempt, head, ...extra }, waits }
   }
-  return { event: nextDebt({ state, configs, record, now }), waits }
+  return { event: nextDebt({ state, configs, record, skip, now }), waits }
 }

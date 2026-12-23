@@ -16,7 +16,9 @@ const MINUTE = 60_000
 /** A tick runs every five minutes. After this long without one, the factory has stopped. */
 export const SILENT_MS = 20 * MINUTE
 
-const one = (text) => String(text ?? "").replace(/\s+/g, " ").trim()
+const flat = (text) => String(text ?? "").replace(/\s+/g, " ").trim()
+/** One line. A builder can write HTML that looks like part of the page. */
+const one = (text) => flat(text).replaceAll("<", "&lt;")
 const time = (value) => (value ? `${new Date(value).toISOString().slice(0, 16).replace("T", " ")} UTC` : "never")
 const count = (number, word) => `${number} ${word}${number === 1 ? "" : "s"}`
 const bullets = (items, none) => (items.length ? items.map((item) => `- ${item}`).join("\n") : none)
@@ -39,8 +41,14 @@ export async function writePullRequest(runDir, { state, charter, feature: id }) 
   }
   const check = jobs.findLast((job) => job.kind === "check" && job.head === feature.head)
   const checks = (results.get(check?.job)?.checks ?? []).map(({ command, exitCode }) => `\`${command.join(" ")}\`: ${exitCode === 0 ? "passed" : `exit ${exitCode}`}`)
+  const later = ({ head, decision }) => {
+    const debt = state.debt.find((entry) => entry.feature === id && entry.head === head)
+    if (decision !== "approved" || !debt) return ""
+    if (!debt.paidBy) return ", not yet checked by another lab"
+    return debt.decision === "approved" ? `. ${debt.paidBy} approved it later` : `. ${debt.paidBy} later asked for changes`
+  }
   const reviews = jobs.filter((job) => job.kind === "review").map((job) => results.get(job.job)?.event).filter((event) => event?.type === "verdict-recorded")
-    .map((event) => `${event.decision === "approved" ? "Approved" : "Changes requested"} by ${event.reviewer} at ${event.head.slice(0, 10)}${event.tier === "same-lab" ? ". Same lab as the builder, not yet checked by another lab" : ""}`)
+    .map((event) => `${event.decision === "approved" ? "Approved" : "Changes requested"} by ${event.reviewer} at ${event.head.slice(0, 10)}${event.tier === "same-lab" ? `. Same lab as the builder${later(event)}` : ""}`)
   const left = spec.slices.slice(feature.slice)
   const text = `# ${one(spec.goal)}
 
@@ -86,21 +94,21 @@ export async function readStatus(root, runDir, { now }) {
   const goals = Object.fromEntries((charter?.features ?? []).map((feature) => [feature.id, feature.goal]))
   const gaps = ticks.slice(1).map((tick, index) => ({ from: ticks[index].at, to: tick.at })).filter(({ from, to }) => Date.parse(to) - Date.parse(from) > SILENT_MS)
   // SC-002: a pass must find work running, or say why there is none.
-  const explained = ticks.filter((tick) => tick.running.length || tick.blocked || Object.keys(tick.waits).length || tick.status !== "running").length
+  const explained = ticks.filter((tick) => tick.running.length || tick.blocked || Object.keys(tick.waits).length || tick.done || tick.status !== "running").length
   const notices = []
   const combined = []
   for (const repo of new Set(Object.values(state.features).map((feature) => feature.repo))) {
     const config = await readProjectConfig(clonePaths(runDir, repo).main).catch(() => undefined)
     const together = await readCombined(runDir, repo)
     if (together) combined.push({ repo, ...together })
-    notices.push(...availabilityNotice(await readProviders(root), { now, config }).split("\n").filter(Boolean))
+    notices.push(...availabilityNotice(await readProviders(root), { now, config, all: true }).split("\n").filter(Boolean))
   }
   return {
     run: path.basename(runDir), status: state.status, reason: state.reason, expires: charter?.expires ?? null, lastActivity: last?.at ?? null,
     silent: state.status !== "ended" && (!last || now - Date.parse(last.at) > SILENT_MS), blocked: last?.blocked ?? "", errors: last?.errors ?? [], waits: last?.waits ?? {},
     running: Object.values(state.jobs).filter((job) => !job.endedAt), gaps, ticks: ticks.length, explained, notices: [...new Set(notices)], combined,
     features: Object.values(state.features).map((feature) => ({ ...feature, goal: goals[feature.id] ?? "", branch: featureBranch(runDir, feature.id), folder: path.join(clonePaths(runDir, feature.repo).features, feature.id) })),
-    debt: state.debt.filter((entry) => !entry.paidBy), findings: state.debt.filter((entry) => entry.paidBy && entry.decision !== "approved"), refused: state.refused,
+    debt: state.debt.filter((entry) => !entry.paidBy), findings: state.debt.filter((entry) => entry.paidBy && entry.decision !== "approved" && !entry.handled), refused: state.refused,
   }
 }
 
@@ -110,22 +118,22 @@ export function renderReport(status, runDir) {
   const health = status.silent ? `**Stopped.** Last activity ${time(status.lastActivity)}. Run \`btrain factory recover\`.`
     : status.status === "running" ? `Working. Last activity ${time(status.lastActivity)}.` : `The run is ${status.status}. ${one(status.reason)} Last activity ${time(status.lastActivity)}.`
   const tally = (decision) => features.filter((feature) => feature.decision === decision).length
-  const finding = (feature) => status.findings.filter((entry) => entry.feature === feature.id).map((entry) => ` **${entry.paidBy} later found a problem:** ${one(entry.finding)}`).join("")
   const unchecked = (feature) => (status.debt.some((entry) => entry.feature === feature.id) ? " Not yet checked by another lab." : "")
   return [
     `# Factory run ${status.run}`,
     `${health}${status.expires ? ` Ends ${time(status.expires)}.` : ""}`,
     status.blocked && status.status === "running" ? `Nothing new starts: ${status.blocked}` : "",
     status.errors.length ? `## Problems\n${bullets(status.errors.map(one))}` : "",
-    `## Ready for you\n${bullets(inState("ready").sort((left, right) => finding(right).length - finding(left).length).map((feature) =>
-      `**${feature.id}**: ${one(feature.goal)} (${feature.slice} of ${count(feature.slices, "slice")}).${finding(feature)}${unchecked(feature)} Branch \`${feature.branch}\` in \`${feature.folder}\`. Text: \`${pullRequestPath(runDir, feature.id)}\``), "Nothing yet.")}`,
+    status.findings.length ? `## Problems found in approved work\n${bullets(status.findings.map((entry) => `**${entry.feature}** (${inState("accepted", "changed", "rejected").some(({ id }) => id === entry.feature) ? "you decided on it already" : "the factory repairs it next, unless it waits for you"}): ${entry.paidBy} says: ${one(entry.finding)}`))}` : "",
+    `## Ready for you\n${bullets(inState("ready").map((feature) =>
+      `**${feature.id}**: ${one(feature.goal)} (${feature.slice} of ${count(feature.slices, "slice")}).${unchecked(feature)} Branch \`${feature.branch}\` in \`${feature.folder}\`. Text: \`${pullRequestPath(runDir, feature.id)}\``), "Nothing yet.")}`,
     `## Questions for you\n${bullets(inState("parked").map((feature) =>
       `**${feature.id}**: ${one(feature.parked.question)} Tried: ${one(feature.parked.tried)} Suggested: ${one(feature.parked.suggestedDefault)}`), "None.")}`,
     `## Approved only by the builder's own lab\n${bullets(status.debt.map((entry) => `${entry.feature} at ${entry.head.slice(0, 10)}, by ${entry.reviewer}`), "None.")}`,
     `## Model providers\n${bullets(status.notices, "All available.")}`,
     status.combined.length ? `## Finished features together\n${bullets(status.combined.map(({ repo, features: ids, conflicts, passed }) =>
-      `${repo}: ${conflicts.length ? conflicts.map(({ feature, files }) => `${feature} conflicts in ${files.join(", ")}`).join("; ") : `${ids.join(", ")} combine without conflicts`}. Checks ${passed === null ? "could not run" : passed ? "pass" : "fail"}.`))}` : "",
-    `## Refused commands\n${bullets([...new Set(status.refused.map((entry) => `${entry.feature}: \`${one(entry.action).replaceAll("`", "'")}\``))], "None.")}`,
+      !conflicts ? `${repo}: the check of ${ids.join(", ")} did not finish` : `${repo}: ${conflicts.length ? conflicts.map(({ feature, files }) => `${feature} conflicts in ${files.join(", ")}`).join("; ") : `${ids.join(", ")} combine without conflicts`}. Checks ${passed === null ? "could not run" : passed ? "pass" : "fail"}.`))}` : "",
+    `## Refused commands\n${bullets([...new Set(status.refused.map((entry) => `${entry.feature}: \`${flat(entry.action).replaceAll("`", "'")}\``))], "None.")}`,
     `## In progress\n${bullets(inState("queued", "building", "checking", "reviewing", "fixing", "finishing").map((feature) => {
       const job = status.running.find((entry) => entry.job === feature.job)
       const doing = job ? `${job.kind} running since ${time(job.plannedAt)}` : status.waits[feature.id] ?? feature.state

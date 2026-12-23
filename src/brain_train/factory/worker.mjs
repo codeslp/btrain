@@ -15,8 +15,8 @@ import {
   clearLocks, clonePaths, discardCopy, featureBranch, git, hasMark, openCheckCopy, openWorktree, saveUncommitted, setAside, setMark, statusOf,
 } from "./clone.mjs"
 import { readLedger } from "./ledger.mjs"
-import { claimJob, failed, factoryRootOf, jobDir, providerReports, readJobFile, readTail, stopReason, workerEnv } from "./job.mjs"
-import { processIdentity, runCommand, stopGroup } from "./process.mjs"
+import { claimJob, failed, factoryRootOf, jobDir, providerReports, readJobFile, readTail, recordPrograms, stopPrograms, stopReason, workerEnv } from "./job.mjs"
+import { runCommand } from "./process.mjs"
 import { availabilityNotice, readProviders } from "./providers.mjs"
 import { hiddenPath, readHidden } from "./hidden.mjs"
 import { runDebtReview, runReview, stopReviewers } from "./review.mjs"
@@ -154,11 +154,11 @@ async function nameRefused(tree, branch, job) {
 }
 
 /** Prepare a new working copy. Returns the problem, or "". */
-async function runSetup({ dir, tree, repo, env, timeoutMs, onStart }) {
+async function runSetup({ dir, tree, repo, env, timeoutMs, onStart, onDetached }) {
   if (await hasMark(tree, "setup")) return ""
   for (const words of repo.setup) {
     const log = path.join(dir, "setup.log")
-    const { exitCode, spawnError, timedOut } = await runCommand(words, { cwd: tree, env: workerEnv(env), stdout: log, stderr: log, timeoutMs, onStart })
+    const { exitCode, spawnError, timedOut } = await runCommand(words, { cwd: tree, env: workerEnv(env), stdout: log, stderr: log, timeoutMs, onStart, onDetached })
     if (exitCode !== 0) return `Setup "${words.join(" ")}" failed (${timedOut ? "too slow" : spawnError || `exit ${exitCode}`}).`
   }
   if (await statusOf(tree)) return "Setup changed files in the project."
@@ -182,7 +182,7 @@ async function secureWork({ runDir, dir, feature, job, tree }, name) {
 }
 
 async function runBuild(context) {
-  const { runDir, dir, ledger, job, feature, repo, state, env, timeoutMs, onStart } = context
+  const { runDir, dir, ledger, job, feature, repo, state, env, timeoutMs, onStart, onDetached } = context
   const branch = featureBranch(runDir, feature.id)
   const tree = await openWorktree(runDir, feature.repo, feature.id, job.head)
   const place = { runDir, dir, feature, job, tree }
@@ -205,7 +205,7 @@ async function runBuild(context) {
   const run = await runCommand([executable, ...args], {
     cwd: tree, input: prompt, stdout, stderr, timeoutMs,
     env: workerEnv(env, { BTRAIN_AGENT: repo.builder, BTRAIN_LANE_LOCKED: "1" }),
-    onStart,
+    onStart, onDetached,
   })
 
   await clearLocks(tree)
@@ -234,7 +234,7 @@ async function runBuild(context) {
 
   if (providers.length) return { ...failed(job.job, outcome.failure, outcome.evidence, rest), providers, denied: problems }
   if (problems.length) {
-    const feedback = `Your commits were removed because they:\n${bullets(problems)}`
+    const feedback = `Your commits were removed because they:\n${bullets(problems.slice(0, 50))}${problems.length > 50 ? `\n- and ${problems.length - 50} more` : ""}`
     return { ...failed(job.job, "denied", problems[0], { ...rest, feedback }), denied: problems }
   }
   if (report.blocking_question?.trim()) {
@@ -264,7 +264,7 @@ function readReport(stdout) {
 }
 
 export async function runChecks(context) {
-  const { runDir, dir, job, feature, repo, env, timeoutMs, onStart } = context
+  const { runDir, dir, job, feature, repo, env, timeoutMs, onStart, onDetached } = context
   const { head } = job
   // A separate copy holds only what is in the commit, not what the builder left.
   const tree = await openCheckCopy(runDir, feature.repo, job.job, head)
@@ -278,7 +278,7 @@ export async function runChecks(context) {
     for (const [index, words] of repo.checks.entries()) {
       const name = words.join(" ")
       const log = path.join(dir, `check-${index + 1}.log`)
-      const run = await runCommand(words, { cwd: tree, env: workerEnv(env, { CI: "true" }), stdout: log, stderr: log, timeoutMs, onStart })
+      const run = await runCommand(words, { cwd: tree, env: workerEnv(env, { CI: "true" }), stdout: log, stderr: log, timeoutMs, onStart, onDetached })
       if (run.spawnError) return failed(job.job, "crashed", `The check "${name}" could not start (${run.spawnError}).`)
       if (run.timedOut) return failed(job.job, "overtime", `The check "${name}" took too long.`)
       const changed = await git(tree, ["rev-parse", "HEAD"]) !== head || await git(tree, ["status", "--porcelain", "--untracked-files=no"])
@@ -307,6 +307,8 @@ export async function runJob(runDir, key, { env = process.env, buildTimeoutMs = 
 
   let result
   try {
+    // The run can have been stopped just before the claim.
+    if (await stopReason(dir) || (await readLedger(runDir)).status === "ended") throw new Error("The run was stopped.")
     const { charter, expired } = await readConfirmedCharter(runDir, { digest: ledger.digest, startedAt: Date.parse(ledger.startedAt), now: Date.now() })
     if (expired) throw new Error("The charter has ended.")
     const feature = charter.features.find((entry) => entry.id === job.feature)
@@ -314,11 +316,12 @@ export async function runJob(runDir, key, { env = process.env, buildTimeoutMs = 
     // A worker that died can leave its program running.
     for (const past of Object.values(ledger.jobs)) {
       if (past.feature !== feature.id || past.job === key || !past.endedAt) continue
-      await stopGroup(await readJobFile(runDir, past.job, "process.json"))
+      // A wrapper that wrote its result had already stopped its programs.
+      if ((await readJobFile(runDir, past.job, "result.json")).event) continue
+      await stopPrograms(runDir, past.job)
       if (["review", "debt"].includes(past.kind)) await stopReviewers(jobDir(runDir, past.job))
     }
-    const onStart = async (pid) => writeJsonAtomic(path.join(dir, "process.json"), await processIdentity(pid))
-    const context = { runDir, dir, ledger, job, feature, repo: charter.repos[feature.repo], state, env, onStart }
+    const context = { runDir, dir, ledger, job, feature, repo: charter.repos[feature.repo], state, env, ...recordPrograms(dir) }
     if (job.kind === "hidden") result = await runHidden({ ...context, timeoutMs: checkTimeoutMs })
     else if (job.kind === "debt") result = await runDebtReview({ ...context, timeoutMs: reviewTimeoutMs })
     else if (job.kind === "check") result = await runChecks({ ...context, timeoutMs: checkTimeoutMs })
@@ -343,7 +346,7 @@ export async function runJob(runDir, key, { env = process.env, buildTimeoutMs = 
  * only which behavior failed. The output stays in the job folder.
  */
 async function runHidden(context) {
-  const { runDir, dir, job, feature, env, timeoutMs, onStart } = context
+  const { runDir, dir, job, feature, env, timeoutMs, onStart, onDetached } = context
   const scenarios = await readHidden(hiddenPath(runDir, feature.id))
   const behaviors = []
   for (const [index, { behavior, command, files = {} }] of scenarios.entries()) {
@@ -360,7 +363,7 @@ async function runHidden(context) {
         await fs.writeFile(place, body)
       }
       const log = path.join(dir, `scenario-${index + 1}.log`)
-      const run = await runCommand(command, { cwd: tree, env: workerEnv(env, { CI: "true" }), stdout: log, stderr: log, timeoutMs, onStart })
+      const run = await runCommand(command, { cwd: tree, env: workerEnv(env, { CI: "true" }), stdout: log, stderr: log, timeoutMs, onStart, onDetached })
       if (run.spawnError) return failed(job.job, "crashed", `Hidden scenario ${index + 1} could not start (${run.spawnError}).`)
       if (run.timedOut) return failed(job.job, "overtime", `Hidden scenario ${index + 1} took too long.`)
       if (run.exitCode !== 0) behaviors.push(behavior)

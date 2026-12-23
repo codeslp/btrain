@@ -16,6 +16,10 @@ removed. The local server's address is removed from the overload message.
 | `claude-rate-limited.jsonl` | HTTP 429 without plan details |
 | `claude-not-logged-in.jsonl` | No key and no login |
 
+`codex-model-refused.jsonl` holds the last two events of a real
+`codex exec --json` run (CLI 0.162.1) whose configured model was not available
+to the account.
+
 No capture exists yet of a complete event stream that ends in a real session or
 weekly limit. The test builds one from the 429 capture and the real message in
 `../runner-signals/`.

@@ -26,6 +26,7 @@ function parseEvent(line) {
 }
 
 function fromStatus(status) {
+  if (status === 404) return "model"
   if (status === 429) return "quota"
   if (status === 401 || status === 403) return "auth"
   if (status === null || status >= 500) return "connection"
@@ -47,6 +48,28 @@ function apiFailure(last, exitCode, now) {
   return failure ? { failure, evidence: message } : null
 }
 
+/** The reset that Codex names, in this computer's time zone, or null. */
+function codexReset(message, now) {
+  const match = /try again at (?:([A-Z][a-z]{2} \d{1,2})(?:st|nd|rd|th), (\d{4}) )?(\d{1,2}:\d\d [AP]M)/.exec(message)
+  if (!match) return null
+  const [, day, year, clock] = match
+  const time = Date.parse(day ? `${day}, ${year} ${clock}` : `${new Date(now).toDateString()} ${clock}`)
+  if (Number.isNaN(time)) return null
+  return day || time > now ? time : time + 86_400_000
+}
+
+/** Why Codex says its turn failed. The CLI writes this event, not the worker. */
+function codexFailure(stdout) {
+  const last = parseEvent(stdout.trimEnd().split("\n").at(-1))
+  if (last?.type !== "turn.failed") return null
+  const message = String(last.error?.message ?? "").trim()
+  const { status, error } = parseEvent(message) ?? {}
+  const evidence = String(error?.message ?? message)
+  if (error?.code === "model_not_found") return { failure: "model", evidence }
+  const failure = Number.isInteger(status) ? fromStatus(status) : ""
+  return { failure: failure || "crashed", evidence: evidence || "Codex gave no reason" }
+}
+
 /**
  * `failure` is a key of the ledger's FAILURES, or null for a finished job.
  * `completed` means that the caller saw the job's product, such as a commit.
@@ -64,11 +87,15 @@ export function classifyRun({ executable, exitCode = null, spawnError = "", stdo
     const quota = classifyProviderQuota({
       executable: path.basename(String(executable ?? "")), exitCode, timedOut: Boolean(stopped), providerStderr: stderr, providerEvents: stdout,
     })
-    if (quota) return answer("quota", { evidence: quota.excerpt })
+    if (quota) return answer("quota", { evidence: quota.excerpt, resetAt: provider === "codex" ? codexReset(quota.excerpt, now) : null })
     if (stopped) return answer(stopped, { evidence: "btrain stopped the job" })
+    const failed = provider === "codex" ? codexFailure(stdout) : null
+    if (failed) return answer(failed.failure, failed)
     return completed ? answer(null) : answer("crashed", { evidence: `exit ${exitCode} without a result` })
   }
 
+  // `rate_limit_event` comes from the CLI. A worker's words are in other events.
+  const paid = stdout.split("\n").some((line) => line.includes('"rate_limit_event"') && parseEvent(line)?.type === "rate_limit_event" && parseEvent(line).rate_limit_info?.isUsingOverage === true)
   const last = parseEvent(stdout.trimEnd().split("\n").at(-1))
   if (last?.type === "system" && last.subtype === "api_retry") {
     const failure = fromStatus(last.error_status ?? null)
@@ -83,7 +110,7 @@ export function classifyRun({ executable, exitCode = null, spawnError = "", stdo
   const denied = [...new Set(denials.map(({ tool_name: tool, tool_input: input }) =>
     `${tool}: ${input?.command ?? input?.file_path ?? ""}`.slice(0, 200)))]
   // A commit alone does not show that the builder had finished.
-  if (completed && exitCode === 0 && last?.type === "result" && last.is_error !== true) return answer(null, { denied })
+  if (completed && exitCode === 0 && last?.type === "result" && last.is_error !== true) return { ...answer(null, { denied }), paid }
   if (denied.length) return answer("denied", { denied, evidence: denied[0] })
   return answer("crashed", { evidence: `exit ${exitCode} without a finished slice` })
 }
