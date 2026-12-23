@@ -207,19 +207,19 @@ After E, use fake time and scripted providers. Demonstrate no charge during susp
 
 After C, run recorded inputs only. Pronto absence skips just this comparison.
 
-- [ ] T104 [P] [US3] Assert the fixture reader cannot access answer labels, private reports or a live service in `test/context-scout/pronto.test.mjs`.
-- [ ] T105 [P] [US3] Check the three coverage steps, stale origin and missing partner fixture behavior in `test/context-scout/pronto-stale.test.mjs`.
-- [ ] T106 [US3] Validate the explicitly supplied version, authorized fields and pinned source references in `src/brain_train/context/pronto.mjs`.
-- [ ] T107 [US3] Score mirrors, complement and edited inputs against the separate answer key and compare local results in `src/brain_train/harness/scout-pronto.mjs`.
+- [x] T104 [P] [US3] Assert the fixture reader cannot access answer labels, private reports or a live service in `test/context-scout/pronto.test.mjs`.
+- [x] T105 [P] [US3] Check the three coverage steps, stale origin and missing partner fixture behavior in `test/context-scout/pronto-stale.test.mjs`.
+- [x] T106 [US3] Validate the explicitly supplied version, authorized fields and pinned source references in `src/brain_train/context/pronto.mjs`.
+- [x] T107 [US3] Score mirrors, complement and edited inputs against the separate answer key and compare local results in `src/brain_train/harness/scout-pronto.mjs`.
 
 ## 10 · Project owner · G · P2 adoption
 
 Exercise synthetic local adoption independently of any live enrollment. Project B cannot recall project A’s example.
 
-- [ ] T108 [P] [US4] Test denied access, version mismatch and independent project approval in `test/context-scout/adoption.test.mjs`.
-- [ ] T109 [P] [US4] Test disputed cases, offline expiry, reconnection and revoked saved views in `test/context-scout/withdrawal.test.mjs`.
-- [ ] T110 [US4] Check adopted version and eligibility at each use without automatic replacement in `src/brain_train/context/adoption.mjs`.
-- [ ] T111 [US4] Revalidate scoped references before exposure and keep Notebook inspection read-only in `src/brain_train/context/pronto.mjs`.
+- [x] T108 [P] [US4] Test denied access, version mismatch and independent project approval in `test/context-scout/adoption.test.mjs`.
+- [x] T109 [P] [US4] Test disputed cases, offline expiry, reconnection and revoked saved views in `test/context-scout/withdrawal.test.mjs`.
+- [x] T110 [US4] Check adopted version and eligibility at each use without automatic replacement in `src/brain_train/context/adoption.mjs`.
+- [x] T111 [US4] Revalidate scoped references before exposure and keep Notebook inspection read-only in `src/brain_train/context/pronto.mjs`.
 
 ## 11 · Agent integrator · H · P2 MCP
 
@@ -519,10 +519,25 @@ T092–T103 implement this slice. One evaluation, then at most two focused corre
 
 - [x] T255 Close the slice 9 review notes. Withhold a receipt with no usable expiry or source path. Check that rollback clears every section and leaves other updates alone. Keep measuring after a stopped run or a failed Git search. Explain the withheld counts.
 - [x] T256 Close external access when the accounting store is missing, damaged or readable by others. No command creates it, so a live provider stays out of reach until a separate activation decision.
-- [ ] T257 Obtain independent review of the reviewed commit.
+- [x] T257 Obtain independent review of the reviewed commit. Approved at `16d1102` by a same-lab reviewer under an owner-confirmed override.
 
 **Note on T102.** The claim path is routed in `src/brain_train/unblocked/context.mjs`, which `core.mjs` already calls after its duplicate checks. `core.mjs` is unchanged.
 
 **Note on T100.** The path reserves the issue and message pair together. No command or skill sends the pair through it yet. Connecting one belongs to the activation decision.
 
 **Results.** See the [simulation](../docs/context-scout.md#provider-simulation).
+
+**Before any activation.** The accounting store keeps every entry and closes for good at 8 MiB, so it needs a retention rule. The `not-covered`, quota, plan, outage and partial markers are not confirmed, and the shipped helper never emits `not-covered`. A platform without user IDs keeps the store closed.
+
+## 32 · Optional Pronto compatibility and adoption
+
+T104–T111 implement this slice. One evaluation, then at most two focused correction rounds. Recorded inputs only. No Pronto install, service, enrollment or import.
+
+- [x] T258 Close the slice 10 review notes. Show the reviewer the query that the accounted path uses. Record the activation conditions above.
+- [ ] T259 Obtain independent review of the reviewed commit.
+
+**Pinned exercise.** Pronto revision `00615ba`, `specs/008-cross-project-learning/example/context-scout.json`, SHA-256 `67e039bb626cf4dccfc2495f844cb8ae8e7e8eb7ec4e17a3d480999ff6edc51c`. The file is not copied into this repository. The comparison refuses any other content.
+
+**Not connected.** No command adopts, stores or recalls an example, and none exposes a Pronto reference. These modules are rules with tests. Connecting them needs a separate decision.
+
+**Results.** See the [comparison](../docs/context-scout.md#pronto-compatibility).

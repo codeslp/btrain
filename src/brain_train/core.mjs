@@ -88,6 +88,7 @@ import { ESCALATION_REASONS, withReviewDispatch } from "./review/request.mjs"
 import { exited as groupExited } from "./review/request-lock.mjs"
 import { assertReviewerPublication, checkReviewerWrite, isReviewerChange, writeReviewDispatchAttempt } from "./review/dispatch-attempt.mjs"
 import { getRunnerEntry } from "./review/runner-table.mjs"
+import { reviewerResolveCommand } from "./review/verdict-intent.mjs"
 import { VERDICT_DONE_FILE_ENV, VERDICT_RETURN_GRACE_MS } from "./review/verdict-return.mjs"
 import { launchCoordinatorWorker, reviewIsIdle, runAssignedReview, runCoordinatorReviewRound, transitionReviewRequest, verdictAttempt, verifyAttempt, verifyManualVerdict } from "./review/continuity.mjs"
 import { getReviewPolicy } from "./review/review-config.mjs"
@@ -8134,10 +8135,11 @@ function buildLaneGuidance(laneId, current) {
         : current.prNumber
         ? `Review the PR — the diff lives there, not in the local working tree: \`gh pr view ${current.prNumber}\` / \`gh pr diff ${current.prNumber}\`.`
         : `No PR linked. If a PR exists for this lane, run \`btrain handoff update --lane ${laneId} --pr <number> --actor "${owner}"\` so the reviewer can find it.`
+      const resolveCommand = reviewerResolveCommand(current, laneId)
       const reviewerInstruction =
         reviewMode === "parallel" || reviewMode === "hybrid"
-          ? `${reviewer}: run \`btrain review run\`, then \`btrain handoff resolve --lane ${laneId} --summary "..."\`.`
-          : `${reviewer}: review, then \`btrain handoff resolve --lane ${laneId} --summary "..."\`.`
+          ? `${reviewer}: run \`btrain review run\`, then \`${resolveCommand}\`.`
+          : `${reviewer}: review, then \`${resolveCommand}\`.`
       return [
         `${prefix}Waiting on peer review from ${reviewer}.`,
         // Spec 023 T011: the display state, reviewer, time, tier, fallback.
@@ -8379,10 +8381,11 @@ async function checkHandoff(repoRoot, options = {}) {
       const reviewer = current.reviewer || "the peer reviewer"
       const owner = current.owner || "the active agent"
       const reviewMode = normalizeReviewMode(current.reviewMode) || "manual"
+      const resolveCommand = reviewerResolveCommand(current)
       const reviewerInstruction =
         reviewMode === "parallel" || reviewMode === "hybrid"
-          ? `If you are ${reviewer}: run \`btrain review run\` to generate the automated report, inspect \`.btrain/reviews/\`, then run \`btrain handoff resolve --summary "..."\`.`
-          : `If you are ${reviewer}: do the review, then run \`btrain handoff resolve --summary "..."\`.`
+          ? `If you are ${reviewer}: run \`btrain review run\` to generate the automated report, inspect \`.btrain/reviews/\`, then run \`${resolveCommand}\`.`
+          : `If you are ${reviewer}: do the review, then run \`${resolveCommand}\`.`
       guidance = [
         `Waiting on peer review from ${reviewer}.`,
         reviewerInstruction,

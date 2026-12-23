@@ -13,6 +13,12 @@ export function reviewedHeadFlag(reviewHead) {
   return head ? `--reviewed-head ${head}` : ""
 }
 
+/** The approval command btrain shows the reviewer of this handoff. */
+export function reviewerResolveCommand({ reviewHead = "" }, laneId = "") {
+  return ["btrain handoff resolve", laneId && `--lane ${laneId}`, reviewedHeadFlag(reviewHead), '--summary "..."']
+    .filter(Boolean).join(" ")
+}
+
 /** Why this verdict command is not a deliberate verdict, or null. */
 export function verdictIntentProblem({ subcommand, options, laneId = "", reviewHead = "" }) {
   const head = text(reviewHead).toLowerCase()
