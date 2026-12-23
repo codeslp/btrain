@@ -1,6 +1,6 @@
 # 029 — Factory mode implementation plan
 
-**In progress · parts A to D built, not yet approved by a peer · 2026-12-22** · [Requirements](029-factory-mode.md) · [Tasks](029-factory-mode-tasks.md) · [Quality checklist](checklists/029-factory-mode.md)
+**In progress · parts A to H built, not yet approved by a peer · overnight rehearsal open · 2026-12-23** · [Requirements](029-factory-mode.md) · [Tasks](029-factory-mode-tasks.md) · [Quality checklist](checklists/029-factory-mode.md)
 
 ## Summary
 
@@ -118,6 +118,11 @@ All paths are new and under `src/brain_train/factory/`.
 | `worker.mjs` | Wrapper that runs one build, check or review and records the result |
 | `review.mjs` | Claims the lane, submits it, runs the reviewer and reads the verdict |
 | `job.mjs` | What all jobs share |
+| `run.mjs` | Create, schedule, pause, stop, recover and decide |
+| `command.mjs` | The `btrain factory` commands and the owner-only rule |
+| `probe.mjs` | One small request that shows whether a provider works and who pays |
+| `hidden.mjs` | Read and check hidden scenarios |
+| `combined.mjs` | Check whether finished features still work together |
 | `classify.mjs` | Turn runner evidence into a failure class and retry time |
 | `providers.mjs` | Machine-wide provider availability |
 | `readiness.mjs` | Checks before a run, including the trigger survey |
@@ -555,7 +560,22 @@ factory marker.
 
 These are facts to confirm, not design choices:
 
-- Whether Node can read the external volume from launchd.
+- Rehearsal check 12, an unattended night with real work.
+- The 20 and 60 minute limits. Only small slices of about 30 seconds were measured.
+- How Codex reports a lost connection. A refused model, a sign-out status and a
+  usage limit are recognized.
+
+## Known limits
+
+- A program that leaves its process group in the last 1.5 seconds before its
+  job's process is killed can survive.
+- The fixed btrain copy is checked with git, which does not cover its copied
+  dependency. No factory code uses that dependency.
+- `push` and `draft_pr` are refused by the readiness check. Finished work stays
+  on this computer.
+- btrain's own file lock looks only at a process number. The tick removes the
+  factory's locks when a newer program has that number. Locks inside a clone can
+  still wait for such a program.
 - The full event stream of a real weekly limit. Its message, error type and
   status 429 come from session records. The final event shape comes from a local
   test server that returned 429.
@@ -573,4 +593,9 @@ These are facts to confirm, not design choices:
 - **Tested with a real builder** on a disposable project: one slice was built and
   checked in 40 seconds, project rules were followed, the subscription was used,
   and reads, writes and pushes outside the worktree were refused.
-- **Gaps**: no launchd test and no unattended overnight run yet.
+- **Rehearsed** through launchd with real Claude on a disposable project: two
+  features and three slices went from queued to ready in two minutes. Codex was
+  at its limit, so the reviews moved to the same lab and were listed for later.
+- **Attacked** by two independent reviewers, who reproduced 33 problems, some of
+  them twice. Each has a fix or is listed under known limits.
+- **Gaps**: no unattended overnight run yet, and no approval by another lab.

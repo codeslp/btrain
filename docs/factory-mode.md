@@ -133,7 +133,20 @@ The factory folder is `~/.btrain/factory`, or `BTRAIN_FACTORY_ROOT`.
 ## Limits
 
 - Claude can build. Claude and Codex can review. Cursor cannot review here.
+- Do not update Node during a run. The schedule uses the exact installed version.
 - btrain cannot see whether Codex uses paid credits. Turn them off in your
   ChatGPT settings.
 - The factory cannot unlock the computer, sign in, or free storage. It starts no
   new work when less than 5 GB is free.
+
+## Rehearsal record
+
+| Check | Result |
+| --- | --- |
+| 1. Queued to ready with real runners | Passed on 2026-12-23, twice, through launchd |
+| 2 to 8, 10 and 11 | Pass in `test/factory-tick.test.mjs` and `test/factory-rehearsal.test.mjs` |
+| 9. Merge, push, deployment and charter edits refused | Pass in the charter, worker and tick tests |
+| External volume from launchd | Readable |
+| 12. A night of real work | **Not done** |
+
+Check 11 changes launchd, so it runs only with `BTRAIN_TEST_LAUNCHD=1`.

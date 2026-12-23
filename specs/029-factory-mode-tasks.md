@@ -78,44 +78,44 @@ separate files that can run together. `[US#]` names the user story in the spec.
 
 ## E · Tick and recovery
 
-- [ ] T041 [P] [US3] Test every reconcile decision with plain data in `test/factory-reconcile.test.mjs`
-- [ ] T042 [US1] Implement feature selection, parking and slice limits in `src/brain_train/factory/reconcile.mjs`
-- [ ] T043 [US3] Implement crash, stall, overtime and retry decisions in `src/brain_train/factory/reconcile.mjs`
-- [ ] T044 [US3] Implement observation of processes, heads and lanes in `src/brain_train/factory/tick.mjs`
-- [ ] T045 [US3] Implement the tick lock, actions and heartbeat in `src/brain_train/factory/tick.mjs`
-- [ ] T046 [US3] Test a tick killed at each step in `test/factory-tick.test.mjs`
-- [ ] T047 [US3] Implement process-group stop with a grace period in `src/brain_train/factory/worker.mjs`
-- [ ] T048 [US1] Skip features whose files are locked in the owner's checkout in `src/brain_train/factory/tick.mjs`
-- [ ] T049 [US3] Implement launchd install, reload and removal in `src/brain_train/factory/launchd.mjs`
-- [ ] T050 [US6] Add start, pause, resume, stop and decide to `src/brain_train/cli.mjs`
-- [ ] T071 [US3] Recover a file lock after the host name changes in `src/brain_train/core.mjs`
-- [ ] T075 [US4] Send one small request to each provider that is due for a check in `src/brain_train/factory/tick.mjs`
+- [X] T041 [P] [US3] Test every reconcile decision with plain data in `test/factory-reconcile.test.mjs`
+- [X] T042 [US1] Implement feature selection, parking and slice limits in `src/brain_train/factory/reconcile.mjs`
+- [X] T043 [US3] Implement crash, stall, overtime and retry decisions in `src/brain_train/factory/reconcile.mjs`
+- [X] T044 [US3] Implement observation of processes, heads and lanes in `src/brain_train/factory/tick.mjs`
+- [X] T045 [US3] Implement the tick lock, actions and heartbeat in `src/brain_train/factory/tick.mjs`
+- [X] T046 [US3] Test a tick killed at each step in `test/factory-tick.test.mjs`
+- [X] T047 [US3] Implement process-group stop with a grace period in `src/brain_train/factory/process.mjs`
+- [X] T048 [US1] Skip features whose files are locked in the owner's checkout in `src/brain_train/factory/tick.mjs`
+- [X] T049 [US3] Implement launchd install, reload and removal in `src/brain_train/factory/launchd.mjs`
+- [X] T050 [US6] Add start, pause, resume, stop and decide to `src/brain_train/cli.mjs`
+- [X] T071 [US3] Recover a file lock after the host name changes in `src/brain_train/core.mjs` (merged separately in codeslp/btrain#309)
+- [X] T075 [US4] Send one small request to each provider that is due for a check in `src/brain_train/factory/tick.mjs`
 
 ## F · Readiness and report
 
-- [ ] T051 [P] [US5] Test each failing readiness condition in `test/factory-readiness.test.mjs`
-- [ ] T052 [US5] Implement runner, billing and identity checks in `src/brain_train/factory/readiness.mjs`
-- [ ] T053 [US5] Implement project (including real, non-nested paths), power, storage and runtime checks in `src/brain_train/factory/readiness.mjs`
-- [ ] T054 [US5] Implement the trigger survey with an "unknown" result in `src/brain_train/factory/readiness.mjs`
-- [ ] T055 [US5] Run readiness from a temporary launchd job in `src/brain_train/factory/launchd.mjs`
-- [ ] T056 [US5] Pin and verify the runtime copy in `src/brain_train/factory/launchd.mjs`
-- [ ] T057 [P] [US6] Test report order and content in `test/factory-report.test.mjs`
-- [ ] T058 [US6] Implement the owner's page and PR text in `src/brain_train/factory/report.mjs`
-- [ ] T059 [US6] Implement recover, check and status in `src/brain_train/cli.mjs`
-- [ ] T060 [US6] Document operation and rollback in `docs/factory-mode.md`
+- [X] T051 [P] [US5] Test each failing readiness condition in `test/factory-readiness.test.mjs`
+- [X] T052 [US5] Implement runner, billing and identity checks in `src/brain_train/factory/readiness.mjs`
+- [X] T053 [US5] Implement project (including real, non-nested paths), power, storage and runtime checks in `src/brain_train/factory/readiness.mjs`
+- [X] T054 [US5] Implement the trigger survey with an "unknown" result in `src/brain_train/factory/readiness.mjs`
+- [X] T055 [US5] Run readiness from a temporary launchd job in `src/brain_train/factory/launchd.mjs`
+- [X] T056 [US5] Pin and verify the runtime copy in `src/brain_train/factory/launchd.mjs`
+- [X] T057 [P] [US6] Test report order and content in `test/factory-report.test.mjs`
+- [X] T058 [US6] Implement the owner's page and PR text in `src/brain_train/factory/report.mjs`
+- [X] T059 [US6] Implement recover, check and status in `src/brain_train/cli.mjs`
+- [X] T060 [US6] Document operation and rollback in `docs/factory-mode.md`
 
 ## G · Rehearsal
 
-- [ ] T061 Run rehearsal checks 2 to 11 with fake providers in `test/factory-rehearsal.test.mjs`
-- [ ] T062 Run check 1 with real runners in a disposable repository and record it in `docs/factory-mode.md`
-- [ ] T063 Confirm external volume access, project instructions and real failure events, and record them in `docs/factory-mode.md`
+- [X] T061 Run rehearsal checks 2 to 11 with fake providers in `test/factory-rehearsal.test.mjs`
+- [X] T062 Run check 1 with real runners in a disposable repository and record it in `docs/factory-mode.md`
+- [X] T063 Confirm external volume access, project instructions and real failure events, and record them in `docs/factory-mode.md`
 - [ ] T064 Adjust the 20 and 60 minute limits from measured slices in `src/brain_train/factory/reconcile.mjs`
 - [ ] T065 Run check 12 overnight and record the go or no-go decision in `docs/factory-mode.md`
 
 ## H · After the first run
 
-- [ ] T066 [P] [US7] Test that hidden scenarios stay out of prompts in `test/factory-hidden.test.mjs`
-- [ ] T067 [US7] Run hidden scenarios after the last slice in `src/brain_train/factory/worker.mjs`
-- [ ] T068 [US4] Offer the oldest review debt first in `src/brain_train/factory/reconcile.mjs`
-- [ ] T069 [US2] Implement the nightly combined check in `src/brain_train/factory/worker.mjs`
-- [ ] T070 [US6] Record accepted, changed and rejected counts in `src/brain_train/factory/report.mjs`
+- [X] T066 [P] [US7] Test that hidden scenarios stay out of prompts in `test/factory-rehearsal.test.mjs`
+- [X] T067 [US7] Run hidden scenarios after the last slice in `src/brain_train/factory/worker.mjs`
+- [X] T068 [US4] Offer the oldest review debt first in `src/brain_train/factory/reconcile.mjs`
+- [X] T069 [US2] Implement the nightly combined check in `src/brain_train/factory/combined.mjs`
+- [X] T070 [US6] Record accepted, changed and rejected counts in `src/brain_train/factory/report.mjs`

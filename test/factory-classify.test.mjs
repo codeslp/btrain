@@ -37,7 +37,7 @@ describe("why a job ended", () => {
     assert.deepEqual([401, 503, 400].map((code) => codex(status(code)).failure), ["auth", "connection", "crashed"])
     assert.equal(codex(failed("Something new")).evidence, "Something new")
     const limit = (words) => codex(failed(`You\u2019ve hit your usage limit. Visit https://chatgpt.com/settings/usage to purchase more credits or try again at ${words}.`))
-    assert.deepEqual([limit("Dec 26th, 2026 5:40 PM").failure, limit("Dec 26th, 2026 5:40 PM").resetAt], ["quota", new Date(2026, 11, 26, 17, 40).getTime()])
+    assert.deepEqual([limit("Nov 3rd, 2027 4:20 PM").failure, limit("Nov 3rd, 2027 4:20 PM").resetAt], ["quota", new Date(2027, 10, 3, 16, 20).getTime()])
     const today = limit("5:40 PM").resetAt
     assert.ok(today > now && today - now <= 86_400_000)
     assert.equal(limit("some time").resetAt, null)
