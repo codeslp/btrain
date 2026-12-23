@@ -40,7 +40,7 @@ and changes nothing. Leave out `--charter` if you do not have one yet.
 | Finish first | Waits for a review, a pull request or a merge |
 | Can continue | Other open lanes |
 | Leave alone | A session was active in that project in the last two hours |
-| Looks finished | The last commit of the lane is merged |
+| Looks finished | It waits for a review or a merge, but its last commit is already merged |
 
 With a charter, it also names planned features that need a file which a lane has
 reserved. Use `--offline` to skip GitHub and `--json` for all fields.

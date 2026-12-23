@@ -502,12 +502,14 @@ A lane gets the first group that fits:
 
 | Group | Rule |
 | --- | --- |
-| Looks finished | Its last commit is in a merged pull request or in the base branch |
+| Looks finished | It waits for a review or a merge, and the last commit of its branch is in the base branch or in a pull request merged into it |
 | Finish first | It waits for a review, a pull request or a merge |
 | Leave alone | A session in its project was active in the last two hours |
 | Can continue | All other open lanes. Lanes older than the period are marked as old |
 
-A lane with no commit of its own is never called finished. An error from `gh`
+A lane in progress is never called finished, because it can hold a new round that
+is not committed. The report says that its last commit is merged. A lane with no
+commit of its own is never called finished. An error from `gh`
 gives "unknown" and a note. The report shows at most the first 160 characters of
 an owner message, stays on this computer and is not posted to Slack.
 

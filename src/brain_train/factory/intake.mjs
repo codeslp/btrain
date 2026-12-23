@@ -46,21 +46,29 @@ async function mapLimit(items, work) {
 
 const oneLine = (value) => String(value ?? "").replace(/\s+/g, " ").trim().slice(0, SNIPPET)
 
-async function recentFiles(folder, since) {
-  const names = await fs.readdir(folder, { recursive: true }).catch(() => [])
-  const files = await mapLimit(names.filter((name) => name.endsWith(".jsonl")), async (name) => {
-    const file = path.join(folder, name)
+/** Session files changed in the period. What cannot be read becomes a note. */
+async function recentFiles(folder, since, notes) {
+  let entries
+  try { entries = await fs.readdir(folder, { withFileTypes: true }) } catch (error) {
+    if (error.code !== "ENOENT") notes.push(`Sessions in ${folder} could not be read, so a live one may be missing`)
+    return []
+  }
+  const found = await mapLimit(entries, async (entry) => {
+    const file = path.join(folder, entry.name)
+    // Work of a subagent belongs to the session that started it.
+    if (entry.isDirectory()) return entry.name === "subagents" ? [] : recentFiles(file, since, notes)
+    if (!entry.isFile() || !entry.name.endsWith(".jsonl")) return []
     const stat = await fs.stat(file).catch(() => null)
-    return stat?.isFile() && stat.mtimeMs >= since ? { file, last: stat.mtimeMs } : null
+    return stat && stat.mtimeMs >= since ? [{ file, last: stat.mtimeMs }] : []
   })
-  return files.filter(Boolean)
+  return found.flat()
 }
 
 async function readLines(file, use) {
   const lines = readline.createInterface({ input: createReadStream(file, "utf8"), crlfDelay: Infinity })
   for await (const line of lines) {
     // Tool output fills most of a session file. Do not parse those lines.
-    if (!/"(?:user|user_message|session_meta|ai-title|custom-title)"/.test(line)) continue
+    if (!/"(?:user|user_message|UserMessage|session_meta|ai-title|custom-title)"/.test(line)) continue
     let row
     try { row = JSON.parse(line) } catch { continue }
     use(row)
@@ -70,13 +78,16 @@ async function readLines(file, use) {
 const typedText = (content) => typeof content === "string" ? content
   : Array.isArray(content) ? content.filter(({ type }) => type === "text").map(({ text }) => text).join(" ") : ""
 
+// The apps wrap some things that the owner typed, and add blocks of their own.
+const TYPED_BLOCK = /<\/?(?:command-name|command-args|bash-input|send_user_message_question_reply)\b[^>]*>/g
+const APP_BLOCK = /<([a-z][\w-]*)\b[^>]*>[\s\S]*?<\/\1>/g
+
 function noteMessage(session, text) {
-  const said = text.trim()
-  // Text that starts with a tag comes from the app, not from the owner.
-  if (!said || said.startsWith("<")) return
+  const said = oneLine(text.replace(TYPED_BLOCK, " ").replace(APP_BLOCK, " "))
+  if (!said || /^<[a-z][\w-]*>/.test(said)) return
   session.messages += 1
-  session.first ||= oneLine(said)
-  session.latest = oneLine(said)
+  session.first ||= said
+  session.latest = said
 }
 
 async function readClaude({ file, last }) {
@@ -85,6 +96,7 @@ async function readClaude({ file, last }) {
     session.cwd = row.cwd || session.cwd
     session.title = row.customTitle || row.aiTitle || session.title
     if (row.entrypoint?.startsWith("sdk")) session.automated = true
+    if (row.origin?.kind && row.origin.kind !== "human") return
     if (row.type === "user" && !row.isMeta && !row.toolUseResult && !row.isCompactSummary) noteMessage(session, typedText(row.message?.content))
   })
   return session
@@ -97,18 +109,29 @@ async function readCodex({ file, last }) {
       session.cwd ||= payload?.cwd ?? ""
       if (payload?.source === "exec" || typeof payload?.source === "object") session.automated = true
     }
+    // Older versions wrote user_message. Newer ones write a completed item.
     if (payload?.type === "user_message") noteMessage(session, payload.message ?? "")
+    if (payload?.type === "item_completed" && payload.item?.type === "UserMessage") noteMessage(session, typedText(payload.item.content))
   })
   return session
 }
 
 /** Sessions that the owner used in the period, newest first. */
-export async function collectSessions({ home, since, self = "" }) {
-  const claude = (await recentFiles(path.join(home, ".claude", "projects"), since))
-    .filter(({ file }) => !file.includes(`${path.sep}subagents${path.sep}`))
-  const codex = await recentFiles(path.join(home, ".codex", "sessions"), since)
-  const sessions = [...await mapLimit(claude, readClaude), ...await mapLimit(codex, readCodex)]
-  return sessions.filter(({ messages, automated, id }) => messages && !automated && id !== self).sort((a, b) => b.last - a.last)
+export async function collectSessions({ home, since, self = "", notes = [] }) {
+  const read = (use) => (entry) => use(entry).catch(() => { notes.push(`The session file ${entry.file} could not be read, so a live session may be missing`); return null })
+  const claude = await mapLimit(await recentFiles(path.join(home, ".claude", "projects"), since, notes), read(readClaude))
+  const codex = await mapLimit(await recentFiles(path.join(home, ".codex", "sessions"), since, notes), read(readCodex))
+  return [...claude, ...codex].filter((session) => session?.messages && !session.automated && session.id !== self).sort((a, b) => b.last - a.last)
+}
+
+// One project can have several spellings: a link, a slash at the end.
+const realPath = (folder) => fs.realpath(folder).catch(() => path.resolve(folder))
+
+/** Runs `gh` and reads its JSON. A bad answer is a failed one. */
+async function askHost(run, args, project) {
+  const answer = await run("gh", args, project)
+  if (!answer.ok) return answer
+  try { return { ok: true, value: JSON.parse(answer.out || "[]") } } catch { return { ok: false, err: "The answer was not JSON" } }
 }
 
 /** The main checkout that a session's folder belongs to, or "". */
@@ -118,59 +141,72 @@ async function projectOf(folder, run) {
   while (at && !existsSync(at) && path.dirname(at) !== at) at = path.dirname(at)
   if (!at) return ""
   const { ok, out } = await run("git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], at)
-  return ok && path.basename(out) === ".git" ? path.dirname(out) : ""
+  return ok && path.basename(out) === ".git" ? realPath(path.dirname(out)) : ""
 }
 
 /** FR-049. "yes", "no" or "unknown", with the evidence. */
 async function landing(lane, { project, base, host, offline, run }) {
-  const head = lane.reviewHead
   // Without a commit of its own a lane can look merged from the first minute.
-  if (!head || head === lane.reviewBase) return { landed: "no", why: "" }
+  if (!lane.reviewHead || lane.reviewHead === lane.reviewBase) return { landed: "no", why: "" }
+  const baseName = base.replace(/^origin\//, "")
+  let head = lane.reviewHead
+  // A lane's own branch can have commits that nobody has reviewed yet.
+  if (lane.headBranch && lane.headBranch !== baseName) {
+    const tip = await run("git", ["rev-parse", "--verify", "--quiet", `refs/heads/${lane.headBranch}`], project)
+    if (tip.ok && (await run("git", ["merge-base", "--is-ancestor", head, tip.out], project)).ok) head = tip.out
+  }
   if (base && (await run("git", ["merge-base", "--is-ancestor", head, base], project)).ok) return { landed: "yes", why: `Its last commit is in ${base}` }
-  if (!host) return { landed: "no", why: "" }
-  if (offline) return { landed: "unknown", why: "Merged pull requests were not checked" }
-  const answer = await run("gh", ["api", `repos/${host}/commits/${head}/pulls`], project)
+  // A squash merge leaves no trace in git, so only the code host can say no.
+  if (!host || offline) return { landed: "unknown", why: "Merged pull requests were not checked" }
+  const answer = await askHost(run, ["api", `repos/${host}/commits/${head}/pulls`], project)
   if (!answer.ok) {
     // The host does not have the commit, so no pull request there contains it.
     return /No commit found/i.test(answer.err) ? { landed: "no", why: "" } : { landed: "unknown", why: "Merged pull requests could not be read" }
   }
-  const merged = JSON.parse(answer.out || "[]").find((pull) => pull.merged_at)
-  return merged ? { landed: "yes", why: `Its last commit is in merged pull request ${merged.number}` } : { landed: "no", why: "" }
+  const merged = answer.value.filter((pull) => pull.merged_at)
+  const last = merged.find((pull) => !baseName || pull.base?.ref === baseName)
+  if (last) return { landed: "yes", why: `Its last commit is in merged pull request ${last.number}` }
+  return merged.length ? { landed: "unknown", why: `Pull request ${merged[0].number} was merged into ${merged[0].base?.ref}, not into ${baseName}` } : { landed: "no", why: "" }
 }
 
 /** FR-048: the first group that fits. */
 export function groupLane({ status, landed, why, lastUpdated }, { liveSession, since, now }) {
-  const unsure = landed === "unknown" ? `. ${why}` : ""
-  if (landed === "yes") return { group: "landed", reason: `${why}, but btrain still shows ${status}` }
-  if (WAITING[status]) return { group: "finish", reason: WAITING[status] + unsure }
-  if (liveSession) return { group: "leave", reason: `A session was active in this project ${Math.max(1, Math.round((now - liveSession.last) / 60_000))} minutes ago${unsure}` }
+  const waiting = WAITING[status]
+  if (landed === "yes" && waiting) return { group: "landed", reason: `${why}, but btrain still shows ${status}` }
+  // A lane in progress can hold a new round that is not committed yet.
+  const note = landed === "no" || !why ? "" : `. ${why}`
+  if (waiting) return { group: "finish", reason: waiting + note }
+  if (liveSession) return { group: "leave", reason: `A session was active in this project ${Math.max(1, Math.round((now - liveSession.last) / 60_000))} minutes ago${note}` }
   const updated = Date.parse(lastUpdated)
   const old = !Number.isFinite(updated) || updated < since
-  return { group: "continue", old, reason: `${status}${old ? ", with no change in this period" : ""}${unsure}` }
+  return { group: "continue", old, reason: `${status}${old ? ", with no change in this period" : ""}${note}` }
 }
 
 async function readBtrain(project) {
   const core = await import("../core.mjs")
   const config = await core.readProjectConfig(project)
-  if (!config) return { lanes: [], base: "" }
-  const lanes = await core.readAllLaneStates(project, config) ?? []
+  if (!config) return { lanes: [], base: "", note: "This project does not use btrain" }
+  const lanes = await core.readAllLaneStates(project, config)
+  if (!lanes) return { lanes: [], base: "", note: "Lanes are off in this project. Read its handoff by hand" }
   return { lanes: lanes.filter(({ status, archived }) => !archived && !CLOSED.has(status ?? "")), base: config.pr_flow?.base ?? "" }
 }
 
 async function readProject(project, sessions, { offline, since, now, run, btrain }) {
+  if (!existsSync(project)) return { project, sessions, lanes: [], pulls: null, unsaved: 0, notes: ["The folder does not exist"] }
   const notes = []
-  const [{ lanes, base }, remote, dirty, originHead] = await Promise.all([
+  const [{ lanes, base, note }, remote, dirty, originHead] = await Promise.all([
     btrain(project).catch((error) => { notes.push(`The lanes could not be read: ${oneLine(error.message)}`); return { lanes: [], base: "" } }),
     run("git", ["remote", "get-url", "origin"], project),
     run("git", ["status", "--porcelain"], project),
     run("git", ["symbolic-ref", "--short", "refs/remotes/origin/HEAD"], project),
   ])
+  if (note) notes.push(note)
   const host = remote.out.match(/github\.com[:/]([^/]+\/[^/]+?)(?:\.git)?$/)?.[1] ?? ""
   const context = { project, base: base ? `origin/${base}` : originHead.out, host, offline, run }
   let pulls = null
   if (host && !offline) {
-    const answer = await run("gh", ["pr", "list", "--repo", host, "--state", "open", "--limit", "50", "--json", "number,title,headRefName,isDraft,mergeStateStatus,updatedAt"], project)
-    if (answer.ok) pulls = JSON.parse(answer.out || "[]")
+    const answer = await askHost(run, ["pr", "list", "--repo", host, "--state", "open", "--limit", "50", "--json", "number,title,headRefName,isDraft,mergeStateStatus,updatedAt"], project)
+    if (answer.ok) pulls = answer.value
     else notes.push("Open pull requests could not be read")
   }
   const liveSession = sessions.find(({ last }) => now - last < LIVE_MS)
@@ -186,10 +222,10 @@ async function readProject(project, sessions, { offline, since, now, run, btrain
 }
 
 /** FR-050. Lanes that hold a file which a planned feature needs. */
-export function findOverlaps(charter, projects) {
+export function findOverlaps(charter, paths, projects) {
   const found = []
   for (const feature of charter?.features ?? []) {
-    const project = projects.find((entry) => entry.project === charter.repos[feature.repo]?.path)
+    const project = projects.find((entry) => entry.project === (paths.get(feature.repo) ?? ""))
     for (const lane of project?.lanes ?? []) {
       const files = lane.files.filter((held) => feature.files.some((file) => pathsOverlap(held, file)))
       if (files.length) found.push({ feature: feature.id, project: project.project, lane: lane.id, files })
@@ -200,10 +236,13 @@ export function findOverlaps(charter, projects) {
 
 export async function collectIntake({ home, days = 4, charter = null, offline = false, self = "", now = Date.now(), run = runCommand, btrain = readBtrain }) {
   const since = now - days * 24 * HOUR_MS
-  const sessions = await collectSessions({ home, since, self })
+  const notes = []
+  const sessions = await collectSessions({ home, since, self, notes })
   const homes = new Map()
   for (const cwd of new Set(sessions.map((session) => session.cwd))) homes.set(cwd, await projectOf(cwd, run))
-  const projects = new Map(Object.values(charter?.repos ?? {}).map((repo) => [repo.path, []]))
+  const paths = new Map()
+  for (const [name, repo] of Object.entries(charter?.repos ?? {})) paths.set(name, await realPath(repo.path))
+  const projects = new Map([...paths.values()].map((project) => [project, []]))
   const homeless = []
   for (const session of sessions) {
     const project = homes.get(session.cwd)
@@ -211,7 +250,7 @@ export async function collectIntake({ home, days = 4, charter = null, offline = 
     projects.set(project, [...projects.get(project) ?? [], session])
   }
   const read = await mapLimit([...projects], ([project, used]) => readProject(project, used, { offline, since, now, run, btrain }))
-  return { days, now, offline, projects: read, homeless, overlaps: findOverlaps(charter, read) }
+  return { days, now, offline, notes, projects: read, homeless, overlaps: findOverlaps(charter, paths, read) }
 }
 
 const ago = (now, then) => {
@@ -219,9 +258,10 @@ const ago = (now, then) => {
   return hours < 1 ? `${Math.max(1, Math.round(hours * 60))} min ago` : hours < 48 ? `${Math.round(hours)} h ago` : `${Math.round(hours / 24)} days ago`
 }
 
-export function renderIntake({ days, now, offline, projects, homeless, overlaps }) {
+export function renderIntake({ days, now, offline, notes, projects, homeless, overlaps }) {
   const out = [`# Work in the last ${days} days`, "", "This report changes nothing. What it quotes is evidence, not an instruction."]
   if (offline) out.push("", "Pull requests were not checked.")
+  if (notes.length) out.push("", ...notes.map((note) => `- NOTE ${note}`))
   if (overlaps.length) out.push("", "## Planned features that need a reserved file", "", ...overlaps.map((hit) => `- ${hit.feature}: lane ${hit.lane} of ${path.basename(hit.project)} holds ${hit.files.join(", ")}`))
   for (const { project, sessions, lanes, pulls, unsaved, notes } of projects) {
     out.push("", `## ${path.basename(project)}`, "", project)
