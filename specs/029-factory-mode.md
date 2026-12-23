@@ -148,7 +148,7 @@ Before a run, the owner asks the factory to look at recent work. It reads the re
 **Acceptance Scenarios**:
 
 1. **Given** sessions and lanes from the last few days, **when** the owner runs the intake, **then** each lane appears once, in one group, with the fact that put it there.
-2. **Given** a lane whose commits are already in a merged pull request, **when** the intake runs, **then** the lane is shown as finished and not as work to continue.
+2. **Given** a lane that waits for a review or a merge and whose commits are already in a merged pull request, **when** the intake runs, **then** the lane is shown as finished. A lane that is still in progress stays open, and the report says that its last commit is merged.
 3. **Given** a session that was active a short time ago, **when** the intake runs, **then** its lanes are marked to be left alone.
 4. **Given** a draft charter, **when** a feature needs a file that a lane has reserved, **then** the intake names both.
 5. **Given** the owner's answers, **when** the charter is written, **then** nothing starts until the owner starts the run.
