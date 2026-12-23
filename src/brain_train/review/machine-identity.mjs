@@ -17,16 +17,21 @@ const host = hash(os.hostname())
 const readPlatformUuid = async () => (await exec("/usr/sbin/ioreg",
   ["-rd1", "-c", "IOPlatformExpertDevice"], { timeout: 2000 })).stdout
 
+// The kernel gives the first process-id namespace this fixed number. A
+// container has its own namespace, unless it was started in the host's.
+const INITIAL_PID_NAMESPACE = "pid:[4026531836]"
+
 /**
  * Stable evidence of this machine, hashed. Empty when none is available.
  *
- * `machine` (macOS) is the hardware UUID. It survives a rename and a restart,
- * so it decides both ways: a different value is a different machine.
+ * `machine` (macOS) is the hardware UUID. It survives a rename and a restart.
  *
- * `pidSpace` (Linux) is the running kernel plus the process-id namespace. An
- * equal value means the same process table. A different value decides nothing,
- * because a restart changes it. /etc/machine-id is not used: containers from
- * one image, and cloned machines, can share it without sharing processes.
+ * `pidSpace` (Linux) is the running kernel plus the process-id namespace: one
+ * process table. A restart changes it.
+ *
+ * `install` (Linux, outside containers) is /etc/machine-id. It only helps to
+ * recognize a restart. Containers from one image can share it without sharing
+ * processes, so it is never read inside one.
  */
 export async function readStableIdentity({
   platform = process.platform,
@@ -42,7 +47,13 @@ export async function readStableIdentity({
     if (platform === "linux") {
       const boot = (await readFile("/proc/sys/kernel/random/boot_id", "utf8")).trim()
       const namespace = await readlink("/proc/self/ns/pid")
-      return boot && namespace ? { pidSpace: hash("btrain-pid-space:" + boot + ":" + namespace) } : {}
+      if (!boot || !namespace) return {}
+      const found = { pidSpace: hash("btrain-pid-space:" + boot + ":" + namespace) }
+      if (namespace === INITIAL_PID_NAMESPACE) {
+        const id = (await readFile("/etc/machine-id", "utf8").catch(() => "")).trim()
+        if (id) found.install = hash("btrain-install:" + id)
+      }
+      return found
     }
   } catch { /* The hostname remains. */ }
   return {}
@@ -64,13 +75,19 @@ export async function machineIdentity() {
  *
  *   "local"    its process ids can be checked here
  *   "foreign"  its process ids belong to another process table
- *   "unknown"  only the hostname differs, so this machine may have been renamed
+ *   "unknown"  the evidence cannot decide, so this machine may have written it
  *
- * Locks from an older btrain carry only `host` and keep the hostname rule.
+ * Stable evidence decides over the hostname, which two machines or containers
+ * can share. Only a lock without any keeps the hostname rule: an older btrain
+ * or a system without such evidence wrote it.
  */
 export function lockOrigin(owner, self) {
-  if (owner?.machine && self.machine) return owner.machine === self.machine ? "local" : "foreign"
-  if (owner?.pidSpace && owner.pidSpace === self.pidSpace) return "local"
-  if (owner?.host === self.host) return "local"
-  return owner?.pidSpace && self.pidSpace ? "foreign" : "unknown"
+  if (!owner?.machine && !owner?.pidSpace) return owner?.host === self.host ? "local" : "unknown"
+  if (!self.machine && !self.pidSpace) return "unknown"
+  if (owner.machine && owner.machine === self.machine) return "local"
+  if (owner.pidSpace && owner.pidSpace === self.pidSpace) return "local"
+  // Both ran outside containers, so a new process table means a restart. The
+  // hostname guards against a cloned machine that kept its machine-id.
+  const restarted = owner.install && owner.install === self.install && owner.host === self.host
+  return restarted ? "local" : "foreign"
 }

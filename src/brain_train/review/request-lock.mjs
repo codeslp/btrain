@@ -134,7 +134,7 @@ export async function reconcileStopped(lockPath, nonce, endAttempt) {
       const dispatcherRunning = owner.retired !== true && Number.isSafeInteger(owner.pid) && owner.pid > 1 && !exited(owner.pid)
       const groupRunning = trackedGroup(owner.worker) && !exited(-owner.worker)
       if (dispatcherRunning || groupRunning) {
-        throw new Error("The lock has a different hostname, but a process with its dispatcher or reviewer group id is still running on this machine.")
+        throw new Error("Cannot tell which machine wrote the lock, and a process with its dispatcher or reviewer group id is still running on this machine.")
       }
     }
   }

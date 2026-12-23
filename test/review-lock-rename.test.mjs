@@ -89,9 +89,10 @@ async function writeLock(file, fields) {
 describe("review lock origin", posix, () => {
   it("never recovers a lock of another machine, even with this hostname", async t => {
     const file = await lockPath(t)
-    const { host, machine } = await machineIdentity()
+    const { host } = await machineIdentity()
     const foreign = [{ host: "other", machine: "other" }, { host: "other", pidSpace: "other" }, { host: "other" }]
-    if (machine) foreign.push({ host, machine: "other" })
+    // The same hostname never outweighs evidence of another process table.
+    foreign.push({ host, machine: "other" }, { host, pidSpace: "other" }, { host, pidSpace: "other", install: "other" })
     for (const fields of foreign) {
       const owner = await writeLock(file, fields)
       assert.deepEqual(await acquireRequestLock(file, { serialize }), { acquired: false, reason: "uncertain" })
@@ -132,9 +133,9 @@ describe("review lock origin", posix, () => {
   it("writes only hashes to the lock", async t => {
     const file = await lockPath(t)
     const lock = await acquireRequestLock(file, { heartbeatMs: 0 })
-    const { host, machine, pidSpace } = JSON.parse(await fs.readFile(file, "utf8"))
+    const { host, machine, pidSpace, install } = JSON.parse(await fs.readFile(file, "utf8"))
     await lock.release()
-    for (const value of [host, machine, pidSpace].filter(value => value !== undefined)) assert.match(value, /^[0-9a-f]{64}$/)
+    for (const value of [host, machine, pidSpace, install].filter(value => value !== undefined)) assert.match(value, /^[0-9a-f]{64}$/)
     if (process.platform === "darwin") assert.ok(machine)
     if (process.platform === "linux") assert.ok(pidSpace)
   })
@@ -142,9 +143,16 @@ describe("review lock origin", posix, () => {
 
 describe("machine identity", () => {
   const uuid = "01234567-89AB-CDEF-0123-456789ABCDEF"
-  const linux = (boot, namespace) => readStableIdentity({
-    platform: "linux", readFile: async () => boot + "\n", readlink: async () => namespace,
-  })
+  const INITIAL = "pid:[4026531836]"
+  const linux = async (host, boot, namespace, machineId = "id") => ({ host, ...await readStableIdentity({
+    platform: "linux",
+    readlink: async () => namespace,
+    readFile: async file => {
+      if (file.endsWith("boot_id")) return boot + "\n"
+      if (!machineId) throw new Error("ENOENT")
+      return machineId + "\n"
+    },
+  }) })
 
   it("uses the hardware UUID on macOS and falls back when it is unavailable", async () => {
     const found = await readStableIdentity({ platform: "darwin", platformUuid: async () => `  "IOPlatformUUID" = "${uuid}"\n` })
@@ -154,23 +162,44 @@ describe("machine identity", () => {
     assert.deepEqual(await readStableIdentity({ platform: "win32" }), {})
   })
 
-  it("separates Linux containers that share a kernel", async () => {
-    const one = { host: "a", ...await linux("boot", "pid:[1]") }
-    const renamed = { host: "b", ...await linux("boot", "pid:[1]") }
-    const container = { host: "b", ...await linux("boot", "pid:[2]") }
-    const restarted = { host: "a", ...await linux("next-boot", "pid:[1]") }
-    assert.equal(lockOrigin(one, renamed), "local")
-    assert.equal(lockOrigin(one, container), "foreign")
-    assert.equal(lockOrigin(one, restarted), "local", "the hostname rule still covers a restart")
+  it("follows a Linux process table through a rename", async () => {
+    assert.equal(lockOrigin(await linux("a", "boot", INITIAL), await linux("b", "boot", INITIAL)), "local")
+    assert.equal(lockOrigin(await linux("a", "boot", "pid:[1]"), await linux("b", "boot", "pid:[1]")), "local")
   })
 
-  it("lets the hardware UUID decide over the hostname and falls back without it", () => {
+  it("separates Linux containers, even with one hostname and machine-id", async () => {
+    const one = await linux("a", "boot", "pid:[1]")
+    assert.equal(lockOrigin(one, await linux("a", "boot", "pid:[2]")), "foreign")
+    assert.equal(lockOrigin(one, await linux("b", "boot", "pid:[2]")), "foreign")
+    assert.equal(lockOrigin(one, await linux("a", "other-boot", "pid:[1]")), "foreign")
+    assert.equal(lockOrigin(one, await linux("a", "boot", INITIAL)), "foreign")
+  })
+
+  it("recognizes a Linux restart only outside containers, with hostname and machine-id unchanged", async () => {
+    const before = await linux("a", "boot", INITIAL)
+    assert.equal(lockOrigin(before, await linux("a", "next-boot", INITIAL)), "local")
+    assert.equal(lockOrigin(before, await linux("b", "next-boot", INITIAL)), "foreign")
+    assert.equal(lockOrigin(before, await linux("a", "next-boot", INITIAL, "other-id")), "foreign")
+    assert.equal(lockOrigin(await linux("a", "boot", INITIAL, ""), await linux("a", "next-boot", INITIAL, "")), "foreign")
+  })
+
+  it("lets stable evidence decide over the hostname", () => {
     const self = { host: "a", machine: "m" }
     assert.equal(lockOrigin({ host: "b", machine: "m" }, self), "local")
     assert.equal(lockOrigin({ host: "a", machine: "n" }, self), "foreign")
-    assert.equal(lockOrigin({ host: "a" }, self), "local")
-    assert.equal(lockOrigin({ host: "b" }, self), "unknown")
-    assert.equal(lockOrigin({ host: "a", machine: "m" }, { host: "a" }), "local")
-    assert.equal(lockOrigin(null, self), "unknown")
+    // A container on a Mac has its own process table.
+    assert.equal(lockOrigin({ host: "a", pidSpace: "p" }, self), "foreign")
+    assert.equal(lockOrigin({ host: "a", machine: "m" }, { host: "a", pidSpace: "p" }), "foreign")
+    // The evidence exists but this process cannot read its own.
+    assert.equal(lockOrigin({ host: "a", machine: "m" }, { host: "a" }), "unknown")
+    assert.equal(lockOrigin({ host: "a", pidSpace: "p" }, { host: "a" }), "unknown")
+  })
+
+  it("keeps the hostname rule for a lock without stable evidence", () => {
+    for (const self of [{ host: "a", machine: "m" }, { host: "a", pidSpace: "p" }, { host: "a" }]) {
+      assert.equal(lockOrigin({ host: "a" }, self), "local")
+      assert.equal(lockOrigin({ host: "b" }, self), "unknown")
+    }
+    assert.equal(lockOrigin(null, { host: "a" }), "unknown")
   })
 })
