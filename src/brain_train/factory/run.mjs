@@ -1,0 +1,99 @@
+// Spec 029 FR-001, FR-021, FR-037, FR-038: what the owner can do with a run.
+
+import fs from "node:fs/promises"
+import path from "node:path"
+import { setTimeout as delay } from "node:timers/promises"
+import { writeJsonAtomic } from "../slack/outbox.mjs"
+import { confirmCharter } from "./charter.mjs"
+import { clonePaths, prepareClone, saveUncommitted } from "./clone.mjs"
+import { hiddenPath, readHidden } from "./hidden.mjs"
+import { askToStop, jobDir, readJobFile } from "./job.mjs"
+import { installEntry, isLoaded, labelFor, removeEntry, tickEntry } from "./launchd.mjs"
+import { appendEvent, readLedger, runStarted } from "./ledger.mjs"
+import { endGroup } from "./process.mjs"
+import { SILENT_MS } from "./report.mjs"
+import { stopReviewers } from "./review.mjs"
+import { activeRun, runTick } from "./tick.mjs"
+
+const RUN = /^[a-z0-9][a-z0-9-]{0,31}$/
+const openJobs = (state) => Object.values(state.jobs).filter((job) => !job.endedAt)
+
+export async function currentRun(root) {
+  const runDir = await activeRun(root)
+  if (!runDir) throw new Error(`There is no factory run in ${root}.`)
+  return runDir
+}
+
+/** Save the confirmed charter, copy the projects and make the run active. */
+export async function createRun(root, { run, text, folder = "", now = Date.now() }) {
+  if (!RUN.test(run)) throw new Error("A run name needs lowercase letters, digits and hyphens.")
+  const previous = await activeRun(root)
+  if (previous && (await readLedger(previous)).status !== "ended") throw new Error(`Run ${path.basename(previous)} has not ended. Stop it first.`)
+  const runDir = path.join(root, "runs", run)
+  const { charter, digest } = await confirmCharter(runDir, text, { startedAt: now })
+  for (const [name, repo] of Object.entries(charter.repos)) await prepareClone(runDir, name, repo)
+  for (const { id, hidden } of charter.features) {
+    if (!hidden) continue
+    // Copy it now, so a later edit does not change the run.
+    const scenarios = await readHidden(path.join(folder, hidden))
+    await fs.mkdir(path.dirname(hiddenPath(runDir, id)), { recursive: true, mode: 0o700 })
+    await fs.writeFile(hiddenPath(runDir, id), JSON.stringify({ scenarios }), { mode: 0o400 })
+  }
+  await appendEvent(runDir, runStarted(charter, { digest, startedAt: now }))
+  await writeJsonAtomic(path.join(root, "active.json"), { run })
+  return runDir
+}
+
+/** Let launchd run the ticks, with `cli` from the fixed copy of btrain. */
+export async function scheduleRun(root, { cli, env = process.env }) {
+  await writeJsonAtomic(path.join(root, "schedule.json"), { cli, env: tickEntry(root, cli, env).env })
+  await installEntry(tickEntry(root, cli, env))
+}
+
+/** FR-037: restart ticks that stopped. This has no other authority. */
+export async function recoverRun(root, { now = Date.now(), force = false } = {}) {
+  const runDir = await currentRun(root)
+  if ((await readLedger(runDir)).status === "ended") return "The run has ended, so there is nothing to restart."
+  const beat = await fs.readFile(path.join(root, "heartbeat.json"), "utf8").then(JSON.parse).catch(() => null)
+  const silent = !beat || now - Date.parse(beat.at) > SILENT_MS
+  if (!force && !silent && await isLoaded(labelFor(root))) return "The factory is working."
+  const { cli, env } = JSON.parse(await fs.readFile(path.join(root, "schedule.json"), "utf8"))
+  await installEntry(tickEntry(root, cli, env))
+  return "The factory was restarted."
+}
+
+export const pauseRun = async (root, reason) => appendEvent(await currentRun(root), { type: "run-paused", reason })
+export const resumeRun = async (root) => appendEvent(await currentRun(root), { type: "run-resumed" })
+
+export async function decideFeature(root, { feature, decision, note = "" }) {
+  return appendEvent(await currentRun(root), { type: "owner-decision", feature, decision, note })
+}
+
+/** End the run and only the programs that it started. Unsaved work is kept. */
+export async function stopRun(root, { reason = "The owner stopped it.", waitMs = 30_000 } = {}) {
+  const runDir = await currentRun(root)
+  let state = await readLedger(runDir)
+  if (state.status !== "ended") state = await appendEvent(runDir, { type: "run-ended", reason })
+  await removeEntry(labelFor(root))
+  await Promise.all(openJobs(state).map(async ({ job }) => {
+    await fs.mkdir(jobDir(runDir, job), { recursive: true, mode: 0o700 })
+    await askToStop(runDir, job, "stopped")
+    const claim = await readJobFile(runDir, job, "claim.json")
+    // Its wrapper can start one more program before it sees the request.
+    for (const end = Date.now() + waitMs; Date.now() < end && claim.pid && !(await readJobFile(runDir, job, "result.json")).event;) {
+      await endGroup(await readJobFile(runDir, job, "process.json"))
+      await stopReviewers(jobDir(runDir, job))
+      await delay(250)
+    }
+    if (claim.pid) await endGroup(claim)
+  }))
+  await runTick(root, { waitMs: 30_000 })
+  const saved = []
+  for (const { id, repo } of Object.values(state.features)) {
+    const tree = path.join(clonePaths(runDir, repo).features, id)
+    if (!await fs.access(path.join(tree, ".git")).then(() => true, () => false)) continue
+    const file = path.join(runDir, "features", id, `unsaved-${Date.now()}.patch`)
+    if (await saveUncommitted(tree, file)) saved.push(file)
+  }
+  return { saved }
+}

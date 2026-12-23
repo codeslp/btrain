@@ -1,7 +1,9 @@
 // Spec 029: what every kind of factory job shares.
 
+import { randomUUID } from "node:crypto"
 import fs from "node:fs/promises"
 import path from "node:path"
+import { processIdentity } from "./process.mjs"
 
 const TAIL_BYTES = 1024 * 1024
 const PROVIDER_FAILURES = ["quota", "auth", "connection", "missing"]
@@ -46,3 +48,24 @@ export const failed = (job, failure, evidence, rest = {}) => ({
 /** What the provider record needs to know about a run, or nothing. */
 export const providerReports = ({ failure, provider, evidence, resetAt }) =>
   (PROVIDER_FAILURES.includes(failure) && provider ? [{ provider, reason: failure, evidence, resetAt }] : [])
+
+/** Take the job for this process. Only the first caller succeeds. */
+export async function claimJob(dir) {
+  await fs.mkdir(dir, { recursive: true, mode: 0o700 })
+  const draft = path.join(dir, `claim-${randomUUID()}.tmp`)
+  await fs.writeFile(draft, JSON.stringify(await processIdentity(process.pid)), { mode: 0o600 })
+  try {
+    // A link appears with its content or not at all.
+    await fs.link(draft, path.join(dir, "claim.json"))
+    return true
+  } catch (error) {
+    if (error.code === "EEXIST") return false
+    throw error
+  } finally {
+    await fs.rm(draft, { force: true })
+  }
+}
+
+/** Ask the wrapper to end its job for this reason: "stalled" or "stopped". */
+export const askToStop = (runDir, job, reason) => fs.writeFile(path.join(jobDir(runDir, job), "stop"), reason, { mode: 0o600 })
+export const stopReason = (dir) => fs.readFile(path.join(dir, "stop"), "utf8").catch(() => "")

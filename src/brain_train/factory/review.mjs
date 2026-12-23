@@ -14,7 +14,7 @@ import { runnerValueOf } from "../review/labs.mjs"
 import { foldReviewRecord } from "../review/record.mjs"
 import { runnerExecutable } from "../review/runner-table.mjs"
 import { classifyRun } from "./classify.mjs"
-import { featureBranch, git, openWorktree, saveUncommitted, setAside, setUnavailable, statusOf } from "./clone.mjs"
+import { clonePaths, discardClone, featureBranch, git, openWorktree, prepareClone, saveUncommitted, setAside, setUnavailable, statusOf } from "./clone.mjs"
 import { factoryRootOf, failed, jobDir, providerReports, readJobFile, readTail, workerEnv } from "./job.mjs"
 import { processIdentity, runCommand, stopGroup } from "./process.mjs"
 
@@ -111,10 +111,12 @@ function verdictOn(events, { head, reviewers, since }) {
 async function describeSlice({ runDir, ledger, job, feature, state, tree }) {
   const jobs = Object.values(ledger.jobs).filter((entry) => entry.feature === feature.id && entry.slice === job.slice)
   const base = jobs[0].head
+  const only = jobs.find((entry) => entry.kind === "check" && entry.head === job.head && entry.outcome === "completed")
   const check = jobs.findLast((entry) => entry.kind === "check" && entry.head === job.head && entry.endedAt)
   const { checks = [] } = await readJobFile(runDir, check?.job ?? "none", "result.json")
-  if (!state.check?.passed || state.check.head !== job.head || !checks.length) throw new Error("There is no passed check for this commit.")
-  const built = jobs.findLast((entry) => ["build", "fix"].includes(entry.kind) && entry.outcome === "completed")
+  const passed = job.kind === "debt" ? only && checks.every(({ exitCode }) => exitCode === 0) : state.check?.passed && state.check.head === job.head
+  if (!passed || !checks.length) throw new Error("There is no passed check for this commit.")
+  const built = jobs.slice(0, jobs.indexOf(check)).findLast((entry) => ["build", "fix"].includes(entry.kind) && entry.outcome === "completed")
   const { summary: report = {} } = await readJobFile(runDir, built?.job ?? "none", "result.json")
   const files = (await git(tree, ["diff", "--name-only", "--no-renames", "-z", base, job.head])).split("\0").filter(Boolean)
   const slice = feature.slices[job.slice - 1]
@@ -239,4 +241,24 @@ export async function runReview(context) {
   if (late) return failed(job.job, "overtime", "The review took too long.")
   if (!outcomes.length || last?.outcome === "unresponsive") return failed(job.job, "no-pickup", `${job.reviewer} did not start the review.`)
   return { ...failed(job.job, "crashed", `${job.reviewer} ended without a verdict.`), denied: outcomes.at(-1).denied }
+}
+
+/**
+ * FR-019: another lab reviews a commit that the builder's own lab approved. It
+ * uses a clone of its own, because the feature can be in work at a later commit.
+ */
+export async function runDebtReview(context) {
+  const { runDir, job, feature, repo } = context
+  const name = `debt-${job.job}`
+  const { main } = clonePaths(runDir, feature.repo)
+  const own = await prepareClone(runDir, name, repo)
+  try {
+    await git(own, ["fetch", "--quiet", "--no-tags", main, job.head])
+    const result = await runReview({ ...context, feature: { ...feature, repo: name } })
+    if (result.event.type !== "verdict-recorded") return result
+    const { head, reviewer, tier, decision } = result.event
+    return { ...result, event: { type: "debt-paid", job: job.job, feature: feature.id, head, reviewer, tier, decision, finding: decision === "approved" ? "" : result.summary } }
+  } finally {
+    await discardClone(runDir, name)
+  }
 }

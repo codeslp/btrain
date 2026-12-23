@@ -5,6 +5,7 @@
 
 import { execFile, spawn } from "node:child_process"
 import fs from "node:fs/promises"
+import { setTimeout as delay } from "node:timers/promises"
 import { promisify } from "node:util"
 
 const exec = promisify(execFile)
@@ -53,6 +54,14 @@ export async function stopGroup(identity) {
   // Another program has this number now. The old group cannot exist.
   if (current && current !== identity.startedAt) return
   signalGroup(identity.pid, "SIGKILL")
+}
+
+/** Ask a recorded process group to end, then end it. */
+export async function endGroup(identity, { graceMs = STOP_GRACE_MS } = {}) {
+  if (!await isAlive(identity)) return stopGroup(identity)
+  signalGroup(identity.pid, "SIGTERM")
+  for (const end = Date.now() + graceMs; Date.now() < end && await isAlive(identity);) await delay(100)
+  await stopGroup(identity)
 }
 
 /**

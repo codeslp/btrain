@@ -15,13 +15,19 @@ export const FAILURES = Object.freeze({
   quota: { free: true }, connection: { free: true }, auth: { free: true }, missing: { free: true }, question: { free: true },
   crashed: { free: false }, stalled: { free: false }, overtime: { free: false }, denied: { free: false }, "no-pickup": { free: false },
 })
-const BUSY = { check: ["check_runs", "check"], build: ["workers", "worker"], fix: ["workers", "worker"], review: ["workers", "worker"] }
-const JOB_STATES = { build: ["queued", "building"], check: ["checking"], review: ["reviewing"], fix: ["fixing"] }
+const BUSY = { check: ["check_runs", "check"], hidden: ["check_runs", "check"], debt: ["workers", "worker"], build: ["workers", "worker"], fix: ["workers", "worker"], review: ["workers", "worker"] }
+const JOB_STATES = { build: ["queued", "building"], check: ["checking"], review: ["reviewing"], fix: ["fixing"], hidden: ["finishing"] }
 const DECISIONS = ["approved", "changes-requested"]
 const TIERS = ["other-lab", "same-lab"]
 const SAME_LAB_GRANT = "allow.same_lab_review"
 const DECIDED = ["accepted", "rejected"]
 const COMMIT = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/
+
+/** FR-033: true when one more job of `kind` may run on this computer. */
+export function hasPlace(state, kind) {
+  const [limit] = BUSY[kind]
+  return Object.values(state.jobs).filter((job) => !job.endedAt && BUSY[job.kind][0] === limit).length < state.limits[limit]
+}
 
 const need = (condition, message) => { if (!condition) throw new Error(message) }
 const sameName = (left, right) => String(left).trim().toLowerCase() === String(right).trim().toLowerCase()
@@ -33,14 +39,14 @@ export function runStarted(charter, { digest, startedAt }) {
     permissions: grantedPermissions(charter), limits: charter.limits,
     features: charter.features.map((feature) => ({
       id: feature.id, repo: feature.repo, files: feature.files, slices: feature.slices.length,
-      builder: charter.repos[feature.repo].builder, dependsOn: feature.depends_on,
+      builder: charter.repos[feature.repo].builder, dependsOn: feature.depends_on, hasHidden: Boolean(feature.hidden),
     })),
   }
 }
 
 /** Start a new stage. `base` is the commit that this stage must improve on. */
 function advance(feature, state) {
-  Object.assign(feature, { state, base: feature.head, retries: 0, recheck: false })
+  Object.assign(feature, { state, base: feature.head, retries: 0, recheck: false, lastFailure: null })
 }
 
 /** The running job of `kind`, which the event must end for the current commit. */
@@ -55,6 +61,19 @@ function finishJob(state, event, kind) {
   return feature
 }
 
+/** FR-019: another lab reviews a commit that only the builder's lab approved. */
+function planDebt(state, event, feature) {
+  const debt = state.debt.find((entry) => entry.feature === feature.id && entry.head === event.head && !entry.paidBy)
+  need(debt, "There is no open review debt for this commit.")
+  need(!state.jobs[debt.job] || state.jobs[debt.job].endedAt, "This debt is being reviewed.")
+  need(event.tier === "other-lab", "Only another lab can repay review debt.")
+  need(event.reviewer && !sameName(event.reviewer, feature.builder), "The author may not review this work.")
+  need(hasPlace(state, "debt"), "Every worker place is in use.")
+  debt.job = event.job
+  const { job, kind, attempt, head, reviewer, tier, unavailable } = event
+  state.jobs[job] = { job, kind, feature: feature.id, slice: debt.slice, attempt, head, plannedAt: event.at, reviewer, tier, unavailable }
+}
+
 const APPLY = {
   "run-started"(state, event) {
     need(state.status === "new", "The run already started.")
@@ -62,7 +81,7 @@ const APPLY = {
     Object.assign(state, { status: "running", digest, startedAt, permissions, limits })
     for (const feature of event.features) {
       state.features[feature.id] = {
-        ...feature, state: "queued", slice: 1, approvedInBatch: 0, fixRounds: 0, retries: 0, head: null, base: null, job: null, recheck: false, parked: null, answer: "",
+        ...feature, state: "queued", slice: 1, approvedInBatch: 0, fixRounds: 0, retries: 0, head: null, base: null, job: null, recheck: false, lastFailure: null, hidden: null, hiddenFails: 0, repair: "", parked: null, answer: "",
       }
     }
   },
@@ -82,6 +101,7 @@ const APPLY = {
   "job-planned"(state, event, feature) {
     need(state.status === "running", `The run is ${state.status}.`)
     need(!Object.hasOwn(state.jobs, event.job), `Job ${event.job} already exists.`)
+    if (event.kind === "debt") { planDebt(state, event, feature); return }
     need(!feature.job, `Job ${feature.job} is still running for ${feature.id}.`)
     need(Object.hasOwn(JOB_STATES, event.kind), `Unknown job kind "${event.kind}".`)
     const again = event.kind === "check" && feature.recheck
@@ -90,8 +110,7 @@ const APPLY = {
     need(COMMIT.test(event.head) && (!feature.head || event.head === feature.head), `The job is not for the current commit of ${feature.id}.`)
     for (const id of feature.dependsOn) need(state.features[id].state === "accepted", `${feature.id} waits for the owner to accept ${id}.`)
     const [limit, label] = BUSY[event.kind]
-    const running = Object.values(state.jobs).filter((job) => !job.endedAt && BUSY[job.kind][0] === limit).length
-    need(running < state.limits[limit], `The charter allows ${state.limits[limit]} ${label}${state.limits[limit] === 1 ? "" : "s"} at once.`)
+    need(hasPlace(state, event.kind), `The charter allows ${state.limits[limit]} ${label}${state.limits[limit] === 1 ? "" : "s"} at once.`)
     if (event.kind === "fix") {
       need(feature.fixRounds < state.limits.fix_rounds, `${feature.id} has no fix rounds left.`)
     }
@@ -126,9 +145,16 @@ const APPLY = {
     const job = state.jobs[event.job]
     need(job && !job.endedAt, `Job ${event.job} is not running.`)
     const feature = state.features[job.feature]
+    if (job.kind === "debt") {
+      need(event.outcome === "failed" && Object.hasOwn(FAILURES, event.failure), "Use debt-paid for this job.")
+      if (!FAILURES[event.failure].free) state.debt.find((entry) => entry.job === job.job).tries += 1
+      Object.assign(job, { endedAt: event.at, outcome: "failed", failure: event.failure, evidence: event.evidence ?? null })
+      return
+    }
     if (event.outcome === "failed") {
       need(Object.hasOwn(FAILURES, event.failure), `Unknown failure "${event.failure}".`)
       if (!FAILURES[event.failure].free) feature.retries += 1
+      feature.lastFailure = { job: event.job, failure: event.failure, evidence: event.evidence ?? "" }
       // A builder can commit and then crash. The next attempt starts there.
       if (event.head !== undefined && ["build", "fix"].includes(job.kind)) {
         need(COMMIT.test(event.head), "The last commit is not valid.")
@@ -152,6 +178,15 @@ const APPLY = {
     feature.check = { head: event.head, passed: event.passed, evidence: event.evidence ?? null }
     advance(feature, event.passed ? "reviewing" : "fixing")
   },
+  "hidden-recorded"(state, event) {
+    need(typeof event.passed === "boolean", "A scenario result must say whether it passed.")
+    const feature = finishJob(state, event, "hidden")
+    feature.hidden = { head: event.head, passed: event.passed, behaviors: event.behaviors ?? [] }
+    if (event.passed) return
+    feature.hiddenFails += 1
+    // The builder gets one attempt. After that the owner decides.
+    if (feature.hiddenFails === 1) advance(feature, "fixing")
+  },
   "verdict-recorded"(state, event) {
     need(DECISIONS.includes(event.decision), `Unknown decision "${event.decision}".`)
     const feature = finishJob(state, event, "review")
@@ -169,7 +204,8 @@ const APPLY = {
     feature.verdict = { head, reviewer, tier, lane, decision }
     if (decision === "changes-requested") { advance(feature, "fixing"); return }
     // FR-018. The approval and its debt are one event, so neither can be lost.
-    if (sameLab) state.debt.push({ feature: feature.id, head, reviewer, openedAt: event.at, paidBy: null })
+    if (sameLab) state.debt.push({ feature: feature.id, slice: feature.slice, head, reviewer, openedAt: event.at, job: null, tries: 0, paidBy: null })
+    feature.repair = ""
     feature.approvedInBatch += 1
     feature.fixRounds = 0
     const last = feature.slice >= feature.slices
@@ -177,17 +213,31 @@ const APPLY = {
     else { feature.slice += 1; advance(feature, "building") }
   },
   "debt-paid"(state, event) {
+    const job = state.jobs[event.job]
+    need(job && !job.endedAt && job.kind === "debt" && job.head === event.head, `Job ${event.job} cannot record this result.`)
     const debt = state.debt.find((entry) => entry.feature === event.feature && entry.head === event.head && !entry.paidBy)
     need(debt, "There is no open review debt for this commit.")
     need(event.tier === "other-lab", "Only another lab can repay review debt.")
     need(event.reviewer && !sameName(event.reviewer, debt.reviewer), "The same reviewer may not repay this debt.")
     need(!sameName(event.reviewer, state.features[debt.feature].builder), "The author may not review this work.")
     need(DECISIONS.includes(event.decision), `Unknown decision "${event.decision}".`)
-    Object.assign(debt, { paidBy: event.reviewer, paidAt: event.at, decision: event.decision, finding: event.finding ?? "" })
+    Object.assign(debt, { paidBy: event.reviewer, paidAt: event.at, decision: event.decision, finding: event.finding ?? "", handled: false })
+    Object.assign(job, { endedAt: event.at, outcome: "completed" })
+  },
+  // Another lab found a problem in work that was already approved.
+  "repair-started"(state, event, feature) {
+    need(["ready", "finishing"].includes(feature.state) && !feature.job, `${feature.id} is ${feature.state} and cannot be repaired now.`)
+    const found = state.debt.filter((entry) => entry.feature === feature.id && entry.decision === "changes-requested" && !entry.handled)
+    need(found.length, `${feature.id} has no open finding.`)
+    for (const entry of found) entry.handled = true
+    feature.repair = found.map((entry) => entry.finding).join("\n\n")
+    advance(feature, "fixing")
   },
 
   "feature-ready"(state, event, feature) {
     need(feature.state === "finishing" && event.head === feature.head, `${feature.id} is ${feature.state} and cannot be ready at this commit.`)
+    const { hidden } = feature
+    need(!feature.hasHidden || feature.slice < feature.slices || (hidden?.passed && hidden.head === feature.head), `${feature.id} has hidden scenarios that did not pass.`)
     advance(feature, "ready")
   },
   "feature-parked"(state, event, feature) {
@@ -210,7 +260,7 @@ const APPLY = {
       feature.slice += 1
       advance(feature, "building")
     } else {
-      Object.assign(feature, { state: feature.parked.from, retries: 0 })
+      Object.assign(feature, { state: feature.parked.from, retries: 0, lastFailure: null, hidden: null, hiddenFails: 0 })
       // A check can fail because of the machine. The owner may have fixed that,
       // so the same commit can be checked once more.
       feature.recheck = feature.state === "fixing"

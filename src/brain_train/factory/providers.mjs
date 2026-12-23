@@ -129,12 +129,12 @@ export async function reportSuccess(root, provider, { now, startedAt }) {
   })
 }
 
-/** Take every provider check that is due. The caller runs each one and reports the result. */
-export async function claimChecks(root, { now }) {
+/** Take every check that is due, of the providers in `only`. The caller runs each one and reports the result. */
+export async function claimChecks(root, { now, only = null }) {
   return update(root, (record) => {
     const claimed = []
     for (const [provider, entry] of Object.entries(record.providers)) {
-      if (!isOut(entry) || entry.nextCheckAt > now) continue
+      if (!isOut(entry) || entry.nextCheckAt > now || (only && !only.includes(provider))) continue
       if (entry.checkingSince && now - entry.checkingSince < CHECK_LEASE_MS) continue
       Object.assign(entry, { check: randomUUID(), checkingSince: now })
       claimed.push({ provider, reason: entry.reason, check: entry.check })
@@ -151,7 +151,7 @@ export function onlySameLabLeft(record, providers, { now }) {
   })
 }
 
-const providerOfAgent = (config, agent) => providerOf(runnerExecutable(runnerValueOf(config, agent)))
+export const providerOfAgent = (config, agent) => providerOf(runnerExecutable(runnerValueOf(config, agent)))
 
 /**
  * FR-016, FR-017, FR-040: who reviews `owner`'s work now, or null when the

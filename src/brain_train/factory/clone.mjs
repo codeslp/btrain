@@ -255,3 +255,8 @@ export async function saveUncommitted(tree, file) {
   }
   return true
 }
+
+/** Remove a clone that never held a builder's work. */
+export async function discardClone(runDir, repo) {
+  await fs.rm(clonePaths(runDir, repo).root, { recursive: true, force: true }).catch(() => {})
+}

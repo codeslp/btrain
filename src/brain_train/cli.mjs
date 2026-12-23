@@ -1855,7 +1855,7 @@ const LANE_LOCKED_ALLOWED_COMMANDS = new Set([
 
 // Commands that deliver nothing afterwards: `btrain slack` delivers itself,
 // and the others are not about one repository's lanes.
-const NO_DELIVERY_COMMANDS = new Set(["slack", "context", "init", "help", "--help", "-h", "--version", "-v"])
+const NO_DELIVERY_COMMANDS = new Set(["slack", "factory", "context", "init", "help", "--help", "-h", "--version", "-v"])
 
 // The repository the command ran in, for Slack delivery after it (spec 024
 // WS4), or null. deliverAfterCommand catches a failure to resolve it.
@@ -2881,6 +2881,13 @@ async function run() {
       await runPrRequestReview(repoRoot, options)
       return
     }
+  }
+
+  // Spec 029. The folder loads only when it is used.
+  if (command === "factory") {
+    const { runFactoryCommand } = await import("./factory/command.mjs")
+    process.exitCode = await runFactoryCommand(rest[0]?.startsWith("--") ? "" : rest[0] ?? "", parseOptions(rest.slice(1)))
+    return
   }
 
   if (command === "slack") {

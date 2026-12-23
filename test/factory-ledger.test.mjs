@@ -189,13 +189,14 @@ describe("feature states", () => {
     const state = fold(start(), ...review, same)
     assert.deepEqual(state.permissionsUsed.map((use) => [use.action, use.digest, use.feature]), [["same-lab-review", "d".repeat(64), "one"]])
     assert.deepEqual(state.debt.map((d) => [d.feature, d.head, d.paidBy]), [["one", HEAD(2), null]])
-    const paid = { type: "debt-paid", feature: "one", head: HEAD(2), reviewer: "codex-reviewer", tier: "other-lab", decision: "approved" }
-    assert.equal(fold(start(), ...review, same, paid).debt[0].paidBy, "codex-reviewer")
-    assert.throws(() => fold(start(), ...review, same, { ...paid, reviewer: "claude-reviewer" }), /same reviewer/)
-    assert.throws(() => fold(start(), ...review, same, { ...paid, reviewer: "claude" }), /author/)
-    assert.throws(() => fold(start(), ...review, same, { ...paid, tier: "same-lab" }), /another lab/)
-    assert.throws(() => fold(start(), ...review, same, { ...paid, decision: undefined }), /decision/)
-    assert.throws(() => fold(start(), ...review, paid), /debt/)
+    const debtJob = plan("debt", "d1", { head: HEAD(2), reviewer: "codex-reviewer", tier: "other-lab", unavailable: [] })
+    const paid = { type: "debt-paid", job: "d1", feature: "one", head: HEAD(2), reviewer: "codex-reviewer", tier: "other-lab", decision: "approved" }
+    assert.equal(fold(start(), ...review, same, debtJob, paid).debt[0].paidBy, "codex-reviewer")
+    assert.throws(() => fold(start(), ...review, same, debtJob, { ...paid, reviewer: "claude-reviewer" }), /same reviewer/)
+    assert.throws(() => fold(start(), ...review, same, debtJob, { ...paid, reviewer: "claude" }), /author/)
+    assert.throws(() => fold(start(), ...review, same, debtJob, { ...paid, tier: "same-lab" }), /another lab/)
+    assert.throws(() => fold(start(), ...review, same, debtJob, { ...paid, decision: undefined }), /decision/)
+    assert.throws(() => fold(start(), ...review, debtJob, paid), /debt/)
   })
 
   it("accepts a recovered verdict only from an earlier failed review of the same commit", () => {

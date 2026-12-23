@@ -70,7 +70,7 @@ function runsInlineCode({ inline, takesValue }, words) {
 }
 
 /** Why this argument list may not run unattended, or "". */
-function commandProblem(words) {
+export function commandProblem(words) {
   if (!isTextList(words) || words.length === 0) return "must be a list of words"
   let launched = true
   for (const [index, word] of words.entries()) {
@@ -90,7 +90,7 @@ function commandProblem(words) {
 }
 
 /** A repository path in one spelling, or null when it is unsafe. */
-function cleanPath(value) {
+export function cleanPath(value) {
   if (!isText(value) || /[\\*?{}~]/.test(value) || path.posix.isAbsolute(value)) return null
   const parts = value.split("/").filter((part) => part !== "" && part !== ".")
   return parts.length === 0 || parts.includes("..") ? null : parts.join("/")
