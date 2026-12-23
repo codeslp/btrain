@@ -176,6 +176,7 @@ async function withFileLock(lockPath, fn, {
   let fd
   let acquired = false
   let legacyFile = false
+  let uncheckedPid = null
   let heartbeat
   try {
     await fs.writeFile(path.join(pending, owner), JSON.stringify(self), { flag: "wx", mode: 0o600 })
@@ -196,6 +197,7 @@ async function withFileLock(lockPath, fn, {
       // Older clients publish an ownerless file. Wait for their release;
       // age alone cannot establish that an older client has stopped writing.
       legacyFile = current.isFile()
+      uncheckedPid = null
       if (!current.isDirectory()) {
         await delay(retryMs)
         continue
@@ -211,13 +213,13 @@ async function withFileLock(lockPath, fn, {
       if (entries?.length === 1 && entries[0].isFile()) {
         const name = entries[0].name
         const match = ownerPattern.exec(name)
-        // Only the originating machine can check whether this owner has exited.
-        if (match && await isLocal(name, match[1])) {
-          const stat = await fs.stat(path.join(lockPath, name)).catch((err) => {
-            if (!missing(err)) throw err
-            return null
-          })
-          if (stat && Date.now() - stat.mtimeMs > FILE_LOCK_STALE_MS) {
+        const stat = match && await fs.stat(path.join(lockPath, name)).catch((err) => {
+          if (!missing(err)) throw err
+          return null
+        })
+        if (stat && Date.now() - stat.mtimeMs > FILE_LOCK_STALE_MS) {
+          // Only the originating machine can check whether this owner has exited.
+          if (await isLocal(name, match[1])) {
             let ownerExited = false
             try {
               process.kill(Number(match[2]), 0)
@@ -228,6 +230,8 @@ async function withFileLock(lockPath, fn, {
               await removeOwner(name)
               continue
             }
+          } else {
+            uncheckedPid = match[2]
           }
         }
       }
@@ -235,7 +239,12 @@ async function withFileLock(lockPath, fn, {
     }
 
     if (!acquired) {
-      const hint = legacyFile ? " (legacy lockfile: verify its writer exited before removing it)" : ""
+      let hint = ""
+      if (legacyFile) {
+        hint = " (legacy lockfile: verify its writer exited before removing it)"
+      } else if (uncheckedPid) {
+        hint = ` (cannot check from here whether its owner, process ${uncheckedPid}, has exited: verify that before removing the lock)`
+      }
       throw new Error(`Timed out waiting for file lock: ${lockPath}${hint}`)
     }
     fd = await fs.open(path.join(lockPath, owner), "r+")

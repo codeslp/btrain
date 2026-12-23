@@ -97,6 +97,29 @@ describe("file lock origin", posix, () => {
     }
   })
 
+  it("explains a timeout on an expired lock whose owner cannot be checked", async t => {
+    const lock = await lockDir(t)
+    const { host } = await machineIdentity()
+    const timeout = () => withFileLock(lock, () => assert.fail("entered another owner's lock"), { timeoutMs: 120 })
+      .then(() => assert.fail("no timeout"), error => error.message)
+    const other = "f".repeat(64)
+    const hint = /\(cannot check from here whether its owner, process 2147483647, has exited: verify that before removing the lock\)$/
+    for (const content of [JSON.stringify({ host, machine: other }), JSON.stringify({ host, pidSpace: other }), "{"]) {
+      await writeLock(lock, host, content)
+      assert.match(await timeout(), hint)
+    }
+    await writeLock(lock, other, "")
+    assert.match(await timeout(), hint)
+
+    // A holder that still refreshes its lock is ordinary contention, and so
+    // is a local process that still runs.
+    const [name] = await fs.readdir(lock)
+    await fs.utimes(path.join(lock, name), new Date(), new Date())
+    assert.equal(await timeout(), `Timed out waiting for file lock: ${lock}`)
+    await writeLock(lock, host, JSON.stringify(await machineIdentity()), process.pid)
+    assert.equal(await timeout(), `Timed out waiting for file lock: ${lock}`)
+  })
+
   it("keeps the owner name that an older btrain reads", async t => {
     const lock = await lockDir(t)
     await withFileLock(lock, async () => {
