@@ -38,15 +38,15 @@ separate files that can run together. `[US#]` names the user story in the spec.
 
 ## B · Clone, build and check
 
-- [ ] T014 [P] [US2] Test that a factory clone has its own lanes and leaves the owner's checkout unchanged in `test/factory-clone.test.mjs`
-- [ ] T015 [US2] Implement clones and feature worktrees in `src/brain_train/factory/clone.mjs`
-- [ ] T016 [US2] Implement the factory project configuration and marker in `src/brain_train/factory/clone.mjs`
-- [ ] T017 [US3] Test and implement patches of uncommitted work in `src/brain_train/factory/clone.mjs`
-- [ ] T018 [US3] Test the exclusive job claim and process identity in `test/factory-worker.test.mjs`
-- [ ] T019 [US3] Implement the wrapper's claim, process record and atomic result in `src/brain_train/factory/worker.mjs`
-- [ ] T020 [US2] Implement builder arguments, prompt and environment in `src/brain_train/factory/worker.mjs`
-- [ ] T021 [US2] Test and implement refusal of changes outside a feature's files or to protected files in `src/brain_train/factory/worker.mjs`
-- [ ] T022 [US2] Test and implement check runs bound to one unchanged head in `src/brain_train/factory/worker.mjs`
+- [X] T014 [P] [US2] Test that a factory clone has its own lanes and leaves the owner's checkout unchanged in `test/factory-clone.test.mjs`
+- [X] T015 [US2] Implement clones and feature worktrees in `src/brain_train/factory/clone.mjs`
+- [X] T016 [US2] Implement the factory project configuration and marker in `src/brain_train/factory/clone.mjs`
+- [X] T017 [US3] Test and implement patches of uncommitted work in `src/brain_train/factory/clone.mjs`
+- [X] T018 [US3] Test the exclusive job claim and process identity in `test/factory-worker.test.mjs`
+- [X] T019 [US3] Implement the wrapper's claim, process record and atomic result in `src/brain_train/factory/worker.mjs`
+- [X] T020 [US2] Implement builder arguments, prompt and environment in `src/brain_train/factory/worker.mjs`
+- [X] T021 [US2] Test and implement refusal of changes outside a feature's files or to protected files in `src/brain_train/factory/worker.mjs`
+- [X] T022 [US2] Test and implement check runs bound to one unchanged head in `src/brain_train/factory/worker.mjs`
 
 ## C · Failures and provider availability
 
@@ -70,7 +70,7 @@ separate files that can run together. `[US#]` names the user story in the spec.
 - [ ] T035 [US4] Filter unavailable reviewers in `src/brain_train/review/labs.mjs`
 - [ ] T036 [US4] Refuse the setting outside a factory clone in `src/brain_train/review/review-config.mjs`
 - [ ] T037 [US4] Record the `known-outage` reason in `src/brain_train/review/request.mjs`
-- [ ] T038 [US2] Submit a checked slice for review in `src/brain_train/factory/worker.mjs`
+- [ ] T038 [US2] Claim a lane and submit a checked slice for review in `src/brain_train/factory/worker.mjs`
 - [ ] T039 [US2] Read the verdict from lane events and require the current head in `src/brain_train/factory/worker.mjs`
 - [ ] T040 [US4] Log charter use and open review debt for a same-lab approval in `src/brain_train/factory/worker.mjs`
 - [ ] T073 [US4] Add the notice to builder and reviewer prompts in `src/brain_train/factory/worker.mjs`

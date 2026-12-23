@@ -82,7 +82,8 @@ export function classifyRun({ executable, exitCode = null, spawnError = "", stdo
     ? last.permission_denials.filter((denial) => denial?.tool_name) : []
   const denied = [...new Set(denials.map(({ tool_name: tool, tool_input: input }) =>
     `${tool}: ${input?.command ?? input?.file_path ?? ""}`.slice(0, 200)))]
-  if (completed) return answer(null, { denied })
+  // A commit alone does not show that the builder had finished.
+  if (completed && exitCode === 0 && last?.type === "result" && last.is_error !== true) return answer(null, { denied })
   if (denied.length) return answer("denied", { denied, evidence: denied[0] })
   return answer("crashed", { evidence: `exit ${exitCode} without a finished slice` })
 }

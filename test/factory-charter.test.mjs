@@ -6,7 +6,7 @@ import os from "node:os"
 import path from "node:path"
 import { parseCharterSyntax } from "../src/brain_train/factory/charter-syntax.mjs"
 import {
-  charterPermission, confirmCharter, describeCharter, pathsOverlap, readCharter, readConfirmedCharter,
+  charterPermission, confirmCharter, describeCharter, pathContains, pathsOverlap, readCharter, readConfirmedCharter,
 } from "../src/brain_train/factory/charter.mjs"
 
 const now = Date.parse("2026-01-10T12:00:00Z")
@@ -192,6 +192,8 @@ describe("charter rules", () => {
     assert.equal(pair("src/a", "src/ab"), "")
     assert.equal(pathsOverlap("src/a", "src/a/b"), true)
     assert.equal(pathsOverlap("src/a", "src/ab"), false)
+    assert.equal(pathContains("src/e\u0301", "src/\u00e9/x"), true)
+    assert.equal(pathContains("src/a/b", "src/a"), false)
   })
 
   it("refuses the same project under two names", () => {

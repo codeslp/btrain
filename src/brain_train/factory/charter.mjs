@@ -100,12 +100,13 @@ function cleanPath(value) {
 // joins letters such as "ß" and "ss".
 const foldPath = (value) => value.normalize("NFC").toUpperCase().toLowerCase().normalize("NFC").replace(/\/+$/, "")
 
-export function pathsOverlap(left, right) {
-  const [a, b] = [`${foldPath(left)}/`, `${foldPath(right)}/`]
-  return a.startsWith(b) || b.startsWith(a)
-}
+/** True when `file` is `folder` or is below it. */
+export const pathContains = (folder, file) => `${foldPath(file)}/`.startsWith(`${foldPath(folder)}/`)
 
-function protectedPath(value) {
+export const pathsOverlap = (left, right) => pathContains(left, right) || pathContains(right, left)
+
+/** True for a file that holds, or a folder that contains, protected settings. */
+export function isProtectedPath(value) {
   const parts = foldPath(value).split("/")
   return parts.some((part, index) => SECRET_FILES.has(part) || part.startsWith(".env.") ||
     PROTECTED_PATHS.some((entry) => pathsOverlap(entry, parts.slice(index).join("/"))))
@@ -180,7 +181,7 @@ function readFeature(feature, index, repos, problems) {
     for (const value of feature[key]) {
       const clean = cleanPath(value)
       if (!clean) say(`${key}: ${JSON.stringify(value)} is not a plain path inside the project`)
-      else if (key === "files" && protectedPath(clean)) say(`files: "${value}" holds protected settings`)
+      else if (key === "files" && isProtectedPath(clean)) say(`files: "${value}" holds protected settings`)
       else paths[key].push(clean)
     }
   }

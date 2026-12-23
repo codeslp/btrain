@@ -1,6 +1,6 @@
 # 029 — Factory mode implementation plan
 
-**In progress · parts A and C built, not yet approved by a peer · 2026-12-22** · [Requirements](029-factory-mode.md) · [Tasks](029-factory-mode-tasks.md) · [Quality checklist](checklists/029-factory-mode.md)
+**In progress · parts A to C built, not yet approved by a peer · 2026-12-22** · [Requirements](029-factory-mode.md) · [Tasks](029-factory-mode-tasks.md) · [Quality checklist](checklists/029-factory-mode.md)
 
 ## Summary
 
@@ -114,6 +114,7 @@ All paths are new and under `src/brain_train/factory/`.
 | `clone.mjs` | Clones, worktrees, factory configuration and patches of unsaved work |
 | `reconcile.mjs` | Pure function: observed state in, actions out |
 | `tick.mjs` | Lock, observe, call `reconcile`, perform actions, write heartbeat |
+| `process.mjs` | Process groups, time limits and identity |
 | `worker.mjs` | Wrapper that runs one build, check or review and records the result |
 | `classify.mjs` | Turn runner evidence into a failure class and retry time |
 | `providers.mjs` | Machine-wide provider availability |
@@ -137,8 +138,9 @@ All paths are new and under `src/brain_train/factory/`.
     ├── events.jsonl                # source of truth, append only
     ├── jobs/<job-key>/             # claim, process record, output, result
     ├── features/<id>/              # PR text, patches, hidden scenarios
+    ├── set-aside/                  # folders of refused or broken attempts
     └── clones/<repo>/main          # clone with its own btrain state
-        clones/<repo>/<feature>     # worktree on factory/<run>/<feature>
+        clones/<repo>/features/<feature>   # worktree on factory/<run>/<feature>
 ```
 
 The root can be on an external volume. Clones share no objects with the owner's
@@ -290,11 +292,12 @@ processes. One tick may start several jobs up to the limits.
 The job key is `<feature>-s<slice>-<kind>-<attempt>-<head>`.
 
 1. The tick appends `job-planned`, then starts the wrapper detached.
-2. The wrapper creates `jobs/<key>/claim` with an exclusive create. If it
-   exists, the wrapper exits.
-3. The wrapper records its process ID, process start time and the operating
-   system's boot session ID, then starts the runner in a new process group.
-4. The wrapper writes `result.json` with an atomic rename.
+2. The wrapper creates `jobs/<key>/claim.json` with an exclusive create. If it
+   exists, the wrapper exits. The claim holds its process ID, process start time
+   and the operating system's boot session ID.
+3. The wrapper starts the runner in a new process group and records its identity.
+4. The wrapper writes `result.json` with an atomic rename. The result contains
+   the ledger event. Only the tick appends events for jobs.
 
 If a tick stops after step 1, the next one starts the wrapper again and the
 exclusive claim allows only one to continue. Process identity uses the boot
@@ -305,12 +308,15 @@ exits. An integration test must prove this.
 
 ### Build
 
-- The wrapper claims a lane in the clone for the feature's files, with the
-  builder as owner.
+- The factory prepares each clone before the run. Its origin cannot be pushed to.
+- The review step claims the lane. The ledger holds the files until then.
 - It runs `claude -p` with permission mode `dontAsk`, prompts disabled, no
   connectors, no user settings, streamed JSON output and an explicit tool list.
-- Allowed commands are git status, diff, log, show, add and commit, plus the
-  charter's checks and `commands`. Push, `gh`, deploy tools, `btrain factory`,
+- Reading and editing are allowed only in the feature's worktree.
+- Allowed commands are git add and commit, plus the charter's checks and
+  `commands`. The CLI itself allows git commands that only read. A broader rule
+  such as `git log:*` let a test builder write outside the worktree with
+  `--output`. Push, `gh`, deploy tools, `btrain factory`,
   `btrain override` and `btrain locks` are denied by name.
 - Without user settings, project instructions may not load. The prompt tells the
   builder to read the project's `CLAUDE.md` or `AGENTS.md` first.
@@ -318,15 +324,26 @@ exits. An integration test must prove this.
   earlier slice summaries and the last failure.
 - The builder commits and writes a short structured result: summary, remaining
   gaps, review questions, or one blocking question.
-- The wrapper rejects changes outside the feature's files and saves them as a
-  patch.
+- The wrapper refuses commits that change files outside the feature, protected
+  files, earlier commits or the branch, and links that leave the project. It
+  looks at each commit, because a removed secret stays in history. It keeps the
+  commits under `refs/factory/rejected/`, moves the whole folder to
+  `set-aside/`, and opens a new one at the start of the stage. It never cleans a
+  builder's folder in place.
+- A builder that leaves uncommitted work has not finished. Its files are saved as
+  a patch and stay in place for the next attempt.
+- The runner comes from the project's own btrain settings. Only a model and
+  effort may be set. Without one, the CLI's default model is used, because
+  personal settings are not loaded.
 
 ### Check
 
-The wrapper runs `setup` once per worktree and `checks` after each slice. It
+The wrapper runs `checks` after each slice in a new, separate copy of the exact
+commit, so files that only the builder has cannot make a check pass. `setup` runs
+once in each copy. It
 removes model API keys and btrain agent variables from the environment. The
-clone has no untracked environment files. A result is valid only if the head and
-tracked files are the same before and after the run.
+clone has no untracked environment files. A check fails if it changes tracked
+files. The copy and any program that a check leaves running are removed.
 
 ### Review
 
@@ -515,7 +532,6 @@ factory marker.
 These are facts to confirm, not design choices:
 
 - Whether Node can read the external volume from launchd.
-- Whether project instructions load when user settings are excluded.
 - The full event stream of a real weekly limit. Its message, error type and
   status 429 come from session records. The final event shape comes from a local
   test server that returned 429.
@@ -530,4 +546,7 @@ These are facts to confirm, not design choices:
   selection and limit classification with btrain's own functions.
 - **Prior decisions**: the shelved supervisor, spec 023's fallback order, and the
   rule that agent text is not outage evidence.
-- **Gaps**: no isolated launchd test and no real unattended slice has been run.
+- **Tested with a real builder** on a disposable project: one slice was built and
+  checked in 40 seconds, project rules were followed, the subscription was used,
+  and reads, writes and pushes outside the worktree were refused.
+- **Gaps**: no launchd test and no unattended overnight run yet.

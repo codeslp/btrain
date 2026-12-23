@@ -12,7 +12,7 @@ import { grantedPermissions } from "./charter.mjs"
 
 /** Every reason a job can fail. `free` ones wait without using a retry (FR-024). */
 export const FAILURES = Object.freeze({
-  quota: { free: true }, connection: { free: true }, auth: { free: true }, missing: { free: true },
+  quota: { free: true }, connection: { free: true }, auth: { free: true }, missing: { free: true }, question: { free: true },
   crashed: { free: false }, stalled: { free: false }, overtime: { free: false }, denied: { free: false }, "no-pickup": { free: false },
 })
 const BUSY = { check: ["check_runs", "check"], build: ["workers", "worker"], fix: ["workers", "worker"], review: ["workers", "worker"] }
