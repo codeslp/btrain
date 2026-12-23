@@ -573,7 +573,7 @@ The owner asked for work on T227 after slice 13. Retrieval stays frozen. The own
 
 - [x] T265 Build a wider automatic rule and score it once on 60 sealed cases from a separate author. 13/20 correct skips and 0/40 unsafe skips at `08514fe`, against a target of 95% and zero.
 - [x] T266 Attack the rule with two separate reviewing agents. Both found ordinary requests that it skipped wrongly, also after a stricter rewrite. **Rule rejected and removed.**
-- [x] T267 Keep the misleading requests in `test/context-scout/risky-requests.json`. State in the context-scout skill when an agent may pass `--kind routine`.
+- [x] T267 Keep 277 risky controls and 98 requests from the attacks in `test/context-scout/risky-requests.json`. State in the context-scout skill when an agent may pass `--kind routine`.
 - [ ] T268 Obtain independent review of the reviewed commit.
 
 T227 stays open because its automatic target is unmet and no work on it is planned. The owner has not changed the requirement, so it still holds the wider release.

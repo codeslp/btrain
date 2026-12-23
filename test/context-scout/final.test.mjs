@@ -26,9 +26,9 @@ test("explicit and risky requests never inherit the routine skip", async t => {
   }
 })
 
-// These requests misled a wider rule while it was being built or attacked. Any later attempt must
-// pass them, and passing them does not show that new wording is safe.
-test("wording that misled a wider rule is searched", () => {
+// The first 277 are controls that a rejected wider rule searched correctly. The other 98 come from
+// later attacks on it. Passing them does not show that new wording is safe.
+test("risky wording is searched", () => {
   const risky = JSON.parse(readFileSync(new URL("./risky-requests.json", import.meta.url), "utf8"))
   assert.equal(risky.length, 375)
   const skipped = risky.filter(task => questions(task, undefined, [], false, "auto").kind === "routine")

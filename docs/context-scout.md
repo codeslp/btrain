@@ -1222,7 +1222,7 @@ A wider automatic rule was built, tested and rejected in December 2026. It read 
 | First version (`08514fe`) | On 60 sealed cases it skipped 13 of 20 routine tasks and 0 of 40 risky ones. The target was 95% and zero. |
 | Same version with a check removed (`8851045`) | A reviewer asked for changes. The removed check mattered. |
 | Repaired version (not committed) | A reviewing agent found 14 causes of wrong skips. |
-| Stricter version (not committed) | It recognized 112 of 170 development tasks, down from 147. A second reviewing agent still found five clear causes of wrong skips. It was not scored on the sealed cases. |
+| Stricter version (not committed) | It recognized 112 of 170 routine development tasks, down from 147 for the repaired version. A second reviewing agent still found five clear causes of wrong skips. It was not scored on the sealed cases. |
 
 The sealed result of 0 in 40 looked safer than the rule was. Ordinary requests such as these passed the stricter version:
 
@@ -1232,4 +1232,4 @@ The sealed result of 0 in 40 looked safer than the rule was. Ordinary requests s
 
 The wording alone does not show if an edit is harmless. Each fix closed the known examples, and the next check found others.
 
-**Limits.** Nobody has measured how well agents judge routine work with `--kind routine`. The phrase list skipped 0 of 40 routine tasks in one development set, so expect a search for most routine tasks unless the agent says otherwise. The [requests that misled the rule](../test/context-scout/risky-requests.json) stay as tests. The phrase list skips two of the 375, “Proofread the docs” and “Fix the typo”, as it did before.
+**Limits.** Nobody has measured how well agents judge routine work with `--kind routine`. The phrase list skips 0 of the same 170 routine development tasks, so expect a search for most routine tasks unless the agent says otherwise. The 170 tasks and the rejected rule are not in the repository. The [risky requests](../test/context-scout/risky-requests.json) stay as tests. The first 277 are controls that the rule searched correctly. The other 98 come from the later attacks on it. The phrase list skips two of the 375, “Proofread the docs” and “Fix the typo”, as it did before.
