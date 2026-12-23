@@ -331,6 +331,10 @@ describe("withFileLock", () => {
       const lockPath = path.join(root, "state.lock")
       const token = await leaveCrashedLock(lockPath)
       const foreignName = path.basename(token).replace(/^owner-([0-9a-f])/, (_, first) => `owner-${first === "0" ? "1" : "0"}`)
+      // An older btrain writes no content, so only the name identifies its host.
+      const stale = new Date(Date.now() - 31_000)
+      await fs.truncate(token)
+      await fs.utimes(token, stale, stale)
       await fs.rename(token, path.join(lockPath, foreignName))
       await assert.rejects(withFileLock(lockPath, () => assert.fail("reaped another host's lock"), {
         timeoutMs: 150,

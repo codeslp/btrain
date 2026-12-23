@@ -1,7 +1,7 @@
 import { execFile, spawn } from "node:child_process"
 import { createHash, randomUUID } from "node:crypto"
 import fs from "node:fs/promises"
-import { hostname } from "node:os"
+import { lockOrigin, machineIdentity } from "./machine-identity.mjs"
 import { exited } from "./request-lock.mjs"
 import path from "node:path"
 import { promisify } from "node:util"
@@ -13,10 +13,8 @@ const schema = 1
 const maxAge = 24 * 60 * 60 * 1000
 const hash = data => createHash("sha256").update(data).digest("hex")
 
-const host = hash(hostname())
-
-function stoppedLocally(holder) {
-  return holder.host === host && Number.isSafeInteger(holder.pid) &&
+function stoppedLocally(holder, self) {
+  return lockOrigin(holder, self) === "local" && Number.isSafeInteger(holder.pid) &&
     holder.pid > 0 && holder.pid <= 2147483647 && exited(holder.pid)
 }
 
@@ -178,6 +176,7 @@ export async function runCheck({ repoRoot, home, argv, actor, fresh, transaction
   const { head } = await transaction(({ lane }) => ({ head: lane.reviewHead }))
   const source = await readSource(head)
   const runId = randomUUID()
+  const self = await machineIdentity()
   // verifyAttempt pins the actor under the transaction lock. A changed
   // reviewer cannot write or finish a check for this attempt.
   const latestCheck = (events, requestId) => events.findLast(e => e.details?.checkId === checkId
@@ -187,7 +186,7 @@ export async function runCheck({ repoRoot, home, argv, actor, fresh, transaction
     // The start is the reservation. A fresh check skips the cache, but
     // only proof of a local exit releases an unfinished reservation.
     if (previous?.type === "review-check-started" && previous.details.attemptId === attempt.attemptId &&
-        !stoppedLocally(previous.details)) {
+        !stoppedLocally(previous.details, self)) {
       throw new Error("Check already started in this attempt. Wait for it to finish or retry once its local process has exited.")
     }
     if (!fresh && await reusable({ previous, source, directory, requestId: attempt.requestId, actor })) {
@@ -195,7 +194,7 @@ export async function runCheck({ repoRoot, home, argv, actor, fresh, transaction
       return null
     }
     const startedAt = new Date().toISOString()
-    await append("review-check-started", { runId, checkId, startedAt, argv, pid: process.pid, host })
+    await append("review-check-started", { runId, checkId, startedAt, argv, pid: process.pid, ...self })
     return { ...attempt, startedAt }
   })
   if (!start) {
