@@ -21,6 +21,8 @@ import {
 } from "../src/brain_train/core.mjs"
 import { withTrackedInit } from "./helpers/legacy-init.mjs"
 
+const CLOCK_JUMP_PRELOAD = path.resolve("test/helpers/clock-jump-after-event.mjs")
+
 // ──────────────────────────────────────────────
 // Helpers
 // ──────────────────────────────────────────────
@@ -33,12 +35,12 @@ async function rmDir(dirPath) {
   await fs.rm(dirPath, { recursive: true, force: true })
 }
 
-async function runBtrain(args, cwd, envOverrides = {}) {
+async function runBtrain(args, cwd, envOverrides = {}, { nodeArgs = [] } = {}) {
   const { execFile } = await import("node:child_process")
   const { promisify } = await import("node:util")
   const exec = promisify(execFile)
   try {
-    const result = await exec("node", [path.resolve("src/brain_train/cli.mjs"), ...withTrackedInit(args)], {
+    const result = await exec("node", [...nodeArgs, path.resolve("src/brain_train/cli.mjs"), ...withTrackedInit(args)], {
       cwd,
       env: { ...withoutLaneScope(), BRAIN_TRAIN_HOME: path.join(cwd, ".btrain-test-home"), ...envOverrides },
       maxBuffer: 5 * 1024 * 1024,
@@ -4801,7 +4803,8 @@ console.log("resolved scoped lane")
       await setRunnerConfig(repoDir, [`"OwnerA" = "notify"`, `"OwnerB" = "${runnerPath}"`])
 
       const { stdout, code } = await runBtrain(
-        ["loop", "--repo", repoDir, "--lane", "b", "--max-rounds", "1", "--timeout", "2"],
+        // Not a deadline test: the limit only has to outlast node's startup.
+        ["loop", "--repo", repoDir, "--lane", "b", "--max-rounds", "1", "--timeout", "30"],
         repoDir,
       )
 
@@ -4839,14 +4842,22 @@ const content = fs.readFileSync(handoffPath, "utf8")
 fs.writeFileSync(handoffPath, content
   .replace("Status: in-progress", "Status: resolved")
   .replace(/Last Updated: .*$/, "Last Updated: OwnerB 2026-07-14T12:00:01.000Z"))
-setTimeout(() => {}, 2000)
+setTimeout(() => {}, 20000)
 `,
       )
       await setRunnerConfig(repoDir, [`"OwnerA" = "notify"`, `"OwnerB" = "${runnerPath}"`])
 
       const { stdout, code } = await runBtrain(
-        ["loop", "--repo", repoDir, "--lane", "b", "--max-rounds", "1", "--timeout", "0.5"],
+        ["loop", "--repo", repoDir, "--lane", "b", "--max-rounds", "1", "--timeout", "30"],
         repoDir,
+        // The deadline passes once the runner has resolved the lane, however
+        // long the runner took to start.
+        {
+          BTRAIN_TEST_JUMP_FILE: path.join(repoDir, ".claude", "collab", "HANDOFF_B.md"),
+          BTRAIN_TEST_JUMP_TEXT: "Status: resolved",
+          BTRAIN_TEST_JUMP_MS: "30000",
+        },
+        { nodeArgs: ["--import", CLOCK_JUMP_PRELOAD] },
       )
 
       assert.equal(code, 0, stdout)

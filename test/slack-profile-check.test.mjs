@@ -144,21 +144,30 @@ describe("slack/profile-check.mjs (spec 025 T023)", { skip }, () => {
     })
 
     for (const how of ["abort", "timeout"]) {
-      it(`cliVersion kills a --version that ignores SIGTERM on ${how} (codex-reviewer round 3)`, async () => {
+      it(`cliVersion kills a --version that ignores SIGTERM on ${how} (codex-reviewer round 3)`, { timeout: 60_000 }, async (t) => {
         const h = await home()
         const runner = await fakeRunner(path.join(h.root, "bin"), { neverExit: true, ignoreTerm: true })
         const controller = new AbortController()
+        // cliVersion's limit and kill grace run on the mocked clock, so neither
+        // can pass before the command has started and ignores SIGTERM.
+        const realSetTimeout = setTimeout
+        const pause = (ms) => new Promise((resolve) => realSetTimeout(resolve, ms))
+        t.mock.timers.enable({ apis: ["setTimeout"] })
         const version = cliVersion(`${runner.executable} -p`, { env: h.env, signal: controller.signal, timeoutMs: how === "timeout" ? 500 : 60_000 })
         let record
-        for (let i = 0; i < 100 && !record; i += 1) {
+        for (let i = 0; i < 600 && !record; i += 1) {
           ;[record] = await readFakeOrchestratorRecords(runner)
-          if (!record) await new Promise((resolve) => setTimeout(resolve, 50))
+          if (!record) await pause(50)
         }
         assert.ok(record, "the version command started")
-        if (how === "abort") controller.abort()
-        assert.equal(await version, "")
         const gone = () => { try { process.kill(record.pid, 0); return false } catch { return true } }
-        for (let i = 0; i < 40 && !gone(); i += 1) await new Promise((resolve) => setTimeout(resolve, 50))
+        t.after(() => { if (!gone()) process.kill(record.pid, "SIGKILL") })
+        if (how === "abort") controller.abort()
+        else t.mock.timers.tick(500)
+        // Only the SIGKILL one second after SIGTERM ends this command.
+        t.mock.timers.tick(1000)
+        assert.equal(await version, "")
+        for (let i = 0; i < 40 && !gone(); i += 1) await pause(50)
         assert.equal(gone(), true, "the --version process is gone")
       })
     }

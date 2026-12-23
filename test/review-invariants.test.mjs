@@ -37,6 +37,7 @@ import { foldReviewRecord, REVIEW_EVENT_TYPES } from "../src/brain_train/review/
 const exec = promisify(execFile)
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
 const CLI = path.join(REPO_ROOT, "src/brain_train/cli.mjs")
+const CLOCK_JUMP_PRELOAD = path.join(REPO_ROOT, "test/helpers/clock-jump-after-event.mjs")
 const SAMPLES = path.join(REPO_ROOT, "test/fixtures/runner-signals")
 const reviewModule = (name) => import(new URL(`../src/brain_train/review/${name}`, import.meta.url))
 
@@ -91,9 +92,9 @@ async function createReviewRepo({ prFlow = false, reviewers = ["otherLabA", "oth
     ...fakeRunnerEnv({ scenarioPath, logPath, cliPath: CLI }),
   }
 
-  async function btrain(args, { agent = AGENTS.owner.name, env = {} } = {}) {
+  async function btrain(args, { agent = AGENTS.owner.name, env = {}, nodeArgs = [] } = {}) {
     try {
-      const result = await exec("node", [CLI, ...args], {
+      const result = await exec("node", [...nodeArgs, CLI, ...args], {
         cwd: repo,
         env: { ...baseEnv, ...(agent ? { BTRAIN_AGENT: agent } : {}), ...env },
         maxBuffer: 5 * 1024 * 1024,
@@ -627,9 +628,17 @@ describe("spec 023 invariants", () => {
     const repo = await createReviewRepo({ reviewers: ["otherLabA", "sameLab"] })
     const quota = await fs.readFile(path.join(SAMPLES, "codex-usage-limit.txt"), "utf8")
     await repo.scenario({ agents: { [AGENTS.otherLabA.name]: [{ do: "exit", code: 1, text: quota }] } })
-    const args = needsReviewArgs()
-    args[args.indexOf("--timeout") + 1] = "2"
-    const result = await repo.btrain(args, { env: DISPATCH_ON })
+    // The caller deadline (needsReviewArgs' 30 s) passes once the quota exit
+    // is recorded, while the loop waits to retry.
+    const result = await repo.btrain(needsReviewArgs(), {
+      env: {
+        ...DISPATCH_ON,
+        BTRAIN_TEST_JUMP_FILE: path.join(repo.repo, ".btrain", "events", "lane-a.jsonl"),
+        BTRAIN_TEST_JUMP_TEXT: '"type":"review-attempt-ended"',
+        BTRAIN_TEST_JUMP_MS: "30000",
+      },
+      nodeArgs: ["--import", CLOCK_JUMP_PRELOAD],
+    })
     assert.notEqual(result.code, 0)
     assert.match(result.stderr, /Reviewer dispatch timed-out/)
     const events = await repo.events()
