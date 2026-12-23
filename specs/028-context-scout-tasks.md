@@ -426,7 +426,7 @@ The approved closeout replaces the 50/50 production-file threshold in T224 and p
 
 - [x] T225 Freeze ten fresh discovery topics per project, 25 retained controls and negative routine checks independently. Use previous rounds only for development.
 - [x] T226 Complete T019 with shared deadlines, child cancellation, byte caps and explicit incomplete reasons. Test inventory, history and partial output.
-- [ ] T227 Expand narrow routine recognition with risk and explicit-request controls. Implemented, but the independent skip target is unmet (first 0/5 correct skips and 0/10 unsafe skips, then 13/20 and 0/40 under §35).
+- [ ] T227 Expand narrow routine recognition with risk and explicit-request controls. Implemented, but the independent skip target is unmet (0/5 correct skips, 0/10 unsafe skips). A wider rule was tried and rejected under §35.
 - [x] T228 Compare bounded field-weighted file ranking and literal recovery within the existing scan. Consider 20 internally, return five by default and protect verification.
 - [x] T229 Evaluate production statement selection separately on fixed files. Keep assertion changes experimental and compare paired losses. Preserve exact, quoted and history behavior.
 - [x] T230 Run development, focused regression and offline package checks and five paired ordinary and progressive pilots.
@@ -569,13 +569,13 @@ T119–T120 implement this slice. One evaluation, then at most two focused corre
 
 ## 35 · Routine recognition
 
-The owner asked for work on T227 after slice 13. One scored run on new sealed cases. No correction round was used. Retrieval stays frozen.
+The owner asked for work on T227 after slice 13. Retrieval stays frozen. The owner then chose to drop the automatic rule and let agents mark routine tasks.
 
-- [x] T265 Replace the phrase list with a check of the parts of a request. Search on any risk word or unknown thing. Rule in `src/context_scout/routine.mjs`.
-- [x] T266 Keep the development cases, single-word risk pairs and a limit on long input in `test/context-scout/routine.test.mjs`.
-- [x] T267 Score 60 sealed cases from a separate author once. 13/20 correct skips and 0/40 unsafe skips, against a target of 95% and zero.
+- [x] T265 Build a wider automatic rule and score it once on 60 sealed cases from a separate author. 13/20 correct skips and 0/40 unsafe skips at `08514fe`, against a target of 95% and zero.
+- [x] T266 Attack the rule with two separate reviewing agents. Both found ordinary requests that it skipped wrongly, also after a stricter rewrite. **Rule rejected and removed.**
+- [x] T267 Keep the misleading requests in `test/context-scout/risky-requests.json`. State in the context-scout skill when an agent may pass `--kind routine`.
 - [ ] T268 Obtain independent review of the reviewed commit.
 
-T227 stays open because the skip target is unmet. A further attempt needs new sealed cases if any of these inform it.
+T227 stays open because its automatic target is unmet and no work on it is planned. The owner has not changed the requirement, so it still holds the wider release.
 
 **Results.** See [routine task recognition](../docs/context-scout.md#routine-task-recognition).

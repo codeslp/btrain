@@ -135,6 +135,6 @@ These checks assess the draft. The Pronto rehearsal tests synthetic evidence onl
 
 ## Routine recognition
 
-- [x] T265–T267 are recorded with the [sealed result](../../docs/context-scout.md#routine-task-recognition).
-- [ ] T227 stays open. The rule skipped 13 of 20 sealed routine tasks and the target is 95%. It skipped none of 40 risky ones.
+- [x] T265–T267 are recorded with the [decision](../../docs/context-scout.md#routine-task-recognition). The wider automatic rule was rejected and removed.
+- [ ] T227 stays open. Its automatic skip target is unmet, and nobody has measured agents that pass `--kind routine`.
 - [ ] T268 needs independent review.
