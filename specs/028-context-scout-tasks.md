@@ -426,7 +426,7 @@ The approved closeout replaces the 50/50 production-file threshold in T224 and p
 
 - [x] T225 Freeze ten fresh discovery topics per project, 25 retained controls and negative routine checks independently. Use previous rounds only for development.
 - [x] T226 Complete T019 with shared deadlines, child cancellation, byte caps and explicit incomplete reasons. Test inventory, history and partial output.
-- [ ] T227 Expand narrow routine recognition with risk and explicit-request controls. Implemented, but the independent skip target is unmet (0/5 correct skips, 0/10 unsafe skips).
+- [ ] T227 Expand narrow routine recognition with risk and explicit-request controls. Implemented, but the independent skip target is unmet (first 0/5 correct skips and 0/10 unsafe skips, then 13/20 and 0/40 under §35).
 - [x] T228 Compare bounded field-weighted file ranking and literal recovery within the existing scan. Consider 20 internally, return five by default and protect verification.
 - [x] T229 Evaluate production statement selection separately on fixed files. Keep assertion changes experimental and compare paired losses. Preserve exact, quoted and history behavior.
 - [x] T230 Run development, focused regression and offline package checks and five paired ordinary and progressive pilots.
@@ -559,10 +559,23 @@ T112–T117 implement this slice. One evaluation, then at most two focused corre
 T119–T120 implement this slice. One evaluation, then at most two focused correction rounds. Scripted outcomes only. No live or paid run, provider or model call.
 
 - [x] T263 Close the slice 12 review notes. Mark read-only operations exactly, answer after an unserializable report, refuse a long complete message, and refuse `forget` for a restricted caller.
-- [ ] T264 Obtain independent review of the reviewed commit.
+- [x] T264 Obtain independent review of the reviewed commit. Approved at `3f490b1` by a same-lab reviewer under an owner-confirmed override.
 
 **Not connected.** The module holds no live runner and no command starts one. A live comparison needs a runner, a frozen case set, a named approver, a spending limit and a separate decision. The runner must use each approval once, also after an interruption, and stop an attempt at its time limit.
 
 **Still open.** T227 and T231 keep the wider release on hold. The earlier Alpha hold tasks keep their recorded state.
 
 **Results.** See the [rehearsal](../docs/context-scout.md#outcome-comparison-rehearsal).
+
+## 35 · Routine recognition
+
+The owner asked for work on T227 after slice 13. One scored run on new sealed cases. No correction round was used. Retrieval stays frozen.
+
+- [x] T265 Replace the phrase list with a check of the parts of a request. Search on any risk word or unknown thing. Rule in `src/context_scout/routine.mjs`.
+- [x] T266 Keep the development cases, single-word risk pairs and a limit on long input in `test/context-scout/routine.test.mjs`.
+- [x] T267 Score 60 sealed cases from a separate author once. 13/20 correct skips and 0/40 unsafe skips, against a target of 95% and zero.
+- [ ] T268 Obtain independent review of the reviewed commit.
+
+T227 stays open because the skip target is unmet. A further attempt needs new sealed cases if any of these inform it.
+
+**Results.** See [routine task recognition](../docs/context-scout.md#routine-task-recognition).

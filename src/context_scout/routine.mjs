@@ -170,14 +170,14 @@ const becomes = /<(?:text|name)> (?:to|with|as|by|->|=>|→|for|instead of|not|r
 const renamed = /<(?:text|name)>.* (?:to|as|->|=>|→) <(?:text|name)>/
 const states = /\b(?:to|with|as|say|read|be|called|spelled|make it|->|=>|→|<\w+>) ?<text>|^(?:make|set) .*<text>$/
 
-const editsProse = ({ text, has, object, actions }) => {
+function editsProse({ text, has, object, actions }) {
   if (!has("prose") && !has("documents") && !/<prose>/.test(text)) return false
   if (has("defect") || becomes.test(text)) return true
   // Rewording needs one passage. All the docs are too wide.
   return actions.some(action => rewords.has(action)) && (object?.kind === "prose" || (object?.kind === "literal" && has("prose")))
 }
 
-const editsLayout = ({ text, has, found, actions, paths }) => {
+function editsLayout({ text, has, found, actions, paths }) {
   if (paths.length !== 1) return paths.length === 0 && has("space") && has("prose") && /\b(?:trailing|extra|stray) (?:whitespace|spaces)\b/.test(text)
   if (found.some(({ kind }) => !["space", "long", "path", "spot", "code", "prose", "count"].includes(kind))) return false
   const file = /<(prose|code|layout|data|path)>/.exec(text)[1]
@@ -187,19 +187,43 @@ const editsLayout = ({ text, has, found, actions, paths }) => {
   return has("long") && (file === "prose" || has("prose") || /\bcomment\b/.test(text)) && /^(?:re-?)?(?:wrap|flow)/.test(actions[0] ?? "")
 }
 
-const renamesLocal = ({ has, found, actions, text }) => has("local") && found.every(({ kind }) => ["local", "literal", "code", "path"].includes(kind))
-  && (becomes.test(text) || renamed.test(text) || /\b(?:called|named|call it) <name>/.test(text)) && (actions.some(action => /^(?:rename|change|update|use|call)$/.test(action)) || /\bshould\b|->/.test(text))
+function renamesLocal({ has, found, actions, text }) {
+  const onlyNames = found.every(({ kind }) => ["local", "literal", "code", "path"].includes(kind))
+  const newName = becomes.test(text) || renamed.test(text) || /\b(?:called|named|call it) <name>/.test(text)
+  const asked = actions.some(action => /^(?:rename|change|update|use|call)$/.test(action)) || /\bshould\b|->/.test(text)
+  return has("local") && onlyNames && newName && asked
+}
 
-const editsData = ({ text, has, found, words }) => (has("data") || /<data>/.test(text)) && (has("value") || becomes.test(text) || words.some(word => madeUp.has(word)))
-  && !found.some(({ kind }) => ["code", "caption", "widget", "space", "local"].includes(kind)) && !outcome.test(text)
-  && (states.test(text) || becomes.test(text) || /^use (?:a|an) /.test(text))
+function editsData({ text, has, found, words }) {
+  if (!has("data") && !/<data>/.test(text)) return false
+  if (outcome.test(text) || found.some(({ kind }) => ["code", "caption", "widget", "space", "local"].includes(kind))) return false
+  const sample = has("value") || becomes.test(text) || words.some(word => madeUp.has(word))
+  return sample && (states.test(text) || becomes.test(text) || /^use (?:a|an) /.test(text))
+}
 
-const editsCaption = ({ text, has, object, found, actions }) => {
+function editsCaption({ text, has, object, found, actions }) {
   const button = found.find(({ kind }) => kind === "widget")
-  const target = has("caption") || (button && (button.quoted || button.words.includes("<text>") || /\b(?:say|says|read|reads)\b/.test(text) || (actions.includes("rename") && object === button)))
-  if (!target || found.some(({ kind }) => ["data", "local", "space", "value"].includes(kind))) return false
+  // A button alone is a component. Its text must be the subject.
+  const buttonText = button && (button.quoted || button.words.includes("<text>") || /\b(?:say|says|read|reads)\b/.test(text) || (actions.includes("rename") && object === button))
+  if ((!has("caption") && !buttonText) || found.some(({ kind }) => ["data", "local", "space", "value"].includes(kind))) return false
   if (has("defect") || states.test(text)) return true
   return object?.kind === "caption" && actions.some(action => rewords.has(action))
+}
+
+// "Local label" and "private docs" are not names in code.
+const isLocal = new RegExp("\\b(?:local|private|file-private|unexported)\\b(?! (?:label|button|heading|tooltip|title|caption|docs?|readme|comment|text)\\b)"
+  + "|\\bfunction-local\\b|\\bloop (?:var|variable|counter|index|iterator)\\b")
+const arrow = "(to|as|->|=>|→)", plainName = "[a-z_$][\\w$]*"
+const afterBinding = new RegExp(`\\b(var|variable|const|counter|index|iterator|accumulator|helper|method|function|func|fn) (?!(?:to|as|in|inside|within|from|of|for|called|named|should|needs|ought|is)\\b)${plainName}`)
+const bothNames = new RegExp(`(?<![\\w<])[\\w$]+ ${arrow} (?:<name>|${plainName})(?=$| (?:in|inside|within)\\b)`)
+const newName = new RegExp(`(<name>|<text>) ${arrow} ${plainName}`)
+const oldName = new RegExp(`(?<![\\w<>])[\\w$]+ ${arrow} <name>`)
+const givenName = new RegExp(`\\b(called|named|call it|instead of) ${plainName}`)
+
+// The short names in a local rename are not part of the request.
+function hideNames(text) {
+  return text.replace(afterBinding, "$1 <name>").replace(bothNames, "<name> $1 <name>").replace(newName, "$1 $2 <name>")
+    .replace(oldName, "<name> $1 <name>").replace(givenName, "$1 <name>")
 }
 
 export function routine(task) {
@@ -209,14 +233,9 @@ export function routine(task) {
   let text = masked.replace(joined, "").replace(/\bnext to\b/g, "near").replace(/[;,] (?:(?:it|but|which|and it) )?(?=(?:should|needs to|ought to) )/, " ")
   if (/^(?:fix|correct) (?:a |the )?(?:spelling )?(?:typo|spelling)(?: mistake| error)?$/.test(text)) return true
   if (/\b(?:used|called) by\b/.test(text)) return false
-  // The short names in a local rename are not part of the request.
-  const local = /\b(?:local|private|file-private|unexported)\b(?! (?:label|button|heading|tooltip|title|caption|docs?|readme|comment|text)\b)|\bfunction-local\b|\bloop (?:var|variable|counter|index|iterator)\b/.test(text)
-  if (local) {
-    text = text.replace(/\b(var|variable|const|counter|index|iterator|accumulator|helper|method|function|func|fn) (?!(?:to|as|in|inside|within|from|of|for|called|named|should|needs|ought|is)\b)[a-z_$][\w$]*/, "$1 <name>").replace(/(?<![\w<])[\w$]+ (to|as|->|=>|→) (?:<name>|[a-z_$][\w$]*)$|(?<![\w<])[\w$]+ (to|as|->|=>|→) (?:<name>|[a-z_$][\w$]*)(?= (?:in|inside|within)\b)/, (_, a, b) => `<name> ${a ?? b} <name>`)
-      .replace(/(<name>|<text>) (to|as|->|=>|→) [a-z_$][\w$]*/, "$1 $2 <name>").replace(/(?<![\w<>])[\w$]+ (to|as|->|=>|→) <name>/, "<name> $1 <name>")
-      .replace(/\b(called|named|call it|instead of) [a-z_$][\w$]*/, "$1 <name>")
-  }
-  if (/[;?&+]|\. /.test(text) || [wider, sensitive, contract].some(words => words.test(text)) || paths.some(path => legalPath.test(path))) return false
+  const local = isLocal.test(text)
+  if (local) text = hideNames(text)
+  if ([wider, sensitive, contract].some(words => words.test(text)) || paths.some(path => legalPath.test(path))) return false
   if (!local && quotes.some(quote => sensitive.test(quote.toLowerCase()) || /_|^--|^\/|^[A-Z][A-Z\d]{4,}$/.test(quote))) return false
   if (/(?:says?|reads?)$/.test(text)) return false
   if (formatted.test(text)) return true

@@ -63,7 +63,7 @@ Use `--compact --json` to refer to sources and commits as `s1`, `h1` and so on w
 "$scout" scout --task "Fix a spelling typo" --kind routine
 ```
 
-Choose `routine`, `feature`, `regression`, `migration`, `specification` or `review` with `--kind`. Otherwise the scanner uses local wording cues. Explicit routine tasks and narrow auto-mode requests for spelling, copy or whitespace edits skip the scan when no criteria or history are requested. The automatic rule matches the whole request and limits the target to a short list of prose and UI elements. For example, “Fix spelling in a README heading” skips, while “Fix spelling in a README heading and update access rules” searches. Use `--mode discover` to search instead of an inferred skip. The reported tier describes this local operation and never authorizes a provider.
+Choose `routine`, `feature`, `regression`, `migration`, `specification` or `review` with `--kind`. Otherwise the scanner uses local wording cues. Explicit routine tasks skip the scan when no criteria or history are requested. Without `--kind`, the scanner also skips a request that it recognizes as [one narrow edit](#routine-task-recognition). For example, “Fix spelling in a README heading” skips, while “Fix spelling in a README heading and update access rules” searches. Use `--mode discover` to search instead of an inferred skip. The reported tier describes this local operation and never authorizes a provider.
 
 Repeat `--criterion` to replace the defaults with any of `implementation`, `callers`, `verification`, `specification` and `history`. Criteria organize the displayed results from one search. They do not start a separate file scan. Explicitly requesting history or setting `--history` enables Git history reads. An inferred history question can remain open. Each criterion lists source locations or an unresolved gap with a next question. A gap in the briefing can occur even when every eligible file was scanned.
 
@@ -1210,3 +1210,28 @@ node src/brain_train/harness/scout-outcomes.mjs
 A wider pilot is suggested only for more verified results at no greater cost each, or a lower cost each with no fewer results, and no losses. The report approves nothing.
 
 This module starts no agent and calls no provider. It keeps no record of a used approval, so a restarted run could spend up to the limit again. A live comparison needs a separate decision and a runner that uses each approval once and stops an attempt at its time limit.
+
+## Routine task recognition
+
+Without `--kind`, the scanner decides from the wording alone if a request is one narrow edit. It knows five kinds.
+
+1. Wording of prose, such as a README or a comment.
+2. Whitespace or formatting in one file.
+3. The name of something local or private.
+4. A sample value in a test fixture.
+5. The text of one label, heading, tooltip or button.
+
+A wrong skip can hide something important. A wrong search only costs time. So the scanner searches when a word signals risk, or when a phrase ends in something it does not know. “Fix the typo in the comment” skips. “Fix the typo in the comment parser” searches. `--kind routine` still skips without this check.
+
+**Result.** A separate author wrote 60 sealed cases without seeing the code. They were scored at `08514fe`, and the author of the rule saw only totals.
+
+| Sealed cases | Result |
+| --- | ---: |
+| Routine tasks skipped | 13/20 |
+| Risky requests skipped | 0/40 |
+
+The target is 95%, so **it is not met**. By kind: prose 3/4, formatting 1/4, local names 3/4, fixtures 2/4, UI text 4/4. The missed tasks were searched, which costs time and loses nothing. The sets are small, and zero in 40 does not prove that a wrong skip cannot occur.
+
+Two practice sets gave the same picture while they were new. The rule skipped 16 of 50 routine tasks in each and no risky ones, and later changes used those cases. The [development cases](../test/context-scout/routine-cases.json) show what the rule was built on. They do not measure new wording. The old rule skipped 0 of the 40 routine tasks in the first set.
+
+An agent that already knows the task is routine can pass `--kind routine`, which does not depend on wording.

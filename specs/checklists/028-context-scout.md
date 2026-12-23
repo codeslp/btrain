@@ -131,4 +131,10 @@ These checks assess the draft. The Pronto rehearsal tests synthetic evidence onl
 
 - [x] T119–T120 are covered by `outcomes` under `test/context-scout/`. See the [rules](../../docs/context-scout.md#outcome-comparison-rehearsal).
 - [x] No live or paid comparison ran. There is no evidence yet that context-scout improves engineering outcomes.
-- [ ] T264 needs independent review.
+- [x] T264 closed. Approved at `3f490b1` by a same-lab reviewer under an owner-confirmed override. No other-lab or GitHub bot review ran.
+
+## Routine recognition
+
+- [x] T265–T267 are recorded with the [sealed result](../../docs/context-scout.md#routine-task-recognition).
+- [ ] T227 stays open. The rule skipped 13 of 20 sealed routine tasks and the target is 95%. It skipped none of 40 risky ones.
+- [ ] T268 needs independent review.
