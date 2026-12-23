@@ -206,12 +206,19 @@ test("a dead local check can be retried in the same attempt, while live and unkn
   const first = events[0].details
   const { stdout } = await exec(process.execPath, ["-p", "process.pid"])
   const dead = Number(stdout)
-  const host = first.host
-  for (const change of [{ pid: process.pid }, { pid: dead, host: "remote" }, { pid: null }, { pid: -1 }]) {
-    events[0].details = { ...first, ...change }
+  const { machine, pidSpace, install, ...legacy } = first
+  const remote = { ...legacy, pid: dead, host: "remote" }
+  const cases = [{ ...first, pid: process.pid }, { ...first, pid: null }, { ...first, pid: -1 }, remote]
+  // The same hostname never outweighs evidence of another process table.
+  for (const host of [first.host, "remote"]) {
+    cases.push({ ...remote, host, machine: "other" }, { ...remote, host, pidSpace: "other" })
+  }
+  for (const details of cases) {
+    events[0].details = details
     await assert.rejects(run({ fresh: true }), /already started/)
   }
-  events[0].details = { ...first, pid: dead, host }
+  // An older btrain records only the hostname.
+  events[0].details = { ...legacy, pid: dead }
   assert.equal(await run({ fresh: true }), 0)
   assert.equal(events[1].details.pid, process.pid)
   assert.match(events[1].details.host, /^[a-f0-9]{64}$/)
