@@ -225,8 +225,11 @@ else process.exit(!read("ignored/ready") || (read("test/greet.txt") === "hi" && 
   })
 
   it("gives the builder the whole review, also when a requested change uses the same form", async (t) => {
-    const run = await active(t, { features, review: 'askChanges("FOUND[serious] The new code drops the last row | read it | keep it | src/a.txt")' })
-    const state = await play(run, 4)
+    const run = await active(t, { features, review: 'askChanges("FOUND[serious] The new code drops the last row | read it | keep it | src/a.txt")',
+      builder: 'fs.writeFileSync(process.env.HOME + "/prompt", prompt); commit("src/" + Date.now() + ".txt", "x"); finish()' })
+    const state = await play(run, 5)
+    const prompt = await fs.readFile(path.join(run.root, "prompt"), "utf8")
+    assert.equal(prompt.split("The new code drops the last row").length, 2, "asked for, and not listed as work to leave alone")
     const review = Object.values(state.jobs).find(({ kind }) => kind === "review")
     const { feedback } = JSON.parse(await fs.readFile(path.join(run.runDir, "jobs", review.job, "result.json"), "utf8"))
     assert.match(feedback, /The new code drops the last row \| read it/)

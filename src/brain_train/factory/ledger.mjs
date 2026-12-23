@@ -315,11 +315,18 @@ function applyEvent(state, event) {
   APPLY[event.type](state, event, feature)
   // In the same event as the job's result, so a crash cannot lose them.
   if (event.problems) recordProblems(state, { feature: feature?.id ?? state.jobs[event.job].feature, job: event.job, seq: event.seq, at: event.at, list: event.problems })
+  // Spec 030 FR-007. A record of another form is no reason to refuse the run's history.
+  const { refusals } = event
+  if (refusals && state.jobs[event.job]) {
+    const { job, kind, feature: owner } = state.jobs[event.job]
+    const commands = Array.isArray(refusals.commands) ? refusals.commands : []
+    state.refusals.push({ job, kind, feature: owner, seq: event.seq, total: Number(refusals.total) || commands.length, commands, unread: String(refusals.unread ?? "") })
+  }
   state.seq = event.seq
 }
 
 export function foldEvents(events) {
-  const state = { seq: 0, status: "new", reason: "", permissions: [], limits: {}, features: {}, jobs: {}, debt: [], problems: [], permissionsUsed: [], refused: [] }
+  const state = { seq: 0, status: "new", reason: "", permissions: [], limits: {}, features: {}, jobs: {}, debt: [], problems: [], permissionsUsed: [], refused: [], refusals: [] }
   events.forEach((event, index) => {
     try {
       need(event?.seq === index + 1, "The event is out of order.")

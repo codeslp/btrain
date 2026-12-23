@@ -22,6 +22,7 @@ import { appendEvent, hasPlace, readLedger } from "./ledger.mjs"
 import { endGroup, isAlive, startedAfter } from "./process.mjs"
 import { claimChecks, providerOfAgent, readProviders, reportFailure, reportSuccess } from "./providers.mjs"
 import { isFix } from "./problems.mjs"
+import { jobRefusals } from "./refusals.mjs"
 import { hasWork, jobLimit, judgeJob, nextStep, STALL_MS } from "./reconcile.mjs"
 import { writePullRequest, writeReport } from "./report.mjs"
 import { needsSlackLink } from "./slack.mjs"
@@ -113,14 +114,15 @@ async function recordResult({ root, runDir, state, charter, configs, now }, job,
   const worked = ["verdict-recorded", "debt-paid"].includes(event.type) && !event.recoveredFrom ? event.reviewer : event.outcome === "completed" ? feature.builder : ""
   const provider = worked && configs[feature.repo] ? providerOfAgent(configs[feature.repo], worked) : ""
   if (provider) await reportSuccess(root, provider, { now, startedAt })
+  const refusals = await jobRefusals(runDir, job.job)
   try {
     if (event.job !== job.job) throw new Error("The result names another job.")
-    await appendEvent(runDir, event)
+    await appendEvent(runDir, { ...event, ...refusals })
   } catch (error) {
     // A full disk or a busy lock says nothing about the result. Try it again later.
     if (error.code || /Timed out/.test(error.message)) throw error
     // The job must end, or the feature would wait for ever.
-    await appendEvent(runDir, failed(job.job, "crashed", `The result was refused. ${error.message}`).event)
+    await appendEvent(runDir, { ...failed(job.job, "crashed", `The result was refused. ${error.message}`).event, ...refusals })
   }
   if (event.type === "debt-paid" && feature.state === "ready" && charter) await writePullRequest(runDir, { state: await readLedger(runDir), charter, feature: feature.id })
   const denied = result.denied ?? []
@@ -133,7 +135,7 @@ async function endLostJob(runDir, job, evidence) {
   await stopPrograms(runDir, job.job)
   if (["review", "debt"].includes(job.kind)) await stopReviewers(jobDir(runDir, job.job))
   if (job.kind === "debt") await discardClone(runDir, debtClone(job.job))
-  await appendEvent(runDir, failed(job.job, "crashed", evidence).event)
+  await appendEvent(runDir, { ...failed(job.job, "crashed", evidence).event, ...await jobRefusals(runDir, job.job) })
 }
 
 async function settleJob(context, job) {
