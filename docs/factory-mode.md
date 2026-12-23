@@ -49,6 +49,39 @@ To plan a run with an agent, ask it to use the `factory-intake` skill. It reads
 this report and the sessions behind it, asks you all its questions at once and
 drafts the charter. Work that is not committed cannot go into a run.
 
+## See all projects in Slack
+
+One pinned message can show all your projects: what is blocked, what runs and
+what waits. btrain edits the same message, so it adds no posts to the channel.
+
+```sh
+btrain factory dashboard
+btrain factory dashboard --install --channel <channel ID>
+btrain factory dashboard --remove
+```
+
+The first command only prints the text. The second one updates the message in
+Slack every 5 minutes. The app needs the scopes that `btrain slack setup` asks
+for, and it must be a member of the channel. No model is used.
+
+The message covers each enabled project that btrain knows and each project with
+a Slack channel. Add others with `--also <folder>,<folder>`.
+
+**Blocked** means that work cannot move without you or a change outside:
+
+- A question from the factory, or a run that stopped, is paused or starts nothing.
+- A model that is out, with the lanes that wait for it.
+- Failed checks on an open pull request that changed in the last 7 days. Drafts
+  do not count.
+
+Slack does not notify you about an edit. When a new blocker stays for two
+updates, btrain mentions you once in the thread of the message.
+
+The update runs on this computer. If the time in the message is old, the
+computer was off or asleep, or Slack could not be reached. While no factory run
+is active, nobody tests the models that are out, so the message says when they
+were last tested. It shows how many sessions are active, never their text.
+
 ## The charter
 
 ```toml

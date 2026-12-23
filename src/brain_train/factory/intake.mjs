@@ -24,9 +24,11 @@ export const GROUPS = {
   landed: "Looks finished",
 }
 
+export const PULL_FIELDS = "number,title,headRefName,isDraft,mergeStateStatus,updatedAt"
+
 const exec = promisify(execFile)
 /** Resolves to { ok, out, err }. A failed command is a fact, not an exception. */
-async function runCommand(program, args, cwd) {
+export async function runCommand(program, args, cwd) {
   try {
     const { stdout } = await exec(program, args, { cwd, timeout: 30_000, maxBuffer: 16_000_000, env: { ...process.env, GIT_OPTIONAL_LOCKS: "0" } })
     return { ok: true, out: stdout.trim(), err: "" }
@@ -35,7 +37,7 @@ async function runCommand(program, args, cwd) {
   }
 }
 
-async function mapLimit(items, work) {
+export async function mapLimit(items, work) {
   const results = new Array(items.length)
   let next = 0
   await Promise.all(Array.from({ length: Math.min(PARALLEL, items.length) }, async () => {
@@ -135,7 +137,7 @@ async function askHost(run, args, project) {
 }
 
 /** The main checkout that a session's folder belongs to, or "". */
-async function projectOf(folder, run) {
+export async function projectOf(folder, run) {
   let at = folder
   // A deleted worktree usually sat inside its project.
   while (at && !existsSync(at) && path.dirname(at) !== at) at = path.dirname(at)
@@ -182,7 +184,7 @@ export function groupLane({ status, landed, why, lastUpdated }, { liveSession, s
   return { group: "continue", old, reason: `${status}${old ? ", with no change in this period" : ""}${note}` }
 }
 
-async function readBtrain(project) {
+export async function readBtrain(project) {
   const core = await import("../core.mjs")
   const config = await core.readProjectConfig(project)
   if (!config) return { lanes: [], base: "", note: "This project does not use btrain" }
@@ -191,13 +193,13 @@ async function readBtrain(project) {
   return { lanes: lanes.filter(({ status, archived }) => !archived && !CLOSED.has(status ?? "")), base: config.pr_flow?.base ?? "" }
 }
 
-async function readProject(project, sessions, { offline, since, now, run, btrain }) {
+export async function readProject(project, sessions, { offline, since, now, run, btrain, fields = PULL_FIELDS, unsaved = true }) {
   if (!existsSync(project)) return { project, sessions, lanes: [], pulls: null, unsaved: 0, notes: ["The folder does not exist"] }
   const notes = []
   const [{ lanes, base, note }, remote, dirty, originHead] = await Promise.all([
     btrain(project).catch((error) => { notes.push(`The lanes could not be read: ${oneLine(error.message)}`); return { lanes: [], base: "" } }),
     run("git", ["remote", "get-url", "origin"], project),
-    run("git", ["status", "--porcelain"], project),
+    unsaved ? run("git", ["status", "--porcelain"], project) : { out: "" },
     run("git", ["symbolic-ref", "--short", "refs/remotes/origin/HEAD"], project),
   ])
   if (note) notes.push(note)
@@ -205,14 +207,14 @@ async function readProject(project, sessions, { offline, since, now, run, btrain
   const context = { project, base: base ? `origin/${base}` : originHead.out, host, offline, run }
   let pulls = null
   if (host && !offline) {
-    const answer = await askHost(run, ["pr", "list", "--repo", host, "--state", "open", "--limit", "50", "--json", "number,title,headRefName,isDraft,mergeStateStatus,updatedAt"], project)
+    const answer = await askHost(run, ["pr", "list", "--repo", host, "--state", "open", "--limit", "50", "--json", fields], project)
     if (answer.ok) pulls = answer.value
     else notes.push("Open pull requests could not be read")
   }
   const liveSession = sessions.find(({ last }) => now - last < LIVE_MS)
   const read = await mapLimit(lanes, async (state) => {
     const lane = {
-      id: state._laneId, task: oneLine(state.task), status: state.status, owner: state.owner, reviewer: state.reviewer, branch: state.headBranch ?? "",
+      id: state._laneId, task: oneLine(state.task), status: state.status, owner: state.owner, reviewer: state.reviewer, branch: state.headBranch ?? "", reviewHead: state.reviewHead ?? "",
       files: state.lockedFiles ?? [], next: oneLine(state.nextAction), lastUpdated: (state.lastUpdated ?? "").match(/\d{4}-\d\d-\d\dT\S+/)?.[0] ?? "",
       ...await landing(state, context),
     }

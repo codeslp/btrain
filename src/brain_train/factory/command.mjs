@@ -8,6 +8,7 @@ import readline from "node:readline/promises"
 import { setTimeout as delay } from "node:timers/promises"
 import { describeCharter, readCharter, readConfirmedCharter } from "./charter.mjs"
 import { runCombined } from "./combined.mjs"
+import { runDashboard } from "./dashboard.mjs"
 import { collectIntake, renderIntake } from "./intake.mjs"
 import { installEntry, labelFor, launchEnv, logFor, pinRuntime, readExitCode, removeEntry } from "./launchd.mjs"
 import { readLedger } from "./ledger.mjs"
@@ -29,6 +30,11 @@ export const HELP = `btrain factory: unattended work under a charter that you co
 
   intake [--days <n>] [--charter <file>] [--json] [--offline]
                              Show recent work before a run. Changes nothing.
+  dashboard [--also <folders>]
+                             Show what is blocked, runs and waits in all projects.
+    --post --channel <id>    Put it in one pinned Slack message, or update that message.
+    --install --channel <id>, --remove
+                             Start or stop an update every 5 minutes.
   check --charter <file>     Test everything the run needs. Changes nothing in your projects.
   start --charter <file>     Show the charter, ask you to confirm it, and start.
   status [--json]            Show what is ready, what waits for you and what runs.
@@ -136,6 +142,7 @@ export async function runFactoryCommand(command, options, { env = process.env } 
       const report = await collectIntake({ home: env.HOME || os.homedir(), days, charter, offline: Boolean(options.offline), self })
       return say(options.json ? JSON.stringify(report, null, 2) : renderIntake(report))
     }
+    case "dashboard": return say(await runDashboard(root, options, { env }))
     case "check": {
       const { file, body } = await readCharterFile(options)
       const result = await checkCharter(root, { file, body, env })
