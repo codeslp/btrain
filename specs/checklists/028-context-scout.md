@@ -113,4 +113,10 @@ These checks assess the draft. The Pronto rehearsal tests synthetic evidence onl
 
 - [x] T092–T103 are covered by `provider`, `budget` and `recovery` under `test/context-scout/`. See the [settings](../../docs/context-scout.md#optional-provider-requests--simulation-only) and [results](../../docs/context-scout.md#provider-simulation).
 - [x] A repository without `[context_provider]` keeps its earlier behavior. No command creates the accounting store, so the path cannot reach a live provider.
-- [ ] T257 needs independent review.
+- [x] T257 closed. Approved at `16d1102` by a same-lab reviewer under an owner-confirmed override. No other-lab or GitHub bot review ran.
+
+## Optional Pronto compatibility and adoption
+
+- [x] T104–T111 are covered by `pronto`, `pronto-stale`, `adoption` and `withdrawal` under `test/context-scout/`. See the [results](../../docs/context-scout.md#pronto-compatibility).
+- [x] Normal checks need no Pronto checkout. Without the pinned file, that one comparison is skipped with a stated reason.
+- [ ] T259 needs independent review.
