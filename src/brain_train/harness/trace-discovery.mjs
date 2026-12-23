@@ -43,25 +43,81 @@ function getPaths(repoRoot) {
   }
 }
 
-async function readJsonlLines(filePath) {
+// Entries keep the physical line number of the file they came from, so a
+// record's sourceLine still points at the same line after blank, malformed or
+// other-kind lines have been dropped. show() resolves raw records by that
+// number, which keeps list and show on the same line.
+async function readJsonlEntries(filePath) {
+  let raw
   try {
-    const raw = await fs.readFile(filePath, "utf8")
-    return raw
-      .split("\n")
-      .map((line) => line.trim())
-      .filter(Boolean)
-      .map((line) => {
-        try {
-          return JSON.parse(line)
-        } catch {
-          return null
-        }
-      })
-      .filter(Boolean)
+    raw = await fs.readFile(filePath, "utf8")
   } catch (err) {
     if (err.code === "ENOENT") return []
     throw err
   }
+  const entries = []
+  raw.split("\n").forEach((rawLine, lineIndex) => {
+    const line = rawLine.trim()
+    if (!line) return
+    let value
+    try {
+      value = JSON.parse(line)
+    } catch {
+      return
+    }
+    if (!value) return
+    entries.push({ lineIndex, value })
+  })
+  return entries
+}
+
+async function readJsonlLineAt(filePath, lineIndex) {
+  const entries = await readJsonlEntries(filePath)
+  const hit = entries.find((entry) => entry.lineIndex === lineIndex)
+  return hit ? hit.value : null
+}
+
+// Two events of one lane can share a recordedAt. The first keeps the id it has
+// always had; later ones get a stable numeric suffix in file order.
+function takeUniqueId(baseId, seen) {
+  if (!seen.has(baseId)) {
+    seen.add(baseId)
+    return baseId
+  }
+  let suffix = 2
+  while (seen.has(`${baseId}-${suffix}`)) suffix += 1
+  const id = `${baseId}-${suffix}`
+  seen.add(id)
+  return id
+}
+
+function parseInstant(value) {
+  if (typeof value !== "string" || !value.trim()) return null
+  const ms = Date.parse(value)
+  return Number.isNaN(ms) ? null : ms
+}
+
+function parseSince(since) {
+  if (since instanceof Date) {
+    const ms = since.getTime()
+    if (Number.isNaN(ms)) {
+      throw new BtrainError({
+        message: "`since` is not a valid date.",
+        reason: "The Date passed as `since` is invalid.",
+        fix: "Pass an ISO 8601 instant, e.g. --since 2026-04-20T12:00:00Z.",
+      })
+    }
+    return ms
+  }
+  const ms = parseInstant(typeof since === "string" ? since : String(since))
+  if (ms === null) {
+    throw new BtrainError({
+      message: `\`since\` is not a readable timestamp: "${since}".`,
+      reason: "`since` must be an ISO 8601 instant that Date.parse can read.",
+      fix: "Pass an ISO 8601 instant, e.g. --since 2026-04-20T12:00:00Z or --since 2026-04-20T14:00:00+02:00.",
+    })
+  }
+  return ms
 }
 
 async function readDirSafe(dirPath, { withFileTypes = false } = {}) {
@@ -121,70 +177,112 @@ function buildHandoffRecord(event, sourcePath, lineIndex) {
 
 async function listHandoffRecords(paths) {
   const entries = await readDirSafe(paths.eventsDir, { withFileTypes: true })
+  const files = entries
+    .filter((entry) => entry.isFile() && entry.name.endsWith(".jsonl"))
+    .map((entry) => entry.name)
+    .sort()
   const records = []
-  for (const entry of entries) {
-    if (!entry.isFile() || !entry.name.endsWith(".jsonl")) continue
-    const filePath = path.join(paths.eventsDir, entry.name)
-    const lines = await readJsonlLines(filePath)
-    lines.forEach((event, idx) => {
+  const seenIds = new Set()
+  for (const name of files) {
+    const filePath = path.join(paths.eventsDir, name)
+    const lines = await readJsonlEntries(filePath)
+    for (const { lineIndex, value: event } of lines) {
       const type = event && event.type
-      if (!HANDOFF_LIST_TYPES.has(type)) return
-      records.push(buildHandoffRecord(event, filePath, idx))
-    })
+      if (!HANDOFF_LIST_TYPES.has(type)) continue
+      const record = buildHandoffRecord(event, filePath, lineIndex)
+      record.id = takeUniqueId(record.id, seenIds)
+      records.push(record)
+    }
   }
   return records
 }
 
 async function listHarnessRecords(paths) {
   const entries = await readDirSafe(paths.harnessRunsDir, { withFileTypes: true })
+  const dirs = entries
+    .filter((entry) => entry.isDirectory())
+    .map((entry) => entry.name)
+    .sort()
   const records = []
-  for (const entry of entries) {
-    if (!entry.isDirectory()) continue
-    const summaryPath = path.join(paths.harnessRunsDir, entry.name, "summary.json")
+  const warnings = []
+  for (const name of dirs) {
+    const summaryPath = path.join(paths.harnessRunsDir, name, "summary.json")
+    let raw
     try {
-      const raw = await fs.readFile(summaryPath, "utf8")
-      const summary = JSON.parse(raw)
-      const taskEnv = summary.taskEnvelope || {}
-      const card = summary.agentCardRef || {}
-      const context = summary.context || {}
-      records.push({
-        kind: "harness",
-        id: summary.runId || entry.name,
-        // Loop dispatches record their lane in the bundle context; task
-        // envelopes carry it for harness runs. Either makes the trace
-        // discoverable by lane.
-        lane: taskEnv.laneId || context.laneId || "",
-        actor: card.agentName || taskEnv.actor || "",
-        ts: summary.endedAt || summary.startedAt || "",
-        outcome: summary.outcome || "",
-        summary: summary.summary || `${summary.kind || "harness-run"} ${summary.scenarioId || ""}`.trim(),
-        sourcePath: summaryPath,
-        scenarioId: summary.scenarioId || "",
-        profileId: summary.profileId || "",
-      })
+      raw = await fs.readFile(summaryPath, "utf8")
     } catch (err) {
       if (err.code !== "ENOENT") throw err
+      continue
     }
+    // One damaged bundle must not sink the whole list: skip that run and
+    // report its path. Reasons never quote file contents.
+    let summary
+    try {
+      summary = JSON.parse(raw)
+    } catch {
+      warnings.push({
+        sourcePath: summaryPath,
+        reason: "Skipped this run: summary.json is not valid JSON.",
+      })
+      continue
+    }
+    if (!summary || typeof summary !== "object" || Array.isArray(summary)) {
+      warnings.push({
+        sourcePath: summaryPath,
+        reason: "Skipped this run: summary.json does not contain a JSON object.",
+      })
+      continue
+    }
+    const taskEnv = summary.taskEnvelope || {}
+    const card = summary.agentCardRef || {}
+    const context = summary.context || {}
+    records.push({
+      kind: "harness",
+      id: summary.runId || name,
+      // Loop dispatches record their lane in the bundle context; task
+      // envelopes carry it for harness runs. Either makes the trace
+      // discoverable by lane.
+      lane: taskEnv.laneId || context.laneId || "",
+      actor: card.agentName || taskEnv.actor || "",
+      ts: summary.endedAt || summary.startedAt || "",
+      outcome: summary.outcome || "",
+      summary: summary.summary || `${summary.kind || "harness-run"} ${summary.scenarioId || ""}`.trim(),
+      sourcePath: summaryPath,
+      scenarioId: summary.scenarioId || "",
+      profileId: summary.profileId || "",
+    })
   }
-  return records
+  return { records, warnings }
 }
 
 async function listAgentchattrRecords(paths) {
-  const lines = await readJsonlLines(paths.tracesIndexPath)
-  return lines
-    .filter((line) => line && typeof line === "object" && line.kind === "agentchattr")
-    .map((line, idx) => ({
+  const entries = await readJsonlEntries(paths.tracesIndexPath)
+  const records = []
+  const seenIds = new Set()
+  for (const { lineIndex, value: line } of entries) {
+    if (!line || typeof line !== "object" || line.kind !== "agentchattr") continue
+    // A line that carries its own id keeps it verbatim; derived ids get a
+    // suffix when two lines of the same instant would otherwise collide.
+    let id = line.id
+    if (id) {
+      seenIds.add(id)
+    } else {
+      id = takeUniqueId(`ac-${(line.ts || "").replace(/[:.]/g, "-") || `line-${lineIndex}`}`, seenIds)
+    }
+    records.push({
       kind: "agentchattr",
-      id: line.id || `ac-${(line.ts || "").replace(/[:.]/g, "-") || `line-${idx}`}`,
+      id,
       lane: line.lane || "",
       actor: line.agent || "",
       ts: line.ts || "",
       outcome: line.outcome || "",
       summary: line.summary || `${line.event || "event"}${line.route ? ` → ${line.route}` : ""}`,
       sourcePath: paths.tracesIndexPath,
-      sourceLine: idx,
+      sourceLine: lineIndex,
       event: line.event || "",
-    }))
+    })
+  }
+  return records
 }
 
 function sortRecordsDesc(records) {
@@ -198,12 +296,13 @@ function sortRecordsDesc(records) {
 
 export async function listTraces({ repoRoot, kind, lane, since, limit } = {}) {
   const paths = getPaths(repoRoot)
+  const sinceMs = since ? parseSince(since) : null
   const [handoff, harness, agentchattr] = await Promise.all([
     listHandoffRecords(paths),
     listHarnessRecords(paths),
     listAgentchattrRecords(paths),
   ])
-  let records = [...handoff, ...harness, ...agentchattr]
+  let records = [...handoff, ...harness.records, ...agentchattr]
 
   if (kind) {
     const kinds = Array.isArray(kind) ? new Set(kind) : new Set([kind])
@@ -212,8 +311,13 @@ export async function listTraces({ repoRoot, kind, lane, since, limit } = {}) {
   if (lane) {
     records = records.filter((r) => r.lane === lane)
   }
-  if (since) {
-    records = records.filter((r) => r.ts && r.ts >= since)
+  if (sinceMs !== null) {
+    // Instant comparison, so an offset stamp is weighed against the cutoff by
+    // the moment it names. A record with no readable time is left out.
+    records = records.filter((r) => {
+      const ms = parseInstant(r.ts)
+      return ms !== null && ms >= sinceMs
+    })
   }
 
   records = sortRecordsDesc(records)
@@ -226,6 +330,7 @@ export async function listTraces({ repoRoot, kind, lane, since, limit } = {}) {
     total,
     returned: bounded.length,
     records: bounded,
+    warnings: harness.warnings,
     sources: {
       eventsDir: paths.eventsDir,
       harnessRunsDir: paths.harnessRunsDir,
@@ -279,8 +384,7 @@ export async function showTrace({ repoRoot, id, lane } = {}) {
         fix: "Run listTraces({ kind: 'handoff' }) to see available ids.",
       })
     }
-    const rawLines = await readJsonlLines(match.sourcePath)
-    const raw = rawLines[match.sourceLine] || null
+    const raw = await readJsonlLineAt(match.sourcePath, match.sourceLine)
     return { kind, detail: { record: match, raw } }
   }
 
@@ -294,8 +398,7 @@ export async function showTrace({ repoRoot, id, lane } = {}) {
         fix: "Run listTraces({ kind: 'agentchattr' }) to see available ids.",
       })
     }
-    const rawLines = await readJsonlLines(match.sourcePath)
-    const raw = rawLines[match.sourceLine] || null
+    const raw = await readJsonlLineAt(match.sourcePath, match.sourceLine)
     return { kind, detail: { record: match, raw } }
   }
 
