@@ -17,6 +17,7 @@ separate files that can run together. `[US#]` names the user story in the spec.
 | F | T051–T060 | US5, US6 | Each broken condition is named. A stopped tick is restored |
 | G | T061–T065 | All | All twelve rehearsal checks pass |
 | H | T066–T070 | US4, US7 | A hidden failure is found |
+| I | T077–T085 | US8 | Each lane is in the right group and nothing changed |
 
 **First run**: A to G. Do not start one if any rehearsal check fails.
 
@@ -119,3 +120,15 @@ separate files that can run together. `[US#]` names the user story in the spec.
 - [X] T068 [US4] Offer the oldest review debt first in `src/brain_train/factory/reconcile.mjs`
 - [X] T069 [US2] Implement the nightly combined check in `src/brain_train/factory/combined.mjs`
 - [X] T070 [US6] Record accepted, changed and rejected counts in `src/brain_train/factory/report.mjs`
+
+## I · Intake
+
+- [X] T077 [P] [US8] Test session collection, groups, landed work, overlap and "nothing changed" in `test/factory-intake.test.mjs`
+- [X] T078 [US8] Collect Claude Code and Codex sessions in `src/brain_train/factory/intake.mjs`
+- [X] T079 [US8] Collect lanes, unsaved files, open and merged pull requests in `src/brain_train/factory/intake.mjs`
+- [X] T080 [US8] Group lanes, find charter overlaps and render the report in `src/brain_train/factory/intake.mjs`
+- [X] T081 [US8] Add `btrain factory intake` in `src/brain_train/factory/command.mjs`
+- [X] T082 [US8] Write the owner conversation as a skill in `.claude/skills/factory-intake/SKILL.md`
+- [X] T083 [US8] Document the step in `docs/factory-mode.md`
+- [X] T084 [US8] Run the intake on at least five real projects and compare it with a manual one
+- [ ] T085 [US8] Regenerate `src/brain_train/bundled-skill-hashes.json` with `node scripts/generate-skill-manifest.mjs` when no other lane holds it

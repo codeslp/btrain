@@ -2,11 +2,13 @@
 
 import { randomUUID } from "node:crypto"
 import fs from "node:fs/promises"
+import os from "node:os"
 import path from "node:path"
 import readline from "node:readline/promises"
 import { setTimeout as delay } from "node:timers/promises"
 import { describeCharter, readCharter, readConfirmedCharter } from "./charter.mjs"
 import { runCombined } from "./combined.mjs"
+import { collectIntake, renderIntake } from "./intake.mjs"
 import { installEntry, labelFor, launchEnv, logFor, pinRuntime, readExitCode, removeEntry } from "./launchd.mjs"
 import { readLedger } from "./ledger.mjs"
 import { checkProvider } from "./probe.mjs"
@@ -25,6 +27,8 @@ const AGENT_SIGNS = ["BTRAIN_AGENT", "BRAIN_TRAIN_AGENT", "BTRAIN_PEER_REVIEW", 
 
 export const HELP = `btrain factory: unattended work under a charter that you confirm.
 
+  intake [--days <n>] [--charter <file>] [--json] [--offline]
+                             Show recent work before a run. Changes nothing.
   check --charter <file>     Test everything the run needs. Changes nothing in your projects.
   start --charter <file>     Show the charter, ask you to confirm it, and start.
   status [--json]            Show what is ready, what waits for you and what runs.
@@ -124,6 +128,14 @@ export async function runFactoryCommand(command, options, { env = process.env } 
   const say = (message) => { console.log(message); return 0 }
   if (options.help || options.h) return say(HELP)
   switch (command) {
+    case "intake": {
+      const days = options.days === undefined ? 4 : Number(options.days)
+      if (!(days > 0 && days <= 30)) throw new Error("Use --days with a number from 1 to 30.")
+      const charter = options.charter === undefined ? null : readCharter((await readCharterFile(options)).body, { startedAt: Date.now() })
+      const self = env.CLAUDE_CODE_SESSION_ID || env.CODEX_THREAD_ID || ""
+      const report = await collectIntake({ home: env.HOME || os.homedir(), days, charter, offline: Boolean(options.offline), self })
+      return say(options.json ? JSON.stringify(report, null, 2) : renderIntake(report))
+    }
     case "check": {
       const { file, body } = await readCharterFile(options)
       const result = await checkCharter(root, { file, body, env })

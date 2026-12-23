@@ -128,6 +128,7 @@ All paths are new and under `src/brain_train/factory/`.
 | `readiness.mjs` | Checks before a run, including the trigger survey |
 | `report.mjs` | The owner's page and the prepared PR text |
 | `launchd.mjs` | Install, reload and remove the launchd entry |
+| `intake.mjs` | Collect facts about recent sessions, lanes and pull requests, and group the lanes |
 
 `cli.mjs` gains one `factory` command that loads this folder only when used.
 
@@ -269,6 +270,7 @@ Outside a factory run it does not change reviewer selection.
 
 | Command | Result |
 | --- | --- |
+| `btrain factory intake [--days <n>] [--charter <file>] [--json] [--offline]` | Report recent work. Changes nothing |
 | `btrain factory check --charter <file>` | Run every readiness check from launchd and print pass, fail or unknown |
 | `btrain factory start --charter <file>` | Require a pass, print the charter, ask the owner to type the run name, then install the tick |
 | `btrain factory status [--json]` | Print the report |
@@ -479,6 +481,36 @@ deployments. An integration configured outside the repository can leave no trace
 so a project without evidence reports "unknown", not "none". The owner can
 accept an unknown for one project in the charter confirmation.
 
+### Intake
+
+The step has two halves. The `intake` command collects facts and groups lanes
+with fixed rules. The `factory-intake` skill reads the report, looks at the
+sessions behind it, asks the owner and drafts the charter. Facts come from code
+so that they are the same each time. Judgement stays with the agent and the owner.
+
+Sources, all read only:
+
+- Session files of Claude Code and Codex, changed in the period: folder, title,
+  number of owner messages, and the start of the first and last one.
+- `readAllLaneStates` and the lock registry of each project. The command never
+  runs `btrain handoff --lane`, because that picks up a review.
+- `git` for unsaved files and for commits that the base branch contains.
+- `gh`, for open pull requests and for merged ones that contain a lane's last
+  commit. A squash merge changes the commit id, so `git` alone cannot tell.
+
+A lane gets the first group that fits:
+
+| Group | Rule |
+| --- | --- |
+| Looks finished | Its last commit is in a merged pull request or in the base branch |
+| Finish first | It waits for a review, a pull request or a merge |
+| Leave alone | A session in its project was active in the last two hours |
+| Can continue | All other open lanes. Lanes older than the period are marked as old |
+
+A lane with no commit of its own is never called finished. An error from `gh`
+gives "unknown" and a note. The report shows at most the first 160 characters of
+an owner message, stays on this computer and is not posted to Slack.
+
 ### Report and outside check
 
 `report.md` lists, in order: factory health, features ready for a decision,
@@ -504,6 +536,7 @@ fake runners and a fake clock unless stated.
 | F | Readiness, pinned runtime, report, PR text and recover | FR-030, FR-031, FR-034–FR-037 | Each broken condition is named. A stopped tick is restored |
 | G | Rehearsal with real runners | SC-001–SC-007 | All twelve checks below pass |
 | H | Hidden scenarios, debt repayment and nightly combined check | FR-019, FR-020 | A hidden failure is found and its text is not in the builder's prompt |
+| I | Intake command and skill | FR-046–FR-053 | A prepared project gives the right groups and does not change |
 
 A and C are independent and can be built at the same time. B needs A. D needs B
 and C. E needs A to D. F needs E. **A first run needs A to G. H can follow it.**

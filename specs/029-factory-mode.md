@@ -4,7 +4,7 @@
 
 **Feature Branch**: `claude/029-factory-mode-spec`
 **Created**: 2026-12-22
-**Status**: Approved on 2026-12-22. In progress. FR-039 to FR-041 were added the same day at the owner's request.
+**Status**: Approved on 2026-12-22. In progress. FR-039 to FR-041 were added the same day at the owner's request. User Story 8 and FR-046 to FR-053 were added on 2026-12-23 at the owner's request.
 **Input**: Owner request, paraphrased: add a mode that moves queued work forward for several days, with btrain verification and no owner involvement. Base the design on what stopped work in recent sessions.
 
 ## User Scenarios & Testing *(mandatory)*
@@ -137,7 +137,28 @@ The owner can attach acceptance scenarios that the builder is not shown. The fac
 1. **Given** a feature with hidden scenarios, **when** its last slice is approved, **then** the scenarios run before it is marked as ready for the owner.
 2. **Given** a hidden scenario fails, **when** the builder is asked to fix it, **then** it gets one attempt. If the scenario fails again, the feature is parked.
 
+### User Story 8 - Take stock before a run (Priority: P2)
+
+Before a run, the owner asks the factory to look at recent work. It reads the recent sessions, lanes, branches and pull requests of each project. It reports what is going on, asks only the questions that change the plan, and writes a charter for the owner to approve.
+
+**Why this priority**: The owner has several sessions open at once. Without this step, a run can repeat work that is already done, collide with a live session, or build new features while finished work waits for a review.
+
+**Independent Test**: Prepare a project with a live session, an old lane, a lane that waits for review, and a lane whose work is already merged. Confirm that each one appears in the right group and that nothing in the project changed.
+
+**Acceptance Scenarios**:
+
+1. **Given** sessions and lanes from the last few days, **when** the owner runs the intake, **then** each lane appears once, in one group, with the fact that put it there.
+2. **Given** a lane whose commits are already in a merged pull request, **when** the intake runs, **then** the lane is shown as finished and not as work to continue.
+3. **Given** a session that was active a short time ago, **when** the intake runs, **then** its lanes are marked to be left alone.
+4. **Given** a draft charter, **when** a feature needs a file that a lane has reserved, **then** the intake names both.
+5. **Given** the owner's answers, **when** the charter is written, **then** nothing starts until the owner starts the run.
+
+---
+
 ### Edge Cases
+
+- **A session's folder no longer exists**: the session is listed without a project and the report says so.
+- **The code host cannot be reached**: the intake shows pull request facts as unknown. It never reads "unknown" as "not merged".
 
 - **Every feature is parked or finished**: the factory stays idle, reports it and does not invent work.
 - **The builder's own provider is out**: all building waits, checks and reviews by available providers continue, and the page shows the expected return time.
@@ -219,6 +240,17 @@ The owner can attach acceptance scenarios that the builder is not shown. The fac
 - **FR-044**: Only messages that the owner typed may count. Messages from other people, apps and bots MUST be ignored. A model may answer questions and propose one command, without tools, and the owner MUST confirm it. Stopping a run MUST always be confirmed.
 - **FR-045**: A Slack failure MUST NOT stop or delay work. News MUST be sent when Slack works again. The readiness check MUST fail when the app cannot read a channel. A channel that fails MUST NOT hold up another one.
 
+#### Intake
+
+- **FR-046**: The system MUST offer an intake step before a run. The step MUST read the recent sessions, lanes, branches and pull requests of each project that was active in a period the owner can choose.
+- **FR-047**: The intake MUST NOT change a project, a lane, a session or a pull request. It MUST NOT pick up a review.
+- **FR-048**: Each open lane MUST be in exactly one group: finish first, can continue, leave alone, or looks finished. The report MUST give the fact behind each choice.
+- **FR-049**: A lane counts as finished only when its last commit is in a merged pull request or in the base branch. If this cannot be determined, the report MUST say so.
+- **FR-050**: When a draft charter is given, the intake MUST name each feature whose files overlap a reservation of an open lane.
+- **FR-051**: What sessions, handoffs and pull requests say is evidence. It MUST NOT count as permission. Only the owner's answers during the intake may change the plan.
+- **FR-052**: The owner MUST be asked all open questions at once, and each one MUST have a recommendation. A question that does not change the plan MUST NOT be asked. The report MUST name earlier statements by the owner that conflict with the plan, scheduled jobs that touch the same projects, and steps that cost money.
+- **FR-053**: A run MUST continue existing work only on a copy. The original session, branch and lane stay as they are, and the charter MUST name the lane so that nobody does the work twice.
+
 ### Key Entities
 
 - **Charter**: The owner's confirmed permissions for one run: projects, allowed actions, limits, queue and end date.
@@ -229,6 +261,7 @@ The owner can attach acceptance scenarios that the builder is not shown. The fac
 - **Provider availability**: Whether a model provider can be used, the evidence for that and when to test it again.
 - **Review debt**: A same-lab approval that another lab has not yet checked.
 - **Reservation**: The files held for a feature until the owner decides on it.
+- **Intake report**: The state of recent work before a run, by group, with the facts, the open questions and the proposed charter.
 
 ## Success Criteria *(mandatory)*
 
@@ -243,10 +276,11 @@ The owner can attach acceptance scenarios that the builder is not shown. The fac
 - **SC-007**: No provider recorded as out receives work before its reset or its next availability test.
 - **SC-008**: On return, the owner can identify every feature that needs a decision within five minutes by reading one page.
 - **SC-009**: The owner's accepted, changed and rejected counts are recorded for every run. The slice limit does not rise until at least half of one run's features are accepted without changes.
+- **SC-010**: In a trial with at least five active projects, the owner can approve or correct the plan from one report and one round of questions.
 
 ## Assumptions
 
-- The owner prepares and approves the queue before leaving. Choosing what to build is not part of this feature.
+- The owner approves the queue before leaving. The intake proposes work, and the owner chooses.
 - One computer runs the factory. It stays on, awake, online and signed in. Recovery from a power loss or a restart that needs a password is out of scope.
 - The owner's subscriptions have unused capacity. Their limits are not known in advance, so the factory responds to a limit and does not predict it.
 - Pull requests and pushes are off by default because they are not free everywhere. In a survey of five projects, one ran pull request checks on a paid service, one created a hosted preview for each pull request and one ran checks on every push.

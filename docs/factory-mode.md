@@ -26,6 +26,29 @@ computer.
 4. Run each project's checks once. They must pass on the base branch.
 5. Check that each runner uses a model that your account can use.
 
+## Take stock
+
+```bash
+btrain factory intake --days 4 --charter charter.toml
+```
+
+This shows your recent sessions, open lanes and pull requests for each project,
+and changes nothing. Leave out `--charter` if you do not have one yet.
+
+| Group | Meaning |
+| --- | --- |
+| Finish first | Waits for a review, a pull request or a merge |
+| Can continue | Other open lanes |
+| Leave alone | A session was active in that project in the last two hours |
+| Looks finished | The last commit of the lane is merged |
+
+With a charter, it also names planned features that need a file which a lane has
+reserved. Use `--offline` to skip GitHub and `--json` for all fields.
+
+To plan a run with an agent, ask it to use the `factory-intake` skill. It reads
+this report and the sessions behind it, asks you all its questions at once and
+drafts the charter. Work that is not committed cannot go into a run.
+
 ## The charter
 
 ```toml
