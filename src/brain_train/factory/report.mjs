@@ -10,7 +10,7 @@ import { clonePaths, featureBranch, git } from "./clone.mjs"
 import { readCombined } from "./combined.mjs"
 import { readJobFile } from "./job.mjs"
 import { readLedger } from "./ledger.mjs"
-import { fixProblem, specOf } from "./problems.mjs"
+import { problemFate, specOf } from "./problems.mjs"
 import { availabilityNotice, readProviders } from "./providers.mjs"
 
 const MINUTE = 60_000
@@ -89,7 +89,7 @@ export async function readTicks(runDir) {
 /** Serious ones first. What happens next is the factory's own text. */
 export function problemLines(problems) {
   return problems.toSorted((left, right) => (left.severity === right.severity ? 0 : left.severity === "serious" ? -1 : 1)).map((entry) =>
-    `**${entry.id}, ${entry.severity}** in ${entry.repo}: ${one(entry.title)}. Evidence: ${one(entry.evidence)}${entry.suggestion ? ` Suggested fix: ${one(entry.suggestion)}` : ""}${entry.files.length ? ` Files: ${entry.files.map(one).join(", ")}.` : ""} ${entry.fix ? `Fixed in ${entry.fix}, which you decide on.` : `Not fixed. ${entry.wait || "The factory fixes it next"}.`}`)
+    `**${entry.id}, ${entry.severity}** in ${entry.repo}: ${one(entry.title)}. Evidence: ${one(entry.evidence)}${entry.suggestion ? ` Suggested fix: ${one(entry.suggestion)}` : ""}${entry.files.length ? ` Files: ${entry.files.map(one).join(", ")}.` : ""} ${entry.fate}`)
 }
 
 /** Everything the page shows, as plain data. */
@@ -116,7 +116,7 @@ export async function readStatus(root, runDir, { now }) {
     running: Object.values(state.jobs).filter((job) => !job.endedAt), gaps, ticks: ticks.length, explained, notices: [...new Set(notices)], combined,
     features: Object.values(state.features).map((feature) => ({ ...feature, goal: goals[feature.id] ?? "", branch: featureBranch(runDir, feature.id), folder: path.join(clonePaths(runDir, feature.repo).features, feature.id) })),
     debt: state.debt.filter((entry) => !entry.paidBy), findings: state.debt.filter((entry) => entry.paidBy && entry.decision !== "approved" && !entry.handled), refused: state.refused,
-    problems: state.problems.map((entry) => ({ ...entry, wait: fixProblem(state, entry) })),
+    problems: state.problems.map((entry) => ({ ...entry, fate: problemFate(state, entry) })),
   }
 }
 

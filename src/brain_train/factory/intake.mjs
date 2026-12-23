@@ -11,6 +11,7 @@ import readline from "node:readline"
 import { promisify } from "node:util"
 import { pathsOverlap } from "./charter.mjs"
 import { readLedger } from "./ledger.mjs"
+import { isFixed, problemFate } from "./problems.mjs"
 
 const HOUR_MS = 3_600_000
 const LIVE_MS = 2 * HOUR_MS
@@ -242,8 +243,8 @@ async function lastProblems(root, notes) {
   const active = await fs.readFile(path.join(root, "active.json"), "utf8").then(JSON.parse).catch(() => null)
   if (!active) return []
   try {
-    const { problems, features } = await readLedger(path.join(root, "runs", path.basename(active.run)))
-    return problems.filter(({ fix }) => !fix || features[fix].state === "rejected")
+    const state = await readLedger(path.join(root, "runs", path.basename(active.run)))
+    return state.problems.filter((entry) => !isFixed(state, entry)).map((entry) => ({ ...entry, fate: problemFate(state, entry) }))
   } catch (error) {
     notes.push(`The last factory run could not be read: ${oneLine(error.message)}`)
     return []
@@ -279,7 +280,7 @@ export function renderIntake({ days, now, offline, problems = [], notes, project
   if (offline) out.push("", "Pull requests were not checked.")
   if (notes.length) out.push("", ...notes.map((note) => `- NOTE ${note}`))
   if (overlaps.length) out.push("", "## Planned features that need a reserved file", "", ...overlaps.map((hit) => `- ${hit.feature}: lane ${hit.lane} of ${path.basename(hit.project)} holds ${hit.files.join(", ")}`))
-  if (problems.length) out.push("", "## Problems that the last run found", "", "Ask the owner which ones to plan.", "", ...problems.map((entry) => `- ${entry.repo} ${entry.id}, ${entry.severity}: ${oneLine(entry.title)}. ${oneLine(entry.evidence)}`))
+  if (problems.length) out.push("", "## Problems that the last run found", "", "Ask the owner which ones to plan.", "", ...problems.map((entry) => `- ${entry.repo} ${entry.id}, ${entry.severity}: ${oneLine(entry.title)}. ${oneLine(entry.evidence)}. ${entry.fate}`))
   for (const { project, sessions, lanes, pulls, unsaved, notes } of projects) {
     out.push("", `## ${path.basename(project)}`, "", project)
     for (const note of notes) out.push(`- NOTE ${note}`)

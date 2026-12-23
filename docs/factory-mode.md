@@ -170,7 +170,8 @@ btrain tells agents who is out and who is back.
 
 A builder or reviewer can notice a real problem in existing code outside its own
 slice. It reports the problem with its evidence and does not fix it. The run page
-lists each problem once, with the serious ones first. Slack mentions you when one
+lists each problem, with the serious ones first. Two reports are listed as one
+problem only when their titles use the same words. Slack mentions you when one
 is serious. The next `btrain factory intake` lists the problems that are not
 fixed, so that you can plan them.
 
@@ -182,9 +183,11 @@ All of these must be true:
 - No planned feature in that project can still move without you.
 - The report names a source file and a test file. No planned feature and no
   session of yours holds them.
+- The report names no folder, and no file that decides how the checks run, such as
+  `package.json`.
 
-The factory runs the checks a second time without the fix. They must then fail,
-or the fix does not go to review. The fix waits for your decision like any other
+The factory runs the checks a second time without the fix. They must then fail
+or hang, or the fix does not go to review. The fix waits for your decision like any other
 feature. The agent that reports a problem also chooses its severity, so read the
 evidence.
 

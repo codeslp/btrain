@@ -21,6 +21,7 @@ import { labelFor, removeEntry } from "./launchd.mjs"
 import { appendEvent, hasPlace, readLedger } from "./ledger.mjs"
 import { endGroup, isAlive, startedAfter } from "./process.mjs"
 import { claimChecks, providerOfAgent, readProviders, reportFailure, reportSuccess } from "./providers.mjs"
+import { isFix } from "./problems.mjs"
 import { hasWork, jobLimit, judgeJob, nextStep, STALL_MS } from "./reconcile.mjs"
 import { writePullRequest, writeReport } from "./report.mjs"
 import { needsSlackLink } from "./slack.mjs"
@@ -137,7 +138,7 @@ async function endLostJob(runDir, job, evidence) {
 
 async function settleJob(context, job) {
   const { runDir, state, charter, now, launch, step } = context
-  const limitMs = charter ? jobLimit(job.kind, charter.repos[state.features[job.feature].repo]) : UNKNOWN_LIMIT_MS
+  const limitMs = charter ? jobLimit(job.kind, charter.repos[state.features[job.feature].repo], { proof: isFix(state.features[job.feature]) }) : UNKNOWN_LIMIT_MS
   let seen = await observeJob(context, job)
   let action = judgeJob(job, seen, { now, limitMs, ended: state.status === "ended" })
   if (action === "start") launch(["work", "--run", path.basename(runDir), "--job", job.job])

@@ -234,7 +234,9 @@ export function createSlackLink(root, runDir, { slack, token, operator, botUserI
     const thread = state.threads[repo]
     const tell = ({ text, loud }) => post(channel, text, { threadTs: thread.ts, loud })
     for (const event of events.slice(thread.seq)) {
-      const owner = status.features.find(({ id }) => id === event.feature)?.repo ?? ""
+      // The end of a job names no feature, but its problems belong to a project.
+      const feature = event.feature ?? status.problems.find(({ seq }) => seq === event.seq)?.feature
+      const owner = status.features.find(({ id }) => id === feature)?.repo ?? ""
       const message = owner === repo ? eventMessage(event, status) : null
       try {
         if (message) await tell(message)

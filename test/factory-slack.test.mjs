@@ -115,6 +115,19 @@ describe("the Slack link of a run", () => {
     assert.doesNotMatch(reply.text, /\bone\b/)
   })
 
+  it("sends a problem to its own project's channel only", async (t) => {
+    const { slack, cycle, runDir } = await linked(t)
+    await cycle()
+    await appendEvent(runDir, { type: "job-planned", job: "b", kind: "build", feature: "secret-plan", slice: 1, attempt: 1, head: "a".repeat(40) })
+    await appendEvent(runDir, { type: "job-ended", job: "b", outcome: "completed", head: "b".repeat(40), problems: [{ severity: "serious", title: "Hidden leak", evidence: "Read it", files: [] }] })
+    const before = slack.posts.length
+    await cycle()
+    const news = slack.posts.slice(before).map(({ body }) => body)
+    assert.deepEqual(news.map(({ channel }) => channel), [OTHER])
+    assert.match(news[0].text, new RegExp(`^<@${OWNER}> [\\s\\S]*Hidden leak`))
+    for (const { body } of slack.calls) if (body?.channel === CHANNEL) assert.doesNotMatch(body.text ?? "", /Hidden leak/)
+  })
+
   it("goes on in one channel while another fails, and sends the news later", async (t) => {
     const { slack, cycle, park, type, thread, one } = await linked(t)
     slack.queue("chat.postMessage", null, null, { error: "not_in_channel" })

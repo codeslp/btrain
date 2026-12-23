@@ -94,12 +94,13 @@ describe("rehearsal", { concurrency: 4 }, () => {
   it("repairs work in which another lab later finds a problem", async (t) => {
     const limit = 'console.log(JSON.stringify({ type: "turn.failed", error: { message: "You\\u2019ve hit your usage limit." } })); process.exit(1)'
     const run = await active(t, { features: feature("one"), builder: `fs.appendFileSync(process.env.HOME + "/prompts", prompt); ${OWN} commit(mine + "/a.txt", prompt.includes("It leaks") ? "sealed" : "x"); finish()`,
-      review: `const home = process.env.HOME; if (me === "codex-reviewer" && !fs.existsSync(home + "/back")) { ${limit} } else if (me === "codex-reviewer" && git("show", "HEAD:src/one/a.txt") !== "sealed") askChanges("It leaks"); else approve()` })
+      review: `const home = process.env.HOME; if (me === "codex-reviewer" && !fs.existsSync(home + "/back")) { ${limit} } else if (me === "codex-reviewer" && git("show", "HEAD:src/one/a.txt") !== "sealed") askChanges("It leaks. FOUND[minor] Old docs | README is stale | update it | README.md"); else approve()` })
     await finish(run, 6)
     await fs.writeFile(path.join(run.root, "back"), "")
     await reportSuccess(run.root, "codex", { now: Date.now(), startedAt: Date.now() })
-    const { features: { one }, debt } = await finish(run, 8)
-    assert.deepEqual([one.state, debt[0].finding, one.verdict.reviewer], ["ready", "It leaks", "codex-reviewer"])
+    const { features: { one }, debt, problems } = await finish(run, 8)
+    assert.deepEqual(problems.map(({ title }) => title), ["Old docs"])
+    assert.deepEqual([one.state, debt[0].finding.split(".")[0], one.verdict.reviewer], ["ready", "It leaks", "codex-reviewer"])
   })
 
   it("8: parks a feature that needs a refused command while another one finishes", async (t) => {

@@ -25,10 +25,11 @@ const RETRIES = { crashed: 2, stalled: 2, overtime: 2, denied: 1, "no-pickup": 1
 const ORDER = ["finishing", "reviewing", "checking", "fixing", "building", "queued"]
 
 /** The longest that a wrapper can need. Its own limits are shorter. */
-export function jobLimit(kind, repo) {
+export function jobLimit(kind, repo, { proof = false } = {}) {
   if (["review", "debt"].includes(kind)) return 50 * MINUTE + SPARE_MS
   const commands = repo.setup.length + (["check", "hidden"].includes(kind) ? repo.checks.length + 5 : 1)
-  return commands * 60 * MINUTE + SPARE_MS
+  // A fix for a found problem runs setup and the checks once more, without the fix.
+  return commands * (proof && kind === "check" ? 2 : 1) * 60 * MINUTE + SPARE_MS
 }
 
 /**

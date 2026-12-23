@@ -272,9 +272,9 @@ While they work, builders and reviewers notice problems in existing code that ar
 #### Found problems
 
 - **FR-054**: Builders and reviewers MUST be able to report real problems in existing code outside their slice, with evidence, severity, a suggested fix and the files. They MUST NOT fix them or search for them. A report MUST be saved together with the result of its job.
-- **FR-055**: The same problem MUST be listed once for each project. Agents MUST be told which problems are known and which work is planned, so that they do not report it again.
-- **FR-056**: The page MUST list every found problem and why it is not being fixed. When Slack is on, a serious problem MUST mention the owner.
-- **FR-057**: A run MAY fix a found problem only when the charter gives a number of fixes for each project, zero by default. The problem MUST be serious. No planned feature in the project may still be able to move without the owner. The files MUST NOT be protected, used by another feature or held by the owner. Each fix MUST be recorded as a use of a charter permission.
+- **FR-055**: Reports with the same title MUST be listed as one problem for each project. Different problems MUST NOT be merged. Agents MUST be told which problems are known and which work is planned, so that they do not report it again.
+- **FR-056**: The page MUST list every found problem and what became of it. It MUST NOT call a problem fixed before the fix passed its checks and review. When Slack is on, a serious problem MUST mention the owner.
+- **FR-057**: A run MAY fix a found problem only when the charter gives a number of fixes for each project, zero by default. The problem MUST be serious. No planned feature in the project may still be able to move without the owner. The files MUST NOT be protected, decide how the checks run, used by another feature or held by the owner. Each fix MUST be recorded as a use of a charter permission.
 - **FR-058**: Before a fix goes to review, the factory MUST show that the project's checks pass with it and fail without it. All other rules for features apply, and the owner decides on the result.
 - **FR-059**: The intake MUST list the problems of the last run that were not fixed. A report is evidence and MUST NOT count as permission.
 
