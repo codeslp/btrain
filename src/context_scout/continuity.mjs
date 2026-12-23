@@ -5,7 +5,7 @@ import { checkout, digest } from "./identity.mjs"
 import { budget } from "./limits.mjs"
 import { reader } from "./freshness.mjs"
 import { refresh } from "./refresh.mjs"
-import { checkStandalone, scopePath } from "./policy.mjs"
+import { checkStandalone, scopePath, within } from "./policy.mjs"
 import { newId, store } from "./store.mjs"
 
 const types = { implementation: "implementation", verification: "test", specification: "document", callers: "caller", history: "history" }
@@ -68,7 +68,8 @@ export async function continuity(operation, options) {
     return { schemaVersion, operation, persisted: false, forgotten: true }
   }
   const record = create ? initial(id, context, options) : storage.load()
-  if (!record) throw new ScoutError("Investigation not found.", 1)
+  // A caller with a narrower scope learns nothing about a wider investigation.
+  if (!record || !within(record.scope, options.permitted ?? [])) throw new ScoutError("Investigation not found.", 1)
   if (!create) resources = budget(record.options.timeoutMs - (Date.now() - started), signal)
   if (Date.now() >= record.expiresAt) throw new ScoutError("Investigation expired. Start a new search.")
   if (options.revision !== undefined && String(record.revision) !== options.revision) {

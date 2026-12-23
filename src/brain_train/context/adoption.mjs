@@ -2,7 +2,7 @@
 // decides. A publication, a newer version or a reconnection changes nothing
 // without a new local decision. The caller holds the record. There is no store.
 import { ScoutError } from "../../context_scout/contract.mjs"
-import { digest } from "../../context_scout/identity.mjs"
+import { digest } from "../../context_scout/digest.mjs"
 
 const schema = 1
 const standings = ["current", "disputed", "suspended", "withdrawn"]

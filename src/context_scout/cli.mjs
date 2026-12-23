@@ -22,7 +22,9 @@ context-scout refresh ID [--task "original question" [--question qN]] [--revisio
 Saved views accept --detail briefing|sources|audit.
 context-scout impact --base REF | --staged | --file PATH [--repo DIR] [--scope PATH]... [--limit 1-50]
   [--co-change] [--timeout-ms 1-15000] [--json]
-Trace a local change to observed callers, requirements, tests and history. Nothing is executed or saved.`
+Trace a local change to observed callers, requirements, tests and history. Nothing is executed or saved.
+context-scout mcp --root DIR --client NAME [--scope PATH]... [--allow-save]
+Serve these operations to one local MCP client over standard input and output.`
 
 function wholeNumber(value, max, message) {
   if (value === undefined) return
@@ -32,6 +34,10 @@ function wholeNumber(value, max, message) {
 
 async function main(args) {
   if (args.length === 1 && ["--help", "-h"].includes(args[0])) return console.log(help)
+  if (args[0] === "mcp") {
+    const { serve } = await import("./mcp/server.mjs")
+    return serve(args.slice(1))
+  }
   const controller = new AbortController()
   process.once("SIGINT", () => controller.abort())
   const signal = controller.signal
