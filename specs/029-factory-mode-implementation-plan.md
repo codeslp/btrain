@@ -513,6 +513,25 @@ commit of its own is never called finished. An error from `gh`
 gives "unknown" and a note. The report shows at most the first 160 characters of
 an owner message, stays on this computer and is not posted to Slack.
 
+### Found problems
+
+`problems.mjs` holds the rules. A builder reports problems in the `other_problems`
+field of its result. A reviewer adds `FOUND[serious] problem | evidence | fix | files`
+after the verdict summary, because btrain records only one text for a verdict.
+
+- The list is part of the job's own ledger event, so one write saves both.
+- Two reports are the same problem when their titles use the same words, or half
+  of the same words and one common file.
+- `fix-added` turns a problem into a feature. The ledger refuses it unless
+  `limits.found_fixes` and every other condition of FR-057 allow it.
+- The work order is computed from the saved report each time. The charter copy
+  does not change.
+- To prove a fix, the factory restores every changed file that is not a test in a
+  separate copy, runs setup and the checks, and expects a failure.
+
+An older btrain cannot read a run history that has a `fix-added` event. Install
+the Slack dashboard again before a run that permits fixes.
+
 ### Report and outside check
 
 `report.md` lists, in order: factory health, features ready for a decision,

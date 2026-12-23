@@ -5,6 +5,7 @@
 
 import { pathsOverlap } from "./charter.mjs"
 import { FAILURES, hasPlace } from "./ledger.mjs"
+import { fixProblem } from "./problems.mjs"
 import { chooseReviewer, isAvailable, providerOfAgent } from "./providers.mjs"
 
 const MINUTE = 60_000
@@ -103,6 +104,13 @@ function nextDebt({ state, configs, record, skip, now }) {
   return null
 }
 
+/** FR-057: the next found problem that the charter lets the factory fix, or null. */
+function nextFix({ state, ownerLocks, skip }) {
+  const problem = state.problems.find((entry) => !fixProblem(state, entry) && !skip.has(entry.feature) &&
+    ownerLocks[entry.repo]?.every((lock) => lock !== "" && !entry.files.some((file) => pathsOverlap(file, lock))))
+  return problem ? { type: "fix-added", feature: problem.feature, problem: problem.id } : null
+}
+
 /** The first commit for a queued feature, or the reason that it must wait. */
 function firstHead(feature, state, heads) {
   if (!feature.dependsOn.length) return { head: heads[feature.repo] }
@@ -163,5 +171,5 @@ export function nextStep({ state, configs, record, heads, ownerLocks, results, c
     const job = `${feature.id}-s${feature.slice}-${kind}-${attempt}-${head.slice(0, 12)}`
     return { event: { type: "job-planned", job, kind, feature: feature.id, slice: feature.slice, attempt, head, ...extra }, waits }
   }
-  return { event: nextDebt({ state, configs, record, skip, now }), waits }
+  return { event: nextFix({ state, ownerLocks, skip }) ?? nextDebt({ state, configs, record, skip, now }), waits }
 }

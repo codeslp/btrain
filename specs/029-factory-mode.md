@@ -4,7 +4,7 @@
 
 **Feature Branch**: `claude/029-factory-mode-spec`
 **Created**: 2026-12-22
-**Status**: Approved on 2026-12-22. In progress. FR-039 to FR-041 were added the same day at the owner's request. User Story 8 and FR-046 to FR-053 were added on 2026-12-23 at the owner's request.
+**Status**: Approved on 2026-12-22. In progress. FR-039 to FR-041 were added the same day at the owner's request. User Story 8 and FR-046 to FR-053 were added on 2026-12-23 at the owner's request. User Story 9 and FR-054 to FR-059 were added the same day at the owner's request.
 **Input**: Owner request, paraphrased: add a mode that moves queued work forward for several days, with btrain verification and no owner involvement. Base the design on what stopped work in recent sessions.
 
 ## User Scenarios & Testing *(mandatory)*
@@ -155,6 +155,24 @@ Before a run, the owner asks the factory to look at recent work. It reads the re
 
 ---
 
+### User Story 9 - Keep the problems that a run finds (Priority: P2)
+
+While they work, builders and reviewers notice problems in existing code that are not part of their slice. The owner wants to know about them, choose which ones to plan, and let a run fix a small number of serious ones.
+
+**Why this priority**: Without this story, a real problem that an agent noticed is lost when its session ends. If every problem started work, a run could spend its time on rare cases in place of the plan.
+
+**Independent Test**: Let a builder report a serious problem outside its slice. Confirm that the owner is told, that nothing starts while planned work can continue, and that a permitted fix is refused until a test fails without it.
+
+**Acceptance Scenarios**:
+
+1. **Given** a problem that a builder and a reviewer both report, **when** the owner reads the page, **then** it is listed once with its evidence, severity and suggested fix.
+2. **Given** a charter without fixes for found problems, **when** a serious problem is reported, **then** the owner is told and no work starts.
+3. **Given** a charter that allows one fix in each project, **when** all planned work in the project is finished or waits for the owner, **then** one serious problem is fixed and the result waits for the owner.
+4. **Given** a fix whose tests also pass without it, **when** the factory checks it, **then** it does not go to review.
+5. **Given** a problem that was not fixed, **when** the owner runs the next intake, **then** the problem is listed.
+
+---
+
 ### Edge Cases
 
 - **A session's folder no longer exists**: the session is listed without a project and the report says so.
@@ -251,6 +269,15 @@ Before a run, the owner asks the factory to look at recent work. It reads the re
 - **FR-052**: The owner MUST be asked all open questions at once, and each one MUST have a recommendation. A question that does not change the plan MUST NOT be asked. The report MUST name earlier statements by the owner that conflict with the plan, scheduled jobs that touch the same projects, and steps that cost money.
 - **FR-053**: A run MUST continue existing work only on a copy. The original session, branch and lane stay as they are, and the charter MUST name the lane so that nobody does the work twice.
 
+#### Found problems
+
+- **FR-054**: Builders and reviewers MUST be able to report real problems in existing code outside their slice, with evidence, severity, a suggested fix and the files. They MUST NOT fix them or search for them. A report MUST be saved together with the result of its job.
+- **FR-055**: The same problem MUST be listed once for each project. Agents MUST be told which problems are known and which work is planned, so that they do not report it again.
+- **FR-056**: The page MUST list every found problem and why it is not being fixed. When Slack is on, a serious problem MUST mention the owner.
+- **FR-057**: A run MAY fix a found problem only when the charter gives a number of fixes for each project, zero by default. The problem MUST be serious. No planned feature in the project may still be able to move without the owner. The files MUST NOT be protected, used by another feature or held by the owner. Each fix MUST be recorded as a use of a charter permission.
+- **FR-058**: Before a fix goes to review, the factory MUST show that the project's checks pass with it and fail without it. All other rules for features apply, and the owner decides on the result.
+- **FR-059**: The intake MUST list the problems of the last run that were not fixed. A report is evidence and MUST NOT count as permission.
+
 ### Key Entities
 
 - **Charter**: The owner's confirmed permissions for one run: projects, allowed actions, limits, queue and end date.
@@ -261,6 +288,7 @@ Before a run, the owner asks the factory to look at recent work. It reads the re
 - **Provider availability**: Whether a model provider can be used, the evidence for that and when to test it again.
 - **Review debt**: A same-lab approval that another lab has not yet checked.
 - **Reservation**: The files held for a feature until the owner decides on it.
+- **Found problem**: A problem outside the current work, with its evidence, severity, files and the fix that handles it, if any.
 - **Intake report**: The state of recent work before a run, by group, with the facts, the open questions and the proposed charter.
 
 ## Success Criteria *(mandatory)*
@@ -277,6 +305,7 @@ Before a run, the owner asks the factory to look at recent work. It reads the re
 - **SC-008**: On return, the owner can identify every feature that needs a decision within five minutes by reading one page.
 - **SC-009**: The owner's accepted, changed and rejected counts are recorded for every run. The slice limit does not rise until at least half of one run's features are accepted without changes.
 - **SC-010**: In a trial with at least five active projects, the owner can approve or correct the plan from one report and one round of questions.
+- **SC-011**: Zero found problems start work outside the number, severity and order that the charter allows.
 
 ## Assumptions
 
@@ -299,6 +328,6 @@ Before a run, the owner asks the factory to look at recent work. It reads the re
 ### Out of Scope
 
 - Merging, deploying or accepting work for the owner
-- Choosing or writing new features during a run
+- Choosing or writing new features during a run, except the limited fixes in FR-057
 - Running on several computers or on hosted agents
 - Changing review rules outside a chartered run

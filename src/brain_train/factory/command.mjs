@@ -139,7 +139,7 @@ export async function runFactoryCommand(command, options, { env = process.env } 
       if (!(days > 0 && days <= 30)) throw new Error("Use --days with a number from 1 to 30.")
       const charter = options.charter === undefined ? null : readCharter((await readCharterFile(options)).body, { startedAt: Date.now() })
       const self = env.CLAUDE_CODE_SESSION_ID || env.CODEX_THREAD_ID || ""
-      const report = await collectIntake({ home: env.HOME || os.homedir(), days, charter, offline: Boolean(options.offline), self })
+      const report = await collectIntake({ root, home: env.HOME || os.homedir(), days, charter, offline: Boolean(options.offline), self })
       return say(options.json ? JSON.stringify(report, null, 2) : renderIntake(report))
     }
     case "dashboard": return say(await runDashboard(root, options, { env }))

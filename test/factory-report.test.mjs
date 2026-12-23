@@ -7,7 +7,7 @@ const HEAD = (n) => String(n).repeat(40)
 const feature = (id, state, extra = {}) => ({ id, state, repo: "app", goal: `Goal ${id}`, slice: 1, slices: 2, job: null, decision: null, parked: null, branch: `factory/${id}`, folder: `/f/${id}`, ...extra })
 const status = (extra = {}) => ({
   run: "r1", status: "running", reason: "", expires: "2026-01-16T12:00:00Z", lastActivity: "2026-01-10T12:00:00Z", silent: false, blocked: "", errors: [], waits: {}, running: [], gaps: [],
-  ticks: 1, explained: 1, notices: [], combined: [], features: [], debt: [], findings: [], refused: [], ...extra,
+  ticks: 1, explained: 1, notices: [], combined: [], features: [], debt: [], findings: [], refused: [], problems: [], ...extra,
 })
 const render = (extra) => renderReport(status(extra), "/f/runs/r1")
 

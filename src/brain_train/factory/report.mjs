@@ -10,6 +10,7 @@ import { clonePaths, featureBranch, git } from "./clone.mjs"
 import { readCombined } from "./combined.mjs"
 import { readJobFile } from "./job.mjs"
 import { readLedger } from "./ledger.mjs"
+import { fixProblem, specOf } from "./problems.mjs"
 import { availabilityNotice, readProviders } from "./providers.mjs"
 
 const MINUTE = 60_000
@@ -28,7 +29,7 @@ export const pullRequestPath = (runDir, feature) => path.join(runDir, "features"
 /** Save the title, description, checks and reviews of a finished feature. */
 export async function writePullRequest(runDir, { state, charter, feature: id }) {
   const feature = state.features[id]
-  const spec = charter.features.find((entry) => entry.id === id)
+  const spec = specOf(charter, state, id)
   const { features } = clonePaths(runDir, feature.repo)
   const jobs = Object.values(state.jobs).filter((job) => job.feature === id && job.endedAt)
   const results = new Map(await Promise.all(jobs.map(async (job) => [job.job, await readJobFile(runDir, job.job, "result.json")])))
@@ -85,13 +86,19 @@ export async function readTicks(runDir) {
   return text.split("\n").filter(Boolean).flatMap((line) => { try { return [JSON.parse(line)] } catch { return [] } })
 }
 
+/** Serious ones first. What happens next is the factory's own text. */
+export function problemLines(problems) {
+  return problems.toSorted((left, right) => (left.severity === right.severity ? 0 : left.severity === "serious" ? -1 : 1)).map((entry) =>
+    `**${entry.id}, ${entry.severity}** in ${entry.repo}: ${one(entry.title)}. Evidence: ${one(entry.evidence)}${entry.suggestion ? ` Suggested fix: ${one(entry.suggestion)}` : ""}${entry.files.length ? ` Files: ${entry.files.map(one).join(", ")}.` : ""} ${entry.fix ? `Fixed in ${entry.fix}, which you decide on.` : `Not fixed. ${entry.wait || "The factory fixes it next"}.`}`)
+}
+
 /** Everything the page shows, as plain data. */
 export async function readStatus(root, runDir, { now }) {
   const state = await readLedger(runDir)
   const ticks = await readTicks(runDir)
   const last = ticks.at(-1)
   const { charter } = await readConfirmedCharter(runDir, { digest: state.digest, startedAt: Date.parse(state.startedAt), now }).catch(() => ({ charter: null }))
-  const goals = Object.fromEntries((charter?.features ?? []).map((feature) => [feature.id, feature.goal]))
+  const goals = charter ? Object.fromEntries(Object.keys(state.features).map((id) => [id, specOf(charter, state, id).goal])) : {}
   const gaps = ticks.slice(1).map((tick, index) => ({ from: ticks[index].at, to: tick.at })).filter(({ from, to }) => Date.parse(to) - Date.parse(from) > SILENT_MS)
   // SC-002: a pass must find work running, or say why there is none.
   const explained = ticks.filter((tick) => tick.running.length || tick.blocked || Object.keys(tick.waits).length || tick.done || tick.status !== "running").length
@@ -109,6 +116,7 @@ export async function readStatus(root, runDir, { now }) {
     running: Object.values(state.jobs).filter((job) => !job.endedAt), gaps, ticks: ticks.length, explained, notices: [...new Set(notices)], combined,
     features: Object.values(state.features).map((feature) => ({ ...feature, goal: goals[feature.id] ?? "", branch: featureBranch(runDir, feature.id), folder: path.join(clonePaths(runDir, feature.repo).features, feature.id) })),
     debt: state.debt.filter((entry) => !entry.paidBy), findings: state.debt.filter((entry) => entry.paidBy && entry.decision !== "approved" && !entry.handled), refused: state.refused,
+    problems: state.problems.map((entry) => ({ ...entry, wait: fixProblem(state, entry) })),
   }
 }
 
@@ -133,6 +141,7 @@ export function renderReport(status, runDir) {
     `## Model providers\n${bullets(status.notices, "All available.")}`,
     status.combined.length ? `## Finished features together\n${bullets(status.combined.map(({ repo, features: ids, conflicts, passed }) =>
       !conflicts ? `${repo}: the check of ${ids.join(", ")} did not finish` : `${repo}: ${conflicts.length ? conflicts.map(({ feature, files }) => `${feature} conflicts in ${files.join(", ")}`).join("; ") : `${ids.join(", ")} combine without conflicts`}. Checks ${passed === null ? "could not run" : passed ? "pass" : "fail"}.`))}` : "",
+    status.problems.length ? `## Problems found along the way\n${bullets(problemLines(status.problems))}` : "",
     `## Refused commands\n${bullets([...new Set(status.refused.map((entry) => `${entry.feature}: \`${flat(entry.action).replaceAll("`", "'")}\``))], "None.")}`,
     `## In progress\n${bullets(inState("queued", "building", "checking", "reviewing", "fixing", "finishing").map((feature) => {
       const job = status.running.find((entry) => entry.job === feature.job)

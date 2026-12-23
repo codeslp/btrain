@@ -16,6 +16,7 @@ import { runnerExecutable } from "../review/runner-table.mjs"
 import { classifyRun } from "./classify.mjs"
 import { clonePaths, discardClone, featureBranch, git, openWorktree, prepareClone, saveUncommitted, setAside, setUnavailable, statusOf } from "./clone.mjs"
 import { factoryRootOf, failed, jobDir, providerReports, readJobFile, readTail, workerEnv } from "./job.mjs"
+import { knownWork, SERIOUS, splitProblems } from "./problems.mjs"
 import { processIdentity, runCommand, stopGroup } from "./process.mjs"
 
 const exec = promisify(execFile)
@@ -102,13 +103,12 @@ function verdictOn(events, { head, reviewers, since }) {
   if (!attempt || attempt.head !== head || !reviewers.includes(attempt.reviewer)) return null
   if (!(Date.parse(attempt.endedAt) >= Date.parse(since))) return null
   const event = events.findLast((entry) => entry.type === attempt.verdict)
-  return {
-    reviewer: attempt.reviewer, tier: attempt.tier, decision: DECISIONS[attempt.verdict], reason: attempt.reason, summary: String(event?.details?.summary ?? ""),
-  }
+  const { text: summary, problems } = splitProblems(event?.details?.summary)
+  return { reviewer: attempt.reviewer, tier: attempt.tier, decision: DECISIONS[attempt.verdict], reason: attempt.reason, summary, problems }
 }
 
 /** Facts for the reviewer. The hidden scenarios are never part of them (FR-020). */
-async function describeSlice({ runDir, ledger, job, feature, state, tree }) {
+async function describeSlice({ runDir, charter, ledger, job, feature, state, tree }) {
   const jobs = Object.values(ledger.jobs).filter((entry) => entry.feature === feature.id && entry.slice === job.slice)
   const base = jobs[0].head
   const only = jobs.find((entry) => entry.kind === "check" && entry.head === job.head && entry.outcome === "completed")
@@ -124,6 +124,7 @@ async function describeSlice({ runDir, ledger, job, feature, state, tree }) {
   // `btrain handoff` prints this part to the reviewer. The rest is in the lane file.
   const direction = state.answer ? [line("The owner's direction, which wins over the slice", state.answer)] : []
   const packet = [...results, ...direction, ...feature.acceptance.map((item) => line("The whole feature", item))].flatMap((item) => ["--acceptance", item])
+  const known = knownWork(ledger, charter, feature)
   return {
     claim: [
       ...feature.files.flatMap((file) => ["--files", file]), "--objective", line("Goal", feature.goal), "--deliverable", line("Slice", slice),
@@ -139,6 +140,9 @@ async function describeSlice({ runDir, ledger, job, feature, state, tree }) {
       "--gap", line("The builder reports", report.gaps || "none"),
       "--why", line("Slice", `${job.slice} of ${feature.slices.length}. ${slice}`),
       "--review-ask", "Review this slice only. Later slices finish the feature. Check that the tests prove the change, and look for needless complexity",
+      ...(feature.report ? ["--review-ask", line("The problem that this must fix, as reported. Check that it is real and that the new test shows it", feature.report)] : []),
+      "--review-ask", `A real problem in existing code outside this slice does not change your verdict. Add it at the end of your summary as: FOUND[serious] the problem | your evidence | the smallest fix | files to change with the test file, separated by commas. Use FOUND[minor] unless ${SERIOUS}. Do not search for problems`,
+      ...(known.length ? ["--review-ask", line("Known or planned already, so do not add these", known.join("; "))] : []),
       ...(report.review_questions ? ["--review-ask", line("The builder asks", report.review_questions)] : []),
     ],
   }
@@ -177,8 +181,8 @@ export async function runReview(context) {
   const task = `Factory ${path.basename(runDir)} ${feature.id} slice ${job.slice}`
   const findLanes = async () => (await checkHandoff(tree, {})).lanes.filter((lane) => lane.task === task)
   const readVerdict = async (lane, since) => verdictOn(await readWorkflowEvents(tree, config, lane), { head: job.head, reviewers: repo.reviewers, since })
-  const accept = (lane, { reviewer, tier, decision, reason, summary }, extra) => ({
-    event: { type: "verdict-recorded", job: job.job, feature: feature.id, head: job.head, reviewer, tier, lane, decision, ...extra }, reason, summary,
+  const accept = (lane, { reviewer, tier, decision, reason, summary, problems }, extra) => ({
+    event: { type: "verdict-recorded", job: job.job, feature: feature.id, head: job.head, reviewer, tier, lane, decision, ...(problems.length ? { problems } : {}), ...extra }, reason, summary,
     feedback: decision === "approved" ? "" : `${reviewer} asked for these changes:\n\n${summary}`,
   })
 
@@ -264,8 +268,8 @@ export async function runDebtReview(context) {
     await git(own, ["fetch", "--quiet", "--no-tags", main, job.head])
     const result = await runReview({ ...context, feature: { ...feature, repo: name } })
     if (result.event.type !== "verdict-recorded") return result
-    const { head, reviewer, tier, decision } = result.event
-    return { ...result, event: { type: "debt-paid", job: job.job, feature: feature.id, head, reviewer, tier, decision, finding: decision === "approved" ? "" : result.summary } }
+    const { head, reviewer, tier, decision, problems } = result.event
+    return { ...result, event: { type: "debt-paid", job: job.job, feature: feature.id, head, reviewer, tier, decision, finding: decision === "approved" ? "" : result.summary, ...(problems ? { problems } : {}) } }
   } finally {
     await discardClone(runDir, name)
   }

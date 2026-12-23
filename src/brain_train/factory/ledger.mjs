@@ -9,6 +9,7 @@ import fs from "node:fs/promises"
 import path from "node:path"
 import { withFileLock } from "../core.mjs"
 import { grantedPermissions } from "./charter.mjs"
+import { fixProblem, fixSpec, recordProblems } from "./problems.mjs"
 
 /** Every reason a job can fail. `free` ones wait without using a retry (FR-024). */
 export const FAILURES = Object.freeze({
@@ -74,16 +75,16 @@ function planDebt(state, event, feature) {
   state.jobs[job] = { job, kind, feature: feature.id, slice: debt.slice, attempt, head, plannedAt: event.at, reviewer, tier, unavailable }
 }
 
+const newFeature = (feature) => ({
+  ...feature, state: "queued", slice: 1, approvedInBatch: 0, fixRounds: 0, retries: 0, head: null, base: null, job: null, recheck: false, lastFailure: null, hidden: null, hiddenFails: 0, repair: "", otherLab: false, interrupted: 0, parked: null, answer: "",
+})
+
 const APPLY = {
   "run-started"(state, event) {
     need(state.status === "new", "The run already started.")
     const { digest, startedAt, permissions, limits } = event
     Object.assign(state, { status: "running", digest, startedAt, permissions, limits })
-    for (const feature of event.features) {
-      state.features[feature.id] = {
-        ...feature, state: "queued", slice: 1, approvedInBatch: 0, fixRounds: 0, retries: 0, head: null, base: null, job: null, recheck: false, lastFailure: null, hidden: null, hiddenFails: 0, repair: "", otherLab: false, interrupted: 0, parked: null, answer: "",
-      }
-    }
+    for (const feature of event.features) state.features[feature.id] = newFeature(feature)
   },
   "run-paused"(state, event) {
     need(state.status === "running", `The run is ${state.status}.`)
@@ -278,6 +279,20 @@ const APPLY = {
     feature.answer = [feature.answer, event.note.trim()].filter(Boolean).join("\n\n")
   },
 
+  // FR-057: the charter lets the factory fix a few serious problems that it found.
+  "fix-added"(state, event, feature) {
+    need(state.status === "running", `The run is ${state.status}.`)
+    const problem = state.problems.find(({ id }) => id === event.problem)
+    need(problem && problem.feature === feature.id, `Unknown problem "${event.problem}".`)
+    const reason = fixProblem(state, problem)
+    need(!reason, `${problem.id} cannot be fixed now. ${reason}.`)
+    const { id, repo, files, slices } = fixSpec(problem)
+    need(!Object.hasOwn(state.features, id), `Feature ${id} already exists.`)
+    state.features[id] = newFeature({ id, repo, files, slices: slices.length, builder: feature.builder, dependsOn: [], hasHidden: false, problem: problem.id })
+    problem.fix = id
+    state.permissionsUsed.push({ action: "found-fix", charterKey: "limits.found_fixes", digest: state.digest, feature: id, at: event.at })
+  },
+
   "permission-used"(state, event) {
     need(event.digest === state.digest && state.permissions.includes(event.charterKey), `The charter does not grant "${event.charterKey}".`)
     const { action, charterKey, feature, at } = event
@@ -298,11 +313,13 @@ function applyEvent(state, event) {
     feature = state.features[event.feature]
   }
   APPLY[event.type](state, event, feature)
+  // In the same event as the job's result, so a crash cannot lose them.
+  if (event.problems) recordProblems(state, { feature: feature?.id ?? state.jobs[event.job].feature, job: event.job, seq: event.seq, at: event.at, list: event.problems })
   state.seq = event.seq
 }
 
 export function foldEvents(events) {
-  const state = { seq: 0, status: "new", reason: "", permissions: [], limits: {}, features: {}, jobs: {}, debt: [], permissionsUsed: [], refused: [] }
+  const state = { seq: 0, status: "new", reason: "", permissions: [], limits: {}, features: {}, jobs: {}, debt: [], problems: [], permissionsUsed: [], refused: [] }
   events.forEach((event, index) => {
     try {
       need(event?.seq === index + 1, "The event is out of order.")

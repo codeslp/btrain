@@ -45,6 +45,8 @@ and changes nothing. Leave out `--charter` if you do not have one yet.
 With a charter, it also names planned features that need a file which a lane has
 reserved. Use `--offline` to skip GitHub and `--json` for all fields.
 
+It also lists problems that the last run found and nobody fixed.
+
 To plan a run with an agent, ask it to use the `factory-intake` skill. It reads
 this report and the sessions behind it, asks you all its questions at once and
 drafts the charter. Work that is not committed cannot go into a run.
@@ -100,6 +102,7 @@ workers = 2
 check_runs = 1
 slices_per_feature = 3   # Then the feature waits for you
 fix_rounds = 2
+found_fixes = 0          # Fixes for serious problems the run finds, in each project
 
 [repos.app]
 path = "/absolute/path/to/app"
@@ -162,6 +165,28 @@ out. Its work waits without using an attempt. The factory checks it at least
 once an hour with one small request. While other labs are out, the builder's lab
 reviews if the charter allows it. Another lab reviews that work when it returns.
 btrain tells agents who is out and who is back.
+
+### Problems found along the way
+
+A builder or reviewer can notice a real problem in existing code outside its own
+slice. It reports the problem with its evidence and does not fix it. The run page
+lists each problem once, with the serious ones first. Slack mentions you when one
+is serious. The next `btrain factory intake` lists the problems that are not
+fixed, so that you can plan them.
+
+With `found_fixes = 2`, the factory also fixes up to two of them in each project.
+All of these must be true:
+
+- The problem is serious: it loses or damages data, exposes private data, breaks
+  security or gives people wrong results.
+- No planned feature in that project can still move without you.
+- The report names a source file and a test file. No planned feature and no
+  session of yours holds them.
+
+The factory runs the checks a second time without the fix. They must then fail,
+or the fix does not go to review. The fix waits for your decision like any other
+feature. The agent that reports a problem also chooses its severity, so read the
+evidence.
 
 ## When you return
 

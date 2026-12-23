@@ -17,7 +17,7 @@ const SLACK_CHANNEL = /^[CG][A-Z0-9]{6,20}$/
 const BRANCH = /^(?!.*(?:\.\.|\/\/|@\{))[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$/
 const TIMESTAMP = /^(\d{4}-\d\d-\d\d)T\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)$/
 
-const LIMITS = { workers: [2, 1, 4], check_runs: [1, 1, 2], slices_per_feature: [3, 1, 10], fix_rounds: [2, 1, 5] }
+const LIMITS = { workers: [2, 1, 4], check_runs: [1, 1, 2], slices_per_feature: [3, 1, 10], fix_rounds: [2, 1, 5], found_fixes: [0, 0, 5] }
 const TOP_KEYS = ["version", "expires", "confirmed_by", "allow", "limits", "slack", "repos", "features"]
 const REPO_KEYS = ["path", "base", "builder", "reviewers", "push", "draft_pr", "setup", "checks", "commands"]
 const FEATURE_KEYS = ["id", "repo", "goal", "files", "exclude", "acceptance", "slices", "depends_on", "hidden"]
@@ -47,6 +47,7 @@ const INTERPRETERS = [
 ]
 const RELEASE_WORD = /(?:^|[:_./-])(?:deploy|publish|release|push|merge)(?:$|[:_./-])/i
 const TEST_PATH = /(?:^|\/)(?:tests?|spec|__tests__)\/|\.(?:test|spec)\./
+export const isTestPath = (file) => TEST_PATH.test(file)
 const BUILD_MODE = /^(?:-c|--config|--configuration|--profile)$/
 
 export class CharterError extends Error {
@@ -310,6 +311,7 @@ export function describeCharter(charter) {
     `Ends: ${charter.expires}`,
     `Same-lab review when every other lab is out: ${yes(charter.allow.same_lab_review)}`,
     `Limits: ${charter.limits.workers} workers, ${charter.limits.slices_per_feature} slices before a pause, ${charter.limits.fix_rounds} fix rounds`,
+    `Serious problems that the run finds: ${charter.limits.found_fixes ? `it may fix up to ${charter.limits.found_fixes} in each project, after the planned work there` : "it only reports them"}`,
     "Never: merge, push to a base branch, deploy, spend money, change permissions or credentials, skip checks, message anyone else",
     `Updates and your replies in Slack: ${charter.slack ? [`channel ${charter.slack.channel}`, ...Object.entries(charter.slack.channels).map(([name, id]) => `${name} in ${id}`)].join(", ") : "off"}`,
   ]

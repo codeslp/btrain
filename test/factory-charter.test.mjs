@@ -94,7 +94,7 @@ describe("charter rules", () => {
   it("fills safe defaults", () => {
     const value = read()
     assert.equal(value.allow.same_lab_review, false)
-    assert.deepEqual(value.limits, { workers: 2, check_runs: 1, slices_per_feature: 3, fix_rounds: 2 })
+    assert.deepEqual(value.limits, { workers: 2, check_runs: 1, slices_per_feature: 3, fix_rounds: 2, found_fixes: 0 })
     assert.equal(value.repos.example.push, false)
     assert.equal(value.repos.example.draft_pr, false)
     assert.deepEqual(value.features[0].depends_on, [])

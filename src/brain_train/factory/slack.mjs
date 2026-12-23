@@ -94,7 +94,7 @@ export function onlyRepos(status, repos) {
   const features = status.features.filter((feature) => repos.includes(feature.repo))
   const mine = (entries) => entries.filter((entry) => features.some(({ id }) => id === entry.feature))
   return {
-    ...status, features, running: mine(status.running), debt: mine(status.debt), findings: mine(status.findings), refused: mine(status.refused),
+    ...status, features, running: mine(status.running), debt: mine(status.debt), findings: mine(status.findings), refused: mine(status.refused), problems: status.problems.filter(({ repo }) => repos.includes(repo)),
     waits: Object.fromEntries(Object.entries(status.waits).filter(([id]) => features.some((feature) => feature.id === id))),
     combined: status.combined.filter(({ repo }) => repos.includes(repo)),
     // An error can name a project or a job of another channel.
@@ -131,6 +131,14 @@ export function statusReply(status) {
 
 /** What one ledger event tells the owner, or null. `loud` mentions the owner. */
 export function eventMessage(event, status) {
+  const news = eventNews(event, status)
+  const found = (status.problems ?? []).filter(({ seq }) => seq === event.seq)
+  if (!found.length) return news
+  const lines = found.map((entry) => `*Found ${say(entry.id)}, ${entry.severity}:* ${say(entry.title, 200)}. ${say(entry.evidence, 500)}`)
+  return { loud: Boolean(news?.loud) || found.some(({ severity }) => severity === "serious"), text: [news?.text, ...lines, "This is outside the current work. The run report has the details."].filter(Boolean).join("\n") }
+}
+
+function eventNews(event, status) {
   const feature = status.features.find((entry) => entry.id === event.feature)
   const name = feature ? `*${say(feature.id)}*` : ""
   switch (event.type) {
@@ -146,6 +154,10 @@ export function eventMessage(event, status) {
       : { text: `${name}: ${say(event.reviewer)} approved a slice${event.tier === "same-lab" ? " (same lab, another lab checks it later)" : ""}.` }
     case "debt-paid": return event.decision === "approved" ? null
       : { loud: true, text: `${say(event.reviewer)} found a problem in approved work on ${name}: ${say(event.finding, 1500)}` }
+    case "fix-added": {
+      const problem = status.problems.find(({ id }) => id === event.problem)
+      return { text: `The planned work here is done, so the factory now fixes ${say(problem.id)} as *${say(problem.fix)}*: ${say(problem.title, 200)}. It waits for you at the end.` }
+    }
     case "run-paused": return { loud: true, text: `The run is paused. ${say(event.reason)}` }
     case "run-resumed": return { text: "The run continues." }
     case "run-ended": return { loud: true, text: `The run ended. ${say(event.reason)} Finished work is kept.` }

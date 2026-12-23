@@ -132,3 +132,14 @@ separate files that can run together. `[US#]` names the user story in the spec.
 - [X] T083 [US8] Document the step in `docs/factory-mode.md`
 - [X] T084 [US8] Run the intake on at least five real projects and compare it with a manual one
 - [ ] T085 [US8] Regenerate `src/brain_train/bundled-skill-hashes.json` with `node scripts/generate-skill-manifest.mjs` when no other lane holds it
+
+## J · Found problems
+
+- [X] T086 [P] [US9] Test reports, duplicates, limits, order and the proof in `test/factory-problems.test.mjs`
+- [X] T087 [US9] Read, clean and list reported problems in `src/brain_train/factory/problems.mjs`
+- [X] T088 [US9] Save them with the job's result in `src/brain_train/factory/ledger.mjs`
+- [X] T089 [US9] Ask builders and reviewers for them in `src/brain_train/factory/worker.mjs` and `src/brain_train/factory/review.mjs`
+- [X] T090 [US9] Show them in `src/brain_train/factory/report.mjs`, `src/brain_train/factory/slack.mjs` and `src/brain_train/factory/intake.mjs`
+- [X] T091 [US9] Permit limited fixes in `src/brain_train/factory/charter.mjs` and `src/brain_train/factory/reconcile.mjs`
+- [X] T092 [US9] Prove each fix with the checks in `src/brain_train/factory/worker.mjs`
+- [X] T093 [US9] Document it in `docs/factory-mode.md`
