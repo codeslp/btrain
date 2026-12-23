@@ -79,7 +79,7 @@ describe("found problems", { concurrency: 4 }, () => {
     const run = history([problem()])
     const fate = (state) => problemFate(state, state.problems[0])
     assert.equal(fate(run.fold()), "Not fixed. The planned work comes first.")
-    assert.equal(fate(run.add(...approve)), "Not fixed. The factory fixes it next.")
+    assert.equal(fate(run.add(...approve)), "Not fixed. The factory fixes it next, unless a session of yours holds its files.")
     assert.equal(fate({ ...run.fold(), status: "ended" }), "Not fixed. The run ended first.")
     const state = run.add({ type: "fix-added", feature: "one", problem: "p1" })
     const at = (now, status = "running") => fate({ ...state, status, features: { ...state.features, [state.problems[0].fix]: { state: now } } })
@@ -113,7 +113,9 @@ describe("found problems", { concurrency: 4 }, () => {
     const step = (world = {}) => nextStep({ state: run.fold(), configs: { app: { agents: { active: ["claude", "claude-reviewer"], runners: { claude: "claude -p", "claude-reviewer": "claude -p" } } } }, record: { providers: {} }, heads: { app: A }, ownerLocks: { app: [] }, results: {}, now: NOW, ...world }).event
     assert.deepEqual(step(), { type: "fix-added", feature: "one", problem: "p1" })
     assert.deepEqual(step({ ownerLocks: { app: ["lib/grade.mjs"] } }), { type: "fix-added", feature: "one", problem: "p2" }, "the owner's files stay free")
-    assert.equal(run.fold().debt.length, 1, "a review by another lab also waits, and the fix goes first")
+    const configs = { app: { agents: { active: ["claude", "codex-reviewer"], runners: { claude: "claude -p", "codex-reviewer": "codex -m x" } } } }
+    assert.deepEqual(step({ configs }), { type: "fix-added", feature: "one", problem: "p1" }, "a fix goes before a later review")
+    assert.equal(step({ configs, ownerLocks: { app: null } }).kind, "debt", "that review can start")
     for (const ownerLocks of [{ app: null }, { app: [""] }]) assert.equal(step({ ownerLocks }), null)
     assert.throws(() => run.add({ type: "fix-added", feature: "one", problem: "p9" }), /Unknown problem/)
   })
@@ -123,6 +125,7 @@ describe("found problems", { concurrency: 4 }, () => {
     assert.ok(jobLimit("check", repo, { proof: true }) > 1.9 * jobLimit("check", repo) - 60 * 60_000)
     assert.equal(jobLimit("build", repo, { proof: true }), jobLimit("build", repo))
     assert.deepEqual(fixSpec(problem({ id: "p1", files: ["lib/check.mjs", "test/a.test.mjs"] }), repo).exclude, ["lib/check.mjs"])
+    for (const checks of [["npm", "test"], ["npx", "eslint", "lib"], ["make", "test"]]) assert.deepEqual(fixSpec(problem({ id: "p1" }), { checks: [checks] }).exclude, [], checks.join(" "))
   })
 
   it("counts a fix against the limit and records the permission", () => {

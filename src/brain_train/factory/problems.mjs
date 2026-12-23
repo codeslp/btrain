@@ -96,7 +96,7 @@ export function problemFate(state, problem) {
   const ended = state.status === "ended"
   if (!problem.fix) {
     const reason = fixProblem(state, problem)
-    return `Not fixed. ${reason && !(ended && reason === PLAN_FIRST) ? reason : ended ? "The run ended first" : "The factory fixes it next"}.`
+    return `Not fixed. ${reason && !(ended && reason === PLAN_FIRST) ? reason : ended ? "The run ended first" : "The factory fixes it next, unless a session of yours holds its files"}.`
   }
   const now = state.features[problem.fix].state
   if (now === "ready") return `A fix is ready in ${problem.fix}. You decide on it.`
@@ -110,7 +110,8 @@ const fixId = ({ id, title }) => `fix-${id}-${title.toLowerCase().replace(/[^a-z
 
 /** The work order for one fix, in the form of a charter's feature. `repo` is the charter's project. */
 export function fixSpec(problem, repo) {
-  const programs = (repo?.checks ?? []).flat().map(cleanPath).filter((file) => file && !isTestPath(file) && problem.files.some((mine) => pathsOverlap(mine, file)))
+  // Only a whole path counts. The word "test" in `npm test` is not the folder.
+  const programs = (repo?.checks ?? []).flat().map(cleanPath).filter((file) => problem.files.includes(file) && !isTestPath(file))
   return {
     id: fixId(problem), repo: problem.repo, goal: `Fix a problem that was found during the run: ${problem.title}`, files: problem.files, exclude: [...new Set(programs)], depends_on: [],
     acceptance: ["A new or changed test fails without the fix and passes with it", "The reported problem no longer happens", "No other behavior changes"],

@@ -101,8 +101,11 @@ describe("the Slack link of a run", () => {
   })
 
   it("keeps the details of a project out of other channels", async (t) => {
-    const { slack, asked, cycle, park, type, thread } = await linked(t)
-    await cycle(); await park("secret-plan"); await cycle()
+    const { runDir, slack, asked, cycle, park, type, thread } = await linked(t)
+    await cycle()
+    await appendEvent(runDir, { type: "job-planned", job: "b", kind: "build", feature: "secret-plan", slice: 1, attempt: 1, head: "a".repeat(40) })
+    await appendEvent(runDir, { type: "job-ended", job: "b", outcome: "completed", head: "b".repeat(40), problems: [{ severity: "serious", title: "Private goal flaw", evidence: "Read it", files: [] }] })
+    await park("secret-plan"); await cycle()
     for (const place of ["", "app"]) {
       await type("status", { thread: await thread(place) })
       await type("what waits for me?", { thread: await thread(place) })
