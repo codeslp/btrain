@@ -19,7 +19,7 @@ import { probeRunner } from "./probe.mjs"
 import { processIdentity } from "./process.mjs"
 import { chooseReviewer, reportFailure, reportSuccess } from "./providers.mjs"
 import { readHidden } from "./hidden.mjs"
-import { slackProblem } from "./slack.mjs"
+import { channelOf, slackProblem } from "./slack.mjs"
 import { activeRun } from "./tick.mjs"
 import { builderCommand, runChecks } from "./worker.mjs"
 
@@ -219,10 +219,13 @@ export async function runReadiness(root, { text, charterFolder, runtime, env, no
     return found
   })
   if (charter.slack) {
-    await gather("Slack", async () => {
-      const problem = await slackProblem(charter.slack.channel, { env })
-      return problem ? tell("Slack", "fail", problem, "Add the btrain app to the channel, or remove [slack] from the charter.") : tell("Slack", "pass", "The app can read the channel. The first message proves that it can post.")
-    })
+    for (const channel of new Set([charter.slack.channel, ...Object.values(charter.slack.channels)])) {
+      const area = `Slack: ${[...channel === charter.slack.channel ? ["the run"] : [], ...Object.keys(charter.repos).filter((name) => channelOf(charter.slack, name) === channel)].join(", ")}`
+      await gather(area, async () => {
+        const problem = await slackProblem(channel, { env })
+        return problem ? tell(area, "fail", problem, `Add the btrain app to channel ${channel}, or correct [slack] in the charter.`) : tell(area, "pass", "The app can read the channel. The first message proves that it can post.")
+      })
+    }
   }
   const configs = {}
   for (const [name, repo] of Object.entries(charter.repos)) {

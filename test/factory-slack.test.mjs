@@ -13,18 +13,17 @@ import { writeJsonAtomic } from "../src/brain_train/slack/outbox.mjs"
 import { createFakeSlack, fakeSlackProcessEnv, FAKE_BOT_USER_ID } from "./helpers/fake-slack.mjs"
 import { factoryRun } from "./helpers/factory-run.mjs"
 
-const CHANNEL = "C0000FAKE", OWNER = "U0000OWNER", TOKEN = "fake-token"
+const CHANNEL = "C0000FAKE", OTHER = "C1111FAKE", OWNER = "U0000OWNER", TOKEN = "fake-token"
 const features = ["one", "two-b"]
 
 describe("Slack commands", () => {
   it("runs only a whole, exact command", () => {
-    const parse = (text, thread = "one") => parseCommand(text, { features, thread })
-    assert.deepEqual(parse("Accept"), { action: "accept", feature: "one", note: "" })
+    const parse = (text) => parseCommand(text, { features })
+    assert.deepEqual(parse("Accept"), { action: "accept", feature: "", note: "" })
     assert.deepEqual(parse("reject two-b"), { action: "reject", feature: "two-b", note: "" })
-    assert.deepEqual(parse("continue: use\nthe old name"), { action: "continue", feature: "one", note: "use\nthe old name" })
-    assert.deepEqual(parse("note two-b: keep it small"), { action: "note", feature: "two-b", note: "keep it small" })
+    assert.deepEqual(parse("continue one: use\nthe old name"), { action: "continue", feature: "one", note: "use\nthe old name" })
+    assert.deepEqual(parse("note: keep it small"), { action: "note", feature: "", note: "keep it small" })
     assert.deepEqual(parse("`pause`"), { action: "pause" })
-    assert.deepEqual(parse("accept", ""), { action: "accept", missing: true })
     for (const text of ["accept it but rename it", "accept it", "please stop", "stop the music", "pause?", "continue with the plan", "note:", "", "accept other-feature", "don't accept"]) assert.equal(parse(text), null, text)
   })
 
@@ -39,8 +38,26 @@ describe("Slack commands", () => {
   })
 })
 
+const TWO = `[[features]]
+id = "one"
+repo = "app"
+goal = "Add the greeting"
+files = ["src"]
+exclude = []
+acceptance = ["It greets"]
+slices = ["Write it", "Polish it"]
+[[features]]
+id = "secret-plan"
+repo = "other"
+goal = "Private goal"
+files = ["src"]
+exclude = []
+acceptance = ["A"]
+slices = ["S"]`
+const SECOND = '[repos.other]\npath = "/nowhere/other"\nbase = "main"\nbuilder = "claude"\nreviewers = ["codex"]\nchecks = [["true"]]'
+
 async function linked(t, { ask = async () => ({ outcome: "reply", reply: "Hello" }), actions = {} } = {}) {
-  const { runDir, plan } = await factoryRun(t)
+  const { runDir } = await factoryRun(t, { features: TWO, extra: SECOND, hidden: false })
   const root = path.dirname(path.dirname(runDir))
   const run = path.basename(runDir)
   await writeJsonAtomic(path.join(root, "active.json"), { run })
@@ -48,43 +65,72 @@ async function linked(t, { ask = async () => ({ outcome: "reply", reply: "Hello"
   await beat()
   const slack = createFakeSlack({ expectedToken: TOKEN, firstTs: Math.floor(Date.now() / 1000) })
   const asked = []
-  const make = () => createSlackLink(root, runDir, { channel: CHANNEL, token: TOKEN, operator: OWNER, botUserId: FAKE_BOT_USER_ID, env: {}, fetchImpl: slack.fetch, ask: (options) => { asked.push(options.input); return ask(options) }, actions })
+  const make = () => createSlackLink(root, runDir, { slack: { channel: CHANNEL, channels: { other: OTHER } }, token: TOKEN, operator: OWNER, botUserId: FAKE_BOT_USER_ID, env: {}, fetchImpl: slack.fetch, ask: (options) => { asked.push(options.input); return ask(options) }, actions })
   let cycle = make()
   const talks = {}
   let count = 0
-  const type = async (text, { thread, ...extra } = {}) => {
+  const type = async (text, { thread, channel = CHANNEL, ...extra } = {}) => {
     count += 1
     const ts = `${Math.floor(Date.now() / 1000) + 500 + count}.000900`
-    const message = { type: "message", user: OWNER, text, ts, ...(thread ? { thread_ts: thread } : {}), ...extra }
-    const key = thread ?? "top"
-    talks[key] = [...talks[key] ?? [], message]
-    if (thread) slack.replies(CHANNEL, thread, [{ type: "message", ts: thread, user: "U0000BOT", bot_id: "B1", text: "parent" }, ...talks[key]])
-    else slack.history(CHANNEL, talks[key])
+    const key = `${channel} ${thread}`
+    talks[key] = [...talks[key] ?? [], { type: "message", user: OWNER, text, ts, ...(thread ? { thread_ts: thread } : {}), ...extra }]
+    if (thread) slack.replies(channel, thread, [{ type: "message", ts: thread, user: "U0000BOT", bot_id: "B1", text: "parent" }, ...talks[key]])
+    else slack.history(channel, talks[key])
     const before = slack.posts.length
     await cycle()
     return slack.posts.slice(before).map(({ body }) => body)
   }
-  const park = () => appendEvent(runDir, { type: "feature-parked", feature: "one", reason: "question", question: "Which name?", tried: "Docs", suggestedDefault: "Keep it" })
+  const park = (feature = "one") => appendEvent(runDir, { type: "feature-parked", feature, reason: "question", question: "Which name?", tried: "Docs", suggestedDefault: "Keep it" })
+  const thread = async (repo) => (await readSlackState(runDir)).threads[repo].ts
   const one = async () => (await readLedger(runDir)).features.one
-  return { root, runDir, slack, asked, beat, type, park, one, plan, cycle: () => cycle(), restart: () => { cycle = make() }, state: () => readSlackState(runDir) }
+  return { runDir, slack, asked, beat, type, park, one, thread, cycle: () => cycle(), restart: () => { cycle = make() } }
 }
 
 describe("the Slack link of a run", () => {
-  it("posts one page, then each piece of news once, also after a restart", async (t) => {
-    const { slack, cycle, park, restart, state } = await linked(t)
+  it("gives the run and each project one thread, in the project's channel", async (t) => {
+    const { slack, cycle, park, restart, thread } = await linked(t)
     await cycle(); await cycle()
-    assert.equal(slack.posts.length, 1)
-    assert.match(slack.posts[0].body.text, /Factory run r1/)
-    await park(); await cycle(); restart(); await cycle()
-    assert.equal(slack.posts.length, 2)
-    const { text, thread_ts: thread } = slack.posts[1].body
-    assert.equal(thread, undefined)
-    assert.match(text, new RegExp(`^<@${OWNER}> [\\s\\S]*Which name\\?[\\s\\S]*continue: your answer`))
-    assert.ok((await state()).threads.one)
-    assert.ok(slack.callsTo("chat.update").length >= 1, "the page changed")
+    assert.deepEqual(slack.posts.map(({ body }) => [body.channel, body.thread_ts, /^\*(Factory run|app|other)/.exec(body.text)[1]]), [[CHANNEL, undefined, "Factory run"], [CHANNEL, undefined, "app"], [OTHER, undefined, "other"]])
+    await park(); await park("secret-plan"); await cycle(); restart(); await cycle()
+    assert.equal(slack.posts.length, 5, "each piece of news once, also after a restart")
+    const [first, second] = slack.posts.slice(3).map(({ body }) => body)
+    assert.deepEqual([first.channel, first.thread_ts], [CHANNEL, await thread("app")])
+    assert.deepEqual([second.channel, second.thread_ts], [OTHER, await thread("other")])
+    assert.match(first.text, new RegExp(`^<@${OWNER}> [\\s\\S]*Which name\\?[\\s\\S]*continue one: your answer`))
+    assert.equal(slack.callsTo("chat.update").length, 3, "the first messages changed")
   })
 
-  it("sends news again when Slack failed, and the ledger is not touched", async (t) => {
+  it("keeps the details of a project out of other channels", async (t) => {
+    const { slack, asked, cycle, park, type, thread } = await linked(t)
+    await cycle(); await park("secret-plan"); await cycle()
+    for (const place of ["", "app"]) {
+      await type("status", { thread: await thread(place) })
+      await type("what waits for me?", { thread: await thread(place) })
+    }
+    await type(`<@${FAKE_BOT_USER_ID}> what is new?`)
+    for (const text of [...asked, ...slack.calls.filter(({ body }) => body?.channel === CHANNEL).map(({ body }) => body.text ?? "")]) assert.doesNotMatch(text, /secret-plan|Private goal/)
+    const [reply] = await type("status", { thread: await thread("other"), channel: OTHER })
+    assert.equal(reply.channel, OTHER)
+    assert.match(reply.text, /secret-plan: Which name/)
+    assert.doesNotMatch(reply.text, /\bone\b/)
+  })
+
+  it("goes on in one channel while another fails, and sends the news later", async (t) => {
+    const { slack, cycle, park, type, thread, one } = await linked(t)
+    slack.queue("chat.postMessage", null, null, { error: "not_in_channel" })
+    await assert.rejects(cycle(), /not_in_channel/)
+    await park(); await park("secret-plan")
+    slack.queue("chat.postMessage", null, { error: "not_in_channel" })
+    await assert.rejects(cycle(), /not_in_channel/)
+    assert.match(slack.posts.at(-2).body.text, /Which name/)
+    await cycle()
+    assert.deepEqual(slack.posts.slice(-2).map(({ body }) => body.channel), [OTHER, OTHER])
+    assert.match(slack.posts.at(-1).body.text, /secret-plan\* has a question/)
+    await type("reject", { thread: await thread("app") })
+    assert.equal((await one()).state, "rejected")
+  })
+
+  it("sends news again when Slack failed", async (t) => {
     const { slack, cycle, park } = await linked(t)
     await cycle(); await park()
     slack.queue("chat.postMessage", { status: 503 })
@@ -93,36 +139,35 @@ describe("the Slack link of a run", () => {
     assert.match(slack.posts.at(-1).body.text, /Which name/)
   })
 
-  it("gives the owner's answer to the feature of the thread", async (t) => {
-    const { cycle, park, type, state, one } = await linked(t)
+  it("gives the owner's answer to the one feature that waits in the thread", async (t) => {
+    const { cycle, park, type, thread, one } = await linked(t)
     await cycle(); await park(); await cycle()
-    const thread = (await state()).threads.one
-    const [reply] = await type("continue: call it Bob", { thread })
-    assert.match(reply.text, /continues with your answer/)
-    assert.equal(reply.thread_ts, thread)
+    const place = await thread("app")
+    const [reply] = await type("continue: call it Bob", { thread: place })
+    assert.match(reply.text, /one continues with your answer/)
+    assert.equal(reply.thread_ts, place)
     assert.equal((await one()).answer, "call it Bob")
     assert.notEqual((await one()).state, "parked")
     await cycle()
     assert.equal((await one()).answer, "call it Bob", "one message counts once")
-    const [note] = await type("note: also greet Eve", { thread })
-    assert.match(note.text, /next step/)
+    assert.match((await type("note: also greet Eve", { thread: place }))[0].text, /next step/)
     assert.equal((await one()).answer, "call it Bob\n\nalso greet Eve")
+    assert.match((await type("accept", { thread: place }))[0].text, /No feature here fits/)
   })
 
   it("hears nobody but the owner's own typing", async (t) => {
-    const { cycle, park, type, state, one, asked } = await linked(t)
+    const { cycle, park, type, thread, one, asked } = await linked(t)
     await cycle(); await park(); await cycle()
-    const thread = (await state()).threads.one
-    for (const extra of [{ user: "U0000OTHER" }, { app_id: "A1" }, { bot_id: "B1" }, { subtype: "message_changed" }]) assert.deepEqual(await type("reject", { thread, ...extra }), [])
+    for (const extra of [{ user: "U0000OTHER" }, { app_id: "A1" }, { bot_id: "B1" }, { subtype: "message_changed" }]) assert.deepEqual(await type("reject", { thread: await thread("app"), ...extra }), [])
     assert.deepEqual(await type("pause"), [], "the channel needs a mention")
     assert.equal((await one()).state, "parked")
     assert.equal(asked.length, 0)
   })
 
   it("asks before it does what the model proposes, and an offer ends with the next message", async (t) => {
-    const { cycle, park, type, state, one, asked } = await linked(t, { ask: async () => ({ outcome: "reply", reply: "It asks for a name.\nPROPOSE: continue one: Bob" }) })
+    const { cycle, park, type, thread: threadOf, one, asked } = await linked(t, { ask: async () => ({ outcome: "reply", reply: "It asks for a name.\nPROPOSE: continue one: Bob" }) })
     await cycle(); await park(); await cycle()
-    const thread = (await state()).threads.one
+    const thread = await threadOf("app")
     const [offer] = await type("just go with Bob", { thread })
     assert.match(offer.text, /It asks for a name\.[\s\S]*Should I continue one: Bob\? Reply `yes`/)
     assert.doesNotMatch(offer.text, /PROPOSE/)
@@ -140,17 +185,17 @@ describe("the Slack link of a run", () => {
     const stopped = []
     const { cycle, type } = await linked(t, { actions: { stop: async (root, options) => { stopped.push(options.reason); return { saved: [] } } } })
     await cycle()
-    const [reply] = await type(`<@${FAKE_BOT_USER_ID}> stop`)
+    const [reply] = await type(`<@${FAKE_BOT_USER_ID}> stop`, { channel: OTHER })
     assert.match(reply.text, /cannot be started again\? Reply `yes`/)
     assert.equal(stopped.length, 0)
-    assert.match((await type("yes", { thread: reply.thread_ts }))[0].text, /Stopped/)
+    assert.match((await type("yes", { thread: reply.thread_ts, channel: OTHER }))[0].text, /Stopped/)
     assert.equal(stopped.length, 1)
   })
 
   it("pauses and resumes, says why a command failed, and works without the model", async (t) => {
-    const { cycle, type, runDir, state } = await linked(t, { ask: async () => ({ outcome: "outOfUsage", reply: "" }) })
+    const { cycle, type, runDir, thread: threadOf } = await linked(t, { ask: async () => ({ outcome: "outOfUsage", reply: "" }) })
     await cycle()
-    const { run: thread } = await state()
+    const thread = await threadOf("")
     await type("pause", { thread })
     assert.equal((await readLedger(runDir)).status, "paused")
     await type("resume", { thread })
@@ -162,9 +207,9 @@ describe("the Slack link of a run", () => {
 
   it("tries again when a model run is refused, but not for ever", async (t) => {
     let refusals = 2
-    const { cycle, type, state, asked } = await linked(t, { ask: async () => (refusals-- > 0 ? { outcome: "failed", profileFailed: true } : { outcome: "reply", reply: "Fine" }) })
+    const { cycle, type, thread: threadOf, asked } = await linked(t, { ask: async () => (refusals-- > 0 ? { outcome: "failed", profileFailed: true } : { outcome: "reply", reply: "Fine" }) })
     await cycle()
-    const { run: thread } = await state()
+    const thread = await threadOf("app")
     assert.equal((await type("how is it?", { thread })).at(-1).text, "Fine")
     refusals = 9
     assert.match((await type("and now?", { thread })).at(-1).text, /could not answer/)
@@ -185,7 +230,7 @@ describe("the Slack link of a run", () => {
     }
     const first = start()
     const { charter } = await readConfirmedCharter(runDir, { digest: (await readLedger(runDir)).digest, startedAt: Date.now(), now: Date.now() })
-    while (!(await readSlackState(runDir)).run) await delay(100)
+    while (!(await readSlackState(runDir)).threads.app) await delay(100)
     assert.equal(await needsSlackLink(runDir, charter), false)
     assert.equal(await start(), 0, "a second program leaves at once")
     await appendEvent(runDir, { type: "run-ended", reason: "Done." })
@@ -226,7 +271,8 @@ describe("the charter's Slack channel", () => {
     assert.equal(read("").slack, null)
     assert.match(describeCharter(read("")), /in Slack: off/)
     assert.match(describeCharter(read(`[slack]\nchannel = "${CHANNEL}"`)), new RegExp(`in Slack: channel ${CHANNEL}`))
-    for (const bad of ["[slack]", '[slack]\nchannel = "#general"', `[slack]\nchannel = "${CHANNEL}"\noperator = "U1"`]) assert.throws(() => read(bad), /slack/)
+    for (const bad of ["[slack]", '[slack]\nchannel = "#general"', `[slack]\nchannel = "${CHANNEL}"\noperator = "U1"`, `[slack]\nchannel = "${CHANNEL}"\n[slack.channels]\nnone = "${OTHER}"`, `[slack]\nchannel = "${CHANNEL}"\n[slack.channels]\napp = "#general"`]) assert.throws(() => read(bad), /slack/)
+    assert.match(describeCharter(read(`[slack]\nchannel = "${CHANNEL}"\n[slack.channels]\napp = "${OTHER}"`)), new RegExp(`channel ${CHANNEL}, app in ${OTHER}`))
     assert.equal(await needsSlackLink("/none", read("")), false)
     assert.equal(await needsSlackLink("/none", read(`[slack]\nchannel = "${CHANNEL}"`)), true)
   })

@@ -250,7 +250,7 @@ export function readCharter(text, { startedAt }) {
   }
 
   const slack = section("slack")
-  unknownKeys(slack, ["channel"], "slack", problems)
+  unknownKeys(slack, ["channel", "channels"], "slack", problems)
   if (raw.slack !== undefined && !SLACK_CHANNEL.test(slack.channel ?? "")) problems.push("slack.channel must be a Slack channel ID")
 
   const repos = {}
@@ -266,13 +266,19 @@ export function readCharter(text, { startedAt }) {
     }
     places.set(place, name)
   }
+  const channels = slack.channels ?? {}
+  if (!isTable(channels)) problems.push("slack.channels must be a section")
+  else for (const [name, value] of Object.entries(channels)) {
+    if (!Object.hasOwn(repos, name)) problems.push(`slack.channels: "${name}" is not a project of this charter`)
+    if (!SLACK_CHANNEL.test(value)) problems.push(`slack.channels.${name} must be a Slack channel ID`)
+  }
   const list = Array.isArray(raw.features) ? raw.features : []
   if (!list.length) problems.push("the charter needs at least one feature")
   const features = list.map((feature, index) => readFeature(feature, index, repos, problems)).filter(Boolean)
   checkFeatureSet(features, problems)
 
   if (problems.length) throw new CharterError(problems)
-  return { ...raw, allow: { same_lab_review: allow.same_lab_review ?? false }, slack: raw.slack === undefined ? null : { channel: slack.channel }, limits: cleanLimits, repos, features }
+  return { ...raw, allow: { same_lab_review: allow.same_lab_review ?? false }, slack: raw.slack === undefined ? null : { channel: slack.channel, channels }, limits: cleanLimits, repos, features }
 }
 
 const ACTION_KEYS = {
@@ -305,7 +311,7 @@ export function describeCharter(charter) {
     `Same-lab review when every other lab is out: ${yes(charter.allow.same_lab_review)}`,
     `Limits: ${charter.limits.workers} workers, ${charter.limits.slices_per_feature} slices before a pause, ${charter.limits.fix_rounds} fix rounds`,
     "Never: merge, push to a base branch, deploy, spend money, change permissions or credentials, skip checks, message anyone else",
-    `Updates and your replies in Slack: ${charter.slack ? `channel ${charter.slack.channel}` : "off"}`,
+    `Updates and your replies in Slack: ${charter.slack ? [`channel ${charter.slack.channel}`, ...Object.entries(charter.slack.channels).map(([name, id]) => `${name} in ${id}`)].join(", ") : "off"}`,
   ]
   for (const [name, repo] of Object.entries(charter.repos)) {
     lines.push("", `${name} (${repo.path}, base ${repo.base})`)

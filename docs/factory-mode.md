@@ -140,23 +140,29 @@ your user ID come from `~/.btrain/slack.json`, and the app must be in the channe
 ```toml
 [slack]
 channel = "<channel ID>"
+
+[slack.channels]
+website = "<channel ID>"
 ```
 
-The first message shows the state of the run. Each finished feature or question
-gets its own thread and mentions you. A reply takes up to about a minute.
+The run gets one thread in `channel`, and so does each project. A project under
+`[slack.channels]` gets its thread in that channel instead. Finished features and
+questions arrive in the thread of their project and mention you. A reply takes up to
+about a minute.
 
 | You type | Effect |
 | --- | --- |
 | `status`, `pause`, `resume`, `recover`, `help` | At once |
 | `stop` | Ends the run, after you confirm with `yes` |
-| `accept`, `reject`, `continue` or `continue: <answer>` | In the feature's thread, or with its name: `accept <feature>` |
-| `note: <direction>` | For work in progress. The builder gets it at its next step, and the reviewer sees it |
+| `accept <feature>`, `reject <feature>`, `continue <feature>: <answer>` | You can leave out the name when only one feature in that thread waits for you |
+| `note <feature>: <direction>` | For work in progress. The builder gets it at its next step, and the reviewer sees it |
 | Anything else | Claude answers without tools. It can propose a command, which you confirm with `yes` |
 
 In the channel itself, mention the app first. Only messages that you type count.
 The charter stays fixed, so Slack cannot add work, merge, push or deploy. If Slack
-fails, the work continues and the news is sent later. Everyone in the channel can
-read the names, goals and questions of your projects.
+fails, the work continues and the news is sent later. Everyone in a channel can read
+the features, goals and questions of its projects. The run's own thread shows only the
+names of all projects and how many features are in each state.
 
 ## Limits
 

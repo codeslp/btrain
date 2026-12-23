@@ -214,10 +214,10 @@ The owner can attach acceptance scenarios that the builder is not shown. The fac
 - **FR-036**: One page MUST show the time of the last activity, features waiting for the owner, parked questions, approvals awaiting another lab, providers that are out and denied commands.
 - **FR-037**: A separate check MUST detect that the factory has stopped and restart it. That check MUST have no other authority.
 - **FR-038**: The owner MUST be able to pause, resume or stop a run at any time.
-- **FR-042**: A charter MAY name one Slack channel. The system MUST then post finished features, questions, problems found later, and changes in the run or in provider availability there. Without it, nothing is posted. Workers MUST NOT be able to post.
-- **FR-043**: The owner MUST be able to pause, resume, stop and recover the run, decide on a feature, answer its question and give direction to its builder from that channel. Direction MUST also reach the reviewer. It cannot change the charter.
+- **FR-042**: A charter MAY name a Slack channel for the run and another one for each project. The run and each project MUST have one thread each. Finished features, questions and problems found later MUST go to the thread of their project, and changes in the run or in provider availability to the thread of the run. The details of a project MUST NOT appear in a channel of other projects unless the owner names that channel for it. Without a channel, nothing is posted. Workers MUST NOT be able to post.
+- **FR-043**: The owner MUST be able to pause, resume, stop and recover the run, decide on a feature, answer its question and give direction to its builder from those threads. Direction MUST also reach the reviewer. It cannot change the charter.
 - **FR-044**: Only messages that the owner typed may count. Messages from other people, apps and bots MUST be ignored. A model may answer questions and propose one command, without tools, and the owner MUST confirm it. Stopping a run MUST always be confirmed.
-- **FR-045**: A Slack failure MUST NOT stop or delay work. News MUST be sent when Slack works again. The readiness check MUST fail when the app cannot read the channel.
+- **FR-045**: A Slack failure MUST NOT stop or delay work. News MUST be sent when Slack works again. The readiness check MUST fail when the app cannot read a channel. A channel that fails MUST NOT hold up another one.
 
 ### Key Entities
 
