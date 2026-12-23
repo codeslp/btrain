@@ -1162,6 +1162,14 @@ export async function runCoordinatorReviewRound({
     if (remaining <= 0) return
     return probeRunnerPresence(repoRoot, command, Math.min(5000, remaining), policy.solo)
   }
+  // The writer holds the handoff lock from the status change until its event
+  // is logged. Wait for it, or the loop cannot tell that its own reviewer gave
+  // the verdict and stops it halfway. A writer that died holding the lock
+  // never releases it, so keep the status already read.
+  const publishedLane = async () => {
+    const latest = await current()
+    return latest.status === "needs-review" ? latest : underLock(current).catch(() => latest)
+  }
   const outcome = await runReviewRequest({
     binding, candidates, policy: limits, extraSignals: limits.signals, lock, now, sleep, probe: probeCandidate,
     selectionDeadline,
@@ -1171,7 +1179,7 @@ export async function runCoordinatorReviewRound({
       // worker. Never replace those channels with a later worker’s result.
       return !assignedFailure || !classifyProviderQuota({ ...exit, executable: basename(published.runner) })
     },
-    readLane: current, readEvents, writeEvent, shouldStopForOwnerAdvance, shouldStopForLateRecovery,
+    readLane: publishedLane, readEvents, writeEvent, shouldStopForOwnerAdvance, shouldStopForLateRecovery,
     startAttempt: async details => {
       assignedFailure = false
       retrySafe = false

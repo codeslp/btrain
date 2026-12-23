@@ -7,6 +7,9 @@
 //   writeEvent(event)     append one review event under the lane's handoff lock
 //   readLane()            { status, owner, reviewer, prNumber, head, branch,
 //                           headMovedByReviewer }
+//                         A status other than needs-review must be returned
+//                         only once its event is logged: the event names the
+//                         reviewer whose runner is left to finish.
 //   binding               optional request binding for automatic selection. Pass
 //                         the original args object to the locked writer, which
 //                         validates a fresh { policy, binding } before fallback.
@@ -291,7 +294,11 @@ export async function runReviewRequest({
   const reconcile = async (record) => {
     const activeId = activeAttempt(record)?.id || ""
     for (const attemptId of running.keys()) {
-      if (attemptId !== activeId) return stopRunner(attemptId)
+      if (attemptId === activeId) continue
+      // A verdict published after this pass read the lane ends the attempt
+      // too. Rule 1 then decides whose runner keeps running.
+      if ((await readLane()).status !== "needs-review") return true
+      return stopRunner(attemptId)
     }
   }
 
