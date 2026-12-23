@@ -3,6 +3,7 @@ import {
   access,
   appendFile,
   mkdir,
+  readdir,
   readFile,
   stat,
   watch,
@@ -32,16 +33,34 @@ function hashContent(content) {
   return createHash('sha256').update(content).digest('hex');
 }
 
+// Only a line-initial label counts, and only the first one: the `## Current`
+// section sits at the top of the file and resolved handoffs repeat the same
+// labels further down. An indented or prefixed label (`Repair Owner:`) belongs
+// to another field.
 function extractField(content, label) {
   const pattern = new RegExp(`^${label}:\\s*(.+)$`, 'm');
   return content.match(pattern)?.[1]?.trim() ?? '';
 }
 
+// The first label that yields a value wins, so the current field names
+// (`Active Agent`, `Peer Reviewer`) are read before the names older handoff
+// files used (`Owner`, `Reviewer`).
+function extractFirstField(content, ...labels) {
+  for (const label of labels) {
+    const value = extractField(content, label);
+    if (value) {
+      return value;
+    }
+  }
+
+  return '';
+}
+
 function parseHandoff(content) {
   return {
     task: extractField(content, 'Task'),
-    owner: extractField(content, 'Owner'),
-    reviewer: extractField(content, 'Reviewer'),
+    owner: extractFirstField(content, 'Active Agent', 'Owner'),
+    reviewer: extractFirstField(content, 'Peer Reviewer', 'Reviewer'),
     status: extractField(content, 'Status').toLowerCase(),
     nextAction: extractField(content, 'Next Action').toLowerCase(),
     base: extractField(content, 'Base'),
@@ -79,28 +98,104 @@ async function readWatchConfig() {
   }
 }
 
-const HANDOFF_FILENAMES = new Set(['HANDOFF.md', 'HANDOFF_A.md', 'HANDOFF_B.md']);
+// Every lane file btrain writes: HANDOFF.md for a single-lane repo, plus
+// HANDOFF_<lane>.md for each lane of a multi-lane repo. Lane ids are letters or
+// digits, so the whole pool is matched without listing the lanes.
+const HANDOFF_FILENAME_PATTERN = /^HANDOFF(?:_[A-Za-z0-9]+)?\.md$/;
 
+// A configured path that is missing reads as ENOENT; a path with a plain file
+// where a folder was expected (`/repo/notes.txt/.claude/collab`, or an explicit
+// lane path mistaken for a repo) reads as ENOTDIR. Both mean "nothing to watch
+// here", not a reason to stop.
+function isMissingTarget(error) {
+  return Boolean(
+    error &&
+      typeof error === 'object' &&
+      'code' in error &&
+      (error.code === 'ENOENT' || error.code === 'ENOTDIR'),
+  );
+}
+
+// A configured entry is either one explicit lane file or a repo folder whose
+// `.claude/collab` holds every lane of that repo. Both resolve to a watched
+// folder; `filename` is empty for a repo, meaning "every lane file in there".
 function resolveConfiguredEntry(entry) {
   const absolutePath = path.resolve(entry);
 
-  if (HANDOFF_FILENAMES.has(path.basename(absolutePath))) {
-    const repoRoot = path.resolve(path.dirname(absolutePath), '..', '..');
+  if (HANDOFF_FILENAME_PATTERN.test(path.basename(absolutePath))) {
+    const collabDir = path.dirname(absolutePath);
+    const repoRoot = path.resolve(collabDir, '..', '..');
     return {
-      handoffPath: absolutePath,
+      collabDir,
+      filename: path.basename(absolutePath),
       repoRoot,
       repoName: path.basename(repoRoot),
     };
   }
 
   return {
-    handoffPath: path.join(absolutePath, '.claude', 'collab', 'HANDOFF_A.md'),
+    collabDir: path.join(absolutePath, '.claude', 'collab'),
+    filename: '',
     repoRoot: absolutePath,
     repoName: path.basename(absolutePath),
   };
 }
 
-async function collectWatchTargets() {
+function targetFor(source, filename) {
+  return {
+    handoffPath: path.join(source.collabDir, filename),
+    repoRoot: source.repoRoot,
+    repoName: source.repoName,
+  };
+}
+
+function sourceAccepts(source, filename) {
+  return source.filename
+    ? filename === source.filename
+    : HANDOFF_FILENAME_PATTERN.test(filename);
+}
+
+async function listSourceTargets(source) {
+  if (source.filename) {
+    const handoffPath = path.join(source.collabDir, source.filename);
+
+    try {
+      await access(handoffPath);
+    } catch (error) {
+      if (isMissingTarget(error)) {
+        console.warn(`Skipping missing handoff file: ${handoffPath}`);
+        return [];
+      }
+
+      throw error;
+    }
+
+    return [targetFor(source, source.filename)];
+  }
+
+  let names;
+
+  try {
+    names = await readdir(source.collabDir);
+  } catch (error) {
+    if (isMissingTarget(error)) {
+      console.warn(`Skipping missing handoff folder: ${source.collabDir}`);
+      return [];
+    }
+
+    throw error;
+  }
+
+  const laneFiles = names.filter((name) => HANDOFF_FILENAME_PATTERN.test(name)).sort();
+
+  if (laneFiles.length === 0) {
+    console.warn(`Skipping handoff folder without lane files: ${source.collabDir}`);
+  }
+
+  return laneFiles.map((name) => targetFor(source, name));
+}
+
+async function collectWatchSources() {
   const configured = [];
 
   if (process.env.HANDOFF_PATH) {
@@ -114,26 +209,21 @@ async function collectWatchTargets() {
   configured.push(...(await readWatchConfig()));
 
   const uniqueEntries = [...new Set(configured.map((entry) => path.resolve(entry)))];
+  return uniqueEntries.map((entry) => resolveConfiguredEntry(entry));
+}
+
+async function collectWatchTargets(sources) {
   const targets = [];
   const seenHandoffPaths = new Set();
 
-  for (const entry of uniqueEntries) {
-    const target = resolveConfiguredEntry(entry);
-    if (seenHandoffPaths.has(target.handoffPath)) {
-      continue;
-    }
-
-    try {
-      await access(target.handoffPath);
-      targets.push(target);
-      seenHandoffPaths.add(target.handoffPath);
-    } catch (error) {
-      if (error && typeof error === 'object' && 'code' in error && error.code === 'ENOENT') {
-        console.warn(`Skipping missing handoff file: ${target.handoffPath}`);
+  for (const source of sources) {
+    for (const target of await listSourceTargets(source)) {
+      if (seenHandoffPaths.has(target.handoffPath)) {
         continue;
       }
 
-      throw error;
+      targets.push(target);
+      seenHandoffPaths.add(target.handoffPath);
     }
   }
 
@@ -210,7 +300,20 @@ function enqueueCapture(target, trigger) {
 }
 
 async function captureIfReady(target, trigger) {
-  const content = await readFile(target.handoffPath, 'utf8');
+  let content;
+
+  try {
+    content = await readFile(target.handoffPath, 'utf8');
+  } catch (error) {
+    // A lane file can be renamed or removed between the watch event and this
+    // read; the next event on that folder covers whatever replaces it.
+    if (isMissingTarget(error)) {
+      return;
+    }
+
+    throw error;
+  }
+
   const handoff = parseHandoff(content);
 
   if (!isReadyForReview(handoff)) {
@@ -251,8 +354,37 @@ async function captureIfReady(target, trigger) {
   console.log(`Appended review-ready handoff snapshot for ${target.repoName} at ${timestamp}.`);
 }
 
+// One watcher per folder rather than per lane file, so a lane file created
+// after startup is captured too. Sources that share a folder share its watcher.
+async function watchableSources(sources) {
+  const byFolder = new Map();
+
+  for (const source of sources) {
+    try {
+      await access(source.collabDir);
+    } catch (error) {
+      if (isMissingTarget(error)) {
+        continue;
+      }
+
+      throw error;
+    }
+
+    const existing = byFolder.get(source.collabDir);
+    if (existing) {
+      existing.push(source);
+      continue;
+    }
+
+    byFolder.set(source.collabDir, [source]);
+  }
+
+  return byFolder;
+}
+
 async function main() {
-  const targets = await collectWatchTargets();
+  const sources = await collectWatchSources();
+  const targets = await collectWatchTargets(sources);
 
   if (targets.length === 0) {
     console.error('No handoff files found to watch.');
@@ -266,10 +398,11 @@ async function main() {
   }
 
   const controller = new AbortController();
-  const watchers = targets.map((target) => {
-    const watcher = watch(path.dirname(target.handoffPath), { signal: controller.signal });
-    return { target, watcher };
-  });
+  const folders = await watchableSources(sources);
+  const watchers = [...folders].map(([collabDir, folderSources]) => ({
+    folderSources,
+    watcher: watch(collabDir, { signal: controller.signal }),
+  }));
 
   const close = () => {
     controller.abort();
@@ -283,23 +416,30 @@ async function main() {
   );
 
   await Promise.all(
-    watchers.map(async ({ target, watcher }) => {
-      let debounceTimer;
-      const handoffName = path.basename(target.handoffPath);
+    watchers.map(async ({ folderSources, watcher }) => {
+      const debounceTimers = new Map();
 
       try {
         for await (const event of watcher) {
-          if (event.filename?.toString() !== handoffName) {
+          const filename = event.filename?.toString() ?? '';
+          const source = folderSources.find((candidate) => sourceAccepts(candidate, filename));
+
+          if (!source) {
             continue;
           }
 
-          if (debounceTimer) {
-            clearTimeout(debounceTimer);
+          const pending = debounceTimers.get(filename);
+          if (pending) {
+            clearTimeout(pending);
           }
 
-          debounceTimer = setTimeout(() => {
-            void enqueueCapture(target, event.eventType || 'change');
-          }, 150);
+          debounceTimers.set(
+            filename,
+            setTimeout(() => {
+              debounceTimers.delete(filename);
+              void enqueueCapture(targetFor(source, filename), event.eventType || 'change');
+            }, 150),
+          );
         }
       } catch (error) {
         if (error && typeof error === 'object' && 'name' in error && error.name === 'AbortError') {
@@ -307,6 +447,10 @@ async function main() {
         }
 
         throw error;
+      } finally {
+        for (const timer of debounceTimers.values()) {
+          clearTimeout(timer);
+        }
       }
     }),
   );
