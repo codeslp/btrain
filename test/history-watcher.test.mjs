@@ -250,6 +250,67 @@ describe("handoff history watcher, --once", () => {
     assert.equal(laneC.repoRoot, repoRoot)
   })
 
+  // `handoff claim` with no free lane creates an overflow lane, whose file is
+  // HANDOFF_OVERFLOW_<id>.md in the same .claude/collab folder (spec
+  // 002-multi-lane-handoffs.md, src/brain_train/core.mjs). It is a lane like any
+  // other until it is archived, so a review-ready one has to be recorded.
+  it("records an overflow lane beside the configured lanes of a repo folder", async t => {
+    const space = await workspace(t)
+    const repoRoot = path.join(space.root, "repo-overflow")
+    await writeLane(repoRoot, "HANDOFF_A.md", currentFormat({
+      task: "Lane A work",
+      owner: "claude",
+      reviewer: "codex-reviewer",
+    }))
+    await writeLane(repoRoot, "HANDOFF_OVERFLOW_B.md", currentFormat({
+      task: "Overflow lane work",
+      owner: "codex",
+      reviewer: "claude-reviewer",
+      base: "feature/overflow",
+    }))
+
+    const { code, output } = await runOnce(space, [repoRoot])
+    assert.equal(code, 0, output)
+
+    const entries = await historyEntries(space)
+    assert.equal(entries.length, 2, output)
+
+    const overflow = entries.find(
+      entry => path.basename(entry.handoff) === "HANDOFF_OVERFLOW_B.md",
+    )
+    assert.ok(overflow, `no overflow entry in ${entries.map(entry => entry.handoff).join(", ")}`)
+    assert.equal(overflow.task, "Overflow lane work")
+    assert.equal(overflow.owner, "codex")
+    assert.equal(overflow.reviewer, "claude-reviewer")
+    assert.equal(overflow.base, "feature/overflow")
+    assert.equal(overflow.repoRoot, repoRoot)
+  })
+
+  it("accepts an explicit path to an overflow lane handoff file", async t => {
+    const space = await workspace(t)
+    const repoRoot = path.join(space.root, "repo-overflow-explicit")
+    await writeLane(repoRoot, "HANDOFF_A.md", currentFormat({
+      task: "Lane A work",
+      owner: "claude",
+      reviewer: "codex-reviewer",
+    }))
+    const overflowLane = await writeLane(repoRoot, "HANDOFF_OVERFLOW_C.md", currentFormat({
+      task: "Overflow lane work",
+      owner: "codex",
+      reviewer: "claude-reviewer",
+    }))
+
+    const { code, output } = await runOnce(space, [overflowLane])
+    assert.equal(code, 0, output)
+
+    const entries = await historyEntries(space)
+    assert.equal(entries.length, 1, output)
+    assert.equal(entries[0].handoff, overflowLane)
+    assert.equal(entries[0].task, "Overflow lane work")
+    assert.equal(entries[0].repo, "repo-overflow-explicit")
+    assert.equal(entries[0].repoRoot, repoRoot)
+  })
+
   it("records a handoff that still uses the old Owner and Reviewer fields", async t => {
     const space = await workspace(t)
     const repoRoot = path.join(space.root, "legacy-repo")
@@ -425,6 +486,35 @@ describe("handoff history watcher, watch mode", () => {
 
       run.child.kill("SIGTERM")
       assert.equal(await run.exit, 0, run.output)
+    } finally {
+      run.child.kill("SIGKILL")
+    }
+  })
+
+  // The saturated-pool case: the overflow lane does not exist when the watcher
+  // starts, so it is only ever seen through a folder event.
+  it("records an overflow lane file created after startup", async t => {
+    const space = await workspace(t)
+    const repoRoot = path.join(space.root, "repo-watch-overflow")
+    await writeLane(repoRoot, "HANDOFF_A.md", currentFormat({
+      task: "Lane A work",
+      owner: "claude",
+      reviewer: "codex-reviewer",
+    }))
+
+    const run = await startWatching(space, [repoRoot])
+    try {
+      await writeLane(repoRoot, "HANDOFF_OVERFLOW_B.md", currentFormat({
+        task: "Overflow lane work",
+        owner: "codex",
+        reviewer: "claude-reviewer",
+      }))
+
+      const overflow = await waitForLane(space, "HANDOFF_OVERFLOW_B.md")
+      assert.equal(overflow.task, "Overflow lane work")
+      assert.equal(overflow.owner, "codex")
+      assert.equal(overflow.reviewer, "claude-reviewer")
+      assert.equal(overflow.repoRoot, repoRoot)
     } finally {
       run.child.kill("SIGKILL")
     }

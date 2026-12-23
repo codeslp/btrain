@@ -103,10 +103,13 @@ async function readWatchConfig() {
   }
 }
 
-// Every lane file btrain writes: HANDOFF.md for a single-lane repo, plus
-// HANDOFF_<lane>.md for each lane of a multi-lane repo. Lane ids are letters or
-// digits, so the whole pool is matched without listing the lanes.
-const HANDOFF_FILENAME_PATTERN = /^HANDOFF(?:_[A-Za-z0-9]+)?\.md$/;
+// Every lane file btrain writes into a collab folder: HANDOFF.md for a
+// single-lane repo, HANDOFF_<lane>.md for each lane of a multi-lane repo, and
+// HANDOFF_OVERFLOW_<lane>.md for the overflow lane a claim creates when no lane
+// of the pool is free. Lane ids are letters or digits, so the whole pool is
+// matched without listing the lanes. Archived overflow lanes move out to
+// .btrain/history/ and are no longer lanes, so nothing here has to match them.
+const HANDOFF_FILENAME_PATTERN = /^HANDOFF(?:_OVERFLOW)?(?:_[A-Za-z0-9]+)?\.md$/;
 
 // A configured path that is missing reads as ENOENT; a path with a plain file
 // where a folder was expected (`/repo/notes.txt/.claude/collab`, or an explicit
