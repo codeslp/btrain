@@ -117,6 +117,7 @@ export const FALLBACK_REASONS = Object.freeze({
   OTHER_LAB_RECOVERED: "other-lab-recovered",
   OTHER_LAB_UNAVAILABLE: "other-lab-unavailable",
   NO_OTHER_LAB_CONFIGURED: "no-other-lab-configured",
+  KNOWN_OUTAGE: "known-outage",
 })
 
 export const ESCALATION_REASONS = Object.freeze({
@@ -714,7 +715,7 @@ export async function runReviewRequest({
         if (!reviewer) return escalate(lane, record, ESCALATION_REASONS.NO_REVIEWER)
         if (!await available(reviewer)) continue
         const reason = otherLab.length === 0
-          ? FALLBACK_REASONS.NO_OTHER_LAB_CONFIGURED
+          ? candidates.knownOutage ? FALLBACK_REASONS.KNOWN_OUTAGE : FALLBACK_REASONS.NO_OTHER_LAB_CONFIGURED
           : FALLBACK_REASONS.OTHER_LAB_UNAVAILABLE
         const result = await dispatch(lane, record, { reviewer, reason, tier: "same-lab" })
         if (result) return result

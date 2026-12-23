@@ -13,7 +13,8 @@ const start = (extra = {}) => ({
   type: "run-started", digest: "d".repeat(64), startedAt: "2026-01-10T12:00:00.000Z", permissions: ["allow.same_lab_review"],
   limits: { workers: 2, check_runs: 1, slices_per_feature: 3, fix_rounds: 2 }, features: [feature("one"), feature("two")], ...extra,
 })
-const plan = (kind, job, extra = {}) => ({ type: "job-planned", job, kind, feature: "one", slice: 1, attempt: 1, head: HEAD(1), ...extra })
+const plan = (kind, job, extra = {}) => ({ type: "job-planned", job, kind, feature: "one", slice: 1, attempt: 1, head: HEAD(1),
+  ...(kind === "review" ? { reviewer: "codex-reviewer", tier: "other-lab", unavailable: [] } : {}), ...extra })
 const ended = (job, extra) => ({ type: "job-ended", job, ...extra })
 const check = (job, passed, extra = {}) => ({ type: "check-recorded", job, feature: "one", head: HEAD(2), passed, evidence: "jobs/x", ...extra })
 const verdict = (job, decision, extra = {}) => ({ type: "verdict-recorded", job, feature: "one", head: HEAD(2), reviewer: "codex-reviewer", tier: "other-lab", lane: "a", decision, ...extra })
@@ -21,7 +22,7 @@ const built = (n = 1, from = 1, to = 2) => [plan("build", `b${n}`, { slice: n, h
 const slice = (n, head, extra = {}) => [
   ...built(n, head - 1, head),
   plan("check", `c${n}`, { slice: n, head: HEAD(head) }), check(`c${n}`, true, { head: HEAD(head) }),
-  plan("review", `r${n}`, { slice: n, head: HEAD(head) }), verdict(`r${n}`, "approved", { head: HEAD(head), ...extra }),
+  plan("review", `r${n}`, { slice: n, head: HEAD(head), tier: extra.tier ?? "other-lab" }), verdict(`r${n}`, "approved", { head: HEAD(head), ...extra }),
 ]
 const fold = (...events) => foldEvents(events.flat().map((event, i) => ({ seq: i + 1, at: new Date(1e12 + i).toISOString(), ...event })))
 const one = (...events) => fold(start(), ...events).features.one
@@ -178,9 +179,15 @@ describe("feature states", () => {
   it("refuses the author as reviewer and lists every same-lab approval as debt", () => {
     const review = [built(), plan("check", "c1", { head: HEAD(2) }), check("c1", true), plan("review", "r1", { head: HEAD(2) })]
     assert.throws(() => one(...review, verdict("r1", "approved", { reviewer: "Claude" })), /author/)
+    const other = review.pop()
+    assert.throws(() => one(...review, { ...other, reviewer: "Claude" }), /author/)
+    assert.throws(() => one(...review, { ...other, unavailable: ["codex-reviewer"] }, verdict("r1", "approved")), /not available/)
+    review.push({ ...other, reviewer: "claude-reviewer", tier: "same-lab" })
+    assert.throws(() => one(...review, verdict("r1", "approved")), /tier/)
     const same = verdict("r1", "approved", { reviewer: "claude-reviewer", tier: "same-lab" })
-    assert.throws(() => fold(start({ permissions: [] }), ...review, same), /charter/)
+    assert.throws(() => fold(start({ permissions: [] }), ...review), /charter/)
     const state = fold(start(), ...review, same)
+    assert.deepEqual(state.permissionsUsed.map((use) => [use.action, use.digest, use.feature]), [["same-lab-review", "d".repeat(64), "one"]])
     assert.deepEqual(state.debt.map((d) => [d.feature, d.head, d.paidBy]), [["one", HEAD(2), null]])
     const paid = { type: "debt-paid", feature: "one", head: HEAD(2), reviewer: "codex-reviewer", tier: "other-lab", decision: "approved" }
     assert.equal(fold(start(), ...review, same, paid).debt[0].paidBy, "codex-reviewer")
@@ -189,6 +196,21 @@ describe("feature states", () => {
     assert.throws(() => fold(start(), ...review, same, { ...paid, tier: "same-lab" }), /another lab/)
     assert.throws(() => fold(start(), ...review, same, { ...paid, decision: undefined }), /decision/)
     assert.throws(() => fold(start(), ...review, paid), /debt/)
+  })
+
+  it("accepts a recovered verdict only from an earlier failed review of the same commit", () => {
+    const again = (extra = {}) => plan("review", "r2", { head: HEAD(2), attempt: 2, reviewer: "claude-reviewer", tier: "same-lab", unavailable: ["codex-reviewer"], ...extra })
+    const events = [built(), plan("check", "c1", { head: HEAD(2) }), check("c1", true), plan("review", "r1", { head: HEAD(2) }), ended("r1", { outcome: "failed", failure: "crashed" }), again()]
+    assert.equal(one(...events, verdict("r2", "approved", { recoveredFrom: "r1" })).slice, 2)
+    assert.throws(() => one(...events, verdict("r2", "approved")), /tier/)
+    for (const recoveredFrom of ["c1", "nothing", "toString"]) assert.throws(() => one(...events, verdict("r2", "approved", { recoveredFrom })), /earlier review/)
+  })
+
+  it("runs one review at a time in each project", () => {
+    const ready = (id) => [plan("build", `b-${id}`, { feature: id }), ended(`b-${id}`, { outcome: "completed", head: HEAD(2) }),
+      plan("check", `c-${id}`, { feature: id, head: HEAD(2) }), check(`c-${id}`, true, { feature: id }), plan("review", `r-${id}`, { feature: id, head: HEAD(2) })]
+    assert.throws(() => fold(start(), ...ready("one"), ...ready("two")), /Another review/)
+    fold(start({ features: [feature("one"), { ...feature("two"), repo: "other" }] }), ...ready("one"), ...ready("two"))
   })
 
   it("parks one question without stopping other features, then resumes the same step", () => {

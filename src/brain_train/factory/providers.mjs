@@ -8,8 +8,11 @@
 import { randomUUID } from "node:crypto"
 import fs from "node:fs/promises"
 import path from "node:path"
-import { withFileLock } from "../core.mjs"
+import { getBrainTrainHome, withFileLock } from "../core.mjs"
+import { listConfiguredAgents, orderCandidates, runnerValueOf } from "../review/labs.mjs"
+import { runnerExecutable } from "../review/runner-table.mjs"
 import { writeJsonAtomic } from "../slack/outbox.mjs"
+import { providerOf } from "./classify.mjs"
 
 const MINUTE = 60_000
 const HOUR = 60 * MINUTE
@@ -148,19 +151,49 @@ export function onlySameLabLeft(record, providers, { now }) {
   })
 }
 
+const providerOfAgent = (config, agent) => providerOf(runnerExecutable(runnerValueOf(config, agent)))
+
+/**
+ * FR-016, FR-017, FR-040: who reviews `owner`'s work now, or null when the
+ * review must wait. `unavailable` names every reviewer that btrain may not
+ * choose instead. Same-lab reviewers are on it while another lab can review.
+ */
+export function chooseReviewer(config, record, { owner, sameLabAllowed, now }) {
+  const { otherLab, sameLab } = orderCandidates({ ...config, review: { ...config.review, unavailable: [] } }, { owner })
+  const ready = (agent) => isAvailable(record, providerOfAgent(config, agent))
+  const pick = (group, tier) => {
+    const [reviewer] = group.filter(ready)
+    return reviewer ? { reviewer, tier, unavailable: [...otherLab, ...sameLab].filter((agent) => !group.includes(agent) || !ready(agent)) } : null
+  }
+  const other = pick(otherLab, "other-lab")
+  if (other || !sameLabAllowed) return other
+  return onlySameLabLeft(record, otherLab.map((agent) => providerOfAgent(config, agent)), { now }) ? pick(sameLab, "same-lab") : null
+}
+
+/** Where the shared provider record is. An owner can link this folder to another volume. */
+export const defaultFactoryRoot = (env = process.env) => env.BTRAIN_FACTORY_ROOT || path.join(getBrainTrainHome(), "factory")
+
 const shortTime = (ms) => `${new Date(ms).toISOString().slice(0, 16)}Z`
 
-/** FR-041: what an agent needs to know about its reviewers. Holds no provider output. */
-export function availabilityNotice(record, { now }) {
+/**
+ * FR-041: what an agent needs to know about its reviewers. Holds no provider
+ * output. `config` adds the names of the project's agents.
+ */
+export function availabilityNotice(record, { now, config }) {
   const lines = []
+  const named = (provider) => {
+    const agents = config ? listConfiguredAgents(config).filter((agent) => providerOfAgent(config, agent) === provider) : []
+    return agents.length ? `${provider} (${agents.join(", ")})` : provider
+  }
   for (const [provider, entry] of Object.entries(record.providers)) {
-    if (!isOut(entry)) continue
+    // After a run ends nobody checks, so old news is not shown.
+    if (!isOut(entry) || now - entry.observedAt > NOTICE_MS) continue
     const expected = entry.resetAt ? ` Expected back by ${shortTime(entry.resetAt)}.` : ""
-    lines.push(`${provider} is out: ${REASONS[entry.reason]}.${expected} Next check ${shortTime(entry.nextCheckAt)}.`)
+    lines.push(`${named(provider)} is out: ${REASONS[entry.reason]}. Last checked ${shortTime(entry.observedAt)}.${expected}`)
   }
   const latest = new Map(record.changes.map((change) => [change.provider, change]))
   for (const { provider, to, at } of latest.values()) {
-    if (to === "back" && now - at <= NOTICE_MS) lines.push(`${provider} is back since ${shortTime(at)}. Ask it for new reviews first.`)
+    if (to === "back" && now - at <= NOTICE_MS) lines.push(`${named(provider)} is back since ${shortTime(at)}.`)
   }
   return lines.join("\n")
 }

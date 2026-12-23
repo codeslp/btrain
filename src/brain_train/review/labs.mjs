@@ -8,7 +8,7 @@
 // never read to infer a lab: an agent called `claude-gpt` with a `codex`
 // runner is `openai`.
 
-import { stripTomlComment } from "./review-config.mjs"
+import { stripTomlComment, unavailableReviewers } from "./review-config.mjs"
 import { labOfExecutable, runnerExecutable } from "./runner-table.mjs"
 
 // A lab is a lowercase label (spec 023 "Terms"), such as `openai`.
@@ -189,6 +189,7 @@ export function tierOf(candidate, { config, authorLabs: authorLabSet } = {}) {
  *
  * Neither list holds an author or the owner. `unknownReviewerOrder` lists
  * names in `reviewer_order` that are not configured agents (a doctor warning).
+ * `knownOutage` is true when a factory run left out every other-lab reviewer.
  */
 export function orderCandidates(config, { owner = "", authorHistory = [], configuredAgents } = {}) {
   const agents = Array.isArray(configuredAgents) ? configuredAgents.map(normalizeName).filter(Boolean) : listConfiguredAgents(config)
@@ -198,7 +199,9 @@ export function orderCandidates(config, { owner = "", authorHistory = [], config
   const { labs } = authorLabs(authors, config)
 
   const canonical = (name) => agents.find((agent) => keyOf(agent) === keyOf(name)) || ""
-  const eligible = (name) => name && !authorKeys.has(keyOf(name)) && runnerKindOf(config, name) === "cli"
+  const unavailable = new Set(unavailableReviewers(config).map(keyOf))
+  const canReview = (name) => name && !authorKeys.has(keyOf(name)) && runnerKindOf(config, name) === "cli"
+  const eligible = (name) => canReview(name) && !unavailable.has(keyOf(name))
   const isOtherLab = (name) => tierOf(name, { config, authorLabs: labs }) === TIERS.OTHER_LAB
 
   const reviewerOrderRaw = stripTomlComment(config?.review?.reviewer_order)
@@ -216,7 +219,9 @@ export function orderCandidates(config, { owner = "", authorHistory = [], config
 
   const sameLab = agents.filter((agent) => eligible(agent) && !isOtherLab(agent))
 
-  return { otherLab, sameLab, authorLabs: labs, unknownReviewerOrder }
+  const knownOutage = !otherLab.length && agents.some((agent) => canReview(agent) && isOtherLab(agent))
+
+  return { otherLab, sameLab, authorLabs: labs, unknownReviewerOrder, ...(knownOutage ? { knownOutage } : {}) }
 }
 
 /**

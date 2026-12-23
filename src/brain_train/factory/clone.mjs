@@ -44,6 +44,11 @@ function factoryConfig(run, repo, owner) {
   const runners = agents.map((agent) => {
     const known = owner?.agents?.runners?.[agent] ?? (/^claude(?:-|$)/.test(agent) ? "claude -p" : "")
     if (!known) throw new Error(`No runner is configured for agent "${agent}".`)
+    // Only these run read-only and record a verdict without a person. A Cursor
+    // review is only a report. The plain name lets a review keep its evidence.
+    if (agent !== repo.builder && !["claude", "codex"].includes(known.trim().split(/\s+/)[0])) {
+      throw new Error(`Reviewer "${agent}" runs "${known}", which cannot record a verdict in a factory run. Use a claude or codex runner.`)
+    }
     return `${quote(agent)} = ${quote(known)}`
   })
   const labs = agents.filter((agent) => owner?.agents?.labs?.[agent]).map((agent) => `${quote(agent)} = ${quote(owner.agents.labs[agent])}`)
@@ -68,6 +73,11 @@ ${labs.join("\n")}
 
 [review]
 reviewer_order = ${list(repo.reviewers)}
+unavailable = []
+other_lab_window = "1m"
+
+[review.fixes]
+enabled = false
 
 [lanes]
 enabled = true
@@ -77,6 +87,17 @@ ${lanes.map((lane) => `[lanes.${lane}]\nhandoff_path = ".claude/collab/HANDOFF_$
 [pr_flow]
 enabled = false
 `
+}
+
+/** Name the reviewers that btrain may not choose now. No review may be running in the clone. */
+export async function setUnavailable(runDir, repo, names) {
+  const file = path.join(clonePaths(runDir, repo).main, ".btrain", "project.toml")
+  const text = await fs.readFile(file, "utf8")
+  const line = /^unavailable = \[.*\]$/m
+  if (!line.test(text)) throw new Error(`${file} was not written by the factory.`)
+  const draft = `${file}.${randomUUID()}`
+  await fs.writeFile(draft, text.replace(line, () => `unavailable = ${list(names)}`))
+  await fs.rename(draft, file)
 }
 
 async function readOwnerConfig(source) {
@@ -112,6 +133,10 @@ export async function prepareClone(runDir, name, repo) {
       const stat = await fs.lstat(path.join(partial, place)).catch(() => null)
       if (stat?.isSymbolicLink()) throw new Error(`Project ${name} has a link at ${place}. The factory cannot use it safely.`)
     }
+    // Lanes and locks that the project keeps in git belong to other work.
+    await fs.rm(path.join(partial, ".btrain"), { recursive: true, force: true })
+    const collab = path.join(partial, ".claude", "collab")
+    for (const file of await fs.readdir(collab).catch(() => [])) if (file.startsWith("HANDOFF")) await fs.rm(path.join(collab, file), { recursive: true })
     await fs.mkdir(path.join(partial, ".btrain"), { recursive: true })
     await fs.writeFile(path.join(partial, ".btrain", "project.toml"), config)
     await fs.rename(partial, main)

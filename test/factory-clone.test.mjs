@@ -52,7 +52,7 @@ describe("factory clones", () => {
     const { project, runDir, charter, root } = await factoryRun(t)
     await fs.mkdir(path.join(project, ".btrain"), { recursive: true })
     await fs.writeFile(path.join(project, ".btrain", "project.toml"),
-      '[agents.runners]\n"claude" = "claude -p --model claude-opus-5-6"\n"grok" = "agent -p"\n[agents.labs]\n"grok" = "xai"\n')
+      '[agents.runners]\n"claude" = "claude -p --model claude-opus-5-6"\n"grok" = "codex -m x"\n[agents.labs]\n"grok" = "xai"\n')
     const next = path.join(path.dirname(runDir), "r2")
     await prepareClone(next, "app", { ...charter.repos.app, reviewers: ["grok"] })
     const config = await readProjectConfig(clonePaths(next, "app").main)

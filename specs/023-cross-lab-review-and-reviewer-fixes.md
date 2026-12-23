@@ -246,6 +246,16 @@ When no other-lab agent with a `cli` runner is configured at all, there is
 nothing to wait for. The same-lab tier applies at once with reason
 `no-other-lab-configured`, and `btrain doctor` warns on every run.
 
+**Known outages in a factory run.** In a clone that spec 029 factory mode
+created, a reviewer whose provider has a current outage record is not a
+candidate. If this leaves no other-lab reviewer, the window does not apply and
+the same-lab tier applies at once with reason `known-outage`, provided that
+the run's charter allows same-lab review. If the charter does not allow it, no
+same-lab reviewer is assigned. While another lab can review, no same-lab
+reviewer is a candidate, even after the window. Reviewer separation, fresh
+sessions, verdict binding and the same-lab `request-changes` limit do not
+change. Outside a factory run this paragraph has no effect.
+
 #### FR-5: Attempts are recorded and verdicts are bound to them
 
 Before each dispatch btrain persists an attempt record: attempt id, lane,

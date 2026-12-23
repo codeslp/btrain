@@ -65,16 +65,16 @@ separate files that can run together. `[US#]` names the user story in the spec.
 
 ## D · Review
 
-- [ ] T033 [US4] Add the approved paragraph to `specs/023-cross-lab-review-and-reviewer-fixes.md` FR-4
-- [ ] T034 [P] [US4] Test the unavailable filter with Cursor, Codex and Claude reviewers in `test/review-labs.test.mjs`
-- [ ] T035 [US4] Filter unavailable reviewers in `src/brain_train/review/labs.mjs`
-- [ ] T036 [US4] Refuse the setting outside a factory clone in `src/brain_train/review/review-config.mjs`
-- [ ] T037 [US4] Record the `known-outage` reason in `src/brain_train/review/request.mjs`
-- [ ] T038 [US2] Claim a lane and submit a checked slice for review in `src/brain_train/factory/worker.mjs`
-- [ ] T039 [US2] Read the verdict from lane events and require the current head in `src/brain_train/factory/worker.mjs`
-- [ ] T040 [US4] Log charter use and open review debt for a same-lab approval in `src/brain_train/factory/worker.mjs`
-- [ ] T073 [US4] Add the notice to builder and reviewer prompts in `src/brain_train/factory/worker.mjs`
-- [ ] T074 [US4] Show the notice in `btrain handoff` for agents outside a run in `src/brain_train/cli.mjs`
+- [X] T033 [US4] Add the approved paragraph to `specs/023-cross-lab-review-and-reviewer-fixes.md` FR-4
+- [X] T034 [P] [US4] Test the unavailable filter with Cursor, Codex and Claude reviewers in `test/review-labs.test.mjs`
+- [X] T035 [US4] Filter unavailable reviewers in `src/brain_train/review/labs.mjs`
+- [X] T036 [US4] Refuse the setting outside a factory clone in `src/brain_train/review/review-config.mjs`
+- [X] T037 [US4] Record the `known-outage` reason in `src/brain_train/review/request.mjs`
+- [X] T038 [US2] Claim a lane and submit a checked slice for review in `src/brain_train/factory/review.mjs`
+- [X] T039 [US2] Read the verdict from lane events and require the current head in `src/brain_train/factory/review.mjs`
+- [X] T040 [US4] Log charter use and open review debt for a same-lab approval in `src/brain_train/factory/ledger.mjs`
+- [X] T073 [US4] Add the notice to builder and reviewer prompts in `src/brain_train/factory/worker.mjs`
+- [X] T074 [US4] Show the notice in `btrain handoff` for agents outside a run in `src/brain_train/cli.mjs`
 
 ## E · Tick and recovery
 

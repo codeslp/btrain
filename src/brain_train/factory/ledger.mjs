@@ -18,6 +18,8 @@ export const FAILURES = Object.freeze({
 const BUSY = { check: ["check_runs", "check"], build: ["workers", "worker"], fix: ["workers", "worker"], review: ["workers", "worker"] }
 const JOB_STATES = { build: ["queued", "building"], check: ["checking"], review: ["reviewing"], fix: ["fixing"] }
 const DECISIONS = ["approved", "changes-requested"]
+const TIERS = ["other-lab", "same-lab"]
+const SAME_LAB_GRANT = "allow.same_lab_review"
 const DECIDED = ["accepted", "rejected"]
 const COMMIT = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/
 
@@ -93,12 +95,27 @@ const APPLY = {
     if (event.kind === "fix") {
       need(feature.fixRounds < state.limits.fix_rounds, `${feature.id} has no fix rounds left.`)
     }
+    const { reviewer, tier, unavailable } = event
+    if (event.kind === "review") {
+      need(TIERS.includes(tier), "A review must name the reviewer's lab tier.")
+      need(reviewer && !sameName(reviewer, feature.builder), "The author may not review this work.")
+      need(Array.isArray(unavailable), "A review must list the reviewers that may not be used.")
+      // A review reads the clone's reviewer settings, which must not change under it.
+      const other = Object.values(state.jobs).find((job) => !job.endedAt && job.kind === "review" && state.features[job.feature].repo === feature.repo)
+      need(!other, `Another review is running in ${feature.repo}.`)
+      if (tier === "same-lab") {
+        need(state.permissions.includes(SAME_LAB_GRANT), "The charter does not allow same-lab review.")
+        state.permissionsUsed.push({ action: "same-lab-review", charterKey: SAME_LAB_GRANT, digest: state.digest, feature: feature.id, at: event.at })
+      }
+    }
     if (feature.state === "queued") feature.state = "building"
     feature.head = event.head
     feature.base ??= event.head
     feature.job = event.job
     const { job, kind, slice, attempt, head } = event
-    state.jobs[job] = { job, kind, feature: feature.id, slice, attempt, head, plannedAt: event.at }
+    state.jobs[job] = {
+      job, kind, feature: feature.id, slice, attempt, head, plannedAt: event.at, ...(kind === "review" ? { reviewer, tier, unavailable } : {}),
+    }
   },
   "job-started"(state, event) {
     const job = state.jobs[event.job]
@@ -136,12 +153,18 @@ const APPLY = {
     advance(feature, event.passed ? "reviewing" : "fixing")
   },
   "verdict-recorded"(state, event) {
-    need(["other-lab", "same-lab"].includes(event.tier), "A verdict must name the reviewer's lab tier.")
     need(DECISIONS.includes(event.decision), `Unknown decision "${event.decision}".`)
     const feature = finishJob(state, event, "review")
+    // A wrapper can die after btrain recorded the verdict. The next job then
+    // reads it, and it must fit the review that produced it.
+    const made = event.recoveredFrom === undefined ? state.jobs[event.job] : Object.hasOwn(state.jobs, event.recoveredFrom) && state.jobs[event.recoveredFrom]
+    const { job: ownJob, slice } = state.jobs[event.job]
+    need(made && (made.job === ownJob || (made.kind === "review" && made.outcome === "failed" && made.feature === feature.id && made.slice === slice && made.head === event.head)),
+      "The recovered verdict is not from an earlier review of this commit.")
+    need(event.tier === made.tier, "The reviewer's lab tier is not the one that this review was planned for.")
+    need(!made.unavailable.some((name) => sameName(name, event.reviewer)), `${event.reviewer} was not available for this review.`)
     need(event.reviewer && !sameName(event.reviewer, feature.builder), "The author may not review this work.")
     const sameLab = event.tier === "same-lab"
-    need(!sameLab || state.permissions.includes("allow.same_lab_review"), "The charter does not allow same-lab review.")
     const { head, reviewer, tier, lane, decision } = event
     feature.verdict = { head, reviewer, tier, lane, decision }
     if (decision === "changes-requested") { advance(feature, "fixing"); return }
@@ -199,7 +222,7 @@ const APPLY = {
   "permission-used"(state, event) {
     need(event.digest === state.digest && state.permissions.includes(event.charterKey), `The charter does not grant "${event.charterKey}".`)
     const { action, charterKey, feature, at } = event
-    state.permissionsUsed.push({ action, charterKey, feature, at })
+    state.permissionsUsed.push({ action, charterKey, digest: event.digest, feature, at })
   },
   "action-refused"(state, event) {
     const { action, reason, feature, at } = event

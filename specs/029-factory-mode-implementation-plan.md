@@ -1,6 +1,6 @@
 # 029 — Factory mode implementation plan
 
-**In progress · parts A to C built, not yet approved by a peer · 2026-12-22** · [Requirements](029-factory-mode.md) · [Tasks](029-factory-mode-tasks.md) · [Quality checklist](checklists/029-factory-mode.md)
+**In progress · parts A to D built, not yet approved by a peer · 2026-12-22** · [Requirements](029-factory-mode.md) · [Tasks](029-factory-mode-tasks.md) · [Quality checklist](checklists/029-factory-mode.md)
 
 ## Summary
 
@@ -116,6 +116,8 @@ All paths are new and under `src/brain_train/factory/`.
 | `tick.mjs` | Lock, observe, call `reconcile`, perform actions, write heartbeat |
 | `process.mjs` | Process groups, time limits and identity |
 | `worker.mjs` | Wrapper that runs one build, check or review and records the result |
+| `review.mjs` | Claims the lane, submits it, runs the reviewer and reads the verdict |
+| `job.mjs` | What all jobs share |
 | `classify.mjs` | Turn runner evidence into a failure class and retry time |
 | `providers.mjs` | Machine-wide provider availability |
 | `readiness.mjs` | Checks before a run, including the trigger survey |
@@ -168,7 +170,7 @@ fix_rounds = 2
 path = "/path/to/repo"
 base = "main"
 builder = "claude"
-reviewers = ["cursor-reviewer", "codex-reviewer", "claude-reviewer"]
+reviewers = ["codex-reviewer", "claude-reviewer"]
 push = false
 draft_pr = false
 setup = [["npm", "ci"]]
@@ -253,7 +255,9 @@ the outage does not.
 
 **Notices.** The record produces one short text: who is out, why, when they are
 expected, and who returned in the last day. Each factory session gets it in its
-prompt. `btrain handoff` shows it to other agents. It is information only.
+prompt. `btrain handoff` shows it to other agents, from the `factory` folder in the
+btrain home. The owner can link that folder to another volume. News that nobody
+has checked for a day is not shown. It is information only.
 Outside a factory run it does not change reviewer selection.
 
 ## Command contract
@@ -347,6 +351,24 @@ files. The copy and any program that a check leaves running are removed.
 
 ### Review
 
+- Only `claude` and `codex` reviewers are accepted. Others are refused when the
+  clone is made. btrain's Cursor review is a report without a verdict, so a
+  feature would wait for ever.
+- Reviewers cannot commit fixes, because `[review.fixes]` is off in a clone.
+- btrain and reviewers run with a btrain home inside the run. They cannot use the
+  owner's Slack settings or registry.
+- Small scripts stand in front of `claude` and `codex`. They keep the output, exit
+  code and process identity. These show a usage limit or a lost connection (not yet
+  for Codex, see T076). A later job can stop a reviewer that outlived its wrapper.
+- Every review job makes a new btrain request, because btrain does not repeat one
+  that ended without a verdict. The lane stays the same.
+- A verdict counts only if it came after the review was planned and the reviewer's
+  program ran. If a wrapper died before it reported a verdict, the next job reads
+  it and names the job that produced it.
+- btrain's presence check can fail on a busy computer. If no reviewer started, the
+  wrapper asks once more.
+- After two same-lab refusals the feature is parked, because spec 023 allows no
+  third same-lab review.
 - The wrapper submits the lane for review as the builder identity, without
   dispatch. The packet names the check result and the event records that the
   factory submitted it.
@@ -393,9 +415,10 @@ Add to FR-4, after the conditions for a same-lab assignment:
 > candidate. If this leaves no other-lab reviewer, the window does not apply and
 > the same-lab tier applies at once with reason `known-outage`, provided that
 > the run's charter allows same-lab review. If the charter does not allow it, no
-> same-lab reviewer is assigned. Reviewer separation, fresh sessions, verdict
-> binding and the same-lab `request-changes` limit do not change. Outside a
-> factory run this paragraph has no effect.
+> same-lab reviewer is assigned. While another lab can review, no same-lab
+> reviewer is a candidate, even after the window. Reviewer separation, fresh
+> sessions, verdict binding and the same-lab `request-changes` limit do not
+> change. Outside a factory run this paragraph has no effect.
 
 Implementation:
 
@@ -405,14 +428,15 @@ Implementation:
    reviewers through this function, so one filter covers them.
 2. The setting works only with a factory marker in the clone's configuration.
    btrain reports an error if it appears without the marker.
-3. Before each review, the tick writes the setting from the provider record. It
-   then assigns the first available reviewer, using the ordinary reassignment
-   command if the lane names one that is out.
-4. [request.mjs](../src/brain_train/review/request.mjs) records `known-outage`
+3. `chooseReviewer` in `providers.mjs` picks the reviewer from the provider
+   record and lists every reviewer that btrain may not use instead. The tick saves
+   this in `job-planned`. The wrapper writes the setting before it starts.
+4. The ledger refuses a same-lab review that the charter does not allow, and
+   records each one as a use of that permission. It also allows only one review
+   at a time in a project, because btrain stops a review whose settings change.
+5. [request.mjs](../src/brain_train/review/request.mjs) records `known-outage`
    when the filter removed the other labs. It must not record
    `no-other-lab-configured`, which would hide the reason.
-5. Without the charter permission, the factory configuration contains no
-   same-lab reviewer, and the tick waits for another lab.
 
 A probe hook in the review loop was considered and rejected. That path runs only
 when the assigned reviewer has a runner-table entry, and the Cursor CLI has none.
@@ -470,7 +494,7 @@ fake runners and a fake clock unless stated.
 | A | Charter parser and ledger | FR-001–FR-008, FR-012, FR-029 | Invalid charters are refused, and state rebuilds from events after a cut-off write |
 | B | Clone, build worker and checks | FR-009, FR-013, FR-014, FR-026, FR-028, FR-032 | One fake slice is built and checked. The owner's checkout is unchanged |
 | C | Classification and provider record, including both weekly limit forms | FR-016, FR-022–FR-025, FR-027, FR-039 | Captured provider samples classify correctly. The same words in an agent message do not |
-| D | Review step and the spec 023 amendment | FR-015, FR-017, FR-018, FR-040, FR-041 | Known outages, including Cursor's, start a same-lab review in one tick. An available other-lab reviewer still goes first. The setting is refused outside a factory clone |
+| D | Review step and the spec 023 amendment | FR-015, FR-017, FR-018, FR-040, FR-041 | Known outages start a same-lab review in one tick. An available other-lab reviewer still goes first. The setting is refused outside a factory clone |
 | E | Reconcile, tick and launchd | FR-010, FR-011, FR-021, FR-033, FR-038 | Killing the tick at each step never gives two jobs or loses a commit |
 | F | Readiness, pinned runtime, report, PR text and recover | FR-030, FR-031, FR-034–FR-037 | Each broken condition is named. A stopped tick is restored |
 | G | Rehearsal with real runners | SC-001–SC-007 | All twelve checks below pass |

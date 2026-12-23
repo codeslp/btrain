@@ -99,7 +99,7 @@ else { commit("src/a.txt", "v" + n); finish({ summary: "Slice work " + n }) }` }
     assert.match(await fs.readFile(path.join(home, "p1"), "utf8"), /git push origin x/)
     await work(run, "check")
     const { head } = (await readLedger(run.runDir)).features.one
-    const review = await run.plan("review")
+    const review = await run.plan("review", { reviewer: "x", tier: "other-lab", unavailable: [] })
     await appendEvent(run.runDir, { type: "verdict-recorded", job: review, feature: "one", head, reviewer: "x", tier: "other-lab", lane: "a", decision: "approved" })
     await work(run, "build")
     const second = await fs.readFile(path.join(home, "p2"), "utf8")
@@ -163,7 +163,7 @@ else { commit("src/a.txt", "v" + n); finish({ summary: "Slice work " + n }) }` }
   it("reports a usage limit with its provider and a missing runner", async (t) => {
     const limit = "You've hit your weekly limit · resets 7pm (America/Chicago)"
     const run = await factoryRun(t, { builder: `finish({}, { is_error: true, terminal_reason: "api_error", api_error_status: 429, result: ${JSON.stringify(limit)} }); process.exitCode = 1` })
-    const { event, provider } = await work(run, "build")
+    const { event, providers: [provider] } = await work(run, "build")
     assert.equal(event.failure, "quota")
     assert.equal(provider.provider, "claude")
     assert.ok(provider.resetAt > Date.now())
