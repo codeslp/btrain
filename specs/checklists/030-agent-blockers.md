@@ -22,6 +22,7 @@
 ## Open before planning
 
 - [x] The owner approved the spec, including the standing rule in FR-003
+- [ ] The owner read FR-035 to FR-047, which were added on 2026-12-23
 - [ ] The role test has a method for Codex
 - [x] Exact check commands were tried in a real factory review
 
