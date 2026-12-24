@@ -3,7 +3,7 @@
 [Quality checklist](checklists/030-agent-blockers.md)
 
 **Created**: 2026-12-23
-**Status**: Approved by the owner on 2026-12-23, including the standing rule in FR-003. Release 1 was built on 2026-12-23 and is not on `main` yet. Release 2 starts after 2027-01-01. User Stories 6 and 7, FR-035 to FR-047 and SC-010 to SC-012 were added to Release 2 on 2026-12-23 at the owner's request.
+**Status**: Approved by the owner on 2026-12-23, including the standing rule in FR-003. Release 1 was built on 2026-12-23 and is not on `main` yet. Release 2 starts after 2027-01-01. User Stories 6 and 7, FR-035 to FR-047 and SC-010 to SC-012 were added to Release 2 on 2026-12-23 at the owner's request, and the owner approved FR-035 to FR-047 as written on 2026-12-24.
 **Input**: Owner request, paraphrased: improve the doctor process so that it finds and resolves problems that block agents, such as the reviewer that could not run a project's tests.
 **Builds on**: spec 006 (repair authority) and spec 029 (factory mode). Spec 029 is on local branch `claude/029-factory-mode-spec` and its follow-up branches, and is not on `main` yet.
 
@@ -334,4 +334,4 @@ For Release 2:
 
 On 2026-12-23 the owner approved this spec and, with it, FR-003 as a standing rule: **a reviewer may always run the project's own checks, exactly as written.** Without it, each charter needs a separate permission for the same thing.
 
-On the same day the owner asked for the shared problem record, the known defects and the memory of fixes to be added to Release 2. The details in FR-035 to FR-047 are a proposal until the owner has read them.
+On the same day the owner asked for the shared problem record, the known defects and the memory of fixes to be added to Release 2. On 2026-12-24 the owner approved FR-035 to FR-047 as written. This includes the rule in FR-040 that an approval with a serious known defect is not accepted.
