@@ -245,7 +245,7 @@ describe("factory dashboard", () => {
     await assert.rejects(act({ install: true, channel: "C1" }), /no Slack token/)
     await fs.writeFile(slackFile, JSON.stringify({ botToken: "xoxb-test" }), { mode: 0o600 })
     await assert.rejects(act({ install: true, channel: "C1" }), /whom to mention/)
-    await fs.writeFile(slackFile, JSON.stringify({ botToken: "xoxb-test", operator: "U12345678" }), { mode: 0o600 })
+    await fs.writeFile(slackFile, JSON.stringify({ botToken: "xoxb-test", operator: "U0OWNER" }), { mode: 0o600 })
     env.BTRAIN_SLACK_BOT_TOKEN = "xoxb-other"
     await assert.rejects(act({ install: true, channel: "C1" }), /only a Slack token that is saved/)
     delete env.BTRAIN_SLACK_BOT_TOKEN

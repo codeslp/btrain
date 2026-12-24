@@ -9,6 +9,7 @@ import fs from "node:fs/promises"
 import path from "node:path"
 import readline from "node:readline"
 import { promisify } from "node:util"
+import { readAllLaneStates, readProjectConfig } from "../core.mjs"
 import { pathsOverlap } from "./charter.mjs"
 import { readLedger } from "./ledger.mjs"
 import { isFixed, problemFate } from "./problems.mjs"
@@ -187,10 +188,9 @@ export function groupLane({ status, landed, why, lastUpdated }, { liveSession, s
 }
 
 export async function readBtrain(project) {
-  const core = await import("../core.mjs")
-  const config = await core.readProjectConfig(project)
+  const config = await readProjectConfig(project)
   if (!config) return { lanes: [], base: "", note: "This project does not use btrain" }
-  const lanes = await core.readAllLaneStates(project, config)
+  const lanes = await readAllLaneStates(project, config)
   if (!lanes) return { lanes: [], base: "", note: "Lanes are off in this project. Read its handoff by hand" }
   return { lanes: lanes.filter(({ status, archived }) => !archived && !CLOSED.has(status ?? "")), base: config.pr_flow?.base ?? "" }
 }
