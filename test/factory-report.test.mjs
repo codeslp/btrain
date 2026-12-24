@@ -27,7 +27,7 @@ describe("the owner's page", () => {
       gaps: [{ from: "2026-01-09T01:00:00Z", to: "2026-01-09T04:00:00Z" }],
     })
     const order = ["## Problems found in approved work", "## Ready for you", "## Questions for you", "## Approved only by", "## Model providers", "## Finished features together", "## What blocked the agents", "## In progress", "## Record"]
-    assert.deepEqual(order.map((title) => page.indexOf(title)), order.map((title) => page.indexOf(title)).toSorted((a, b) => a - b))
+    assert.deepEqual(order.map((title) => page.indexOf(title)), order.map((title) => page.indexOf(title)).sort((a, b) => a - b))
     assert.ok(!order.some((title) => !page.includes(title)))
     for (const text of ["codex-reviewer says: It leaks", "Not yet checked by another lab", "Which name? Tried: Docs Suggested: Keep it", "codex is out", "Checks fail", "by claude-reviewer. The reviewer was not able to run `pytest`", "**app reviewer** was not able to run `pytest` in 4 of 4 jobs. The work went on without it", "7 other refused commands", "unknown for 1 job, because it is damaged",
       "build running since 2026-01-10 11:58 UTC", "slice 1 of 2: claude is out", "1 accepted, 0 changed, 0 rejected", "No activity from 2026-01-09 01:00 UTC to 2026-01-09 04:00 UTC"]) {

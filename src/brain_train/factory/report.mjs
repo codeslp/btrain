@@ -92,7 +92,7 @@ export async function readTicks(runDir) {
 
 /** Serious ones first. What happens next is the factory's own text. */
 export function problemLines(problems) {
-  return problems.toSorted((left, right) => (left.severity === right.severity ? 0 : left.severity === "serious" ? -1 : 1)).map((entry) =>
+  return [...problems].sort((left, right) => (left.severity === right.severity ? 0 : left.severity === "serious" ? -1 : 1)).map((entry) =>
     `**${entry.id}, ${entry.severity}** in ${entry.repo}: ${one(entry.title)}. Evidence: ${one(entry.evidence)}${entry.suggestion ? ` Suggested fix: ${one(entry.suggestion)}` : ""}${entry.files.length ? ` Files: ${entry.files.map(one).join(", ")}.` : ""} ${entry.fate}`)
 }
 
