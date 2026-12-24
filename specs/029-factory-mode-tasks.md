@@ -131,7 +131,7 @@ separate files that can run together. `[US#]` names the user story in the spec.
 - [X] T082 [US8] Write the owner conversation as a skill in `.claude/skills/factory-intake/SKILL.md`
 - [X] T083 [US8] Document the step in `docs/factory-mode.md`
 - [X] T084 [US8] Run the intake on at least five real projects and compare it with a manual one
-- [ ] T085 [US8] Regenerate `src/brain_train/bundled-skill-hashes.json` with `node scripts/generate-skill-manifest.mjs` when no other lane holds it
+- [x] T085 [US8] Regenerate `src/brain_train/bundled-skill-hashes.json` with `node scripts/generate-skill-manifest.mjs` when no other lane holds it
 
 ## J · Found problems
 
