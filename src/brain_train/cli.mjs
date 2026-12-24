@@ -170,6 +170,9 @@ Usage:
   btrain harness eval inspect --scenario <id> [--repo <path>]                    Inspect one benchmark scenario manifest
   btrain loop [--repo <path>] [--lane <id>] [--dry-run] [--max-rounds <n>] [--timeout <sec>]
                                                                                 Relay one lane between configured agent runners
+  btrain factory intake [--days <n>] [--charter <file>]                         Show recent sessions, lanes and PRs before a run
+  btrain factory check|start --charter <file>                                   Test and start unattended work under your charter
+  btrain factory status|pause|resume|stop|decide|recover                        Follow and control a factory run
   btrain review run [--repo <path>] [--mode <manual|parallel|hybrid>] [--base <ref>]   Run the configured review workflow
   btrain review status [--repo <path>]                                           Show review mode and latest review artifact
   btrain review check --lane <id> [--fresh] -- npm test | node --test [files]     Verify or resume a dispatched review check
@@ -1540,9 +1543,20 @@ export function buildAssignedWorkReminderLines(result, actor) {
   return lines
 }
 
+// Spec 029 FR-041: which model providers are out or back. It is information
+// only, so a missing or damaged record never stops a handoff.
+async function readProviderNotice(repoRoot) {
+  try {
+    const { availabilityNotice, defaultFactoryRoot, readProviders } = await import("./factory/providers.mjs")
+    return availabilityNotice(await readProviders(defaultFactoryRoot()), { now: Date.now(), config: await readProjectConfig(repoRoot) })
+  } catch {
+    return ""
+  }
+}
+
 // `threadLines` (spec 024 FR-12) maps a lane id to its Slack thread line;
 // only `btrain handoff` passes it.
-function printHandoffState(result, { threadLines = new Map() } = {}) {
+function printHandoffState(result, { threadLines = new Map(), providerNotice = "" } = {}) {
   console.log(`repo: ${result.repoName}`)
   const agentCheckLine = formatAgentCheck(result.agentCheck)
   if (agentCheckLine) {
@@ -1646,6 +1660,11 @@ function printHandoffState(result, { threadLines = new Map() } = {}) {
       const scope = record.scope === "lane" && record.laneId ? `lane ${record.laneId}` : "repo"
       console.log(`  ${record.id}: ${record.action} (${scope}; requested by ${record.requestedBy}; confirmed by ${record.confirmedBy})`)
     }
+  }
+  if (providerNotice) {
+    console.log("")
+    console.log("model providers:")
+    for (const line of providerNotice.split("\n")) console.log(`  ${line}`)
   }
   console.log("")
   console.log(`handoff file: ${result.handoffPath}`)
@@ -1839,7 +1858,7 @@ const LANE_LOCKED_ALLOWED_COMMANDS = new Set([
 
 // Commands that deliver nothing afterwards: `btrain slack` delivers itself,
 // and the others are not about one repository's lanes.
-const NO_DELIVERY_COMMANDS = new Set(["slack", "context", "init", "help", "--help", "-h", "--version", "-v"])
+const NO_DELIVERY_COMMANDS = new Set(["slack", "factory", "context", "init", "help", "--help", "-h", "--version", "-v"])
 
 // The repository the command ran in, for Slack delivery after it (spec 024
 // WS4), or null. deliverAfterCommand catches a failure to resolve it.
@@ -2302,7 +2321,7 @@ async function run() {
       }
 
       console.log("handoff changed")
-      printHandoffState(waitResult.result)
+      printHandoffState(waitResult.result, { providerNotice: await readProviderNotice(repoRoot) })
       for (const warning of lateWarnings) console.log(warning)
       return
     }
@@ -2433,7 +2452,9 @@ async function run() {
     const readThreads = root => readLaneStates(root, {
       includeArchived: Boolean(options.all && !options.lane), archivedLane: options.lane,
     })
-    printHandoffState(result, { threadLines: await threadLines(repoRoot, await readProjectConfig(repoRoot), readThreads) })
+    printHandoffState(result, {
+      threadLines: await threadLines(repoRoot, await readProjectConfig(repoRoot), readThreads), providerNotice: await readProviderNotice(repoRoot),
+    })
     for (const warning of await pendingReviewWarnings(repoRoot, options.lane)) console.log(warning)
     await showAdvisory(result)
     if (process.env.BTRAIN_PEER_REVIEW === "1" && reviewRound().id && result.current.status === "needs-review") {
@@ -2863,6 +2884,13 @@ async function run() {
       await runPrRequestReview(repoRoot, options)
       return
     }
+  }
+
+  // Spec 029. The folder loads only when it is used.
+  if (command === "factory") {
+    const { runFactoryCommand } = await import("./factory/command.mjs")
+    process.exitCode = await runFactoryCommand(rest[0]?.startsWith("--") ? "" : rest[0] ?? "", parseOptions(rest.slice(1)))
+    return
   }
 
   if (command === "slack") {

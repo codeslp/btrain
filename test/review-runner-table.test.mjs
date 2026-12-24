@@ -50,7 +50,7 @@ describe("the runner table", () => {
         assert.equal(classifyExit({ executable, exitCode: 1, tail: `starting\n${sample}` }).outcome, signal.class)
       }
     }
-    assert.equal(shipped, 3, "a new pattern needs a new sample and a row in the fixtures README")
+    assert.equal(shipped, 4, "a new pattern needs a new sample and a row in the fixtures README")
   })
 
   it("classifies the codex usage-limit sample as tool_unavailable even on exit 0", () => {
@@ -71,6 +71,18 @@ describe("the runner table", () => {
       assert.equal(classify(tail).outcome, "failed")
     }
     assert.equal(classifyExit({ executable: "codex", tail: sample, exitCode: 1 }).outcome, "failed")
+  })
+
+  it("recognizes both forms of the Claude weekly limit, and only as the last line of a failed exit", () => {
+    for (const name of ["claude-weekly-limit.txt", "claude-weekly-limit-dated.txt"]) {
+      const sample = readSample(name).trim()
+      const classify = (tail, exitCode = 1) => classifyExit({ executable: "claude", tail, exitCode })
+      assert.equal(classify(["progress", sample]).kind, "quota", name)
+      assert.equal(classify(sample, 0).outcome, null, name)
+      for (const tail of [sample + "\ncontinued", "example: " + sample, sample + " quoted", "You've hit your weekly limit"]) {
+        assert.equal(classify(tail).outcome, "failed", tail)
+      }
+    }
   })
 
   it("classifies the claude not-logged-in sample as tool_unavailable", () => {
