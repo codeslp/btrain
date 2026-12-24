@@ -7,7 +7,7 @@ const HEAD = (n) => String(n).repeat(40)
 const feature = (id, state, extra = {}) => ({ id, state, repo: "app", goal: `Goal ${id}`, slice: 1, slices: 2, job: null, decision: null, parked: null, branch: `factory/${id}`, folder: `/f/${id}`, ...extra })
 const status = (extra = {}) => ({
   run: "r1", status: "running", reason: "", expires: "2026-01-16T12:00:00Z", lastActivity: "2026-01-10T12:00:00Z", silent: false, blocked: "", errors: [], waits: {}, running: [], gaps: [],
-  ticks: 1, explained: 1, notices: [], combined: [], features: [], debt: [], findings: [], refused: [], problems: [], ...extra,
+  ticks: 1, explained: 1, notices: [], combined: [], features: [], debt: [], findings: [], refused: [], problems: [], blockers: { groups: [], minor: 0, unread: [] }, ...extra,
 })
 const render = (extra) => renderReport(status(extra), "/f/runs/r1")
 
@@ -19,16 +19,17 @@ describe("the owner's page", () => {
         feature("busy", "building", { job: "j" }), feature("idle", "queued"), feature("old", "accepted", { decision: "accepted" }),
       ],
       running: [{ job: "j", kind: "build", plannedAt: "2026-01-10T11:58:00Z" }], waits: { idle: "claude is out" },
-      debt: [{ feature: "done", head: HEAD(1), reviewer: "claude-reviewer" }],
+      debt: [{ feature: "done", head: HEAD(1), reviewer: "claude-reviewer", notRun: ["pytest"] }],
+      blockers: { groups: [{ repo: "app", role: "reviewer", need: "pytest", effect: "weakened", jobs: 4, of: 4, example: "uv run `pytest`" }], minor: 7, unread: [{ reason: "it is damaged", jobs: 1 }] },
       findings: [{ feature: "bad", paidBy: "codex-reviewer", finding: "It leaks" }],
       refused: [{ feature: "busy", action: "Bash: git push" }, { feature: "busy", action: "Bash: git push" }],
       notices: ["codex is out"], combined: [{ repo: "app", features: ["done", "bad"], conflicts: [], passed: false }],
       gaps: [{ from: "2026-01-09T01:00:00Z", to: "2026-01-09T04:00:00Z" }],
     })
-    const order = ["## Problems found in approved work", "## Ready for you", "## Questions for you", "## Approved only by", "## Model providers", "## Finished features together", "## Refused commands", "## In progress", "## Record"]
+    const order = ["## Problems found in approved work", "## Ready for you", "## Questions for you", "## Approved only by", "## Model providers", "## Finished features together", "## What blocked the agents", "## In progress", "## Record"]
     assert.deepEqual(order.map((title) => page.indexOf(title)), order.map((title) => page.indexOf(title)).toSorted((a, b) => a - b))
     assert.ok(!order.some((title) => !page.includes(title)))
-    for (const text of ["codex-reviewer says: It leaks", "Not yet checked by another lab", "Which name? Tried: Docs Suggested: Keep it", "codex is out", "Checks fail",
+    for (const text of ["codex-reviewer says: It leaks", "Not yet checked by another lab", "Which name? Tried: Docs Suggested: Keep it", "codex is out", "Checks fail", "by claude-reviewer. The reviewer was not able to run `pytest`", "**app reviewer** was not able to run `pytest` in 4 of 4 jobs. The work went on without it", "7 other refused commands", "unknown for 1 job, because it is damaged",
       "build running since 2026-01-10 11:58 UTC", "slice 1 of 2: claude is out", "1 accepted, 0 changed, 0 rejected", "No activity from 2026-01-09 01:00 UTC to 2026-01-09 04:00 UTC"]) {
       assert.ok(page.includes(text), text)
     }

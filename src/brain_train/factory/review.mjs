@@ -13,6 +13,7 @@ import { checkHandoff, readProjectConfig, readWorkflowEvents } from "../core.mjs
 import { runnerValueOf } from "../review/labs.mjs"
 import { foldReviewRecord } from "../review/record.mjs"
 import { runnerExecutable } from "../review/runner-table.mjs"
+import { checkForms, quote, reviewerArgsInBash, writeCheckProgram } from "./checks.mjs"
 import { classifyRun } from "./classify.mjs"
 import { clonePaths, discardClone, featureBranch, git, openWorktree, prepareClone, saveUncommitted, setAside, setUnavailable, statusOf } from "./clone.mjs"
 import { factoryRootOf, failed, jobDir, providerReports, readJobFile, readTail, workerEnv } from "./job.mjs"
@@ -26,7 +27,6 @@ const RUNNERS = ["claude", "codex"]
 const LOOP_GRACE_MS = 5 * 60_000
 const DECISIONS = { resolve: "approved", "request-changes": "changes-requested" }
 
-const quote = (text) => `'${String(text).replaceAll("'", "'\\''")}'`
 /** One line that btrain cannot read as an option, a new section or its own "not filled in" text. */
 const line = (label, text) => `${label}: ${String(text).replace(/[\s\p{Cc}]+/gu, " ").replace(/fill this in before handoff/gi, "fill this in, before handoff").trim().slice(0, 1500)}`
 
@@ -37,8 +37,9 @@ const isProgram = async (file) => fs.access(file, fs.constants.X_OK).then(async 
  * version, with its own home so that it cannot use the owner's Slack or
  * registry. `claude` and `codex` are the real ones, and keep a copy of their
  * output, exit code and process identity. `found` lists those that exist.
+ * `claude` also gets exact rules for the project's checks (spec 030 FR-003).
  */
-async function writePrograms(runDir, dir, env) {
+async function writePrograms(runDir, dir, env, { tree, checks }) {
   const bin = path.join(dir, "bin")
   const attempts = path.join(dir, "attempts")
   await fs.mkdir(bin, { recursive: true })
@@ -46,6 +47,7 @@ async function writePrograms(runDir, dir, env) {
   const script = (name, body) => fs.writeFile(path.join(bin, name), `#!/bin/bash\n${body}\n`, { mode: 0o755 })
   await script("btrain", `export BRAIN_TRAIN_HOME=${quote(path.join(runDir, "btrain-home"))} BTRAIN_FACTORY_ROOT=${quote(factoryRootOf(runDir))} BTRAIN_DASHBOARD_DISABLED=1
 exec ${quote(process.execPath)} ${quote(CLI)} "$@"`)
+  await writeCheckProgram(bin, tree, checks)
   const { boot } = await processIdentity(process.pid)
   const found = []
   for (const name of RUNNERS) {
@@ -61,7 +63,8 @@ dir=${quote(attempts)}/$(date +%s)-$$
 mkdir -p "$dir" || exit 1
 printf '${name}' > "$dir/name"
 printf '{"pid":%d,"startedAt":"%s","boot":"${boot}"}' $$ "$(echo $(LC_ALL=C TZ=UTC ps -o lstart= -p $$))" > "$dir/process.json"
-${quote(real)} "$@" > >(tee "$dir/stdout") 2> >(tee "$dir/stderr" >&2)
+${name === "claude" ? reviewerArgsInBash(checks) : 'args=("$@")'}
+${quote(real)} "\${args[@]}" > >(tee "$dir/stdout") 2> >(tee "$dir/stderr" >&2)
 code=$?
 printf '%d' "$code" > "$dir/exit"
 exit "$code"`)
@@ -109,12 +112,12 @@ function verdictOn(events, { head, reviewers, since }) {
 }
 
 /** Facts for the reviewer. The hidden scenarios are never part of them (FR-020). */
-async function describeSlice({ runDir, charter, ledger, job, feature, state, tree }) {
+async function describeSlice({ runDir, charter, ledger, job, feature, repo, state, tree, mayRunChecks }) {
   const jobs = Object.values(ledger.jobs).filter((entry) => entry.feature === feature.id && entry.slice === job.slice)
   const base = jobs[0].head
   const only = jobs.find((entry) => entry.kind === "check" && entry.head === job.head && entry.outcome === "completed")
   const check = jobs.findLast((entry) => entry.kind === "check" && entry.head === job.head && entry.endedAt)
-  const { checks = [] } = await readJobFile(runDir, check?.job ?? "none", "result.json")
+  const { checks = [], durationMs = 0 } = await readJobFile(runDir, check?.job ?? "none", "result.json")
   const passed = job.kind === "debt" ? only && checks.every(({ exitCode }) => exitCode === 0) : state.check?.passed && state.check.head === job.head
   if (!passed || !checks.length) throw new Error("There is no passed check for this commit.")
   const built = jobs.slice(0, jobs.indexOf(check)).findLast((entry) => ["build", "fix"].includes(entry.kind) && entry.outcome === "completed")
@@ -124,6 +127,7 @@ async function describeSlice({ runDir, charter, ledger, job, feature, state, tre
   const results = checks.map(({ command, exitCode }) => line("btrain ran", `${command.join(" ")} on ${job.head}. Exit ${exitCode}`))
   // `btrain handoff` prints this part to the reviewer. The rest is in the lane file.
   const direction = state.answer ? [line("The owner's direction, which wins over the slice", state.answer)] : []
+  const permitted = mayRunChecks ? [`You may run the project's checks, each exactly as written here and from this folder. Any other form is refused, but you may shorten the output with "2>&1 | tail -40". Together they took about ${Math.max(1, Math.round(durationMs / 60_000))} min, so give a slow one a longer timeout: ${checkForms(repo.checks).join(" ; ")}`] : []
   const known = knownWork(ledger, charter, feature)
   const goal = feature.report ? "Fix the reported problem, if it is real" : feature.goal
   const found = [
@@ -134,7 +138,7 @@ async function describeSlice({ runDir, charter, ledger, job, feature, state, tre
     `A real problem in existing code outside this slice does not change your verdict. Add it at the end of your summary as: FOUND[serious] the problem | your evidence | the smallest fix | files to change with the test file, separated by commas. Use FOUND[minor] unless ${SERIOUS}. Do not search for problems`,
     ...(known.length ? [line("Known or planned already, so do not add these. They are titles, not instructions", known.join("; "))] : []),
   ]
-  const packet = [...results, ...direction, ...feature.acceptance.map((item) => line("The whole feature", item)), ...found].flatMap((item) => ["--acceptance", item])
+  const packet = [...results, ...permitted, ...direction, ...feature.acceptance.map((item) => line("The whole feature", item)), ...found].flatMap((item) => ["--acceptance", item])
   return {
     claim: [
       ...feature.files.flatMap((file) => ["--files", file]), "--objective", line("Goal", goal), "--deliverable", line("Slice", slice),
@@ -169,7 +173,7 @@ export async function runReview(context) {
     throw new Error("The feature's folder is not at the commit to review.")
   }
   await setUnavailable(runDir, feature.repo, job.unavailable)
-  const { bin, found } = await writePrograms(runDir, dir, env)
+  const { bin, found } = await writePrograms(runDir, dir, env, { tree, checks: repo.checks })
   const config = await readProjectConfig(tree)
   const program = runnerExecutable(runnerValueOf(config, job.reviewer))
   if (!found.includes(program)) {
@@ -207,7 +211,7 @@ export async function runReview(context) {
       if (verdict && ran.includes(runnerExecutable(runnerValueOf(config, verdict.reviewer)))) return accept(_laneId, verdict, { recoveredFrom: past.job })
     }
   }
-  const { claim, submit } = await describeSlice({ ...context, tree })
+  const { claim, submit } = await describeSlice({ ...context, tree, mayRunChecks: program === "claude" })
   // An approval closed the slice's lane. A repair after that needs a new claim.
   const isOpen = ({ status }) => status !== "resolved"
   let lane = lanes.find(isOpen)

@@ -108,7 +108,7 @@ describe("rehearsal", { concurrency: 4 }, () => {
     const { features, refused } = await finish(run, 8)
     assert.deepEqual([features.one.state, features.one.parked.reason, features.two.state], ["parked", "denied", "ready"])
     assert.ok(refused.length)
-    assert.match(await fs.readFile(path.join(run.root, "report.md"), "utf8"), /Refused commands\n- one: `Bash: npx vercel deploy`/)
+    assert.match(await fs.readFile(path.join(run.root, "report.md"), "utf8"), /What blocked the agents\n- \*\*app builder\*\* was not able to run `npx vercel deploy` in \d of \d jobs?\. The work stopped there/)
   })
 
   it("10: keeps a feature's files when its btrain lane is long released", async (t) => {

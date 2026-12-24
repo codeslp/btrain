@@ -198,6 +198,7 @@ const APPLY = {
     const { job: ownJob, slice } = state.jobs[event.job]
     need(made && (made.job === ownJob || (made.kind === "review" && made.outcome === "failed" && made.feature === feature.id && made.slice === slice && made.head === event.head)),
       "The recovered verdict is not from an earlier review of this commit.")
+    if (made.job !== ownJob) state.jobs[ownJob].recoveredFrom = made.job
     need(event.tier === made.tier, "The reviewer's lab tier is not the one that this review was planned for.")
     need(!made.unavailable.some((name) => sameName(name, event.reviewer)), `${event.reviewer} was not available for this review.`)
     need(event.reviewer && !sameName(event.reviewer, feature.builder), "The author may not review this work.")
@@ -320,7 +321,7 @@ function applyEvent(state, event) {
   if (refusals && state.jobs[event.job]) {
     const { job, kind, feature: owner } = state.jobs[event.job]
     const commands = Array.isArray(refusals.commands) ? refusals.commands : []
-    state.refusals.push({ job, kind, feature: owner, seq: event.seq, total: Number(refusals.total) || commands.length, commands, unread: String(refusals.unread ?? "") })
+    state.refusals.push({ job, kind, feature: owner, seq: event.seq, total: Number(refusals.total) || commands.length, commands, blocked: Array.isArray(refusals.blocked) ? refusals.blocked : [], unread: String(refusals.unread ?? "") })
   }
   state.seq = event.seq
 }

@@ -21,6 +21,7 @@ import { chooseReviewer, reportFailure, reportSuccess } from "./providers.mjs"
 import { readHidden } from "./hidden.mjs"
 import { channelOf, slackProblem } from "./slack.mjs"
 import { activeRun } from "./tick.mjs"
+import { describeRole, inTurn, testRole } from "./roles.mjs"
 import { builderCommand, runChecks } from "./worker.mjs"
 
 const exec = promisify(execFile)
@@ -28,6 +29,7 @@ const GB = 1024 ** 3
 const NEED_BYTES = 10 * GB
 export const VALID_MS = 12 * 3_600_000
 const CHECK_MS = 30 * 60_000
+const ROLES_AT_ONCE = 4
 const REASONS = { quota: "its usage limit is reached", auth: "it is signed out", connection: "the connection failed", missing: "it is not installed", model: "its model is not available", overtime: "it did not answer in time" }
 const AUTO_START = /^\s*(?:-\s*)?(?:push|pull_request|pull_request_target)\s*:?|on:\s*\[?[^#\n]*\b(?:push|pull_request)/m
 
@@ -145,6 +147,7 @@ async function runnerFindings(root, work, charter, configs, env) {
     return outcomes.get(runner)
   }
   const findings = []
+  const tests = []
   const startedAt = Date.now()
   for (const [name, repo] of Object.entries(charter.repos)) {
     const config = configs[name]
@@ -163,7 +166,11 @@ async function runnerFindings(root, work, charter, configs, env) {
       else if (Object.hasOwn(REASONS, failure) && failure !== "overtime") await reportFailure(root, { provider, reason: failure, evidence, resetAt }, { now, startedAt })
       if (billing || failure) record.providers[provider] = { status: "out", observedAt: now }
       if (billing) findings.push(tell(`${name}: ${agent}`, "fail", billing, "Sign in with your subscription and turn paid extra usage off."))
-      else if (!failure) findings.push(tell(`${name}: ${agent}`, "pass", "It answered on your subscription."))
+      else if (!failure) {
+        findings.push(tell(`${name}: ${agent}`, "pass", "It answered on your subscription."))
+        const role = agent === repo.builder ? "builder" : "reviewer"
+        tests.push(async () => ({ name, ...await testRole({ role, agent, runner: runnerValueOf(config, agent), repo, dir: path.join(work, "roles", `${name}-${role}-${agent}`), env }) }))
+      }
       else {
         const detail = `It did not work, because ${REASONS[failure] ?? "it stopped with an error"}. ${evidence}`
         findings.push(tell(`${name}: ${agent}`, agent === repo.builder ? "fail" : "warning", detail, failure === "auth" ? "Sign in again." : ""))
@@ -171,6 +178,17 @@ async function runnerFindings(root, work, charter, configs, env) {
     }
     if (!chooseReviewer(config, record, { owner: repo.builder, sameLabAllowed: charter.allow.same_lab_review, now: Date.now() })) {
       findings.push(tell(`${name}: reviewers`, "fail", "No reviewer works that the charter permits.", "Sign in to one of them, or allow same_lab_review."))
+    }
+  }
+  // Spec 030 FR-015: each role, with the permissions that it has in the run.
+  const results = await inTurn(tests, ROLES_AT_ONCE)
+  for (const result of results) {
+    const { status, detail, fix } = describeRole(result)
+    findings.push(tell(`${result.name}: ${result.role}`, status, detail, fix))
+  }
+  for (const [name, role] of [...new Set(results.map(({ name, role }) => `${name}\n${role}`))].map((key) => key.split("\n"))) {
+    if (results.filter((result) => result.name === name && result.role === role).every(({ status }) => status === "untested")) {
+      findings.push(tell(`${name}: ${role}`, "fail", `No ${role} could be tested, so it is not known whether one can do its job.`, "If the reason above can pass, run the check again. btrain can test only Claude, so each role needs one Claude agent."))
     }
   }
   return findings

@@ -44,6 +44,19 @@ async function checked(t, options) {
 }
 
 describe("a review", { concurrency: 4 }, () => {
+  it("lets a Claude reviewer run the project's checks, exactly, and tells it how", async (t) => {
+    const run = await checked(t, { reviewers: ["claude-reviewer"], checks: [["node", "check.mjs"], ["node", "check.mjs", "a b"]], review: 'console.log(JSON.stringify({ rules: args.filter((arg) => arg.startsWith("--allowedTools=")), page: btrain("handoff"), ran: cp.spawnSync("factory-check", ["2"]).status, more: cp.spawnSync("factory-check", ["2", "--fix"]).status })); approve()' })
+    const { job } = await review(run)
+    const [attempt] = await fs.readdir(jobFile(run, job, "attempts"))
+    const { rules, page, ran, more } = JSON.parse((await fs.readFile(jobFile(run, job, `attempts/${attempt}/stdout`), "utf8")).split("\n")[0])
+    assert.equal(rules[0], "--allowedTools=Bash(node check.mjs),Bash(factory-check 2)")
+    assert.doesNotMatch(rules[1], /npm test \*|node --test \*|rtk sed \*/)
+    assert.match(rules[1], /Bash\(git diff\)/, "btrain's own rules stay")
+    assert.ok(!rules.join().includes("npm run lint"), "the builder's commands stay with the builder")
+    assert.match(page, /You may run the project's checks[^\n]*node check\.mjs ; factory-check 2/)
+    assert.deepEqual([ran, more], [0, 2])
+  })
+
   it("goes to another lab first, and its approval starts the next slice", async (t) => {
     const run = await checked(t, { review: "require('fs').writeFileSync(process.env.HOME + '/seen', btrain('handoff') + JSON.stringify(process.env)); approve()" })
     const home = path.join(run.root, "home")

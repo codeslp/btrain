@@ -269,7 +269,7 @@ a question or a blocker for the operator there. btrain does not post for agents.
 | `btrain repos [--json]` | List registered repos, including their enabled/disabled state |
 | `btrain repos enable\|disable\|remove <name-or-path>` | Show/hide a repo globally or remove its registry record without deleting project files |
 | `btrain repos prune` | Remove registry records for paths that no longer exist |
-| `btrain doctor [--repair] [--skip-feedback]` | Health check; `--repair` fixes stale locks and workflow integrity |
+| `btrain doctor [--repair] [--skip-feedback] [--test-roles]` | Health check; `--repair` fixes stale locks and workflow integrity; `--test-roles` starts each reviewer once to test its permissions |
 | `btrain locks` | List active file locks across lanes |
 | `btrain harness list` | List bundled and repo-local harness profiles plus the configured active profile |
 | `btrain harness inspect` | Inspect one harness profile, its source path, and its probe-first metadata |

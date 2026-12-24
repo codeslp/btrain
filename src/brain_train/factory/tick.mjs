@@ -13,6 +13,7 @@ import { fileURLToPath } from "node:url"
 import { listLocks, readProjectConfig, withFileLock } from "../core.mjs"
 import { listConfiguredAgents, runnerValueOf } from "../review/labs.mjs"
 import { writeJsonAtomic } from "../slack/outbox.mjs"
+import { namedNeeds } from "./checks.mjs"
 import { readConfirmedCharter } from "./charter.mjs"
 import { clonePaths, discardClone, git } from "./clone.mjs"
 import { dueCombination, isCombining } from "./combined.mjs"
@@ -22,7 +23,7 @@ import { appendEvent, hasPlace, readLedger } from "./ledger.mjs"
 import { endGroup, isAlive, startedAfter } from "./process.mjs"
 import { claimChecks, providerOfAgent, readProviders, reportFailure, reportSuccess } from "./providers.mjs"
 import { isFix } from "./problems.mjs"
-import { jobRefusals } from "./refusals.mjs"
+import { jobRefusals, roleOf } from "./refusals.mjs"
 import { hasWork, jobLimit, judgeJob, nextStep, STALL_MS } from "./reconcile.mjs"
 import { writePullRequest, writeReport } from "./report.mjs"
 import { needsSlackLink } from "./slack.mjs"
@@ -105,6 +106,8 @@ async function observeJob(context, job) {
   }
 }
 
+const needsOf = (charter, feature, kind) => namedNeeds(roleOf(kind), charter?.repos[feature.repo] ?? {})
+
 /** Save what a finished job learned about its provider, then its event. */
 async function recordResult({ root, runDir, state, charter, configs, now }, job, result) {
   const feature = state.features[job.feature]
@@ -114,7 +117,7 @@ async function recordResult({ root, runDir, state, charter, configs, now }, job,
   const worked = ["verdict-recorded", "debt-paid"].includes(event.type) && !event.recoveredFrom ? event.reviewer : event.outcome === "completed" ? feature.builder : ""
   const provider = worked && configs[feature.repo] ? providerOfAgent(configs[feature.repo], worked) : ""
   if (provider) await reportSuccess(root, provider, { now, startedAt })
-  const refusals = await jobRefusals(runDir, job.job)
+  const refusals = await jobRefusals(runDir, job.job, needsOf(charter, feature, job.kind))
   try {
     if (event.job !== job.job) throw new Error("The result names another job.")
     await appendEvent(runDir, { ...event, ...refusals })
@@ -131,11 +134,11 @@ async function recordResult({ root, runDir, state, charter, configs, now }, job,
   }
 }
 
-async function endLostJob(runDir, job, evidence) {
+async function endLostJob({ runDir, state, charter }, job, evidence) {
   await stopPrograms(runDir, job.job)
   if (["review", "debt"].includes(job.kind)) await stopReviewers(jobDir(runDir, job.job))
   if (job.kind === "debt") await discardClone(runDir, debtClone(job.job))
-  await appendEvent(runDir, { ...failed(job.job, "crashed", evidence).event, ...await jobRefusals(runDir, job.job) })
+  await appendEvent(runDir, { ...failed(job.job, "crashed", evidence).event, ...await jobRefusals(runDir, job.job, needsOf(charter, state.features[job.feature], job.kind)) })
 }
 
 async function settleJob(context, job) {
@@ -148,14 +151,14 @@ async function settleJob(context, job) {
     await askToStop(runDir, job.job, "stalled")
     await stopPrograms(runDir, job.job, { ask: true })
   }
-  if (action === "abandon" && await claimJob(jobDir(runDir, job.job))) await endLostJob(runDir, job, "The job could not start.")
+  if (action === "abandon" && await claimJob(jobDir(runDir, job.job))) await endLostJob(context, job, "The job could not start.")
   if (action === "kill") {
     await endGroup(seen.identity)
     seen = await observeJob(context, job)
     action = seen.result ? "record" : "lost"
   }
   if (action === "record") await recordResult(context, job, seen.result)
-  if (action === "lost") await endLostJob(runDir, job, "The job ended without a result.")
+  if (action === "lost") await endLostJob(context, job, "The job ended without a result.")
   if (action) await step(`job-${action}`)
 }
 

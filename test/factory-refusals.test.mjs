@@ -4,7 +4,8 @@ import assert from "node:assert/strict"
 import fs from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
-import { jobRefusals, readRefusals } from "../src/brain_train/factory/refusals.mjs"
+import { namedNeeds } from "../src/brain_train/factory/checks.mjs"
+import { findBlockers, jobRefusals, notRunBy, readRefusals } from "../src/brain_train/factory/refusals.mjs"
 import { active } from "./helpers/factory-active.mjs"
 
 const INIT = { type: "system", subtype: "init" }
@@ -22,7 +23,7 @@ async function read(t, events, program = "claude") {
 describe("refused commands", { concurrency: 4 }, () => {
   it("are read from a session that was stopped, without its last line", async (t) => {
     const found = await read(t, [INIT, use("a", "uv run pytest\n -q"), refusal("a"), use("b", "git status"), use("c", "npx tsc"), refusal("c"), '{"type":"system","subtype":"permission_den'])
-    assert.deepEqual(found, { commands: [{ tool: "Bash", action: "uv run pytest -q" }, { tool: "Bash", action: "npx tsc" }], unread: "" })
+    assert.deepEqual([found.commands, found.unread], [[{ tool: "Bash", action: "uv run pytest -q" }, { tool: "Bash", action: "npx tsc" }], ""])
   })
 
   it("are counted once when the final summary names them too", async (t) => {
@@ -84,5 +85,67 @@ describe("a run's record of refused commands", { concurrency: 3 }, () => {
     const { refusals, jobs } = await run.ledger()
     assert.equal(jobs[job].outcome, "completed")
     assert.match(refusals[0].unread, /could not be read/)
+  })
+})
+
+describe("blockers", { concurrency: 3 }, () => {
+  const CHECKS = [["uv", "run", "pytest", "-q"], ["npx", "tsc"]]
+  const answer = (id) => ({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: id, content: "ok" }] } })
+  const job = async (t, events) => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), "blockers-"))
+    t.after(() => fs.rm(dir, { recursive: true, force: true }))
+    await fs.mkdir(path.join(dir, "jobs", "j"), { recursive: true })
+    await fs.writeFile(path.join(dir, "jobs", "j", "output.jsonl"), text([INIT, ...events]))
+    return (await jobRefusals(dir, "j", namedNeeds("reviewer", { checks: CHECKS }))).refusals
+  }
+  it("are checks that the job tried and never ran, in any form", async (t) => {
+    const tried = [use("a", "uv run pytest"), refusal("a"), answer("a"), use("b", ".venv/bin/pytest -q"), refusal("b"), use("c", "node -p 1"), refusal("c")]
+    const { total, blocked } = await job(t, tried)
+    assert.deepEqual([total, blocked], [3, [{ need: "pytest", tries: 2, example: "uv run pytest" }]])
+    assert.deepEqual((await job(t, [...tried, use("d", "uv run pytest -q"), answer("d")])).blocked, [], "it ran in the end")
+    assert.equal((await job(t, [...tried, use("d", "uv run pytest -q")])).blocked.length, 1, "a call without an answer did not run")
+  })
+
+  it("name the need, not the words, when a refused check was the reason", async (t) => {
+    const refusals = await job(t, [use("a", "uv run pytest"), refusal("a"), use("b", "npx vercel deploy"), refusal("b")])
+    const { groups } = findBlockers({ features: { one: { repo: "app" } }, jobs: { j: { failure: "denied", evidence: "Bash: uv run pytest" } }, refusals: [{ job: "j", kind: "build", feature: "one", ...refusals }] })
+    assert.deepEqual(groups.map(({ need: name, effect }) => [name, effect]), [["pytest", "stopped"]])
+  })
+
+  const entry = (name, blocked, extra = {}) => ({ job: name, kind: "review", feature: "one", total: 3, commands: [{ tool: "Bash", action: "x" }], blocked, unread: "", ...extra })
+  const need = (name) => ({ need: name, tries: 2, example: `${name} -q` })
+  const state = {
+    features: { one: { repo: "app" }, two: { repo: "web" } },
+    jobs: Object.fromEntries(["r1", "r2", "b1", "w1"].map((name) => [name, { job: name, kind: name === "b1" ? "build" : "review", feature: name === "w1" ? "two" : "one", head: name, outcome: name === "b1" ? "failed" : "completed", failure: name === "b1" ? "denied" : null, evidence: name === "b1" ? "Bash: x" : null }])),
+    refusals: [entry("r1", [need("pytest")]), entry("r2", []), entry("b1", [], { kind: "build", total: 1 }), entry("w1", [need("pytest")], { feature: "two", unread: "it is damaged" })],
+  }
+  it("are grouped by project and role, with those that stopped work first", () => {
+    const { groups, minor, unread } = findBlockers(state)
+    assert.deepEqual(groups.map(({ repo, role, need: what, effect, jobs, of }) => [repo, role, what, effect, jobs, of]), [["app", "builder", "x", "stopped", 1, 1], ["app", "reviewer", "pytest", "weakened", 1, 2], ["web", "reviewer", "pytest", "weakened", 1, 1]])
+    assert.deepEqual([minor, unread], [5, [{ reason: "it is damaged", jobs: 1 }]])
+  })
+  it("know a git read or a verdict that never went through", async (t) => {
+    const { blocked } = await job(t, [use("a", "btrain handoff"), answer("a"), use("b", "btrain handoff resolve --lane a"), refusal("b"), use("c", "git -C /x diff"), refusal("c"), use("d", "git diff"), answer("d")])
+    assert.deepEqual(blocked.map(({ need: name }) => name), ["btrain handoff resolve"])
+  })
+  it("say what stopped a job only when that is known", () => {
+    const one = (failure, evidence, commands, blocked = []) => {
+      const { groups, minor, unclear } = findBlockers({ features: state.features, jobs: { j: { job: "j", kind: "build", failure, evidence } }, refusals: [{ job: "j", kind: "build", feature: "one", total: commands.length, commands: commands.map((action) => ({ tool: "Bash", action })), blocked, unread: "" }] })
+      return [groups.map(({ need: name, effect }) => `${effect} ${name}`), minor, unclear]
+    }
+    assert.deepEqual(one("question", "May I run the tests?", ["uv run pytest", "uv run pytest"], [need("pytest")]), [["stopped pytest"], 0, 0])
+    assert.deepEqual(one("question", "May I run `uv add x`?", ["node -p 1", "uv add x"]), [["stopped uv add x"], 0, 1])
+    assert.deepEqual(one("question", "Which colour?", ["node -p 1"]), [[], 0, 1])
+    assert.deepEqual(one("denied", "The commits change files outside this slice.", ["node -p 1"]), [[], 1, 0])
+    assert.deepEqual(one("denied", "Bash: npx vercel deploy", ["node -p 1", "npx vercel deploy"]), [["stopped npx vercel deploy"], 0, 1])
+    assert.deepEqual(one("crashed", "", ["btrain handoff resolve"], [{ ...need("btrain handoff resolve"), tries: 1 }]), [["stopped btrain handoff resolve"], 0, 0])
+    assert.deepEqual(one("denied", "Bash: npx vercel deploy", ["uv run pytest", "npx vercel deploy"], [{ ...need("pytest"), tries: 1 }]), [["stopped npx vercel deploy", "weakened pytest"], 0, 0])
+    assert.deepEqual(one("overtime", "", ["btrain handoff resolve"], [{ ...need("btrain handoff resolve"), tries: 1 }])[0], ["stopped btrain handoff resolve"])
+    assert.deepEqual(one("network", "", ["node -p 1"]), [[], 1, 0])
+  })
+  it("mark the approval that they weakened", () => {
+    assert.deepEqual([notRunBy(state, { feature: "one", head: "r1" }), notRunBy(state, { feature: "one", head: "r2" }), notRunBy(state, { feature: "one", head: "none" })], [["pytest"], [], []])
+    const later = { ...state, jobs: { ...state.jobs, r3: { job: "r3", kind: "review", feature: "one", head: "r1", outcome: "completed", recoveredFrom: "r1" } } }
+    assert.deepEqual(notRunBy(later, { feature: "one", head: "r1" }), ["pytest"], "the verdict was recovered from r1")
   })
 })

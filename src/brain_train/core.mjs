@@ -13075,6 +13075,7 @@ export {
   buildCurrentSection,
   buildLaneGuidance,
   buildTaskArtifactEnvelope,
+  normalizeLoopCliRunner,
   normalizePrNumber,
   parseCurrentSection,
   checkHandoff,

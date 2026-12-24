@@ -94,7 +94,7 @@ export function onlyRepos(status, repos) {
   const features = status.features.filter((feature) => repos.includes(feature.repo))
   const mine = (entries) => entries.filter((entry) => features.some(({ id }) => id === entry.feature))
   return {
-    ...status, features, running: mine(status.running), debt: mine(status.debt), findings: mine(status.findings), refused: mine(status.refused), problems: status.problems.filter(({ repo }) => repos.includes(repo)),
+    ...status, features, running: mine(status.running), debt: mine(status.debt), findings: mine(status.findings), refused: mine(status.refused), blockers: { groups: status.blockers.groups.filter(({ repo }) => repos.includes(repo)), minor: 0, unclear: 0, unread: [] }, problems: status.problems.filter(({ repo }) => repos.includes(repo)),
     waits: Object.fromEntries(Object.entries(status.waits).filter(([id]) => features.some((feature) => feature.id === id))),
     combined: status.combined.filter(({ repo }) => repos.includes(repo)),
     // An error can name a project or a job of another channel.

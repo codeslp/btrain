@@ -125,6 +125,13 @@ slices = ["Add the name argument with a test", "Trim spaces around the name"]
 # hidden = "greeting-hidden.json"  See below
 ```
 
+A Claude reviewer may run each command in `checks`, exactly as written, and none
+of those in `commands`. A check must therefore not change tracked files. The
+readiness check fails if one does. A check with a space, a quote or a pattern
+gets a number: agents run it as `factory-check 2`. Longer forms, such as
+`npm test -- one.test.js`, are refused in a factory review. One exception is
+`btrain review check`, which accepts only `npm test` and `node --test` with test files.
+
 **Know what each command runs.** The command rules prevent mistakes. They are
 not a sandbox. A package script can do anything that your user account can do.
 
@@ -146,6 +153,19 @@ btrain factory check --charter charter.toml
 The check runs setup, checks and one small request for each runner. It starts
 them the same way as the run will. Correct every `FAIL`. Read every `WARNING`
 and `UNKNOWN`. It fails when a runner could use an API key or paid extra usage.
+
+It also tests each role. It starts the agent's real program with the permissions
+of the run, in an empty project where every other program is a stand-in. The
+agent tries each command that its role needs, and some that must be refused, such
+as a push. The check fails when a needed command is refused or a forbidden one is
+permitted. Only the program's own permission records count, not what the agent
+says. btrain can test only Claude in this way. Codex shows as not tested, so each
+role needs one Claude agent. A command that names a program by its full path is
+not tried, because it would really run.
+
+`btrain doctor --test-roles` runs the same test for the reviewers of an ordinary
+project. It uses your subscription. Doctor never starts an agent without this
+option.
 
 ```bash
 btrain factory start --charter charter.toml
@@ -190,6 +210,14 @@ The factory runs the checks a second time without the fix. They must then fail
 or hang, or the fix does not go to review. The fix waits for your decision like any other
 feature. The agent that reports a problem also chooses its severity, so read the
 evidence.
+
+### Commands that were refused
+
+The run page groups refused commands under "What blocked the agents": first those
+that stopped work, then those that a role had to work without. Each line shows
+the project, the role, the number of jobs and one example. Other refusals are only
+counted, apart from those in jobs that did not finish. If a reviewer approved work but was not able to run a check, the page and
+the pull request text say so. The factory's own checks still ran.
 
 ## When you return
 

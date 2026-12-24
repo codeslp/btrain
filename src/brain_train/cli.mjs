@@ -210,7 +210,7 @@ Usage:
   btrain sync-skills [--repo <path>] [--force] [--skill <name>]                  Sync bundled skills and their helper dependency across registered repos
   btrain status [--repo <path>] [--lane <id>] [--all] [--json]                   Show work across repos (--all includes archived lanes)
   btrain transitions [--format json|mermaid]                                    Print the guarded lane-transition contract
-  btrain doctor [--repo <path>] [--repair]                                       Check registry and repo health
+  btrain doctor [--repo <path>] [--repair] [--test-roles]                        Check registry and repo health
   btrain hooks [--repo <path>]                                                   Install the managed pre-commit and pre-push hooks
   btrain override grant --action <push|needs-review|force-release|repair-resolve|local-review> [--lane <id>] --requested-by <agent> --confirmed-by <human> --reason <text>
                                                                               Create a human-confirmed audited override
@@ -277,6 +277,7 @@ Handoff/Lane Options:
                     Human confirming the audited override.
   --reason <text>   Required audit reason for \`override grant\`.
   --skip-feedback   Skip feedback log checks in \`doctor\` output.
+  --test-roles      For \`doctor\`, start each reviewer once to test its permissions.
   --bots <list>     PR review bots to request. Defaults to all configured required bots.
   --apply           For \`btrain pr poll\`, update the lane status from the PR classification.
   --allow-pr        Permit an authorized delegate to create, link, or request review on a PR.
@@ -3082,6 +3083,16 @@ async function run() {
       } catch (error) {
         result.warnings.push("Could not check late reviews: " + error.message)
       }
+    }
+    if (options["test-roles"]) {
+      const { testReviewers } = await import("./factory/doctor-roles.mjs")
+      const tested = await resolveRepoRoot(options.repo)
+      const target = results.find((result) => result.repoRoot === tested) ?? { repoRoot: tested, healthy: true, issues: [], warnings: [] }
+      if (!results.includes(target)) results.push(target)
+      const { issues, warnings } = await testReviewers(tested)
+      target.issues.push(...issues)
+      target.warnings.push(...warnings)
+      if (issues.length) target.healthy = false
     }
     console.log(results.map(formatDoctorResult).join("\n\n"))
     if (results.some((result) => !result.healthy)) {

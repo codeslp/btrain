@@ -12,6 +12,7 @@ import { readJobFile } from "./job.mjs"
 import { readLedger } from "./ledger.mjs"
 import { problemFate, specOf } from "./problems.mjs"
 import { availabilityNotice, readProviders } from "./providers.mjs"
+import { findBlockers, notRunBy } from "./refusals.mjs"
 
 const MINUTE = 60_000
 /** A tick runs every five minutes. After this long without one, the factory has stopped. */
@@ -20,9 +21,12 @@ export const SILENT_MS = 20 * MINUTE
 const flat = (text) => String(text ?? "").replace(/\s+/g, " ").trim()
 /** One line. A builder can write HTML that looks like part of the page. */
 const one = (text) => flat(text).replaceAll("<", "&lt;")
+const code = (text) => flat(text).replaceAll("`", "'")
 const time = (value) => (value ? `${new Date(value).toISOString().slice(0, 16).replace("T", " ")} UTC` : "never")
 const count = (number, word) => `${number} ${word}${number === 1 ? "" : "s"}`
 const bullets = (items, none) => (items.length ? items.map((item) => `- ${item}`).join("\n") : none)
+
+const withoutChecks = (needs) => (needs.length ? `. The reviewer was not able to run ${needs.map((need) => `\`${code(need)}\``).join(", ")}` : "")
 
 export const pullRequestPath = (runDir, feature) => path.join(runDir, "features", feature, "pull-request.md")
 
@@ -49,7 +53,7 @@ export async function writePullRequest(runDir, { state, charter, feature: id }) 
     return debt.decision === "approved" ? `. ${debt.paidBy} approved it later` : `. ${debt.paidBy} later asked for changes`
   }
   const reviews = jobs.filter((job) => job.kind === "review").map((job) => results.get(job.job)?.event).filter((event) => event?.type === "verdict-recorded")
-    .map((event) => `${event.decision === "approved" ? "Approved" : "Changes requested"} by ${event.reviewer} at ${event.head.slice(0, 10)}${event.tier === "same-lab" ? `. Same lab as the builder${later(event)}` : ""}`)
+    .map((event) => `${event.decision === "approved" ? "Approved" : "Changes requested"} by ${event.reviewer} at ${event.head.slice(0, 10)}${event.tier === "same-lab" ? `. Same lab as the builder${later(event)}` : ""}${withoutChecks(notRunBy(state, { feature: id, head: event.head }))}`)
   const left = spec.slices.slice(feature.slice)
   const text = `# ${one(spec.goal)}
 
@@ -92,6 +96,22 @@ export function problemLines(problems) {
     `**${entry.id}, ${entry.severity}** in ${entry.repo}: ${one(entry.title)}. Evidence: ${one(entry.evidence)}${entry.suggestion ? ` Suggested fix: ${one(entry.suggestion)}` : ""}${entry.files.length ? ` Files: ${entry.files.map(one).join(", ")}.` : ""} ${entry.fate}`)
 }
 
+/** Refusals from before each job kept its own record, and refused changes. */
+function otherRefusals(state) {
+  const known = new Set(state.refusals.flatMap(({ commands }) => commands.map(({ tool, action }) => flat(`${tool}: ${action}`).slice(0, 150))))
+  return state.refused.filter(({ action }) => !known.has(flat(action).slice(0, 150)) && !(state.refusals.length && /^and \d+ more$/.test(action)))
+}
+
+const EFFECT = { stopped: "The work stopped there", weakened: "The work went on without it" }
+function blockerLines({ groups, minor, unclear = 0, unread }) {
+  return [
+    ...groups.map(({ repo, role, need, effect, jobs, of, example }) => `**${repo} ${role}** was not able to run \`${code(need)}\` in ${jobs} of ${count(of, "job")}. ${EFFECT[effect]}. For example: \`${code(example).slice(0, 160)}\``),
+    ...(unclear ? [`${count(unclear, "more refused command")} in jobs that did not finish. They may be the reason. The output in each job's folder has them`] : []),
+    ...(minor ? [`${count(minor, "other refused command")} that the work did not need. The output in each job's folder has them`] : []),
+    ...unread.map(({ reason, jobs }) => `Refusals are unknown for ${count(jobs, "job")}, because ${one(reason)}`),
+  ]
+}
+
 /** Everything the page shows, as plain data. */
 export async function readStatus(root, runDir, { now }) {
   const state = await readLedger(runDir)
@@ -115,7 +135,7 @@ export async function readStatus(root, runDir, { now }) {
     silent: state.status !== "ended" && (!last || now - Date.parse(last.at) > SILENT_MS), blocked: last?.blocked ?? "", errors: last?.errors ?? [], waits: last?.waits ?? {},
     running: Object.values(state.jobs).filter((job) => !job.endedAt), gaps, ticks: ticks.length, explained, notices: [...new Set(notices)], combined,
     features: Object.values(state.features).map((feature) => ({ ...feature, goal: goals[feature.id] ?? "", branch: featureBranch(runDir, feature.id), folder: path.join(clonePaths(runDir, feature.repo).features, feature.id) })),
-    debt: state.debt.filter((entry) => !entry.paidBy), findings: state.debt.filter((entry) => entry.paidBy && entry.decision !== "approved" && !entry.handled), refused: state.refused,
+    debt: state.debt.filter((entry) => !entry.paidBy).map((entry) => ({ ...entry, notRun: notRunBy(state, entry) })), findings: state.debt.filter((entry) => entry.paidBy && entry.decision !== "approved" && !entry.handled), refused: otherRefusals(state), blockers: findBlockers(state),
     problems: state.problems.map((entry) => ({ ...entry, fate: problemFate(state, entry) })),
   }
 }
@@ -137,12 +157,12 @@ export function renderReport(status, runDir) {
       `**${feature.id}**: ${one(feature.goal)} (${feature.slice} of ${count(feature.slices, "slice")}).${unchecked(feature)} Branch \`${feature.branch}\` in \`${feature.folder}\`. Text: \`${pullRequestPath(runDir, feature.id)}\``), "Nothing yet.")}`,
     `## Questions for you\n${bullets(inState("parked").map((feature) =>
       `**${feature.id}**: ${one(feature.parked.question)} Tried: ${one(feature.parked.tried)} Suggested: ${one(feature.parked.suggestedDefault)}`), "None.")}`,
-    `## Approved only by the builder's own lab\n${bullets(status.debt.map((entry) => `${entry.feature} at ${entry.head.slice(0, 10)}, by ${entry.reviewer}`), "None.")}`,
+    `## Approved only by the builder's own lab\n${bullets(status.debt.map((entry) => `${entry.feature} at ${entry.head.slice(0, 10)}, by ${entry.reviewer}${withoutChecks(entry.notRun ?? [])}`), "None.")}`,
     `## Model providers\n${bullets(status.notices, "All available.")}`,
     status.combined.length ? `## Finished features together\n${bullets(status.combined.map(({ repo, features: ids, conflicts, passed }) =>
       !conflicts ? `${repo}: the check of ${ids.join(", ")} did not finish` : `${repo}: ${conflicts.length ? conflicts.map(({ feature, files }) => `${feature} conflicts in ${files.join(", ")}`).join("; ") : `${ids.join(", ")} combine without conflicts`}. Checks ${passed === null ? "could not run" : passed ? "pass" : "fail"}.`))}` : "",
     status.problems.length ? `## Problems found along the way\n${bullets(problemLines(status.problems))}` : "",
-    `## Refused commands\n${bullets([...new Set(status.refused.map((entry) => `${entry.feature}: \`${flat(entry.action).replaceAll("`", "'")}\``))], "None.")}`,
+    `## What blocked the agents\n${bullets([...blockerLines(status.blockers), ...new Set(status.refused.map((entry) => `${entry.feature}: \`${code(entry.action)}\` was refused`))], "Nothing.")}`,
     `## In progress\n${bullets(inState("queued", "building", "checking", "reviewing", "fixing", "finishing").map((feature) => {
       const job = status.running.find((entry) => entry.job === feature.job)
       const doing = job ? `${job.kind} running since ${time(job.plannedAt)}` : status.waits[feature.id] ?? feature.state

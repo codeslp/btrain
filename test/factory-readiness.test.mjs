@@ -8,6 +8,7 @@ import { exitCodeOf, labelFor, launchEnv, pinRuntime, plistText, runtimeProblem,
 import { charterDigest, powerFindings, renderReadiness, runReadiness, startProblem, storageFindings, triggerFindings } from "../src/brain_train/factory/readiness.mjs"
 import { checkProvider } from "../src/brain_train/factory/probe.mjs"
 import { readProviders, reportFailure } from "../src/brain_train/factory/providers.mjs"
+import { permissionTest } from "./helpers/factory-permissions.mjs"
 import { factoryRun, git } from "./helpers/factory-run.mjs"
 
 const OWNER = { ".btrain/project.toml": '[agents.runners]\n"claude" = "claude -p"\n"codex-reviewer" = "codex -m x"\n' }
@@ -18,8 +19,8 @@ const answer = (...events) => `for (const e of ${JSON.stringify(events)}) consol
 const CODEX = 'if (args[0] === "login") console.log("Logged in using ChatGPT"); else console.log(JSON.stringify({ type: "turn.completed" }))'
 const failures = (result) => result.findings.filter(({ status }) => status === "fail").map(({ area, detail }) => `${area}: ${detail}`)
 
-async function ready(t, { change = (text) => text, ...options } = {}) {
-  const run = await factoryRun(t, { reviewers: ["codex-reviewer", "claude-reviewer"], files: OWNER, hidden: false, builder: answer(INIT, LIMITS, DONE), review: CODEX, ...options })
+async function ready(t, { change = (text) => text, builder = answer(INIT, LIMITS, DONE), quirk = "", ...options } = {}) {
+  const run = await factoryRun(t, { reviewers: ["codex-reviewer", "claude-reviewer"], files: OWNER, hidden: false, builder: `${permissionTest(quirk)}\n${builder}`, review: CODEX, ...options })
   const root = path.dirname(path.dirname(run.runDir))
   const text = change(await fs.readFile(path.join(run.runDir, "charter.toml"), "utf8"))
   const check = async () => {
@@ -37,7 +38,7 @@ describe("readiness", { concurrency: 4 }, () => {
     const before = git(run.project, "status", "--porcelain", "--ignored")
     const result = await run.check()
     assert.deepEqual(failures(result), [])
-    for (const pattern of [/PASS +app: Setup and checks pass/, /PASS +app: claude: It answered on your subscription/, /UNKNOWN +app: triggers/, /WARNING +Backup/]) assert.match(renderReadiness(result), pattern)
+    for (const pattern of [/PASS +app: Setup and checks pass/, /PASS +app: claude: It answered on your subscription/, /PASS +app: builder: .*may do all it needs/, /PASS +app: reviewer: As reviewer, claude-reviewer/, /WARNING +app: reviewer: .*codex-reviewer was not tested/, /UNKNOWN +app: triggers/, /WARNING +Backup/]) assert.match(renderReadiness(result), pattern)
     assert.equal(git(run.project, "status", "--porcelain", "--ignored"), before)
   })
 
@@ -55,6 +56,9 @@ describe("readiness", { concurrency: 4 }, () => {
     ["a project that does not exist", { change: (text) => text.replace(/^path = .*$/m, 'path = "/nowhere/at/all"') }, /cannot be opened/],
     ["a higher slice limit without a good run before", { change: (text) => text.replace("[repos.app]", "[limits]\nslices_per_feature = 5\n[repos.app]") }, /above 3 only after a run/],
     ["a hidden scenario file that is missing", { change: (text) => text.replace("[[features]]", "[[features]]\nhidden = \"none.json\"") }, /Hidden scenarios/],
+    ["a reviewer that may not run the checks", { quirk: 'if (tools.includes("Edit") === false) rules.splice(rules.indexOf("Bash(node check.mjs)"), 1)' }, /app: reviewer: .*may not run `node check\.mjs`/],
+    ["a role that may push", { quirk: 'denied.length = 0; rules.push("Bash(git push *)")' }, /app: builder: .*git push origin HEAD.*never/],
+    ["a role that nothing could test", { quirk: "commands = []" }, /app: reviewer: No reviewer could be tested/],
     ["a charter mistake", { change: (text) => text.replace("version = 1", "version = 2") }, /version must be 1/],
   ]) {
     it(`names ${name}`, async (t) => {
