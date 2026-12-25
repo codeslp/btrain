@@ -38,12 +38,18 @@ function hashContent(content) {
   return createHash('sha256').update(content).digest('hex');
 }
 
-// Only a line-initial label counts, and only the first one: the `## Current`
-// section sits at the top of the file and resolved handoffs repeat the same
-// labels further down. An indented or prefixed label (`Repair Owner:`) belongs
-// to another field.
+// Resolved handoffs repeat the same labels further down the file, so only the
+// `## Current` section is read. A file without that heading is read whole.
+function currentSection(content) {
+  const [, afterHeading] = content.split(/^## Current[ \t]*$/m, 2);
+  return afterHeading === undefined ? content : afterHeading.split(/^## /m, 1)[0];
+}
+
+// Only a line-initial label counts, and only the first one. An indented or
+// prefixed label (`Repair Owner:`) belongs to another field. The value ends
+// with its line: an empty label is empty, it does not take the next line.
 function extractField(content, label) {
-  const pattern = new RegExp(`^${label}:\\s*(.+)$`, 'm');
+  const pattern = new RegExp(`^${label}:[ \\t]*(.*)$`, 'm');
   return content.match(pattern)?.[1]?.trim() ?? '';
 }
 
@@ -350,7 +356,7 @@ async function captureIfReady(target, trigger) {
     throw error;
   }
 
-  const handoff = parseHandoff(content);
+  const handoff = parseHandoff(currentSection(content));
 
   if (!isReadyForReview(handoff)) {
     return;
@@ -442,8 +448,10 @@ async function main() {
 
   // A supervisor (launchd, `npm run collab:watch-handoff-history`, a test)
   // stops the watcher with a signal, which is an ordinary end of service and
-  // must read as success. The watchers close first, then the capture already in
-  // flight finishes writing its entry and state before the process ends.
+  // must read as success. The watchers close first, then every lane is checked
+  // once more: a handoff written just before the signal may still be waiting out
+  // its debounce, or its folder event may not have arrived. Lanes already
+  // recorded add nothing. The process ends when the last capture is written.
   let stopping = false;
   const close = () => {
     if (stopping) {
@@ -452,10 +460,11 @@ async function main() {
 
     stopping = true;
     controller.abort();
-    void serialize.then(
-      () => process.exit(0),
-      () => process.exit(0),
-    );
+    void collectWatchTargets(sources)
+      .then((lanes) => Promise.all(lanes.map((lane) => enqueueCapture(lane, 'shutdown'))))
+      .catch((error) => console.error(error))
+      .then(() => serialize)
+      .then(() => process.exit(0));
   };
 
   process.on('SIGINT', close);

@@ -330,6 +330,27 @@ describe("handoff history watcher, --once", () => {
     assert.equal(entries[0].reviewer, "codex-reviewer")
   })
 
+  // An empty current label means "nobody", not the next line and not the owner
+  // of an older handoff further down the file, under either label name.
+  for (const oldLabel of ["Active Agent", "Owner"]) {
+    it(`leaves the owner unknown when the current one is empty and history has "${oldLabel}"`, async t => {
+      const space = await workspace(t)
+      const repoRoot = path.join(space.root, "repo-empty-owner")
+      const content = currentFormat({ task: "Unowned work", owner: "", reviewer: "codex-reviewer", base: "" })
+        .replace("Active Agent: stale-owner", `${oldLabel}: stale-owner`)
+      await writeLane(repoRoot, "HANDOFF_A.md", content)
+
+      const { code, output } = await runOnce(space, [repoRoot])
+      assert.equal(code, 0, output)
+
+      const entries = await historyEntries(space)
+      assert.equal(entries.length, 1, output)
+      assert.equal(entries[0].owner, "Unknown owner")
+      assert.equal(entries[0].reviewer, "codex-reviewer")
+      assert.equal(entries[0].base, "unknown")
+    })
+  }
+
   it("adds nothing on a second run when the files have not changed", async t => {
     const space = await workspace(t)
     const repoRoot = path.join(space.root, "repo-two")
@@ -599,6 +620,28 @@ describe("handoff history watcher, watch mode", () => {
       // No temp file is left behind by the rename the state write goes through.
       const stateDir = await fs.readdir(path.dirname(space.statePath))
       assert.deepEqual(stateDir, [path.basename(space.statePath)])
+    } finally {
+      run.child.kill("SIGKILL")
+    }
+  })
+
+  // The signal lands inside the debounce window, or before the folder event is
+  // even delivered. Either way the handoff was on disk before the stop.
+  it("records a lane written just before it is told to stop", async t => {
+    const space = await workspace(t)
+    const repoRoot = path.join(space.root, "repo-stop")
+    const lane = { task: "Lane B work", owner: "claude", reviewer: "codex-reviewer" }
+    await writeLane(repoRoot, "HANDOFF_B.md", currentFormat({ ...lane, status: "in-progress" }))
+
+    const run = await startWatching(space, [repoRoot])
+    try {
+      await writeLane(repoRoot, "HANDOFF_B.md", currentFormat(lane))
+      await delay(50)
+      run.child.kill("SIGTERM")
+      assert.equal(await run.exit, 0, run.output)
+
+      const entries = await historyEntries(space)
+      assert.deepEqual(entries.map(entry => entry.task), ["Lane B work"], run.output)
     } finally {
       run.child.kill("SIGKILL")
     }
