@@ -77,8 +77,8 @@ async function readJsonlLineAt(filePath, lineIndex) {
   return hit ? hit.value : null
 }
 
-// Two events of one lane can share a recordedAt. The first keeps the id it has
-// always had; later ones get a stable numeric suffix in file order.
+// Two records can share a base id. The first keeps the id it has always had;
+// later ones get a stable numeric suffix in file order.
 function takeUniqueId(baseId, seen) {
   if (!seen.has(baseId)) {
     seen.add(baseId)
@@ -258,17 +258,17 @@ async function listHarnessRecords(paths) {
 async function listAgentchattrRecords(paths) {
   const entries = await readJsonlEntries(paths.tracesIndexPath)
   const records = []
-  const seenIds = new Set()
-  for (const { lineIndex, value: line } of entries) {
-    if (!line || typeof line !== "object" || line.kind !== "agentchattr") continue
-    // A line that carries its own id keeps it verbatim; derived ids get a
-    // suffix when two lines of the same instant would otherwise collide.
-    let id = line.id
-    if (id) {
-      seenIds.add(id)
-    } else {
-      id = takeUniqueId(`ac-${(line.ts || "").replace(/[:.]/g, "-") || `line-${lineIndex}`}`, seenIds)
-    }
+  const lines = entries.filter(({ value }) => typeof value === "object" && value.kind === "agentchattr")
+  // The first line that carries an id keeps it verbatim. Those ids are reserved
+  // up front, so a suffixed or derived id never takes one from a later line.
+  const firstLineById = new Map()
+  for (const { lineIndex, value } of lines) {
+    if (value.id && !firstLineById.has(value.id)) firstLineById.set(value.id, lineIndex)
+  }
+  const seenIds = new Set(firstLineById.keys())
+  for (const { lineIndex, value: line } of lines) {
+    const baseId = line.id || `ac-${(line.ts || "").replace(/[:.]/g, "-") || `line-${lineIndex}`}`
+    const id = line.id && firstLineById.get(line.id) === lineIndex ? line.id : takeUniqueId(baseId, seenIds)
     records.push({
       kind: "agentchattr",
       id,
@@ -285,12 +285,14 @@ async function listAgentchattrRecords(paths) {
   return records
 }
 
+// Newest instant first, whatever offset a stamp is written with. Records with
+// no readable time go last.
 function sortRecordsDesc(records) {
   return records.sort((a, b) => {
-    const ta = a.ts || ""
-    const tb = b.ts || ""
+    const ta = parseInstant(a.ts) ?? -Infinity
+    const tb = parseInstant(b.ts) ?? -Infinity
     if (tb === ta) return (b.id || "").localeCompare(a.id || "")
-    return tb.localeCompare(ta)
+    return tb > ta ? 1 : -1
   })
 }
 

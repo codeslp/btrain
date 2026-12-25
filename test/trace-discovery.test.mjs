@@ -643,3 +643,74 @@ describe("listTraces: since compares instants", () => {
     await assert.rejects(() => listTraces({ repoRoot, since: "last tuesday" }), { name: "BtrainError" })
   })
 })
+
+describe("listTraces: order across time zones", () => {
+  let repoRoot
+  before(async () => {
+    repoRoot = await makeTmpRepo()
+    await writeIndexJsonl(repoRoot, [
+      { ts: "whenever", kind: "agentchattr", id: "ac-unreadable" },
+      { ts: "2026-04-20T12:00:00+02:00", kind: "agentchattr", id: "ac-1000z" },
+      { ts: "2026-04-20T10:30:00.000Z", kind: "agentchattr", id: "ac-1030z" },
+      { ts: "2026-04-20T05:45:00-05:00", kind: "agentchattr", id: "ac-1045z" },
+      { ts: "", kind: "agentchattr", id: "ac-missing" },
+    ])
+  })
+  after(async () => { await rmRepo(repoRoot) })
+
+  it("puts the newest instant first and unreadable times last", async () => {
+    const { records } = await listTraces({ repoRoot })
+    assert.deepEqual(records.map((r) => r.id), [
+      "ac-1045z", "ac-1030z", "ac-1000z", "ac-unreadable", "ac-missing",
+    ])
+  })
+
+  it("keeps the newest record when limited to one", async () => {
+    const { records } = await listTraces({ repoRoot, limit: 1 })
+    assert.deepEqual(records.map((r) => r.id), ["ac-1045z"])
+  })
+})
+
+describe("traces: repeated explicit agentchattr ids", () => {
+  let repoRoot
+  before(async () => {
+    repoRoot = await makeTmpRepo()
+    await writeIndexJsonl(repoRoot, [
+      { ts: "2026-04-20T09:00:00.000Z", kind: "agentchattr", id: "ac-deadbeef", summary: "first" },
+      { ts: "2026-04-20T10:00:00.000Z", kind: "agentchattr", id: "ac-deadbeef", summary: "second", lane: "b" },
+      // Already unique, and equal to the first suffix the repeat would try.
+      { ts: "2026-04-20T11:00:00.000Z", kind: "agentchattr", id: "ac-deadbeef-2", summary: "own id" },
+      // A derived id that a later line carries explicitly.
+      { ts: "2026-04-20T12:00:00.000Z", kind: "agentchattr", summary: "derived" },
+      { ts: "2026-04-20T13:00:00.000Z", kind: "agentchattr", id: "ac-2026-04-20T12-00-00-000Z", summary: "explicit" },
+    ])
+  })
+  after(async () => { await rmRepo(repoRoot) })
+
+  it("suffixes only the repeats and leaves unique ids alone", async () => {
+    const { records } = await listTraces({ repoRoot })
+    assert.deepEqual(Object.fromEntries(records.map((r) => [r.summary, r.id])), {
+      first: "ac-deadbeef",
+      second: "ac-deadbeef-3",
+      "own id": "ac-deadbeef-2",
+      derived: "ac-2026-04-20T12-00-00-000Z-2",
+      explicit: "ac-2026-04-20T12-00-00-000Z",
+    })
+  })
+
+  it("shows the record that each listed id names", async () => {
+    const { records } = await listTraces({ repoRoot })
+    for (const record of records) {
+      const { detail } = await showTrace({ repoRoot, id: record.id })
+      assert.deepEqual(detail.record, record)
+      assert.equal(detail.raw.summary, record.summary)
+    }
+  })
+
+  it("uses the same ids for a lane-scoped lookup", async () => {
+    const { records } = await listTraces({ repoRoot, lane: "b" })
+    assert.deepEqual(records.map((r) => r.id), ["ac-deadbeef-3"])
+    const { detail } = await showTrace({ repoRoot, id: "ac-deadbeef-3", lane: "b" })
+    assert.equal(detail.raw.summary, "second")
+  })
+})
