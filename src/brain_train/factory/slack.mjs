@@ -321,6 +321,8 @@ export function createSlackLink(root, runDir, { slack, token, operator, botUserI
       if (fits.length !== 1) return fits.length ? `Which feature? Name one: ${fits.map((id) => `\`${id}\``).join(", ")}.` : "No feature here fits that command now."
       command.feature = fits[0]
     }
+    // The reply would show one project's work in the channel of another.
+    if (command?.feature && !status.features.some(({ id }) => id === command.feature)) return "That feature belongs to another project. Use its own thread."
     if (command?.action === "stop") {
       state.proposals[thread] = { command, at: now() }
       return `Should I ${describe(command)}? Reply \`yes\` or \`no\`.`
