@@ -118,6 +118,19 @@ describe("the Slack link of a run", () => {
     assert.doesNotMatch(reply.text, /\bone\b/)
   })
 
+  it("runs a command only in the thread of the feature's own project", async (t) => {
+    const { type, thread, park, one, cycle } = await linked(t)
+    await park(); await cycle()
+    for (const text of ["reject one", "continue one: Use blue", "note one: Use blue"]) {
+      const [reply] = await type(text, { thread: await thread("other"), channel: OTHER })
+      assert.match(reply.text, /belongs to another project\. Use its own thread/)
+      assert.doesNotMatch(reply.text, /\bone\b/)
+    }
+    assert.equal((await one()).state, "parked")
+    await type("continue one: Use blue", { thread: await thread("app") })
+    assert.notEqual((await one()).state, "parked")
+  })
+
   it("sends a problem to its own project's channel only", async (t) => {
     const { slack, cycle, runDir } = await linked(t)
     await cycle()

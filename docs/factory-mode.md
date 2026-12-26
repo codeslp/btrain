@@ -273,6 +273,7 @@ about a minute.
 | `note <feature>: <direction>` | For work in progress. The builder gets it at its next step, and the reviewer sees it |
 | Anything else | Claude answers without tools. It can propose a command, which you confirm with `yes` |
 
+A command works only in the thread of the feature's own project, or in its channel.
 In the channel itself, mention the app first. Only messages that you type count.
 The charter stays fixed, so Slack cannot add work, merge, push or deploy. If Slack
 fails, the work continues and the news is sent later. Everyone in a channel can read
