@@ -687,6 +687,28 @@ describe("handoff history watcher, watch mode", () => {
     }
   })
 
+  it("records the readable folders when another cannot be read at the stop", async t => {
+    const space = await workspace(t)
+    const [good, bad] = ["repo-good", "repo-bad"].map(name => path.join(space.root, name))
+    const lane = { task: "Good work", owner: "claude", reviewer: "codex-reviewer" }
+    await writeLane(good, "HANDOFF_A.md", currentFormat({ ...lane, status: "in-progress" }))
+    const file = await writeLane(bad, "HANDOFF_A.md", currentFormat({ ...lane, status: "in-progress" }))
+    const folder = path.dirname(file)
+
+    const run = await startWatching(space, [bad, good])
+    try {
+      await fs.chmod(folder, 0o000)
+      await writeLane(good, "HANDOFF_A.md", currentFormat(lane))
+      await delay(50)
+      run.child.kill("SIGTERM")
+      assert.equal(await run.exit, 0, run.output)
+      assert.deepEqual((await historyEntries(space)).map(entry => entry.task), ["Good work"], run.output)
+    } finally {
+      await fs.chmod(folder, 0o755)
+      run.child.kill("SIGKILL")
+    }
+  })
+
   it("exits 0 on SIGINT", async t => {
     const space = await workspace(t)
     const repoRoot = path.join(space.root, "repo-sigint")

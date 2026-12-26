@@ -463,23 +463,31 @@ async function main() {
   // once more: a handoff written just before the signal may still be waiting out
   // its debounce, or its folder event may not have arrived. Lanes already
   // recorded add nothing. The process ends when the last capture is written.
+  // Each source is read by itself, so one unreadable folder cannot cost the
+  // others their last handoff.
   let stopping = false;
-  const close = () => {
+  const recordRemaining = async (source) => {
+    try {
+      const lanes = await collectWatchTargets([source]);
+      await Promise.all(lanes.map((lane) => enqueueCapture(lane, 'shutdown')));
+    } catch (error) {
+      console.error(error);
+    }
+  };
+  const close = (exitCode) => {
     if (stopping) {
       return;
     }
 
     stopping = true;
     controller.abort();
-    void collectWatchTargets(sources)
-      .then((lanes) => Promise.all(lanes.map((lane) => enqueueCapture(lane, 'shutdown'))))
-      .catch((error) => console.error(error))
+    void Promise.all(sources.map(recordRemaining))
       .then(() => serialize)
-      .then(() => process.exit(0));
+      .then(() => process.exit(exitCode));
   };
 
-  process.on('SIGINT', close);
-  process.on('SIGTERM', close);
+  process.on('SIGINT', () => close(0));
+  process.on('SIGTERM', () => close(0));
 
   console.log(
     `Watching ${folders.size} handoff folder(s) for ${targets.length} handoff file(s): ${targets.map((target) => target.handoffPath).join(', ')}`,
@@ -527,7 +535,10 @@ async function main() {
           return;
         }
 
-        throw error;
+        // A folder that can no longer be watched ends the service, so that its
+        // supervisor starts it again. What is waiting is still recorded.
+        console.error(error);
+        close(1);
       } finally {
         for (const timer of debounceTimers.values()) {
           clearTimeout(timer);
