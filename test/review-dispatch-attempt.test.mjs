@@ -784,8 +784,10 @@ describe("one automatic coordinator round", () => {
       { ...options, lock, actor: B, round, verdict: "resolve" },
       async () => { throw new Error("publisher failed") },
     ), /publisher failed/)
-    assert.equal(events.length, before + 1)
-    assert.equal(events.at(-1).details.recoveredFrom, round.id)
+    assert.equal(events.length, before + 2)
+    assert.equal(events.at(-2).details.recoveredFrom, round.id)
+    assert.equal(events.at(-1).type, "review-attempt-ended")
+    assert.equal(events.at(-1).details.outcome, "failed")
     await assert.rejects(() => verifyAttempt({
       repoRoot: options.repoRoot, config: options.config, lane, laneId: "a", events, actor: B, verdict: "resolve", lock,
     }), /ended or its inputs changed/)
@@ -883,7 +885,47 @@ describe("one automatic coordinator round", () => {
       bindStalePeerEnv({ ...round, nonce: "changed" })
       return publish()
     }), /ended or its inputs changed/)
-    assert.equal(events.at(-1).type, "review-attempt")
+    assert.equal(events.at(-1).type, "review-attempt-ended")
+    assert.equal(events.at(-1).details.outcome, "failed")
+    await assert.rejects(() => verifyAttempt({
+      repoRoot: options.repoRoot, config: options.config, lane, laneId: "a", events, actor: B, verdict: "resolve",
+    }), /ended or its inputs changed/)
+  })
+
+  for (const change of ["lease loss", "head drift", "committed verdict"]) {
+    it("does not end the recovered attempt after " + change, async t => {
+      const saved = { ...process.env }
+      t.after(() => { process.env = saved })
+      const { events, options, lane, round, lock } = await lateFixture(t)
+      bindStalePeerEnv(round)
+      let recoveredId
+      const error = new Error(change)
+      await assert.rejects(withRecoveredReviewVerdict(
+        { ...options, lock, actor: B, round, verdict: "resolve" }, async () => {
+          recoveredId = events.at(-1).details.attemptId
+          if (change === "lease loss") await lock.release()
+          if (change === "head drift") lane.reviewHead = "a".repeat(40)
+          if (change === "committed verdict") await publishRecoveredVerdict({ events, options, lane }, "resolve")()
+          throw error
+        }), err => err === error)
+      assert.ok(recoveredId)
+      assert.equal(events.at(-1).type, change === "committed verdict" ? "resolve" : "review-attempt")
+      assert.equal(events.at(-1).details.attemptId, recoveredId)
+    })
+  }
+
+  it("withRecoveredReviewVerdict propagates a falsy publisher throw after failed cleanup (T029)", async t => {
+    const saved = { ...process.env }
+    t.after(() => { process.env = saved })
+    const { events, options, round, lock, check } = await lateFixture(t)
+    assert.ok(await check())
+    bindStalePeerEnv(round)
+    await assert.rejects(
+      () => withRecoveredReviewVerdict({ ...options, lock, actor: B, round, verdict: "resolve" }, async () => { throw null }),
+      err => err === null,
+    )
+    assert.equal(events.at(-1).type, "review-attempt-ended")
+    assert.equal(events.at(-1).details.outcome, "failed")
   })
 
   for (const verdict of ["resolve", "request-changes"]) {

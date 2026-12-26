@@ -418,6 +418,51 @@ export async function restoreLateRecoveredReviewer(options) {
   return { ok: true, attemptId: details.attemptId, reviewer: source.reviewer, sourceAttemptId: round.id, boundVerdict: verdict }
 }
 
+async function endFailedRecoveredPublish(options, restored, scope, sourceAttemptId, sourceNonce) {
+  const { repoRoot, laneId, lock, underLock, readLane, readEvents, readPolicy, append, actor, verdict } = options
+  if (typeof underLock !== "function" || typeof append !== "function" || typeof readPolicy !== "function") return
+  const file = scope.file
+  if (!holdsDispatchLease(lock, file) || !await lock.stillHeld()) return
+  await underLock(async () => {
+    if (!holdsDispatchLease(lock, file) || !await lock.stillHeld()) return
+    const config = await readPolicy()
+    if (!config || getReviewPolicy(config).errors.length) return
+    const lane = await readLane()
+    if (!lane || lane.status !== "needs-review") return
+    const events = await readEvents()
+    assertReviewerPublication(lane, events, laneId)
+    const history = eventsSinceLastClaim(events)
+    const record = foldReviewRecord(events)
+    const request = currentReviewRequest({ repoRoot, config, lane, laneId, events, record })
+    const active = activeAttempt(record)
+    const start = history.findLast(e => e.type === "review-attempt")
+    const attempt = start?.details
+    if (!request || request.requestId !== scope.requestId || !active || active.id !== restored.attemptId
+      || !attempt || attempt.attemptId !== restored.attemptId || attempt.opened !== "dispatch"
+      || attempt.recoveredFrom !== sourceAttemptId || attempt.boundVerdict !== verdict
+      || attempt.nonce !== lock.nonce || attempt.nonce === sourceNonce || attempt.requestId !== scope.requestId
+      || !lane.lastUpdated || lane.lastUpdated !== start.after?.lastUpdated || lane.lastUpdated !== scope.round.updated
+      || identity(active.reviewer) !== identity(actor) || identity(lane.reviewer) !== identity(actor)
+      || active.requestId !== scope.requestId || attempt.head !== request.head || active.head !== request.head
+      || history.some(e => e.type === "review-attempt-ended" && e.details?.attemptId === restored.attemptId)
+      || history.some(e => ["resolve", "request-changes"].includes(e.type) && e.details?.attemptId === restored.attemptId)) return
+    if (!await matchesHead(repoRoot, request)) return
+    if (!holdsDispatchLease(lock, file) || !await lock.stillHeld()) return
+    await append({
+      laneId, type: "review-attempt-ended", actor: lane.owner,
+      details: { by: "btrain-system", attemptId: restored.attemptId, outcome: "failed", requestId: scope.requestId },
+    })
+  })
+}
+
+function recoveredDecisionCommitted(history, restored, { laneId, actor, verdict, requestId }) {
+  const decisions = history.filter(e => ["resolve", "request-changes"].includes(e.type)
+    && e.details?.attemptId === restored.attemptId)
+  const [event] = decisions
+  return decisions.length === 1 && event.type === verdict && event.laneId === laneId &&
+    identity(event.actor) === identity(actor) && event.details.requestId === requestId
+}
+
 // FR-6. The original dispatched peer still carries stale round credentials in
 // process.env. Restore under a fresh lease, then publish only inside a scoped
 // round that matches the new dispatch actually written to the lane.
@@ -453,23 +498,24 @@ export async function withRecoveredReviewVerdict(options, publish) {
   // The normal publisher acquires the handoff lock itself. Detached tasks
   // inherit the store, so revoke it on both success and failure.
   let publication
+  const cleanup = () => endFailedRecoveredPublish(options, restored, scope, source.id, source.nonce)
   try {
     await checkRecoveredScope(scope)
     publication = await recoveredVerdictScope.run(scope, publish)
+  } catch (error) {
+    scope.open = false
+    // Keep the publisher's original error even if cleanup loses its lock.
+    await cleanup().catch(() => {})
+    throw error
   } finally {
     scope.open = false
   }
-  if (!scope.verified) return refused
-  return underLock(async () => {
-    const history = eventsSinceLastClaim(await readEvents())
-    const decisions = history.filter(e => ["resolve", "request-changes"].includes(e.type)
-      && e.details?.attemptId === restored.attemptId)
-    const [event] = decisions
-    if (decisions.length !== 1 || event.type !== verdict || event.laneId !== laneId ||
-        identity(event.actor) !== identity(actor) || event.details.requestId !== scope.requestId ||
-        !holdsDispatchLease(lock, file) || !await lock.stillHeld()) return refused
-    return { ...restored, publication }
-  })
+  const accepted = scope.verified && await underLock(async () =>
+    recoveredDecisionCommitted(eventsSinceLastClaim(await readEvents()), restored, scope)
+      && holdsDispatchLease(lock, file) && await lock.stillHeld())
+  if (accepted) return { ...restored, publication }
+  await cleanup()
+  return refused
 }
 
 async function manualPickupEligibility({ repoRoot, config, lane, laneId, events, actor, record }) {
