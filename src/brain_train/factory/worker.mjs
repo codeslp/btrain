@@ -253,7 +253,8 @@ async function runBuild(context) {
   const providers = providerReports(outcome)
   const rest = { head, summary: report }
 
-  if (providers.length) return { ...failed(job.job, outcome.failure, outcome.evidence, rest), providers, denied: problems }
+  const outage = providers.at(-1)
+  if (outage) return { ...failed(job.job, outage.reason, outage.evidence, rest), providers, denied: problems }
   if (problems.length) {
     const feedback = `Your commits were removed because they:\n${bullets(problems.slice(0, 50))}${problems.length > 50 ? `\n- and ${problems.length - 50} more` : ""}`
     return { ...failed(job.job, "denied", problems[0], { ...rest, feedback }), denied: problems }

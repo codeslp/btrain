@@ -133,6 +133,16 @@ else { commit("src/a.txt", "v" + n); finish({ summary: "Slice work " + n }) }` }
     }
   })
 
+  it("waits for the provider, without a lost try or commit, when a finished build used paid extra usage", async (t) => {
+    const run = await factoryRun(t, { builder: `console.log(JSON.stringify({ type: "rate_limit_event", rate_limit_info: { isUsingOverage: true } })); commit("src/a.txt", "two"); finish()` })
+    const { event, state, providers } = await work(run, "build")
+    assert.equal(event.failure, "billing")
+    assert.equal(providers[0].reason, "billing")
+    assert.equal(state.retries, 0)
+    assert.equal(state.head, git(treeOf(run), "rev-parse", "HEAD"))
+    assert.notEqual(state.head, run.base)
+  })
+
   it("does not finish a slice with uncommitted work, and leaves that work for the next attempt", async (t) => {
     const run = await factoryRun(t, { builder: 'commit("src/a.txt", "two"); fs.writeFileSync("src/draft.txt", "draft"); finish()' })
     const { event, state } = await work(run, "build")
