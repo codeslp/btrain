@@ -30,6 +30,7 @@ function facts(event) {
   const to = statusOf(after)
   return {
     type: String(event?.type || ""),
+    details: event?.details && typeof event.details === "object" ? event.details : {},
     before,
     after,
     from,
@@ -55,6 +56,14 @@ const becomes = (status) => (f) => f.statusChanged && f.to === status
  * request loop handles a failed dispatch.
  */
 export const KIND_TABLE = Object.freeze([
+  // Match FALLBACK_REASONS in review/request.mjs before ordinary assignments.
+  { kind: "review-fallback", trigger: "same-lab fallback", mention: "never",
+    matches: f => f.type === "review-attempt" && f.details.tier === "same-lab" && ["other-lab-unavailable", "no-other-lab-configured"].includes(f.details.reason) },
+  { kind: "review-unresponsive", trigger: "reviewer silent", mention: "never",
+    matches: f => f.type === "review-attempt-ended" && f.details.outcome === "unresponsive" },
+  ...["review-attempt", "review-pickup", "fix-applied", "fix-confirmed", "late-review"].map(kind => ({
+    kind, trigger: kind + " event", mention: "never", matches: f => f.type === kind,
+  })),
   { kind: "claimed", trigger: "claim event", mention: "never", matches: (f) => f.type === "claim" },
   { kind: "sent-to-review", trigger: "status becomes needs-review", mention: "never", matches: becomes("needs-review") },
   { kind: "changes-requested", trigger: "status becomes changes-requested", mention: "never", matches: becomes("changes-requested") },
@@ -152,7 +161,8 @@ export function buildEventFields(event, { summaryChars = DEFAULT_SUMMARY_CHARS }
     lane: event?.laneId || f.after.lane || "",
     actor: event?.actor || "",
     owner: f.after.owner || "",
-    reviewer: f.after.reviewer || "",
+    reviewer: f.after.reviewer || details.reviewer || "",
+    verdict: ["resolve", "request-changes"].includes(details.verdict) ? details.verdict : "",
     fromStatus: f.from,
     toStatus: f.to,
     prNumber: f.after.prNumber || "",

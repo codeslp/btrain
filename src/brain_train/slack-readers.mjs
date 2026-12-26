@@ -15,6 +15,7 @@ import {
   readProjectConfig,
   readWorkflowEvents,
 } from "./core.mjs"
+import { reviewSummary } from "./review/record.mjs"
 import { claimKeyOf } from "./slack/events.mjs"
 import { enteredByPrPoll } from "./slack/pr-poll.mjs"
 import { resolveStateRoot } from "./worktree.mjs"
@@ -59,10 +60,14 @@ export async function readLaneStates(repoRoot, options = { includeArchived: true
   const states = lanes
     ? lanes.map((lane) => ({ ...lane, laneId: lane._laneId }))
     : [{ ...(await checkHandoff(repoRoot)).current, laneId: "" }]
-  return Promise.all(states.map(async (lane) => ({
-    ...lane,
-    claimKey: claimKeyOf(await readWorkflowEvents(repoRoot, config, lane.laneId)),
-  })))
+  return Promise.all(states.map(async lane => {
+    const events = await readWorkflowEvents(repoRoot, config, lane.laneId)
+    const result = { ...lane, claimKey: claimKeyOf(events) }
+    if (["needs-review", "fix-confirmation"].includes(lane.status)) {
+      result.review = reviewSummary(events, { status: lane.status })
+    }
+    return result
+  }))
 }
 
 /**
