@@ -158,13 +158,40 @@ describe("rehearsal", { concurrency: 4 }, () => {
     assert.doesNotMatch(git(path.join(clonePaths(run.runDir, "app").features, "one"), "log", "--name-only"), /secret-test/)
   })
 
+  it("holds the check place for a combined check that has not started yet, but not for ever", async (t) => {
+    const run = await active(t, { features: ["one", "two", "three"].map((id) => feature(id)).join(""), builder: `${OWN} commit(mine + "/a.txt", "x"); finish()` })
+    const launched = [], jobs = (name) => launched.filter(([command]) => command === name)
+    // The third feature waits for its check while the combined one is on its way.
+    let state = await run.ledger()
+    for (let i = 0; i < 20 && !jobs("combine").length; i += 1) {
+      await run.tick()
+      launched.push(...run.asked)
+      state = await run.ledger()
+      const open = Object.values(state.jobs).filter((job) => !job.endedAt)
+      if (!jobs("combine").length) await run.work(open.filter((job) => job.feature !== "three" || job.kind === "build"))
+    }
+    assert.equal(jobs("combine").length, 1, JSON.stringify(launched))
+    assert.equal(await isCombining(run.runDir), true)
+    run.asked.length = 0
+    await run.tick()
+    assert.ok(!run.asked.some(([name]) => name === "combine"))
+    assert.equal(Object.values((await run.ledger()).jobs).filter((job) => !job.endedAt && job.kind === "check").length, 0)
+    const [old] = jobs("combine")
+    assert.equal(await isCombining(run.runDir, Date.now() + HOUR), false)
+    assert.equal(await runCombined(run.runDir, { state, charter: run.charter, repo: "app", job: old.at(-1), env: run.env }), null, "it lost its place")
+  })
+
   it("reports which finished features conflict, and changes no branch", async (t) => {
     const run = await active(t, { features: feature("one") + feature("two"), builder: `${OWN} commit(mine + "/a.txt", "x"); finish()` })
-    const state = await finish(run, 9)
+    let args
+    for (let i = 0; i < 12 && !args; i += 1) {
+      await run.tick()
+      args = run.asked.find(([name]) => name === "combine")
+      await run.work()
+    }
+    const state = await run.ledger()
     assert.ok(Object.values(state.features).every((entry) => entry.state === "ready"))
-    const asked = run.asked.length ? run.asked : (await run.tick(), run.asked)
-    const args = asked.find(([name]) => name === "combine")
-    assert.ok(args, JSON.stringify(asked))
+    assert.ok(args, "a combined check was started")
     const main = clonePaths(run.runDir, "app").main
     const branches = git(main, "for-each-ref", "refs/heads")
     const found = await runCombined(run.runDir, { state, charter: run.charter, repo: "app", job: args.at(-1), env: run.env })

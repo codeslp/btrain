@@ -13,7 +13,7 @@ export const STALL_MS = 20 * MINUTE
 // Time for a wrapper to save its work after it was asked to stop.
 const STOP_WAIT_MS = 5 * MINUTE
 // A wrapper that never claimed its job in this time cannot start here.
-const UNCLAIMED_MS = 15 * MINUTE
+export const UNCLAIMED_MS = 15 * MINUTE
 const SPARE_MS = 20 * MINUTE
 const MAX_DEBT_TRIES = 2
 const MAX_DEBT_ATTEMPTS = 8

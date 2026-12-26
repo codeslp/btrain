@@ -16,7 +16,7 @@ import { writeJsonAtomic } from "../slack/outbox.mjs"
 import { namedNeeds } from "./checks.mjs"
 import { readConfirmedCharter } from "./charter.mjs"
 import { clonePaths, discardClone, git } from "./clone.mjs"
-import { dueCombination, isCombining } from "./combined.mjs"
+import { dueCombination, isCombining, reserveCombination } from "./combined.mjs"
 import { askToStop, claimJob, failed, jobDir, readJobFile, stopPrograms } from "./job.mjs"
 import { labelFor, removeEntry } from "./launchd.mjs"
 import { appendEvent, hasPlace, readLedger } from "./ledger.mjs"
@@ -246,7 +246,7 @@ async function pass(root, runDir, { env, now: clock, launch, step, free, unsched
   let waits = {}
   if (!blocked) {
     const locks = Object.fromEntries(await Promise.all(repos.map(async (repo) => [repo, await ownerLocks(charter.repos[repo])])))
-    const combining = await isCombining(runDir)
+    const combining = await isCombining(runDir, now)
     const skip = new Set()
     await attempt("Next step", async () => {
       for (let count = 0; count < MAX_STEPS; count += 1) {
@@ -270,7 +270,11 @@ async function pass(root, runDir, { env, now: clock, launch, step, free, unsched
     if (!combining && hasPlace(state, "check")) await attempt("Combined check", async () => {
       for (const repo of repos) {
         const job = await dueCombination(runDir, state, repo, now)
-        if (job) { context.launch(["combine", "--run", path.basename(runDir), "--repo-name", repo, "--job", job]); return }
+        if (!job) continue
+        await reserveCombination(runDir, job, now)
+        await step("after-reserve")
+        context.launch(["combine", "--run", path.basename(runDir), "--repo-name", repo, "--job", job])
+        return
       }
     })
   }

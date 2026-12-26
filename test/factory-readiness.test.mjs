@@ -6,6 +6,7 @@ import os from "node:os"
 import path from "node:path"
 import { exitCodeOf, labelFor, launchEnv, pinRuntime, plistText, runtimeProblem, tickEntry } from "../src/brain_train/factory/launchd.mjs"
 import { charterDigest, powerFindings, renderReadiness, runReadiness, startProblem, storageFindings, triggerFindings } from "../src/brain_train/factory/readiness.mjs"
+import { appendEvent } from "../src/brain_train/factory/ledger.mjs"
 import { checkProvider } from "../src/brain_train/factory/probe.mjs"
 import { readProviders, reportFailure } from "../src/brain_train/factory/providers.mjs"
 import { permissionTest } from "./helpers/factory-permissions.mjs"
@@ -82,6 +83,20 @@ describe("readiness", { concurrency: 4 }, () => {
     await reportFailure(run.root, { provider: "claude", reason: "quota" }, { now: Date.now() - 60_000 })
     await checkProvider(run.root, { provider: "claude", check: "x", runner: "claude -p", env: run.env })
     assert.equal((await readProviders(run.root)).providers.claude.reason, "billing")
+  })
+
+  it("raises the slice limit only when half of all features of the last run were accepted", async (t) => {
+    const feature = (id) => `[[features]]\nid = "${id}"\nrepo = "app"\ngoal = "G"\nfiles = ["${id}"]\nexclude = []\nacceptance = ["A"]\nslices = ["S"]\n`
+    const run = await ready(t, { features: ["one", "two", "three", "four"].map(feature).join(""), change: (text) => text.replace("[repos.app]", "[limits]\nslices_per_feature = 5\n[repos.app]") })
+    await fs.writeFile(path.join(run.root, "active.json"), JSON.stringify({ run: path.basename(run.runDir) }))
+    const accept = async (id) => {
+      await appendEvent(run.runDir, { type: "feature-parked", feature: id, reason: "question", question: "Q", tried: "T", suggestedDefault: "S" })
+      await appendEvent(run.runDir, { type: "owner-decision", feature: id, decision: "accepted" })
+    }
+    await accept("one")
+    assert.match(failures(await run.check()).join("\n"), /above 3 only after a run/, "one of four")
+    await accept("two")
+    assert.doesNotMatch(failures(await run.check()).join("\n"), /above 3/)
   })
 
   it("finds a factory folder inside a project, also through a link", async (t) => {

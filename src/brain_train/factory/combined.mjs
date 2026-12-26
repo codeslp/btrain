@@ -5,9 +5,10 @@ import fs from "node:fs/promises"
 import path from "node:path"
 import { writeJsonAtomic } from "../slack/outbox.mjs"
 import { clonePaths, discardCopy, git, openCheckCopy } from "./clone.mjs"
-import { claimJob, readJobFile, recordPrograms } from "./job.mjs"
+import { claimJob, jobDir, readJobFile, recordPrograms } from "./job.mjs"
 import { readLedger } from "./ledger.mjs"
 import { isAlive } from "./process.mjs"
+import { UNCLAIMED_MS } from "./reconcile.mjs"
 import { runChecks } from "./worker.mjs"
 
 const EVERY_MS = 20 * 3_600_000
@@ -28,19 +29,33 @@ export async function dueCombination(runDir, state, repo, now) {
   return last && ((last.heads === heads && last.conflicts) || now - Date.parse(last.at) < EVERY_MS) ? "" : `${PREFIX}${repo}.${new Date(now).toISOString().replace(/\D/g, "").slice(0, 12)}`
 }
 
-/** The combined checks that run now. */
-export async function runningCombinations(runDir) {
+/** Hold the check place before the program starts, so the next pass cannot give it away. */
+export async function reserveCombination(runDir, job, now) {
+  await fs.mkdir(jobDir(runDir, job), { recursive: true, mode: 0o700 })
+  await writeJsonAtomic(path.join(jobDir(runDir, job), "reserved.json"), { at: new Date(now).toISOString() })
+}
+
+/** A program that never came gives its place back, and can then no longer start. */
+async function isReserved(runDir, job, now) {
+  const { at } = await readJobFile(runDir, job, "reserved.json")
+  if (!at) return false
+  return Math.abs(now - Date.parse(at)) <= UNCLAIMED_MS || !await claimJob(jobDir(runDir, job))
+}
+
+/** The combined checks that run now or are about to. */
+export async function runningCombinations(runDir, now = Date.now()) {
   const names = (await fs.readdir(path.join(runDir, "jobs")).catch(() => [])).filter((name) => name.startsWith(PREFIX))
   const running = []
   for (const name of names) {
     if ((await readJobFile(runDir, name, "result.json")).event) continue
-    if (await isAlive(await readJobFile(runDir, name, "claim.json"))) running.push(name)
+    const claim = await readJobFile(runDir, name, "claim.json")
+    if (claim.pid ? await isAlive(claim) : await isReserved(runDir, name, now)) running.push(name)
   }
   return running
 }
 
 /** A combined check uses a check place (FR-033). */
-export const isCombining = async (runDir) => (await runningCombinations(runDir)).length > 0
+export const isCombining = async (runDir, now) => (await runningCombinations(runDir, now)).length > 0
 
 export async function runCombined(runDir, { state, charter, repo, job, env }) {
   const dir = path.join(runDir, "jobs", job)

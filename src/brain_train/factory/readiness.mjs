@@ -95,10 +95,11 @@ async function limitFinding(charter, previous) {
   const asked = charter.limits.slices_per_feature
   if (asked <= 3) return []
   const { limits = {}, features = {} } = previous ? await readLedger(previous) : {}
-  const decided = Object.values(features).filter((feature) => feature.decision && feature.decision !== "continue")
-  const accepted = decided.filter((feature) => feature.decision === "accepted").length
-  const allowed = asked <= (limits.slices_per_feature ?? 3) || (decided.length > 0 && accepted * 2 >= decided.length)
-  return allowed ? tell("Limits", "pass", `${accepted} of ${decided.length} features of the last run were accepted unchanged.`)
+  // Every feature counts, so an undecided one is not a success.
+  const total = Object.keys(features).length
+  const accepted = Object.values(features).filter((feature) => feature.decision === "accepted").length
+  const allowed = asked <= (limits.slices_per_feature ?? 3) || (total > 0 && accepted * 2 >= total)
+  return allowed ? tell("Limits", "pass", `${accepted} of ${total} features of the last run were accepted unchanged.`)
     : tell("Limits", "fail", "The slice limit may rise above 3 only after a run where you accepted at least half of the features unchanged.", "Use 3.")
 }
 
