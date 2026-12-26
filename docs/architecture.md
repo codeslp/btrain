@@ -70,7 +70,7 @@ The CLI manages the collaboration state machine. All state is file-based (no dat
 | `btrain handoff request-changes --lane a --summary "..."` | Send findings back to writer |
 | `btrain status [--json]` | All lanes (JSON for integrations) |
 | `btrain locks` | Active file locks |
-| `btrain doctor [--repair]` | Health check |
+| `btrain doctor [--repair] [--test-roles]` | Health check, and a test of what each reviewer may run |
 | `btrain override grant/consume/list` | Human-confirmed push overrides |
 
 #### File Layout

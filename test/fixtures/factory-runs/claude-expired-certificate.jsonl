@@ -1,0 +1,2 @@
+{"type": "assistant", "error": "server_error", "message": {"model": "<synthetic>", "content": [{"type": "text", "text": "API Error: Unable to connect to API: SSL certificate has expired"}]}}
+{"type": "result", "subtype": "success", "is_error": true, "num_turns": 1, "terminal_reason": "api_error", "api_error_status": null, "permission_denials": [], "result": "API Error: Unable to connect to API: SSL certificate has expired"}

@@ -16,7 +16,7 @@ export async function loadRunner(t = test) {
   // Import the coordinator and lease from the same module graph as the writers.
   await appendFile(file, `
 export {
-  buildLoopRunnerEnv, executeLoopCliRunner, normalizeLoopCliRunner, updateHandoff,
+  buildLoopRunnerEnv, executeLoopCliRunner, updateHandoff,
   authorHistorySinceClaim, getConfiguredAgentNames, normalizeAgentName, readLaneState,
   getLaneHandoffPath, resolveLoopRunner,
 }

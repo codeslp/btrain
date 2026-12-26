@@ -4,6 +4,7 @@ import { describe, it } from "node:test"
 import assert from "node:assert/strict"
 import {
   authorLabs,
+  checkReviewerLab,
   explainAgentLab,
   listConfiguredAgents,
   orderCandidates,
@@ -11,6 +12,7 @@ import {
   runnerKindOf,
   tierOf,
 } from "../src/brain_train/review/labs.mjs"
+import { getReviewPolicy } from "../src/brain_train/review/review-config.mjs"
 
 function config({ active = [], runners = {}, labs, review, reviewerDefault } = {}) {
   return {
@@ -109,6 +111,37 @@ describe("resolveAgentLab: the FR-1 sources of a lab", () => {
   it("ignores an empty [agents.labs] entry and falls back to the runner", () => {
     const cfg = config({ runners: { someone: "claude -p" }, labs: { someone: "  " } })
     assert.equal(resolveAgentLab(cfg, "someone"), "anthropic")
+  })
+})
+
+describe("reviewers named as unavailable in a factory run", () => {
+  const base = {
+    active: ["claude", "cursor-reviewer", "codex-reviewer", "claude-reviewer"], labs: { "cursor-reviewer": "xai" },
+    runners: { claude: "claude -p", "cursor-reviewer": "agent -p", "codex-reviewer": "codex exec", "claude-reviewer": "claude -p" },
+  }
+  const order = (unavailable, factory = { run: "r1" }) =>
+    orderCandidates({ ...config({ ...base, review: { unavailable } }), ...(factory ? { factory } : {}) }, { owner: "claude" })
+
+  it("leaves them out, and says when no other lab is left", () => {
+    assert.deepEqual(order(["Cursor-Reviewer"]).otherLab, ["codex-reviewer"])
+    assert.equal(order(["cursor-reviewer"]).knownOutage, undefined)
+    const none = order(["cursor-reviewer", "codex-reviewer"])
+    assert.deepEqual([none.otherLab, none.sameLab, none.knownOutage], [[], ["claude-reviewer"], true])
+    assert.deepEqual(order(["cursor-reviewer", "codex-reviewer", "claude-reviewer"]).sameLab, [])
+  })
+
+  it("allows a named same-lab reviewer only then", () => {
+    const check = (unavailable) => checkReviewerLab({ ...config({ ...base, review: { unavailable } }), factory: { run: "r1" } }, { owner: "claude", reviewer: "claude-reviewer" })
+    assert.equal(check(["cursor-reviewer"]).allowed, false)
+    assert.equal(check(["cursor-reviewer", "codex-reviewer"]).allowed, true)
+  })
+
+  it("does nothing outside a factory clone except report an error", () => {
+    const all = ["cursor-reviewer", "codex-reviewer"]
+    assert.deepEqual(order(all, null).otherLab, all)
+    const errors = (extra) => getReviewPolicy({ review: { unavailable: all }, ...extra }).errors.map((error) => error.key)
+    assert.deepEqual(errors({}), ["review.unavailable"])
+    assert.deepEqual(errors({ factory: { run: "r1" } }), [])
   })
 })
 

@@ -152,6 +152,16 @@ function readNameList(table, key, section, errors) {
   return raw.map((item) => String(item).trim()).filter(Boolean)
 }
 
+/**
+ * Spec 023 FR-4, "Known outages in a factory run": the reviewers that may not
+ * be chosen now. The setting works only in a clone that factory mode made.
+ */
+export function unavailableReviewers(config) {
+  const names = stripTomlComment(tableOf(config?.review).unavailable)
+  if (!tableOf(config?.factory).run || !Array.isArray(names)) return []
+  return names.map((name) => String(name).trim()).filter(Boolean)
+}
+
 function readSignals(reviewTable, errors) {
   const signals = {}
   for (const [executable, value] of Object.entries(tableOf(reviewTable.signals))) {
@@ -177,6 +187,12 @@ export function getReviewPolicy(config) {
   const review = { ...cleanTable(rawReview), signals: rawReview.signals }
   const fixes = cleanTable(tableOf(rawReview.fixes))
   const prFlow = cleanTable(tableOf(config?.pr_flow))
+  if (Object.hasOwn(review, "unavailable") && !tableOf(config?.factory).run) {
+    errors.push({
+      key: "review.unavailable", value: review.unavailable,
+      message: "[review].unavailable works only in a clone that btrain factory mode created. Remove it.",
+    })
+  }
 
   return {
     otherLabWindowMs: readDuration(review, "other_lab_window", REVIEW_DEFAULTS.otherLabWindow, "review", errors),

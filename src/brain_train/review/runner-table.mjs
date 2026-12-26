@@ -56,6 +56,14 @@ export const RUNNER_TABLE = Object.freeze({
         pattern: /(?:^|\n)[ \t]*You've hit your session limit · resets (?:1[0-2]|[1-9])(?::[0-5]\d)?[ap]m \([A-Za-z0-9_+./-]{1,64}\)\s*$/,
         sample: "claude-session-limit.txt",
       },
+      {
+        class: FAILURE_CLASSES.TOOL_UNAVAILABLE,
+        kind: "quota",
+        exitCode: 1,
+        // The date appears when the reset is more than a day away.
+        pattern: /(?:^|\n)[ \t]*You've hit your weekly limit · resets (?:[A-Z][a-z]{2} (?:[12]\d|3[01]|[1-9]) at )?(?:1[0-2]|[1-9])(?::[0-5]\d)?[ap]m \([A-Za-z0-9_+./-]{1,64}\)\s*$/,
+        sample: "claude-weekly-limit-dated.txt",
+      },
     ],
   }),
   codex: freeze({
