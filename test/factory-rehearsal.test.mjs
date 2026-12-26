@@ -3,7 +3,7 @@
 // runners and are recorded in docs/factory-mode.md.
 import { describe, it } from "node:test"
 import assert from "node:assert/strict"
-import { spawn } from "node:child_process"
+import { execFileSync, spawn } from "node:child_process"
 import { once } from "node:events"
 import fs from "node:fs/promises"
 import os from "node:os"
@@ -11,10 +11,10 @@ import path from "node:path"
 import { clonePaths } from "../src/brain_train/factory/clone.mjs"
 import { isCombining, readCombined, runCombined } from "../src/brain_train/factory/combined.mjs"
 import { hiddenPath } from "../src/brain_train/factory/hidden.mjs"
-import { installEntry, isLoaded, labelFor, removeEntry } from "../src/brain_train/factory/launchd.mjs"
+import { isLoaded, labelFor, removeEntry, removeRunEntries } from "../src/brain_train/factory/launchd.mjs"
 import { isAlive, processIdentity } from "../src/brain_train/factory/process.mjs"
 import { readProviders, reportSuccess } from "../src/brain_train/factory/providers.mjs"
-import { recoverRun } from "../src/brain_train/factory/run.mjs"
+import { recoverRun, scheduleRun } from "../src/brain_train/factory/run.mjs"
 import { active, BUILD } from "./helpers/factory-active.mjs"
 import { git } from "./helpers/factory-run.mjs"
 
@@ -130,20 +130,33 @@ describe("rehearsal", { concurrency: 4 }, () => {
   it("11: restores an unloaded tick, and does nothing else", { skip: process.platform !== "darwin" || !process.env.BTRAIN_TEST_LAUNCHD }, async (t) => {
     const run = await active(t)
     const label = labelFor(run.root)
-    t.after(() => removeEntry(label))
-    // It only writes a file, so no factory work can start.
-    await fs.writeFile(path.join(run.root, "stand-in.mjs"), `import fs from "node:fs"; fs.appendFileSync(${JSON.stringify(path.join(run.root, "beats"))}, process.argv.slice(2).join(" ") + "\\n")`)
-    await fs.writeFile(path.join(run.root, "schedule.json"), JSON.stringify({ cli: path.join(run.root, "stand-in.mjs"), env: { PATH: process.env.PATH, HOME: run.root } }))
-    assert.equal(await isLoaded(label), false)
-    assert.match(await recoverRun(run.root), /restarted/)
-    assert.equal(await isLoaded(label), true)
-    for (let i = 0; i < 100 && !await fs.access(path.join(run.root, "beats")).then(() => true, () => false); i += 1) await new Promise((resolve) => setTimeout(resolve, 100))
-    assert.equal(await fs.readFile(path.join(run.root, "beats"), "utf8"), "factory tick\n")
-    await fs.writeFile(path.join(run.root, "heartbeat.json"), JSON.stringify({ at: new Date().toISOString() }))
-    assert.match(await recoverRun(run.root), /is working/)
+    t.after(() => removeRunEntries(run.root))
+    // Its pass only writes a file, so no factory work can start. Its check is the real one.
+    const cli = path.join(run.root, "stand-in.mjs")
+    const real = new URL("../src/brain_train/factory/run.mjs", import.meta.url).href
+    await fs.writeFile(cli, `import fs from "node:fs"
+if (process.argv[3] === "recover") await (await import(${JSON.stringify(real)})).recoverRun(${JSON.stringify(run.root)})
+else fs.appendFileSync(${JSON.stringify(path.join(run.root, "beats"))}, process.argv.slice(2).join(" ") + "\\n")`)
+    const beats = () => fs.readFile(path.join(run.root, "beats"), "utf8").catch(() => "")
+    const until = async (ready) => {
+      for (let i = 0; i < 150 && !await ready(); i += 1) await new Promise((resolve) => setTimeout(resolve, 100))
+    }
+    await scheduleRun(run.root, { cli, env: { PATH: process.env.PATH, HOME: process.env.HOME } })
+    await until(beats)
+    assert.equal(await beats(), "factory tick\n")
+    assert.match(await recoverRun(run.root), /is working/, "a new schedule is not silent")
+    assert.ok(await isLoaded(`${label}.recover`))
+
+    // Nothing but the separate check runs now.
     await removeEntry(label)
     assert.equal(await isLoaded(label), false)
-    void installEntry
+    execFileSync("launchctl", ["kickstart", `gui/${process.getuid()}/${label}.recover`])
+    await until(async () => (await beats()).split("\n").length > 2)
+    assert.equal(await beats(), "factory tick\nfactory tick\n")
+    assert.ok(await isLoaded(label))
+
+    await removeRunEntries(run.root)
+    assert.deepEqual([await isLoaded(label), await isLoaded(`${label}.recover`)], [false, false])
   })
 
   it("runs hidden scenarios without showing them, and tells the builder only the behavior", async (t) => {

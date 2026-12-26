@@ -9,7 +9,7 @@ import { clonePaths, prepareClone, saveUncommitted } from "./clone.mjs"
 import { runningCombinations } from "./combined.mjs"
 import { hiddenPath, readHidden } from "./hidden.mjs"
 import { askToStop, jobDir, readJobFile, stopPrograms } from "./job.mjs"
-import { installEntry, isLoaded, labelFor, removeEntry, tickEntry } from "./launchd.mjs"
+import { installEntry, isLoaded, labelFor, recoveryEntry, removeRunEntries, tickEntry } from "./launchd.mjs"
 import { appendEvent, readLedger, runStarted } from "./ledger.mjs"
 import { endGroup } from "./process.mjs"
 import { SILENT_MS } from "./report.mjs"
@@ -45,20 +45,23 @@ export async function createRun(root, { run, text, folder = "", now = Date.now()
   return runDir
 }
 
-/** Let launchd run the ticks, with `cli` from the fixed copy of btrain. */
-export async function scheduleRun(root, { cli, env = process.env }) {
-  await writeJsonAtomic(path.join(root, "schedule.json"), { cli, env: tickEntry(root, cli, env).env })
+/** Let launchd run the ticks and the check that restarts them, with `cli` from the fixed copy of btrain. */
+export async function scheduleRun(root, { cli, env = process.env, now = Date.now() }) {
+  await writeJsonAtomic(path.join(root, "schedule.json"), { cli, env: tickEntry(root, cli, env).env, at: new Date(now).toISOString() })
   await installEntry(tickEntry(root, cli, env))
+  await installEntry(recoveryEntry(root, cli, env))
 }
 
 /** FR-037: restart ticks that stopped. This has no other authority. */
 export async function recoverRun(root, { now = Date.now(), force = false } = {}) {
-  const runDir = await currentRun(root)
-  if ((await readLedger(runDir)).status === "ended") return "The run has ended, so there is nothing to restart."
+  const state = await readLedger(await currentRun(root))
+  // The passes also finish and record the work that was open at the end.
+  if (state.status === "ended" && !openJobs(state).length) return "The run has ended, so there is nothing to restart."
+  const { cli, env, at } = JSON.parse(await fs.readFile(path.join(root, "schedule.json"), "utf8"))
   const beat = await fs.readFile(path.join(root, "heartbeat.json"), "utf8").then(JSON.parse).catch(() => null)
-  const silent = !beat || now - Date.parse(beat.at) > SILENT_MS
-  if (!force && !silent && await isLoaded(labelFor(root))) return "The factory is working."
-  const { cli, env } = JSON.parse(await fs.readFile(path.join(root, "schedule.json"), "utf8"))
+  // A new schedule has had no time for a first pass.
+  const seen = Math.max(...[beat?.at, at].map((time) => Date.parse(time) || 0))
+  if (!force && now - seen <= SILENT_MS && await isLoaded(labelFor(root))) return "The factory is working."
   await installEntry(tickEntry(root, cli, env))
   return "The factory was restarted."
 }
@@ -75,7 +78,7 @@ export async function stopRun(root, { reason = "The owner stopped it.", waitMs =
   const runDir = await currentRun(root)
   let state = await readLedger(runDir)
   if (state.status !== "ended") state = await appendEvent(runDir, { type: "run-ended", reason })
-  await removeEntry(labelFor(root))
+  await removeRunEntries(root)
   await Promise.all([...openJobs(state).map(({ job }) => job), ...await runningCombinations(runDir)].map(async (job) => {
     await fs.mkdir(jobDir(runDir, job), { recursive: true, mode: 0o700 })
     await askToStop(runDir, job, "stopped")

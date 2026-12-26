@@ -243,6 +243,11 @@ in `runs/<run>/features/<id>/pull-request.md`. Its branch is in
 | `btrain factory stop` | Ends the run and only its own programs. Work is kept |
 | `btrain factory recover` | Restarts the passes if they stopped |
 
+A start creates two launchd jobs. One makes a pass every 5 minutes. The other
+runs `btrain factory recover` every 15 minutes. It can only start the passes
+again, when they are not loaded or were silent for 20 minutes. The end of the
+run removes both.
+
 The factory folder is `~/.btrain/factory`, or `BTRAIN_FACTORY_ROOT`. It can be on
 an external volume. The launchd logs are always in `~/Library/Logs/btrain`,
 because launchd cannot write a log to an external volume.

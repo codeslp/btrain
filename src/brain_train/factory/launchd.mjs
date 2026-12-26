@@ -14,6 +14,7 @@ import { git } from "./clone.mjs"
 const exec = promisify(execFile)
 const PACKAGE = fileURLToPath(new URL("../../../", import.meta.url))
 export const TICK_SECONDS = 300
+export const RECOVERY_SECONDS = 900
 
 const domain = () => `gui/${process.getuid()}`
 const xml = (text) => String(text).replace(/[&<>]/g, (sign) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" })[sign])
@@ -84,6 +85,18 @@ export async function installEntry(entry, { folder = agentsFolder() } = {}) {
 export const tickEntry = (root, cli, env) => ({
   label: labelFor(root), args: [process.execPath, cli, "factory", "tick"], env: launchEnv(root, env), log: logFor(labelFor(root)), interval: TICK_SECONDS,
 })
+
+/** FR-037: the separate check. It runs `recover`, which can only start the passes again. */
+export const recoveryEntry = (root, cli, env) => {
+  const label = `${labelFor(root)}.recover`
+  return { label, args: [process.execPath, cli, "factory", "recover"], env: launchEnv(root, env), log: logFor(label), interval: RECOVERY_SECONDS }
+}
+
+/** The separate check goes first, or it could bring the passes back. */
+export async function removeRunEntries(root) {
+  await removeEntry(`${labelFor(root)}.recover`)
+  await removeEntry(labelFor(root))
+}
 
 /** Why this copy may not run the factory, or "". */
 export async function runtimeProblem(dir, commit) {

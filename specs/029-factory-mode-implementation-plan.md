@@ -100,7 +100,7 @@ launchd ─ every 300 s ─→ factory tick (no model)
                                         ─→ check   (approved commands)
                                         ─→ review  (btrain loop, one round)
 
-desktop scheduled task ─ twice a day ─→ factory recover
+launchd (every 15 min) ─→ factory recover
 ```
 
 ### Modules
@@ -541,9 +541,10 @@ the Slack dashboard again before a run that permits fixes.
 parked questions, review debt, providers that are out, denied commands and
 queued work. It names each branch and links its prepared PR text.
 
-The desktop scheduled task is created during `start` setup with the owner's
-approval. Its prompt runs `btrain factory recover` if the heartbeat is over 20
-minutes old, then shows the report. It has no other instruction.
+`start` also creates a second launchd job after the owner types the run's name.
+Every 15 minutes it runs `btrain factory recover`, which starts the passes again
+if they are not loaded or if the heartbeat is over 20 minutes old. It has no
+other authority, needs no model, and is removed when the run ends.
 
 ## Delivery order
 

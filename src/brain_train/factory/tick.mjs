@@ -18,7 +18,7 @@ import { readConfirmedCharter } from "./charter.mjs"
 import { clonePaths, discardClone, git } from "./clone.mjs"
 import { dueCombination, isCombining, reserveCombination } from "./combined.mjs"
 import { askToStop, claimJob, failed, jobDir, readJobFile, stopPrograms } from "./job.mjs"
-import { labelFor, removeEntry } from "./launchd.mjs"
+import { removeRunEntries } from "./launchd.mjs"
 import { appendEvent, hasPlace, readLedger } from "./ledger.mjs"
 import { endGroup, isAlive, startedAfter } from "./process.mjs"
 import { claimChecks, providerOfAgent, readProviders, reportFailure, reportSuccess } from "./providers.mjs"
@@ -199,7 +199,7 @@ export async function runnerFor(runDir, provider) {
 }
 
 async function removeSchedule(root) {
-  if (await readJson(path.join(root, "schedule.json"))) await removeEntry(labelFor(root))
+  if (await readJson(path.join(root, "schedule.json"))) await removeRunEntries(root)
 }
 
 async function pass(root, runDir, { env, now: clock, launch, step, free, unschedule }) {
