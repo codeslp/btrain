@@ -80,23 +80,25 @@ import path from "node:path"
 import { appendWorkflowEvent, readProjectConfig, readWorkflowEvents } from "../src/brain_train/core.mjs"
 const exec = promisify(execFile)
 
-async function lateRepo(t, { dispatch = false, prFlow = false } = {}) {
+async function lateRepo(t, { dispatch = false, prFlow = false, fallback = false } = {}) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "late-review-"))
   t.after(() => fs.rm(root, { recursive: true, force: true }))
   const repo = path.join(root, "repo")
   await exec("git", ["init", "-q", "-b", "main", repo])
   const cli = (agent, ...args) => exec(process.execPath, [path.resolve("src/brain_train/cli.mjs"), ...args],
     { cwd: repo, env: { ...process.env, BRAIN_TRAIN_HOME: path.join(root, "home"), BTRAIN_AGENT: agent, CI: "true" } })
-  await cli("alpha", "init", repo, "--tracked", "--agent", "alpha", "--agent", "beta", "--core-only", "--no-hooks")
+  await cli("alpha", "init", repo, "--tracked", "--agent", "alpha", "--agent", "beta", ...(fallback ? ["--agent", "gamma"] : []), "--core-only", "--no-hooks")
   const git = async (...args) => (await exec("git", ["-C", repo, "-c", "user.email=test@example.org",
     "-c", "user.name=fixture", "-c", "commit.gpgsign=false", ...args])).stdout.trim()
   if (dispatch) {
     const toml = path.join(repo, ".btrain", "project.toml")
     let text = await fs.readFile(toml, "utf8")
     if (prFlow) text = text.replace(/(\[pr_flow\][^[]*?enabled\s*=\s*)false/, "$1true")
+    const extraRunner = fallback ? '"gamma" = "claude -p"\n' : ""
+    const extraLab = fallback ? 'gamma = "anthropic"\n' : ""
     await fs.writeFile(toml, text.replace(/\[agents\.runners\][\s\S]*?\n\[reviews\]/,
-      '[agents.runners]\n"alpha" = "notify"\n"beta" = "codex exec"\n\n[reviews]') +
-      '\n[agents.labs]\nalpha = "anthropic"\nbeta = "openai"\n[review]\nreviewer_order = ["beta"]\n')
+      '[agents.runners]\n"alpha" = "notify"\n"beta" = "codex exec"\n' + extraRunner + '\n[reviews]') +
+      '\n[agents.labs]\nalpha = "anthropic"\nbeta = "openai"\n' + extraLab + '[review]\nreviewer_order = ["beta"' + (fallback ? ', "gamma"' : "") + ']\n')
   }
   await git("commit", "--allow-empty", "-qm", "base")
   await git("checkout", "-qb", "topic")
@@ -207,13 +209,13 @@ for (const scenario of ["resolve", "PR approval", "request-changes", "missing re
   })
 }
 
-async function idleUnresponsiveOtherLab(t, { prFlow = false } = {}) {
+async function idleUnresponsiveOtherLab(t, { prFlow = false, fallback = false } = {}) {
   const original = process.env
   process.env = { ...original }
   t.after(() => { process.env = original })
   delete process.env[VERDICT_DONE_FILE_ENV]
   const core = await loadRunner(t)
-  const { repo, root, config, git } = await lateRepo(t, { dispatch: true, prFlow })
+  const { repo, root, config, git } = await lateRepo(t, { dispatch: true, prFlow, fallback })
   const laneId = "a"
   const handoffPath = core.getLaneHandoffPath(repo, config, laneId)
   const file = core.requestLockPath(path.join(repo, ".btrain", "reviews"), laneId)
@@ -254,6 +256,17 @@ async function idleUnresponsiveOtherLab(t, { prFlow = false } = {}) {
   assert.match(reviewHead, /^[a-f0-9]{40}$/)
   assert.equal(activeAttempt(foldReviewRecord(history)), null)
   await lock.release()
+  if (fallback) {
+    await options.sleep(16 * 60_000)
+    const replacement = await lease()
+    const result = await core.runCoordinatorReviewRound({
+      ...options, lock: replacement, launch: async () => ({ exit: Promise.resolve({ exitCode: 0 }) }),
+    })
+    await replacement.release()
+    assert.equal(result.outcome, "same-lab-ended")
+    assert.equal((await options.readLane()).reviewer, "gamma")
+    assert.notEqual((await options.readLane()).lastUpdated, round.updated)
+  }
   return { repo, root, core, git, options, lease, start, laneId, round, reviewHead, readEvents: options.readEvents, readLane: options.readLane }
 }
 
@@ -275,13 +288,13 @@ async function doneFileExists(file) {
   }
 }
 
-for (const scenario of ["resolve", "PR approval", "request-changes"]) {
+for (const scenario of ["resolve", "PR approval", "request-changes", "resolve after ended fallback", "request-changes after ended fallback"]) {
   test("idle same-head unresponsive other-lab reviewer applies " + scenario + " through the real CLI (T029)",
     { timeout: 30_000 }, async t => {
       const prFlow = scenario === "PR approval"
-      const verdict = prFlow ? "resolve" : scenario
+      const verdict = scenario.startsWith("request-changes") ? "request-changes" : "resolve"
       const { repo, root, laneId, round, reviewHead, readEvents, readLane } =
-        await idleUnresponsiveOtherLab(t, { prFlow })
+        await idleUnresponsiveOtherLab(t, { prFlow, fallback: scenario.includes("ended fallback") })
       const doneFile = path.join(root, "verdict-done-" + verdict)
       const base = ["handoff", verdict, "--lane", laneId, "--reviewed-head", reviewHead, "--summary", "cli recovery verdict"]
       if (verdict === "request-changes") base.push("--reason-code", "spec-mismatch")

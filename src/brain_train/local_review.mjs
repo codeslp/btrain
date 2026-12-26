@@ -4,7 +4,7 @@ import path from "node:path"
 import { BtrainError, appendWorkflowEvent, consumeOverride, detectCurrentAgent, getRepoPaths, listActiveOverrides, patchHandoff } from "./core.mjs"
 import { getReviewPolicy, parseDuration, stripTomlComment } from "./review/review-config.mjs"
 import { orderCandidates } from "./review/labs.mjs"
-import { reviewRound } from "./review/continuity.mjs"
+import { verdictStamp } from "./review/continuity.mjs"
 import { classifyProviderQuota } from "./review/runner-table.mjs"
 
 const PR_STATUSES = new Set(["ready-for-pr", "pr-review", "ready-to-merge"])
@@ -993,7 +993,7 @@ export function requirePrOwner(config, lane, { command, actor, allow, flag }) {
 
 export function validateDispatchedVerdict(current, actor) {
   if (process.env.BTRAIN_PEER_REVIEW !== "1") return
-  if (current.status !== "needs-review" || current.lastUpdated !== reviewRound().updated
+  if (current.status !== "needs-review" || current.lastUpdated !== verdictStamp(actor)
     || String(current.reviewer || "").trim().toLowerCase() !== String(actor || "").trim().toLowerCase()) {
     throw new BtrainError({
       message: "The dispatched peer review has ended.",
