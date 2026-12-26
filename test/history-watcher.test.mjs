@@ -87,8 +87,8 @@ function childEnv(space, watchPaths) {
   }
 }
 
-function start(space, watchPaths, args = []) {
-  const child = spawn(process.execPath, [WATCHER, ...args], {
+function start(space, watchPaths, args = [], nodeArgs = []) {
+  const child = spawn(process.execPath, [...nodeArgs, WATCHER, ...args], {
     cwd: space.root,
     env: childEnv(space, watchPaths),
     stdio: ["ignore", "pipe", "pipe"],
@@ -178,8 +178,8 @@ async function waitFor(check, { label, timeoutMs = 15_000 }) {
 // The watcher logs `Watching ...` only after every startup capture has run, so
 // a test that waits for it knows the startup pass is finished and anything the
 // history file still lacks came from a later event.
-async function startWatching(space, watchPaths) {
-  const run = start(space, watchPaths)
+async function startWatching(space, watchPaths, nodeArgs) {
+  const run = start(space, watchPaths, [], nodeArgs)
   try {
     await waitFor(
       () => {
@@ -598,6 +598,31 @@ describe("handoff history watcher, watch mode", () => {
       assert.equal(laneB.owner, "claude")
       assert.equal(laneB.reviewer, "codex-reviewer")
       assert.equal(laneB.status, "needs-review")
+    } finally {
+      run.child.kill("SIGKILL")
+    }
+  })
+
+  // The write happens inside the watcher's own log call, so it always lands at
+  // the moment the watcher says that it watches.
+  it("records a lane that changes as the watcher starts", async t => {
+    const space = await workspace(t)
+    const repoRoot = path.join(space.root, "repo-start-gap")
+    const lane = { task: "Lane B work", owner: "claude", reviewer: "codex-reviewer" }
+    const lanePath = await writeLane(repoRoot, "HANDOFF_B.md", currentFormat({ ...lane, status: "in-progress" }))
+    const preload = path.join(space.root, "preload.cjs")
+    await fs.writeFile(preload, `
+      const { writeFileSync } = require("node:fs")
+      const log = console.log
+      console.log = line => {
+        if (line.startsWith("Watching")) writeFileSync(${JSON.stringify(lanePath)}, ${JSON.stringify(currentFormat(lane))})
+        log(line)
+      }
+    `, "utf8")
+
+    const run = await startWatching(space, [repoRoot], ["--require", preload])
+    try {
+      assert.equal((await waitForLane(space, "HANDOFF_B.md")).status, "needs-review")
     } finally {
       run.child.kill("SIGKILL")
     }

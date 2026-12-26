@@ -444,9 +444,8 @@ async function main() {
     process.exit(1);
   }
 
-  await Promise.all(targets.map((target) => enqueueCapture(target, 'startup')));
-
   if (runOnce) {
+    await Promise.all(targets.map((target) => enqueueCapture(target, 'startup')));
     return;
   }
 
@@ -466,10 +465,10 @@ async function main() {
   // Each source is read by itself, so one unreadable folder cannot cost the
   // others their last handoff.
   let stopping = false;
-  const recordRemaining = async (source) => {
+  const recordLanes = async (source, trigger) => {
     try {
       const lanes = await collectWatchTargets([source]);
-      await Promise.all(lanes.map((lane) => enqueueCapture(lane, 'shutdown')));
+      await Promise.all(lanes.map((lane) => enqueueCapture(lane, trigger)));
     } catch (error) {
       console.error(error);
     }
@@ -481,7 +480,7 @@ async function main() {
 
     stopping = true;
     controller.abort();
-    void Promise.all(sources.map(recordRemaining))
+    void Promise.all(sources.map((source) => recordLanes(source, 'shutdown')))
       .then(() => serialize)
       .then(() => process.exit(exitCode));
   };
@@ -489,11 +488,10 @@ async function main() {
   process.on('SIGINT', () => close(0));
   process.on('SIGTERM', () => close(0));
 
-  console.log(
-    `Watching ${folders.size} handoff folder(s) for ${targets.length} handoff file(s): ${targets.map((target) => target.handoffPath).join(', ')}`,
-  );
-
-  await Promise.all(
+  // `watch` starts at the first read of its iterator, which this call makes. The
+  // startup capture comes after it: a handoff written in between would otherwise
+  // reach neither one.
+  const watching = Promise.all(
     watchers.map(async ({ folderSources, watcher }) => {
       // One timer per lane file, not per folder: a burst of events on lane A
       // must not postpone or cancel the capture of lane B in the same folder.
@@ -546,6 +544,13 @@ async function main() {
       }
     }),
   );
+
+  await Promise.all(sources.map((source) => recordLanes(source, 'startup')));
+  console.log(
+    `Watching ${folders.size} handoff folder(s) for ${targets.length} handoff file(s): ${targets.map((target) => target.handoffPath).join(', ')}`,
+  );
+
+  await watching;
 }
 
 main().catch((error) => {
