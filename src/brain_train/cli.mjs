@@ -1253,6 +1253,7 @@ function formatTracesListResult(result) {
     `  handoff events: ${sources.eventsDir}`,
     `  harness bundles: ${sources.harnessRunsDir}`,
     `  agentchattr index: ${sources.tracesIndexPath}`,
+    ...(result.warnings ?? []).map(({ sourcePath, reason }) => `warning: ${sourcePath}: ${reason}`),
   ]
 
   if (records.length === 0) {
