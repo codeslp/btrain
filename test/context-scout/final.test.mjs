@@ -2,6 +2,8 @@ import "../helpers/session-env.mjs"
 import test from "node:test"
 import assert from "node:assert/strict"
 import { scout } from "../../src/context_scout/scout.mjs"
+import { readFileSync } from "node:fs"
+import { questions } from "../../src/context_scout/questions.mjs"
 import { fixture } from "./repo.mjs"
 
 test("routine copy and whitespace edits skip before inventory with a reason", async () => {
@@ -22,4 +24,14 @@ test("explicit and risky requests never inherit the routine skip", async t => {
     { task: "Change the button label when payment fails" }, { task: "Review the comment typo" }]) {
     assert.equal((await scout({ repo, task: typo, ...options })).action, "search")
   }
+})
+
+// The first 277 are controls that a rejected wider rule searched correctly. The other 98 come from
+// later attacks on it. Passing them does not show that new wording is safe.
+test("risky wording is searched", () => {
+  const risky = JSON.parse(readFileSync(new URL("./risky-requests.json", import.meta.url), "utf8"))
+  assert.equal(risky.length, 375)
+  const skipped = risky.filter(task => questions(task, undefined, [], false, "auto").kind === "routine")
+  // The short phrase list has always skipped these two vague requests.
+  assert.deepEqual(skipped, ["Proofread the docs", "Fix the typo"])
 })
