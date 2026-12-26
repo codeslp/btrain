@@ -55,7 +55,8 @@ import {
 import { markVerdictReturnedAtExit } from "./review/verdict-return.mjs"
 import { activityKindFor, recordReviewActivity } from "./review/activity.mjs"
 import { acknowledge, lateDecision, lateWarnings } from "./review/late.mjs"
-import { reviewRound, verifyAttempt } from "./review/continuity.mjs"
+import { idleVerdict } from "./review/idle-verdict.mjs"
+import { branchTip, reviewRound, verifyAttempt } from "./review/continuity.mjs"
 import { activeAttempt, foldReviewRecord, formatReviewLine } from "./review/record.mjs"
 import { verdictIntentProblem } from "./review/verdict-intent.mjs"
 import { requestLockPath, reconcileStopped } from "./review/request-lock.mjs"
@@ -735,9 +736,17 @@ async function recordMovedReview(options, verdict, round) {
     const actor = identity.agentName
     const events = await readWorkflowEvents(root, policy, laneId)
     // Only the transition writer can apply same-head recovery.
-    const decision = lateDecision({ events, actor, laneId, round, verdict })
+    const source = { events, actor, laneId, round, verdict }
+    const decision = lateDecision(source)
     if (decision === "duplicate") return "duplicate"
     if (decision !== "record") return false
+    const lane = parseCurrentSection(await fs.readFile(file, "utf8"), { includeDelegation: true })
+    const head = await branchTip(root, { branch: lane.headBranch })
+    if (lateDecision({ ...source, lane, head }) === "recover") {
+      const problem = verdictIntentProblem({ subcommand: verdict, options, laneId, reviewHead: head })
+      if (problem) throw new BtrainError(problem)
+      return { actor, round, file }
+    }
     const summary = typeof options.summary === "string" ? options.summary : ""
     const start = events.findLast(e => e.type === "review-attempt" && e.details?.attemptId === attemptId)
     await appendWorkflowEvent(root, policy, { type: "late-review", laneId, actor,
@@ -1889,6 +1898,7 @@ async function enforcePeerReviewScope(command, rest) {
   if (verdict && !["final", "override-id", "pr", "next", "owner", "allow-pr", "allow-merge"].some(flag => options[flag] !== undefined)) {
     const round = reviewRound()
     const late = round.id && await recordMovedReview(options, subcommand, round)
+    if (late?.round) return late
     if (late) {
       console.log(late === "duplicate" ? "Late verdict already recorded." : "Late verdict recorded without changing the lane.")
       return true
@@ -1916,7 +1926,8 @@ async function run() {
     return
   }
 
-  if (process.env.BTRAIN_PEER_REVIEW === "1" && await enforcePeerReviewScope(command, rest)) return
+  const latePeer = process.env.BTRAIN_PEER_REVIEW === "1" && await enforcePeerReviewScope(command, rest)
+  if (latePeer === true) return
 
   // A lane-locked runner is pinned to one lane's work: only lane-scoped
   // workflow commands are permitted. Everything else — registry, roster,
@@ -2340,6 +2351,9 @@ async function run() {
     // carry. `pull-pr`'s lane-lock read and `show-next` stay local reads, and
     // the `wait` poll loop is left alone: it re-reads on every interval, and
     // the agent it wakes runs `btrain handoff` next.
+    // Carry only the classified round into the normal verdict handlers. The
+    // writer must acquire a new lease and verify the source again under lock.
+    if (latePeer?.round) options[idleVerdict] = latePeer
     const displayedLane = { laneId: options.lane, localReviewGuidance: true }
     const showAdvisory = async (result, id = options.lane) => {
       if (!result.current) return

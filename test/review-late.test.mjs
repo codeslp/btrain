@@ -1,9 +1,10 @@
 import "./helpers/session-env.mjs"
 import test from "node:test"
-import { activeAttempt, foldReviewRecord } from "../src/brain_train/review/record.mjs"
+import { activeAttempt, foldReviewRecord, eventsSinceLastClaim } from "../src/brain_train/review/record.mjs"
 import { loadRunner } from "./helpers/review-core.mjs"
 import assert from "node:assert/strict"
-import { lateDecision, guardLateReviews, acknowledge, lateWarnings } from "../src/brain_train/review/late.mjs"
+import { lateDecision, guardLateReviews, acknowledge, lateWarnings, lateRecoverySourceConsumed } from "../src/brain_train/review/late.mjs"
+import { VERDICT_DONE_FILE_ENV } from "../src/brain_train/review/verdict-return.mjs"
 
 const head = "a".repeat(40)
 const round = { id: "a", nonce: "dispatch", updated: "alpha stamp" }
@@ -79,23 +80,25 @@ import path from "node:path"
 import { appendWorkflowEvent, readProjectConfig, readWorkflowEvents } from "../src/brain_train/core.mjs"
 const exec = promisify(execFile)
 
-async function lateRepo(t, { dispatch = false, prFlow = false } = {}) {
+async function lateRepo(t, { dispatch = false, prFlow = false, fallback = false } = {}) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "late-review-"))
   t.after(() => fs.rm(root, { recursive: true, force: true }))
   const repo = path.join(root, "repo")
   await exec("git", ["init", "-q", "-b", "main", repo])
   const cli = (agent, ...args) => exec(process.execPath, [path.resolve("src/brain_train/cli.mjs"), ...args],
     { cwd: repo, env: { ...process.env, BRAIN_TRAIN_HOME: path.join(root, "home"), BTRAIN_AGENT: agent, CI: "true" } })
-  await cli("alpha", "init", repo, "--tracked", "--agent", "alpha", "--agent", "beta", "--core-only", "--no-hooks")
+  await cli("alpha", "init", repo, "--tracked", "--agent", "alpha", "--agent", "beta", ...(fallback ? ["--agent", "gamma"] : []), "--core-only", "--no-hooks")
   const git = async (...args) => (await exec("git", ["-C", repo, "-c", "user.email=test@example.org",
     "-c", "user.name=fixture", "-c", "commit.gpgsign=false", ...args])).stdout.trim()
   if (dispatch) {
     const toml = path.join(repo, ".btrain", "project.toml")
     let text = await fs.readFile(toml, "utf8")
     if (prFlow) text = text.replace(/(\[pr_flow\][^[]*?enabled\s*=\s*)false/, "$1true")
+    const extraRunner = fallback ? '"gamma" = "claude -p"\n' : ""
+    const extraLab = fallback ? 'gamma = "anthropic"\n' : ""
     await fs.writeFile(toml, text.replace(/\[agents\.runners\][\s\S]*?\n\[reviews\]/,
-      '[agents.runners]\n"alpha" = "notify"\n"beta" = "codex exec"\n\n[reviews]') +
-      '\n[agents.labs]\nalpha = "anthropic"\nbeta = "openai"\n[review]\nreviewer_order = ["beta"]\n')
+      '[agents.runners]\n"alpha" = "notify"\n"beta" = "codex exec"\n' + extraRunner + '\n[reviews]') +
+      '\n[agents.labs]\nalpha = "anthropic"\nbeta = "openai"\n' + extraLab + '[review]\nreviewer_order = ["beta"' + (fallback ? ', "gamma"' : "") + ']\n')
   }
   await git("commit", "--allow-empty", "-qm", "base")
   await git("checkout", "-qb", "topic")
@@ -144,47 +147,7 @@ for (const scenario of ["resolve", "PR approval", "request-changes", "missing re
   test("late recovery through the normal writer for " + scenario, { timeout: 30000 }, async t => {
     const prFlow = scenario === "PR approval"
     const verdict = prFlow || scenario === "resolve" ? "resolve" : "request-changes"
-    const original = process.env
-    process.env = { ...original }
-    t.after(() => { process.env = original })
-    const core = await loadRunner(t)
-    const { repo, root, config } = await lateRepo(t, { dispatch: true, prFlow })
-    const laneId = "a"
-    const handoffPath = core.getLaneHandoffPath(repo, config, laneId)
-    const file = core.requestLockPath(path.join(repo, ".btrain", "reviews"), laneId)
-    const lease = async () => {
-      const lock = await core.acquireRequestLock(file, { serialize: core.withFileLock, guardReviewGroup: true })
-      assert.ok(lock.acquired)
-      t.after(() => lock.release())
-      return lock
-    }
-    const lock = await lease()
-    let time = Date.now()
-    const options = {
-      repoRoot: repo, config, laneId, handoffPath, lock,
-      readLane: () => core.readLaneState(repo, config, laneId),
-      readEvents: () => core.readWorkflowEvents(repo, config, laneId),
-      readPolicy: () => core.readProjectConfig(repo),
-      underLock: fn => core.withFileLock(handoffPath + ".lock", fn),
-      append: event => core.appendWorkflowEvent(repo, config, event),
-      updateHandoff: core.updateHandoff, authorHistorySinceClaim: core.authorHistorySinceClaim,
-      getConfiguredAgentNames: core.getConfiguredAgentNames, normalizeAgentName: core.normalizeAgentName,
-      resolveWorker: (agent, policy) => core.resolveLoopRunner(agent, policy, repo, {
-        prompt: "fixture", permissionPhase: "read", peerReview: true,
-      }),
-      now: () => time, sleep: async ms => { time += ms }, probe: async () => true,
-      launch: async ({ signal }) => ({ exit: new Promise(resolve => {
-        signal.addEventListener("abort", () => resolve({ exitCode: 1 }), { once: true })
-      }) }),
-    }
-    process.env.BRAIN_TRAIN_HOME = path.join(root, "home")
-    process.env.BTRAIN_AGENT = "alpha"
-    assert.equal((await core.runCoordinatorReviewRound(options)).outcome, "attempts-done")
-    const history = await options.readEvents()
-    assert.equal(history.at(-1).details.outcome, "unresponsive")
-    const start = history.findLast(e => e.type === "review-attempt")
-    const round = { id: start.details.attemptId, nonce: start.details.nonce, updated: start.after.lastUpdated }
-    await lock.release()
+    const { repo, core, laneId, options, lease, round, start } = await idleUnresponsiveOtherLab(t, { prFlow })
     const retry = { ...options, lock: await lease(), actor: "beta", verdict, round }
     process.env.BTRAIN_AGENT = "beta"
     process.env.BTRAIN_PEER_REVIEW = "1"
@@ -245,3 +208,175 @@ for (const scenario of ["resolve", "PR approval", "request-changes", "missing re
     assert.equal((await core.withRecoveredReviewVerdict(retry, publish)).ok, false)
   })
 }
+
+async function idleUnresponsiveOtherLab(t, { prFlow = false, fallback = false } = {}) {
+  const original = process.env
+  process.env = { ...original }
+  t.after(() => { process.env = original })
+  delete process.env[VERDICT_DONE_FILE_ENV]
+  const core = await loadRunner(t)
+  const { repo, root, config, git } = await lateRepo(t, { dispatch: true, prFlow, fallback })
+  const laneId = "a"
+  const handoffPath = core.getLaneHandoffPath(repo, config, laneId)
+  const file = core.requestLockPath(path.join(repo, ".btrain", "reviews"), laneId)
+  const lease = async () => {
+    const lock = await core.acquireRequestLock(file, { serialize: core.withFileLock, guardReviewGroup: true })
+    assert.ok(lock.acquired)
+    t.after(() => lock.release())
+    return lock
+  }
+  const lock = await lease()
+  let time = Date.now()
+  const options = {
+    repoRoot: repo, config, laneId, handoffPath, lock,
+    readLane: () => core.readLaneState(repo, config, laneId),
+    readEvents: () => core.readWorkflowEvents(repo, config, laneId),
+    readPolicy: () => core.readProjectConfig(repo),
+    underLock: fn => core.withFileLock(handoffPath + ".lock", fn),
+    append: event => core.appendWorkflowEvent(repo, config, event),
+    updateHandoff: core.updateHandoff, authorHistorySinceClaim: core.authorHistorySinceClaim,
+    getConfiguredAgentNames: core.getConfiguredAgentNames, normalizeAgentName: core.normalizeAgentName,
+    resolveWorker: (agent, policy) => core.resolveLoopRunner(agent, policy, repo, {
+      prompt: "fixture", permissionPhase: "read", peerReview: true,
+    }),
+    now: () => time, sleep: async ms => { time += ms }, probe: async () => true,
+    launch: async ({ signal }) => ({ exit: new Promise(resolve => {
+      signal.addEventListener("abort", () => resolve({ exitCode: 1 }), { once: true })
+    }) }),
+  }
+  process.env.BRAIN_TRAIN_HOME = path.join(root, "home")
+  process.env.BTRAIN_AGENT = "alpha"
+  assert.equal((await core.runCoordinatorReviewRound(options)).outcome, "attempts-done")
+  const history = await options.readEvents()
+  assert.equal(history.at(-1).details.outcome, "unresponsive")
+  const start = history.findLast(e => e.type === "review-attempt")
+  const round = { id: start.details.attemptId, nonce: start.details.nonce, updated: start.after.lastUpdated }
+  const lane = await options.readLane()
+  const reviewHead = lane.reviewHead
+  assert.match(reviewHead, /^[a-f0-9]{40}$/)
+  assert.equal(activeAttempt(foldReviewRecord(history)), null)
+  await lock.release()
+  if (fallback) {
+    await options.sleep(16 * 60_000)
+    const replacement = await lease()
+    const result = await core.runCoordinatorReviewRound({
+      ...options, lock: replacement, launch: async () => ({ exit: Promise.resolve({ exitCode: 0 }) }),
+    })
+    await replacement.release()
+    assert.equal(result.outcome, "same-lab-ended")
+    assert.equal((await options.readLane()).reviewer, "gamma")
+    assert.notEqual((await options.readLane()).lastUpdated, round.updated)
+  }
+  return { repo, root, core, git, options, lease, start, laneId, round, reviewHead, readEvents: options.readEvents, readLane: options.readLane }
+}
+
+function peerVerdictExec(root, repo, agent, round, argv, doneFile) {
+  return exec(process.execPath, [path.resolve("src/brain_train/cli.mjs"), ...argv],
+    { cwd: repo, env: {
+      ...process.env, BRAIN_TRAIN_HOME: path.join(root, "home"), BTRAIN_AGENT: agent, CI: "true",
+      BTRAIN_PEER_REVIEW: "1", BTRAIN_PEER_REVIEW_ROUND: JSON.stringify(round),
+      ...(doneFile ? { [VERDICT_DONE_FILE_ENV]: doneFile } : {}),
+    } })
+}
+
+async function doneFileExists(file) {
+  try {
+    await fs.access(file)
+    return true
+  } catch {
+    return false
+  }
+}
+
+for (const scenario of ["resolve", "PR approval", "request-changes", "resolve after ended fallback", "request-changes after ended fallback"]) {
+  test("idle same-head unresponsive other-lab reviewer applies " + scenario + " through the real CLI (T029)",
+    { timeout: 30_000 }, async t => {
+      const prFlow = scenario === "PR approval"
+      const verdict = scenario.startsWith("request-changes") ? "request-changes" : "resolve"
+      const { repo, root, laneId, round, reviewHead, readEvents, readLane } =
+        await idleUnresponsiveOtherLab(t, { prFlow, fallback: scenario.includes("ended fallback") })
+      const doneFile = path.join(root, "verdict-done-" + verdict)
+      const base = ["handoff", verdict, "--lane", laneId, "--reviewed-head", reviewHead, "--summary", "cli recovery verdict"]
+      if (verdict === "request-changes") base.push("--reason-code", "spec-mismatch")
+      const first = await peerVerdictExec(root, repo, "beta", round, base, doneFile)
+      assert.match(first.stdout, verdict === "resolve" ? /Peer approval recorded/ : /Changes requested/)
+      assert.equal(await doneFileExists(doneFile), true)
+      const history = await readEvents()
+      const restored = history.filter(e => e.type === "review-attempt" && e.details?.recoveredFrom === round.id)
+      assert.equal(restored.length, 1)
+      assert.equal(restored[0].details.boundVerdict, verdict)
+      assert.ok(lateRecoverySourceConsumed(eventsSinceLastClaim(history), round.id))
+      const decisions = history.filter(e => e.type === verdict)
+      assert.equal(decisions.length, 1)
+      assert.equal(decisions[0].actor, "beta")
+      assert.equal(decisions[0].details.attemptId, restored[0].details.attemptId)
+      const lane = await readLane()
+      assert.equal(lane.status, prFlow ? "ready-for-pr" : verdict === "resolve" ? "resolved" : "changes-requested")
+      assert.equal(activeAttempt(foldReviewRecord(history)), null)
+      const replay = await peerVerdictExec(root, repo, "beta", round, base, path.join(root, "verdict-replay"))
+      assert.match(replay.stdout, /Late verdict already recorded/)
+      assert.equal(history.filter(e => e.type === verdict).length,
+        (await readEvents()).filter(e => e.type === verdict).length)
+      assert.equal(await doneFileExists(path.join(root, "verdict-replay")), false)
+    })
+}
+
+test("real CLI late recovery enforces dispatched head and summary or reason before recovering (T029)",
+  { timeout: 30_000 }, async t => {
+    const { repo, root, laneId, round, reviewHead, readEvents } = await idleUnresponsiveOtherLab(t)
+    const valid = ["handoff", "resolve", "--lane", laneId, "--reviewed-head", reviewHead, "--summary", "reviewed"]
+    await assert.rejects(peerVerdictExec(root, repo, "beta", { ...round, nonce: "stale" }, valid), /original review dispatch/)
+    await assert.rejects(peerVerdictExec(root, repo, "beta", round, [...valid, "--actor", "alpha"]), /does not match/)
+    await assert.rejects(peerVerdictExec(root, repo, "beta", round, [...valid, "--override-id", "unused"]), /outside the scope/)
+    const doneMissingHead = path.join(root, "done-missing-head")
+    await assert.rejects(
+      () => peerVerdictExec(root, repo, "beta", round,
+        ["handoff", "resolve", "--lane", laneId, "--summary", "no head named"], doneMissingHead),
+      err => err.code !== 0 && /reviewed-head|No verdict was recorded/.test(String(err.stdout) + err.stderr),
+    )
+    assert.equal(await doneFileExists(doneMissingHead), false)
+    assert.equal((await readEvents()).filter(e => e.type === "review-attempt" && e.details?.recoveredFrom).length, 0)
+
+    const doneMissingSummary = path.join(root, "done-missing-summary")
+    await assert.rejects(
+      () => peerVerdictExec(root, repo, "beta", round,
+        ["handoff", "request-changes", "--lane", laneId, "--reviewed-head", reviewHead, "--reason-code", "spec-mismatch"],
+        doneMissingSummary),
+      err => err.code !== 0 && /summary|No verdict was recorded/.test(String(err.stdout) + err.stderr),
+    )
+    assert.equal(await doneFileExists(doneMissingSummary), false)
+
+    await assert.rejects(
+      peerVerdictExec(root, repo, "beta", round,
+        ["handoff", "request-changes", "--lane", laneId, "--reviewed-head", reviewHead, "--summary", "missing reason"]),
+      /requires a reason code/,
+    )
+    assert.equal((await readEvents()).some(e => e.details?.recoveredFrom), false)
+
+    const doneWrongHead = path.join(root, "done-wrong-head")
+    await assert.rejects(
+      () => peerVerdictExec(root, repo, "beta", round,
+        ["handoff", "resolve", "--lane", laneId, "--reviewed-head", "b".repeat(40),
+          "--summary", "wrong head"], doneWrongHead),
+      err => err.code !== 0,
+    )
+    assert.equal(await doneFileExists(doneWrongHead), false)
+    assert.equal((await readEvents()).some(e => e.type === "late-review"), false)
+  })
+
+test("an idle late verdict cannot take a live lease or approve a moved branch", async t => {
+  const { repo, root, git, lease, laneId, round, reviewHead, readEvents, readLane } = await idleUnresponsiveOtherLab(t)
+  const done = path.join(root, "done")
+  const submit = () => peerVerdictExec(root, repo, "beta", round,
+    ["handoff", "resolve", "--lane", laneId, "--reviewed-head", reviewHead, "--summary", "late approval"], done)
+  const lock = await lease()
+  await assert.rejects(submit())
+  assert.ok(await lock.stillHeld())
+  assert.equal((await readEvents()).some(e => e.type === "late-review" || e.details?.recoveredFrom), false)
+  await lock.release()
+  await git("commit", "--allow-empty", "-qm", "advance")
+  assert.match((await submit()).stdout, /Late verdict recorded/)
+  assert.equal((await readLane()).status, "needs-review")
+  assert.equal((await readEvents()).some(e => e.type === "resolve" || e.details?.recoveredFrom), false)
+  assert.equal(await doneFileExists(done), false)
+})

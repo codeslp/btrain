@@ -86,6 +86,7 @@ import {
 import { needsReviewGateScope } from "./needs_review_gate.mjs"
 import { ESCALATION_REASONS, withReviewDispatch } from "./review/request.mjs"
 import { lockOrigin, machineIdentity } from "./review/machine-identity.mjs"
+import { createIdleVerdictAdapter, idleVerdict } from "./review/idle-verdict.mjs"
 import { exited as groupExited } from "./review/request-lock.mjs"
 import { assertReviewerPublication, checkReviewerWrite, isReviewerChange, writeReviewDispatchAttempt } from "./review/dispatch-attempt.mjs"
 import { getRunnerEntry } from "./review/runner-table.mjs"
@@ -7607,9 +7608,21 @@ async function patchHandoff(repoRoot, options) {
   })
 }
 
+const recoverIdleVerdict = createIdleVerdictAdapter({
+  getLaneHandoffPath, readLaneState, readWorkflowEvents, readProjectConfig, withFileLock,
+  updateHandoff, resolveLoopRunner, authorHistorySinceClaim, getConfiguredAgentNames,
+  normalizeAgentName, appendWorkflowEvent, resolveReasonMetadata,
+})
+
 async function requestChangesHandoff(repoRoot, options) {
   const config = await readProjectConfig(repoRoot)
   const { actor: resolvedActor } = resolveVerifiedActor(config, options.actor)
+  if (options[idleVerdict]) {
+    return recoverIdleVerdict(repoRoot, config, resolvedActor, options, "request-changes", () => requestChangesHandoff(repoRoot, {
+      lane: options.lane, actor: resolvedActor, summary: options.summary,
+      "reason-code": options["reason-code"], "reason-tag": options["reason-tag"],
+    }))
+  }
   const actorLabel = resolvedActor || options.actor || "btrain"
   const laneConfigs = getLaneConfigs(config)
   const laneId = options.lane
@@ -7860,6 +7873,11 @@ async function resolveHandoff(repoRoot, options) {
   const config = await readProjectConfig(repoRoot)
   const prFlow = getPrFlowConfig(config)
   const { actor: resolvedActor, agentCheck } = resolveVerifiedActor(config, options.actor)
+  if (options[idleVerdict]) {
+    return recoverIdleVerdict(repoRoot, config, resolvedActor, options, "resolve", () => resolveHandoff(repoRoot, {
+      lane: options.lane, actor: resolvedActor, summary: options.summary,
+    }))
+  }
   const actorLabel = resolvedActor || options.owner || "btrain"
   const laneConfigs = getLaneConfigs(config)
   const laneId = options.lane

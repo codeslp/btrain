@@ -39,6 +39,18 @@ function samePeer(actor, original) {
     identity(process.env.BTRAIN_AGENT) === identity(actor) && process.env.BTRAIN_PEER_REVIEW_ROUND === original
 }
 
+// Restoration can change the reviewer and therefore the lane timestamp.
+// Only the scoped publisher sees that stamp. verifyAttempt still checks the
+// fresh dispatch, lease and branch inside the transition lock.
+export function verdictStamp(actor) {
+  const scope = recoveredVerdictScope.getStore()
+  if (!scope) return reviewRound().updated
+  if (!scope.open || identity(actor) !== identity(scope.actor) || !samePeer(actor, scope.original)) {
+    throw new Error(attemptEnded)
+  }
+  return scope.round.updated
+}
+
 async function checkRecoveredScope(scope) {
   if (!holdsDispatchLease(scope.lock, scope.file) || !await scope.lock.stillHeld() ||
       !scope.open || !samePeer(scope.actor, scope.original)) throw new Error(attemptEnded)
@@ -57,7 +69,7 @@ export function bindingFor(repoRoot, config, lane, events, laneId) {
   return { ...fields, key: digest(fields) }
 }
 
-async function branchTip(repoRoot, binding) {
+export async function branchTip(repoRoot, binding) {
   const branch = binding.branch
   const args = !branch || branch === "HEAD"
     ? ["rev-parse", "--verify", "HEAD"]
