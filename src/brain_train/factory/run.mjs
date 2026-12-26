@@ -66,8 +66,8 @@ export async function recoverRun(root, { now = Date.now(), force = false } = {})
 export const pauseRun = async (root, reason) => appendEvent(await currentRun(root), { type: "run-paused", reason })
 export const resumeRun = async (root) => appendEvent(await currentRun(root), { type: "run-resumed" })
 
-export async function decideFeature(root, { feature, decision, note = "" }) {
-  return appendEvent(await currentRun(root), { type: "owner-decision", feature, decision, note })
+export async function decideFeature(root, { feature, decision, note = "", shown }) {
+  return appendEvent(await currentRun(root), { type: "owner-decision", feature, decision, note, ...(shown ? { shown } : {}) })
 }
 
 /** End the run and only the programs that it started. Unsaved work is kept. */

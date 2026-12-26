@@ -210,6 +210,45 @@ describe("the Slack link of a run", () => {
     assert.equal((await one()).answer, "Bob")
   })
 
+  it("does not let a confirmation accept work that changed after the question", async (t) => {
+    const { runDir, cycle, type, thread: threadOf, one } = await linked(t, { ask: async () => ({ outcome: "reply", reply: "PROPOSE: continue one: Bob" }) })
+    const park = (question) => appendEvent(runDir, { type: "feature-parked", feature: "one", reason: "question", question, tried: "Docs", suggestedDefault: "Keep it" })
+    await cycle(); await park("Which name?"); await cycle()
+    const thread = await threadOf("app")
+    await type("go with Bob", { thread })
+    await appendEvent(runDir, { type: "owner-decision", feature: "one", decision: "continue", note: "Eve" })
+    await park("Which color?")
+    assert.match((await type("yes", { thread })).at(-1).text, /one changed after I asked you/)
+    assert.equal((await one()).state, "parked")
+    assert.equal((await one()).answer, "Eve")
+  })
+
+  it("says so when it stopped in the middle of a command, and never runs it twice", async (t) => {
+    let runs = 0
+    const crash = () => { runs += 1; return new Promise(() => {}) }
+    const { runDir, cycle, type, thread: threadOf, slack, restart } = await linked(t, { actions: { pause: crash } })
+    await cycle()
+    const thread = await threadOf("app")
+    type("pause", { thread })
+    while (!runs) await delay(10)
+    restart(); await cycle(); await cycle()
+    assert.equal(runs, 1)
+    const told = slack.posts.filter(({ body }) => /I stopped while I worked on your message "pause"/.test(body.text))
+    assert.deepEqual(told.map(({ body }) => body.thread_ts), [thread])
+    assert.deepEqual((await readSlackState(runDir)).open, [])
+  })
+
+  it("posts a reply later when Slack failed, without running the command again", async (t) => {
+    let runs = 0
+    const { cycle, type, thread: threadOf, slack } = await linked(t, { actions: { pause: async () => { runs += 1 } } })
+    await cycle()
+    slack.queue("chat.postMessage", { status: 503 })
+    await assert.rejects(type("pause", { thread: await threadOf("app") }), /did not take/)
+    await cycle(); await cycle()
+    assert.equal(runs, 1)
+    assert.equal(slack.posts.filter(({ body }) => /^Paused the whole run/.test(body.text)).length, 2, "one refused, one delivered")
+  })
+
   it("answers a mention in the channel, and confirms before it stops the run", async (t) => {
     const stopped = []
     const { cycle, type } = await linked(t, { actions: { stop: async (root, options) => { stopped.push(options.reason); return { saved: [] } } } })

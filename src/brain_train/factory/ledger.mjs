@@ -252,6 +252,7 @@ const APPLY = {
     feature.state = "parked"
   },
   "owner-decision"(state, event, feature) {
+    if (event.shown) need(Object.entries(shownWork(feature)).every(([key, value]) => event.shown[key] === value), `${feature.id} changed after I asked you. Look at it again.`)
     need(["ready", "parked"].includes(feature.state), `${feature.id} is ${feature.state}, so there is nothing to decide.`)
     feature.decision = event.decision
     feature.answer = event.note ?? ""
@@ -380,6 +381,9 @@ export async function appendEvent(runDir, event, { now = Date.now } = {}) {
     return state
   })
 }
+
+/** The work that a question to the owner was about: any change to it ends the question. */
+export const shownWork = ({ state, slice, head, parked }) => ({ state, slice, head: head ?? "", question: parked?.question ?? "" })
 
 /** FR-029: files held for features the owner has not accepted or rejected. */
 export function reservations(state) {

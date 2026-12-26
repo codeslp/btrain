@@ -20,7 +20,7 @@ import { createReader } from "../slack/read-client.mjs"
 import { runOnce } from "../slack/runner.mjs"
 import { capMessage, prepareAgentText } from "../slack/text.mjs"
 import { readConfirmedCharter } from "./charter.mjs"
-import { appendEvent, readEvents, readLedger } from "./ledger.mjs"
+import { appendEvent, readEvents, readLedger, shownWork } from "./ledger.mjs"
 import { isAlive, processIdentity } from "./process.mjs"
 import { pullRequestPath, readStatus, renderReport } from "./report.mjs"
 import { decideFeature, pauseRun, recoverRun, resumeRun, stopRun } from "./run.mjs"
@@ -51,7 +51,7 @@ const stateFile = (runDir) => path.join(runDir, "slack.json")
 
 export async function readSlackState(runDir) {
   const text = await fs.readFile(stateFile(runDir), "utf8").catch((error) => { if (error.code !== "ENOENT") throw error; return "" })
-  return text ? JSON.parse(text) : { threads: {}, talks: [], cursors: {}, handled: [], proposals: {}, talk: {}, blocked: "", notices: null, silent: false }
+  return text ? { open: [], ...JSON.parse(text) } : { threads: {}, talks: [], cursors: {}, handled: [], open: [], proposals: {}, talk: {}, blocked: "", notices: null, silent: false }
 }
 
 /** One command, or null when the text is anything else. Strict, so a sentence never runs one. */
@@ -274,7 +274,7 @@ export function createSlackLink(root, runDir, { slack, token, operator, botUserI
     state.notices = keys
   }
 
-  async function perform(command) {
+  async function perform(command, shown) {
     const { action, feature, note } = command
     if (action === "pause") { await act.pause(root, "The owner paused it from Slack."); return "Paused the whole run. Work that is running continues to the end of its step." }
     if (action === "resume") { await act.resume(root); return "Resumed." }
@@ -288,7 +288,7 @@ export function createSlackLink(root, runDir, { slack, token, operator, botUserI
       return `Saved. The builder of ${feature} gets it at its next step.`
     }
     const decision = { accept: "accepted", reject: "rejected", continue: "continue" }[action]
-    await act.decide(root, { feature, decision, note })
+    await act.decide(root, { feature, decision, note, shown })
     return { accepted: `Accepted ${feature}. Nothing was merged.`, rejected: `Rejected ${feature}. Its branch is kept.`, continue: `${feature} continues${note ? " with your answer" : ""}.` }[decision]
   }
 
@@ -301,7 +301,9 @@ export function createSlackLink(root, runDir, { slack, token, operator, botUserI
     for (let tries = 0; tries < 3 && (!result || result.profileFailed); tries += 1) result = await ask({ runner: "claude -p", turnSeconds: 120, env, log, input })
     if (result.outcome !== "reply") return `${MODEL_PROBLEMS[result.outcome] ?? "I could not answer that."} Commands still work. \`help\` lists them.`
     const { text: reply, command } = readProposal(result.reply, features)
-    if (command) state.proposals[thread] = { command, at: now() }
+    const about = status.features.find(({ id }) => id === command?.feature)
+    // The confirmation counts only for the work that the owner was asked about.
+    if (command) state.proposals[thread] = { command, at: now(), ...(about ? { shown: shownWork(about) } : {}) }
     return [prepareAgentText(reply, { maxChars: 3000 }), command ? `Should I ${describe(command)}? Reply \`yes\` or \`no\`.` : ""].filter(Boolean).join("\n\n")
   }
 
@@ -315,7 +317,7 @@ export function createSlackLink(root, runDir, { slack, token, operator, botUserI
     if (!text || command?.action === "help") return HELP
     if (command?.action === "status") return statusReply(status)
     if (command?.action === "no") return offered ? "I did nothing." : "There is nothing to answer."
-    if (command?.action === "yes") return offered && now() - offered.at < PROPOSAL_MS ? perform(offered.command) : "There is nothing to confirm."
+    if (command?.action === "yes") return offered && now() - offered.at < PROPOSAL_MS ? perform(offered.command, offered.shown) : "There is nothing to confirm."
     if (command?.feature === "") {
       const fits = status.features.filter(({ state: at }) => (command.action === "note" ? ![...WAITING, ...DONE].includes(at) : WAITING.includes(at))).map(({ id }) => id)
       if (fits.length !== 1) return fits.length ? `Which feature? Name one: ${fits.map((id) => `\`${id}\``).join(", ")}.` : "No feature here fits that command now."
@@ -334,22 +336,41 @@ export function createSlackLink(root, runDir, { slack, token, operator, botUserI
     if (state.handled.includes(message.ts)) return
     const { heard } = classifyInbound(message, { operator, botUserId, source, parentTs: thread })
     if (heard === HEARD.IGNORED) return
-    // Saved first: a crash must not run a command twice.
-    state.handled = [...state.handled, message.ts].slice(-MAX_HANDLED)
-    await save()
     const text = decodeSlackText(String(message.text ?? "").replaceAll(new RegExp(`<@${botUserId}(?:\\|[^>]*)?>`, "g"), " ")).trim()
     // A message in the channel starts its own thread.
     const place = thread || message.ts
-    let reply
-    try {
-      reply = await respond(text, { thread: place, repos })
-    } catch (error) {
-      reply = `That did not work. ${say(error.message)}`
-    }
+    // Saved first: a crash must not run a command twice. It stays open until
+    // its reply is posted, so a crash cannot lose it without a word either.
+    const entry = { channel, place, text: text.slice(0, 1500), reply: "" }
+    state.handled = [...state.handled, message.ts].slice(-MAX_HANDLED)
+    state.open.push(entry)
     if (!thread) state.talks.push({ channel, ts: place })
-    state.talk[place] = [...state.talk[place] ?? [], { who: "Owner", text: text.slice(0, 1500) }, { who: "btrain", text: reply.slice(0, 1500) }].slice(-MAX_TALK)
     await save()
-    await post(channel, reply, { threadTs: place })
+    try {
+      entry.reply = await respond(text, { thread: place, repos })
+    } catch (error) {
+      entry.reply = `That did not work. ${say(error.message)}`
+    }
+    await finish(entry)
+  }
+
+  /** Post the reply to one message. Without a reply, the program stopped while it worked on the message. */
+  async function finish(entry) {
+    const { channel, place, text } = entry
+    entry.reply ||= `I stopped while I worked on your message "${say(text, 200)}". I cannot tell if it took effect. Check \`status\`, then send it again if you still need it.`
+    if (!entry.told) {
+      entry.told = true
+      state.talk[place] = [...state.talk[place] ?? [], { who: "Owner", text }, { who: "btrain", text: entry.reply.slice(0, 1500) }].slice(-MAX_TALK)
+      await save()
+    }
+    try {
+      await post(channel, entry.reply, { threadTs: place })
+    } catch (error) {
+      if (error.errorClass !== "entry") throw error
+      log(error.message)
+    }
+    state.open = state.open.filter((other) => other !== entry)
+    await save()
   }
 
   const newest = (messages, before) => messages.reduce((last, { ts }) => (Number(ts) > Number(last) ? ts : last), before)
@@ -383,8 +404,10 @@ export function createSlackLink(root, runDir, { slack, token, operator, botUserI
     const problems = []
     const attempt = (action) => action().catch((error) => { problems.push(error) })
     for (const repo of places) await attempt(() => publish(status, events, repo))
+    for (const entry of [...state.open]) await attempt(() => finish(entry))
     if (status.status !== "ended") {
-      for (const channel of new Set(places.map((repo) => channelOf(slack, repo)))) if (state.cursors[channel]) await attempt(() => listen(channel, places))
+      const held = new Set(state.open.map(({ channel }) => channel))
+      for (const channel of new Set(places.map((repo) => channelOf(slack, repo)))) if (state.cursors[channel] && !held.has(channel)) await attempt(() => listen(channel, places))
     }
     if (problems.length) throw Object.assign(new Error([...new Set(problems.map(({ message }) => message))].join(" ")), { retryAfterMs: Math.max(...problems.map(({ retryAfterMs }) => retryAfterMs ?? 0)) })
     return status.status !== "ended"

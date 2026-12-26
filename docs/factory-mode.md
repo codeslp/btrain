@@ -275,6 +275,8 @@ about a minute.
 
 A command works only in the thread of the feature's own project, or in its channel.
 In the channel itself, mention the app first. Only messages that you type count.
+A `yes` counts only while the feature is as it was when btrain asked. If btrain
+stops in the middle of a command, it tells you and does not run it again.
 The charter stays fixed, so Slack cannot add work, merge, push or deploy. If Slack
 fails, the work continues and the news is sent later. Everyone in a channel can read
 the features, goals and questions of its projects. The run's own thread shows only the
