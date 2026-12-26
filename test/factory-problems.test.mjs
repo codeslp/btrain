@@ -195,6 +195,16 @@ else process.exit(!read("ignored/ready") || (read("test/greet.txt") === "hi" && 
     assert.deepEqual(intake.problems, [])
   })
 
+  it("keeps a report from a build that asks a question or leaves no commit", async (t) => {
+    const report = REPORT.replace("finish({", 'finish({ blocking_question: "Which one?",')
+    for (const builder of [report, REPORT]) {
+      const run = await active(t, { features, files, setup: [["node", "setup.mjs"]], builder })
+      const { jobs, problems } = await play(run, 2)
+      assert.equal(Object.values(jobs)[0].outcome, "failed")
+      assert.deepEqual(problems.map((entry) => entry.title), ["Greeting is wrong"])
+    }
+  })
+
   it("does not pass while the tests also pass without the fix", async (t) => {
     const run = await start(t, 'commit("lib/greet.txt", "hi " + Date.now()); if (prompt.includes("No test file changed")) commit("test/greet.txt", "empty"); finish()')
     const state = await play(run, 7)

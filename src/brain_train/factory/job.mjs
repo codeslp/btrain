@@ -62,6 +62,7 @@ export async function stopPrograms(runDir, job, { ask = false } = {}) {
 export const failed = (job, failure, evidence, rest = {}) => ({
   event: { type: "job-ended", job, outcome: "failed", failure, evidence: evidence.slice(0, 300), ...(rest.head ? { head: rest.head } : {}) },
   feedback: rest.feedback ?? evidence,
+  ...(rest.summary ? { summary: rest.summary } : {}),
 })
 
 /** What the provider record needs to know about a run, or nothing. */

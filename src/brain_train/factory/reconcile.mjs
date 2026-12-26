@@ -95,7 +95,7 @@ function nextDebt({ state, configs, record, skip, now }) {
   for (const debt of state.debt) {
     const feature = state.features[debt.feature]
     const running = debt.job && !state.jobs[debt.job].endedAt
-    if (debt.paidBy || running || skip.has(feature.id) || debt.tries >= MAX_DEBT_TRIES || ["accepted", "rejected"].includes(feature.state)) continue
+    if (debt.paidBy || running || skip.has(feature.id) || debt.tries >= MAX_DEBT_TRIES || feature.state === "rejected") continue
     const choice = chooseReviewer(configs[feature.repo], record, { owner: feature.builder, sameLabAllowed: false, now })
     if (!choice) continue
     const attempt = Object.values(state.jobs).filter((job) => job.kind === "debt" && job.feature === feature.id && job.head === debt.head).length + 1

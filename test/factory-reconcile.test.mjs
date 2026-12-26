@@ -148,6 +148,15 @@ describe("the next step", () => {
     assert.ok(!plans(paused).includes("hidden one"))
   })
 
+  it("still has an accepted feature checked by another lab, but not a rejected one", () => {
+    const same = play([start({ features: [feature("one")] })], { record: out("codex") }, succeed)
+    const after = (decision) => play([...same.history, { type: "owner-decision", feature: "one", decision }], {}, succeed)
+    const accepted = after("accepted")
+    assert.deepEqual(plans(accepted), ["debt one", "debt one"])
+    assert.equal(accepted.state.features.one.state, "accepted")
+    assert.deepEqual(plans(after("rejected")), [])
+  })
+
   it("offers the oldest same-lab approval to another lab that returned, and repairs a finding", () => {
     const same = play([start({ features: [feature("one")] })], { record: out("codex") }, succeed)
     assert.equal(same.state.debt.length, 2)
