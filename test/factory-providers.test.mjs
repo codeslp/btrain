@@ -5,7 +5,7 @@ import fs from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
 import {
-  availabilityNotice, chooseReviewer, claimChecks, isAvailable, onlySameLabLeft, readProviders, reportFailure, reportInconclusive, reportSuccess,
+  availabilityNotice, beginCheck, chooseReviewer, claimChecks, isAvailable, onlySameLabLeft, readProviders, reportFailure, reportInconclusive, reportSuccess,
 } from "../src/brain_train/factory/providers.mjs"
 
 const start = Date.parse("2026-12-17T03:00:00Z")
@@ -99,6 +99,29 @@ describe("provider availability", () => {
     assert.equal(isAvailable(await readProviders(root), "codex"), true)
     await reportFailure(root, quota(), { ...at(hour + minute), startedAt: start + hour })
     assert.equal(isAvailable(await readProviders(root), "codex"), false)
+  })
+
+  it("starts each check once, and only with its current token", async (t) => {
+    const root = await temp(t)
+    await reportFailure(root, quota(), at(0))
+    await due(root, hour)
+    const old = tokens.get("codex")
+    await due(root, hour + 10 * minute)
+    const now = { provider: "codex", check: tokens.get("codex") }
+    const begin = (check, ms) => beginCheck(root, { ...now, check }, at(ms))
+    assert.equal(await begin(old, hour + 11 * minute), false, "a late start of the check before")
+    assert.deepEqual((await Promise.all([begin(now.check, hour + 19 * minute), begin(now.check, hour + 19 * minute)])).sort(), [false, true])
+    // Its time counts from the start, and an unrelated failure does not open it again.
+    await reportFailure(root, quota(), at(hour + 20 * minute))
+    assert.equal(await begin(now.check, hour + 20 * minute), false)
+    assert.deepEqual(await due(root, hour + 28 * minute), [])
+    // The check before can no longer change the record.
+    const { providers } = await readProviders(root)
+    await reportFailure(root, quota({ reason: "auth" }), { ...at(hour + 21 * minute), check: old })
+    assert.equal(await reportSuccess(root, "codex", { ...at(hour + 21 * minute), startedAt: start + hour, check: old }), false)
+    assert.deepEqual((await readProviders(root)).providers, providers)
+    assert.equal(await reportSuccess(root, "codex", { ...at(hour + 22 * minute), startedAt: start + hour, check: now.check }), true)
+    assert.equal(await begin(now.check, hour + 23 * minute), false, "the provider is back")
   })
 
   it("keeps the hold on fresh evidence when a check fails for an unknown reason", async (t) => {

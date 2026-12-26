@@ -3,12 +3,16 @@
 // runners and are recorded in docs/factory-mode.md.
 import { describe, it } from "node:test"
 import assert from "node:assert/strict"
+import { spawn } from "node:child_process"
+import { once } from "node:events"
 import fs from "node:fs/promises"
+import os from "node:os"
 import path from "node:path"
 import { clonePaths } from "../src/brain_train/factory/clone.mjs"
 import { isCombining, readCombined, runCombined } from "../src/brain_train/factory/combined.mjs"
 import { hiddenPath } from "../src/brain_train/factory/hidden.mjs"
 import { installEntry, isLoaded, labelFor, removeEntry } from "../src/brain_train/factory/launchd.mjs"
+import { isAlive, processIdentity } from "../src/brain_train/factory/process.mjs"
 import { readProviders, reportSuccess } from "../src/brain_train/factory/providers.mjs"
 import { recoverRun } from "../src/brain_train/factory/run.mjs"
 import { active, BUILD } from "./helpers/factory-active.mjs"
@@ -179,6 +183,21 @@ describe("rehearsal", { concurrency: 4 }, () => {
     const [old] = jobs("combine")
     assert.equal(await isCombining(run.runDir, Date.now() + HOUR), false)
     assert.equal(await runCombined(run.runDir, { state, charter: run.charter, repo: "app", job: old.at(-1), env: run.env }), null, "it lost its place")
+  })
+
+  it("stops the programs of a combined check whose wrapper died before it frees the place", async (t) => {
+    const runDir = await fs.mkdtemp(path.join(os.tmpdir(), "factory-orphan-"))
+    t.after(() => fs.rm(runDir, { recursive: true, force: true }))
+    const dir = path.join(runDir, "jobs", "combined.app.1")
+    await fs.mkdir(dir, { recursive: true })
+    const check = spawn(process.execPath, ["-e", "setTimeout(() => {}, 60000)"], { detached: true, stdio: "ignore" })
+    const ended = once(check, "exit")
+    const identity = await processIdentity(check.pid)
+    await fs.writeFile(path.join(dir, "claim.json"), JSON.stringify({ ...identity, startedAt: "Thu Jan  1 00:00:00 1970" }))
+    await fs.writeFile(path.join(dir, "process.json"), JSON.stringify(identity))
+    assert.equal(await isCombining(runDir), false)
+    await ended
+    assert.equal(await isAlive(identity), false)
   })
 
   it("reports which finished features conflict, and changes no branch", async (t) => {

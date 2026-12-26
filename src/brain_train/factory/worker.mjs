@@ -396,6 +396,29 @@ export async function runJob(runDir, key, { env = process.env, buildTimeoutMs = 
   return result
 }
 
+/** True when a file at `place` would not be in `tree`. The project can have a link that leads out of it. */
+async function leavesTree(tree, place) {
+  const root = await fs.realpath(tree)
+  const isOutside = (where) => path.relative(root, where).split(path.sep)[0] === ".."
+  if (isOutside(path.resolve(root, path.relative(tree, place)))) return true
+  // Look before any folder is made: the first part that exists decides.
+  for (let folder = path.dirname(place); ; folder = path.dirname(folder)) {
+    if (!await fs.lstat(folder).catch(() => null)) continue
+    const real = await fs.realpath(folder).catch(() => null)
+    return real === null || isOutside(real)
+  }
+}
+
+/** Write one scenario file. False, with nothing changed, when it would not be in `tree`. */
+export async function placeFile(tree, file, body) {
+  const place = path.join(tree, file)
+  if (await leavesTree(tree, place)) return false
+  await fs.mkdir(path.dirname(place), { recursive: true })
+  await fs.rm(place, { force: true })
+  await fs.writeFile(place, body)
+  return true
+}
+
 /**
  * FR-020: run the scenarios that the builder has not seen. The builder learns
  * only which behavior failed. The output stays in the job folder.
@@ -410,12 +433,7 @@ async function runHidden(context) {
       const problem = await runSetup({ ...context, tree })
       if (problem) return failed(job.job, "crashed", problem)
       for (const [file, body] of Object.entries(files)) {
-        const place = path.join(tree, file)
-        await fs.mkdir(path.dirname(place), { recursive: true })
-        // The project can have a link here that leads out of the copy.
-        if (path.relative(await fs.realpath(tree), await fs.realpath(path.dirname(place))).startsWith("..")) return failed(job.job, "crashed", "A scenario file leads outside the project.")
-        await fs.rm(place, { force: true })
-        await fs.writeFile(place, body)
+        if (!await placeFile(tree, file, body)) return failed(job.job, "crashed", "A scenario file leads outside the project.")
       }
       const log = path.join(dir, `scenario-${index + 1}.log`)
       const run = await runCommand(command, { cwd: tree, env: workerEnv(env, { CI: "true" }), stdout: log, stderr: log, timeoutMs, onStart, onDetached })

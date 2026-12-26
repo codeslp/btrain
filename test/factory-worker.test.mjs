@@ -9,7 +9,7 @@ import { once } from "node:events"
 import { appendEvent, readLedger } from "../src/brain_train/factory/ledger.mjs"
 import { clonePaths, openWorktree, setMark } from "../src/brain_train/factory/clone.mjs"
 import { isAlive, processIdentity, runCommand } from "../src/brain_train/factory/process.mjs"
-import { builderCommand, runJob } from "../src/brain_train/factory/worker.mjs"
+import { builderCommand, placeFile, runJob } from "../src/brain_train/factory/worker.mjs"
 import { factoryRun, git } from "./helpers/factory-run.mjs"
 
 const treeOf = (run) => path.join(clonePaths(run.runDir, "app").features, "one")
@@ -44,6 +44,28 @@ describe("a job", { concurrency: 4 }, () => {
     child.kill("SIGKILL")
     await once(child, "exit")
     assert.equal(await isAlive(identity), false)
+  })
+})
+
+describe("a scenario file", () => {
+  it("is written inside the copy only, and a refusal makes no folder", async (t) => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), "factory-place-"))
+    t.after(() => fs.rm(dir, { recursive: true, force: true }))
+    const [tree, owner] = [path.join(dir, "tree"), path.join(dir, "owner")]
+    await fs.mkdir(path.join(tree, "src", "..odd"), { recursive: true })
+    await fs.mkdir(owner)
+    await fs.symlink(owner, path.join(tree, "link"))
+    await fs.symlink(path.join(dir, "nowhere"), path.join(tree, "broken"))
+    await fs.symlink("src", path.join(tree, "inside"))
+    for (const file of ["link/new/file.txt", "link/file.txt", "broken/file.txt", "broken/new/file.txt", "../file.txt", "src/../../file.txt"]) {
+      assert.equal(await placeFile(tree, file, "x"), false, file)
+    }
+    for (const file of ["file.txt", "src/new/deep/file.txt", "inside/new/file.txt", "src/..odd/file.txt", "..odd/file.txt"]) {
+      assert.equal(await placeFile(tree, file, "x"), true, file)
+      assert.equal(await fs.readFile(path.join(tree, file), "utf8"), "x")
+    }
+    assert.deepEqual(await fs.readdir(owner), [])
+    assert.deepEqual((await fs.readdir(dir)).sort(), ["owner", "tree"])
   })
 })
 

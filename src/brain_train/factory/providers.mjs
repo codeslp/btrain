@@ -79,6 +79,8 @@ export async function reportFailure(root, { provider, reason, evidence = "", res
   await update(root, (record) => {
     const previous = entryOf(record, provider)
     const wasOut = isOut(previous)
+    // Another check took over, or a job proved that the provider works.
+    if (check !== null && check !== previous?.check) return
     // The provider has worked since this job began, so its failure is old news.
     if (!wasOut && startedAt < reopenedAt(record, provider)) return
     if (reason === "connection" && !wasOut) {
@@ -99,7 +101,7 @@ export async function reportFailure(root, { provider, reason, evidence = "", res
     record.providers[provider] = {
       status: "out", reason, evidence: String(evidence).slice(0, 300), since: wasOut ? previous.since : now, observedAt: now,
       resetAt: reset, failures, nextCheckAt: stray ? Math.min(previous.nextCheckAt, next) : next,
-      check: stray ? previous.check : null, checkingSince: stray ? previous.checkingSince : null,
+      check: stray ? previous.check : null, checkingSince: stray ? previous.checkingSince : null, checkBegun: stray && previous.checkBegun === true,
     }
     if (!wasOut) noteChange(record, { provider, to: "out", reason, at: now })
   })
@@ -119,9 +121,10 @@ export async function reportInconclusive(root, provider, { now, check }) {
 }
 
 /** Record a successful call. Returns false when it began before the outage. */
-export async function reportSuccess(root, provider, { now, startedAt }) {
+export async function reportSuccess(root, provider, { now, startedAt, check = null }) {
   return update(root, (record) => {
     const entry = entryOf(record, provider)
+    if (check !== null && check !== entry?.check) return false
     if (isOut(entry) && startedAt < entry.since) return false
     delete record.providers[provider]
     if (isOut(entry)) noteChange(record, { provider, to: "back", reason: entry.reason, at: now })
@@ -136,10 +139,24 @@ export async function claimChecks(root, { now, only = null }) {
     for (const [provider, entry] of Object.entries(record.providers)) {
       if (!isOut(entry) || entry.nextCheckAt > now || (only && !only.includes(provider))) continue
       if (entry.checkingSince && now - entry.checkingSince < CHECK_LEASE_MS) continue
-      Object.assign(entry, { check: randomUUID(), checkingSince: now })
+      Object.assign(entry, { check: randomUUID(), checkingSince: now, checkBegun: false })
       claimed.push({ provider, reason: entry.reason, check: entry.check })
     }
     return claimed
+  })
+}
+
+/**
+ * FR-039: start the check that has this token. Only the first caller may, and
+ * only while the token is current. The lease begins again, so that no other
+ * check can start while this one runs.
+ */
+export async function beginCheck(root, { provider, check }, { now }) {
+  return update(root, (record) => {
+    const entry = entryOf(record, provider)
+    if (!isOut(entry) || !check || entry.check !== check || entry.checkBegun) return false
+    Object.assign(entry, { checkingSince: now, checkBegun: true })
+    return true
   })
 }
 

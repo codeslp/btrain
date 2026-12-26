@@ -5,7 +5,7 @@ import fs from "node:fs/promises"
 import path from "node:path"
 import { writeJsonAtomic } from "../slack/outbox.mjs"
 import { clonePaths, discardCopy, git, openCheckCopy } from "./clone.mjs"
-import { claimJob, jobDir, readJobFile, recordPrograms } from "./job.mjs"
+import { claimJob, jobDir, readJobFile, recordPrograms, stopPrograms } from "./job.mjs"
 import { readLedger } from "./ledger.mjs"
 import { isAlive } from "./process.mjs"
 import { UNCLAIMED_MS } from "./reconcile.mjs"
@@ -42,6 +42,13 @@ async function isReserved(runDir, job, now) {
   return Math.abs(now - Date.parse(at)) <= UNCLAIMED_MS || !await claimJob(jobDir(runDir, job))
 }
 
+/** A check whose wrapper died gives its place back after its own programs are stopped. */
+async function isRunning(runDir, job, claim) {
+  if (await isAlive(claim)) return true
+  await stopPrograms(runDir, job)
+  return false
+}
+
 /** The combined checks that run now or are about to. */
 export async function runningCombinations(runDir, now = Date.now()) {
   const names = (await fs.readdir(path.join(runDir, "jobs")).catch(() => [])).filter((name) => name.startsWith(PREFIX))
@@ -49,7 +56,7 @@ export async function runningCombinations(runDir, now = Date.now()) {
   for (const name of names) {
     if ((await readJobFile(runDir, name, "result.json")).event) continue
     const claim = await readJobFile(runDir, name, "claim.json")
-    if (claim.pid ? await isAlive(claim) : await isReserved(runDir, name, now)) running.push(name)
+    if (claim.pid ? await isRunning(runDir, name, claim) : await isReserved(runDir, name, now)) running.push(name)
   }
   return running
 }

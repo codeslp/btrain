@@ -8,7 +8,7 @@ import { exitCodeOf, labelFor, launchEnv, pinRuntime, plistText, runtimeProblem,
 import { charterDigest, powerFindings, renderReadiness, runReadiness, startProblem, storageFindings, triggerFindings } from "../src/brain_train/factory/readiness.mjs"
 import { appendEvent } from "../src/brain_train/factory/ledger.mjs"
 import { checkProvider } from "../src/brain_train/factory/probe.mjs"
-import { readProviders, reportFailure } from "../src/brain_train/factory/providers.mjs"
+import { claimChecks, readProviders, reportFailure } from "../src/brain_train/factory/providers.mjs"
 import { permissionTest } from "./helpers/factory-permissions.mjs"
 import { factoryRun, git } from "./helpers/factory-run.mjs"
 
@@ -80,8 +80,9 @@ describe("readiness", { concurrency: 4 }, () => {
 
   it("keeps a provider out while it would use paid usage", async (t) => {
     const run = await ready(t, { builder: answer(INIT, { ...LIMITS, rate_limit_info: { isUsingOverage: false, overageStatus: "allowed" } }, DONE) })
-    await reportFailure(run.root, { provider: "claude", reason: "quota" }, { now: Date.now() - 60_000 })
-    await checkProvider(run.root, { provider: "claude", check: "x", runner: "claude -p", env: run.env })
+    await reportFailure(run.root, { provider: "claude", reason: "quota" }, { now: Date.now() - 2 * 3_600_000 })
+    const [{ check }] = await claimChecks(run.root, { now: Date.now() })
+    await checkProvider(run.root, { provider: "claude", check, runner: "claude -p", env: run.env })
     assert.equal((await readProviders(run.root)).providers.claude.reason, "billing")
   })
 

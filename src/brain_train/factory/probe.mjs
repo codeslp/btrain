@@ -9,7 +9,7 @@ import { splitRunnerWords } from "../review/runner-table.mjs"
 import { classifyRun, providerOf } from "./classify.mjs"
 import { PROVIDER_FAILURES, readTail, workerEnv } from "./job.mjs"
 import { runCommand } from "./process.mjs"
-import { reportFailure, reportInconclusive, reportSuccess } from "./providers.mjs"
+import { beginCheck, reportFailure, reportInconclusive, reportSuccess } from "./providers.mjs"
 
 const exec = promisify(execFile)
 const PROBE_MS = 3 * 60_000
@@ -59,14 +59,15 @@ export async function probeRunner(runner, { dir, env, timeoutMs = PROBE_MS, onSt
   return { ...outcome, billing }
 }
 
-/** Run one check that the tick claimed, and report it. */
+/** Run one check that the tick claimed, and report it. A second start of it does nothing. */
 export async function checkProvider(root, { provider, check, runner, env }) {
   const startedAt = Date.now()
+  if (!await beginCheck(root, { provider, check }, { now: startedAt })) return null
   const outcome = await probeRunner(runner, { dir: path.join(root, "checks", `${provider}-${check}`), env })
   const now = Date.now()
   // A plan at its limit can continue on paid usage. The work must wait instead.
   if (outcome.billing) await reportFailure(root, { provider, reason: "billing", evidence: outcome.billing }, { now, startedAt, check })
-  else if (!outcome.failure) await reportSuccess(root, provider, { now, startedAt })
+  else if (!outcome.failure) await reportSuccess(root, provider, { now, startedAt, check })
   else if (PROVIDER_FAILURES.includes(outcome.failure)) {
     await reportFailure(root, { provider, reason: outcome.failure, evidence: outcome.evidence, resetAt: outcome.resetAt }, { now, startedAt, check })
   } else await reportInconclusive(root, provider, { now, check })
