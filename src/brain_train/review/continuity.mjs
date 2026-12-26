@@ -57,7 +57,7 @@ export function bindingFor(repoRoot, config, lane, events, laneId) {
   return { ...fields, key: digest(fields) }
 }
 
-async function branchTip(repoRoot, binding) {
+export async function branchTip(repoRoot, binding) {
   const branch = binding.branch
   const args = !branch || branch === "HEAD"
     ? ["rev-parse", "--verify", "HEAD"]
