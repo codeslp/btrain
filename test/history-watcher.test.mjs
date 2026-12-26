@@ -692,17 +692,19 @@ describe("handoff history watcher, watch mode", () => {
     const [good, bad] = ["repo-good", "repo-bad"].map(name => path.join(space.root, name))
     const lane = { task: "Good work", owner: "claude", reviewer: "codex-reviewer" }
     await writeLane(good, "HANDOFF_A.md", currentFormat({ ...lane, status: "in-progress" }))
-    const file = await writeLane(bad, "HANDOFF_A.md", currentFormat({ ...lane, status: "in-progress" }))
-    const folder = path.dirname(file)
+    const folder = path.dirname(await writeLane(bad, "HANDOFF_B.md", currentFormat({ ...lane, status: "in-progress" })))
 
     const run = await startWatching(space, [bad, good])
     try {
+      // The first capture shows that both folders are watched now.
+      await writeLane(bad, "HANDOFF_B.md", currentFormat({ ...lane, task: "Bad work" }))
+      await waitForLane(space, "HANDOFF_B.md")
       await fs.chmod(folder, 0o000)
       await writeLane(good, "HANDOFF_A.md", currentFormat(lane))
       await delay(50)
       run.child.kill("SIGTERM")
       assert.equal(await run.exit, 0, run.output)
-      assert.deepEqual((await historyEntries(space)).map(entry => entry.task), ["Good work"], run.output)
+      assert.deepEqual((await historyEntries(space)).map(entry => entry.task), ["Bad work", "Good work"], run.output)
     } finally {
       await fs.chmod(folder, 0o755)
       run.child.kill("SIGKILL")
