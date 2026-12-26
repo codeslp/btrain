@@ -7617,7 +7617,12 @@ const recoverIdleVerdict = createIdleVerdictAdapter({
 async function requestChangesHandoff(repoRoot, options) {
   const config = await readProjectConfig(repoRoot)
   const { actor: resolvedActor } = resolveVerifiedActor(config, options.actor)
-  if (options[idleVerdict]) return recoverIdleVerdict(repoRoot, config, resolvedActor, options, "request-changes", requestChangesHandoff)
+  if (options[idleVerdict]) {
+    return recoverIdleVerdict(repoRoot, config, resolvedActor, options, "request-changes", () => requestChangesHandoff(repoRoot, {
+      lane: options.lane, actor: resolvedActor, summary: options.summary,
+      "reason-code": options["reason-code"], "reason-tag": options["reason-tag"],
+    }))
+  }
   const actorLabel = resolvedActor || options.actor || "btrain"
   const laneConfigs = getLaneConfigs(config)
   const laneId = options.lane
@@ -7868,7 +7873,11 @@ async function resolveHandoff(repoRoot, options) {
   const config = await readProjectConfig(repoRoot)
   const prFlow = getPrFlowConfig(config)
   const { actor: resolvedActor, agentCheck } = resolveVerifiedActor(config, options.actor)
-  if (options[idleVerdict]) return recoverIdleVerdict(repoRoot, config, resolvedActor, options, "resolve", resolveHandoff)
+  if (options[idleVerdict]) {
+    return recoverIdleVerdict(repoRoot, config, resolvedActor, options, "resolve", () => resolveHandoff(repoRoot, {
+      lane: options.lane, actor: resolvedActor, summary: options.summary,
+    }))
+  }
   const actorLabel = resolvedActor || options.owner || "btrain"
   const laneConfigs = getLaneConfigs(config)
   const laneId = options.lane

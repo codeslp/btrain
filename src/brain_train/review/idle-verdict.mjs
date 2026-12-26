@@ -12,15 +12,15 @@ export function createIdleVerdictAdapter({
   updateHandoff, resolveLoopRunner, authorHistorySinceClaim, getConfiguredAgentNames,
   normalizeAgentName, appendWorkflowEvent, resolveReasonMetadata,
 }) {
-  return async function recover(repoRoot, config, actor, options, verdict, writeHandoff) {
-    const { [idleVerdict]: recovery, ...ordinary } = options
+  return async function recover(repoRoot, config, actor, options, verdict, publish) {
+    const recovery = options[idleVerdict]
     const laneId = options.lane
     const handoffPath = getLaneHandoffPath(repoRoot, config, laneId)
     if (!actor || actor !== recovery.actor || !handoffPath || handoffPath !== recovery.file) {
       throw new Error("Late review actor or lane changed.")
     }
     if (verdict === "request-changes") {
-      resolveReasonMetadata({ status: "needs-review" }, "changes-requested", ordinary, { requireReasonOnTransition: true })
+      resolveReasonMetadata({ status: "needs-review" }, "changes-requested", options, { requireReasonOnTransition: true })
     }
     const file = requestLockPath(join(resolveStateRoot(repoRoot), ".btrain", "reviews"), laneId)
     const lock = await acquireRequestLock(file, { serialize: withFileLock, guardReviewGroup: true, recoverStale: false })
@@ -41,7 +41,7 @@ export function createIdleVerdictAdapter({
         resolveWorker: (name, policy) => resolveLoopRunner(name, policy, repoRoot, {
           permissionPhase: "read", peerReview: true,
         }),
-      }, () => writeHandoff(repoRoot, ordinary))
+      }, publish)
       if (!result.ok) throw new Error("Late review recovery refused. No verdict was confirmed.")
       return result.publication
     } finally {
