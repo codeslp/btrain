@@ -332,6 +332,25 @@ describe("handoff history watcher, --once", () => {
     assert.deepEqual(recorded, ["HANDOFF_A.md"])
   })
 
+  it("never records its own history file when it is named directly", async t => {
+    const space = await workspace(t)
+    const repoRoot = path.join(space.root, "repo-history-named")
+    await writeLane(repoRoot, "HANDOFF_A.md", currentFormat({
+      task: "Lane A work",
+      owner: "claude",
+      reviewer: "codex-reviewer",
+    }))
+    space.historyPath = path.join(repoRoot, ".claude", "collab", "HANDOFF_HISTORY.md")
+
+    for (let pass = 0; pass < 3; pass += 1) {
+      const { code, output } = await runOnce(space, [repoRoot, space.historyPath])
+      assert.equal(code, 0, output)
+    }
+
+    const recorded = (await historyEntries(space)).map(entry => path.basename(entry.handoff))
+    assert.deepEqual(recorded, ["HANDOFF_A.md"])
+  })
+
   it("records a handoff that still uses the old Owner and Reviewer fields", async t => {
     const space = await workspace(t)
     const repoRoot = path.join(space.root, "legacy-repo")

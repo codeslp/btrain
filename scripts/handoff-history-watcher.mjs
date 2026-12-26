@@ -179,6 +179,11 @@ async function listSourceTargets(source) {
   if (source.filename) {
     const handoffPath = path.join(source.collabDir, source.filename);
 
+    if (!sourceAccepts(source, source.filename)) {
+      console.warn(`Skipping the history file itself: ${handoffPath}`);
+      return [];
+    }
+
     try {
       await access(handoffPath);
     } catch (error) {
