@@ -3,12 +3,18 @@ import assert from "node:assert/strict"
 import fs from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
+import { execFile } from "node:child_process"
+import { fileURLToPath } from "node:url"
+import { promisify } from "node:util"
 
 import { listTraces, showTrace } from "../src/brain_train/harness/trace-discovery.mjs"
 import {
   createTraceBundle,
   finalizeTraceBundle,
 } from "../src/brain_train/harness/trace-bundle.mjs"
+
+const run = promisify(execFile)
+const CLI = fileURLToPath(new URL("../src/brain_train/cli.mjs", import.meta.url))
 
 async function makeTmpRepo() {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "btrain-trace-discovery-"))
@@ -382,6 +388,14 @@ describe("listTraces: damaged harness summaries", () => {
       assert.ok(warning.reason.length > 0)
       assert.ok(!warning.reason.includes("bbbbbbbb"), "reason must not quote file contents")
       assert.ok(!warning.reason.includes("just a string"), "reason must not quote file contents")
+    }
+  })
+
+  it("prints each skipped file in the list, also when nothing matches", async () => {
+    for (const lane of ["a", "z"]) {
+      const { stdout } = await run(process.execPath, [CLI, "traces", "list", "--repo", repoRoot, "--lane", lane], { env: { ...process.env, BRAIN_TRAIN_HOME: path.join(repoRoot, "home") } })
+      assert.equal(stdout.includes("(no records match)"), lane === "z")
+      for (const file of [truncatedPath, nonObjectPath]) assert.ok(stdout.includes(`warning: ${file}: Skipped this run`), stdout)
     }
   })
 
