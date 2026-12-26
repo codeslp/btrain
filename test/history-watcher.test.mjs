@@ -311,6 +311,27 @@ describe("handoff history watcher, --once", () => {
     assert.equal(entries[0].repoRoot, repoRoot)
   })
 
+  // The history file's own name looks like a lane. Recording it would add a copy
+  // of the history to the history, again and again in watch mode.
+  it("never records its own history file kept beside the lanes", async t => {
+    const space = await workspace(t)
+    const repoRoot = path.join(space.root, "repo-history-inside")
+    await writeLane(repoRoot, "HANDOFF_A.md", currentFormat({
+      task: "Lane A work",
+      owner: "claude",
+      reviewer: "codex-reviewer",
+    }))
+    space.historyPath = path.join(repoRoot, ".claude", "collab", "HANDOFF_HISTORY.md")
+
+    for (let pass = 0; pass < 3; pass += 1) {
+      const { code, output } = await runOnce(space, [repoRoot])
+      assert.equal(code, 0, output)
+    }
+
+    const recorded = (await historyEntries(space)).map(entry => path.basename(entry.handoff))
+    assert.deepEqual(recorded, ["HANDOFF_A.md"])
+  })
+
   it("records a handoff that still uses the old Owner and Reviewer fields", async t => {
     const space = await workspace(t)
     const repoRoot = path.join(space.root, "legacy-repo")

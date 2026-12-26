@@ -163,7 +163,13 @@ function targetFor(source, filename) {
   };
 }
 
+// The history file can sit beside the lanes under a name that looks like one
+// (HANDOFF_HISTORY.md). It is output: recording it would grow it without end.
 function sourceAccepts(source, filename) {
+  if (path.join(source.collabDir, filename) === historyPath) {
+    return false;
+  }
+
   return source.filename
     ? filename === source.filename
     : HANDOFF_FILENAME_PATTERN.test(filename);
@@ -200,7 +206,7 @@ async function listSourceTargets(source) {
     throw error;
   }
 
-  const laneFiles = names.filter((name) => HANDOFF_FILENAME_PATTERN.test(name)).sort();
+  const laneFiles = names.filter((name) => sourceAccepts(source, name)).sort();
 
   if (laneFiles.length === 0) {
     console.warn(`Skipping handoff folder without lane files: ${source.collabDir}`);
