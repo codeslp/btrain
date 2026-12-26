@@ -51,7 +51,9 @@ describe("why a job ended", () => {
     const done = { exitCode: 0, completed: true }
     assert.equal(run(lines(paid, good), done).paid, true)
     const said = { type: "assistant", message: { content: [{ type: "text", text: JSON.stringify(paid) }] } }
-    assert.equal(run(lines(said, good), done).paid, false)
+    assert.ok(!run(lines(said, good), done).paid)
+    // A review has no product to show, and a run can crash or be stopped.
+    for (const end of [{ exitCode: 0 }, { exitCode: 1 }, { exitCode: null, stopped: "overtime" }]) assert.equal(run(lines(paid, good), end).paid, true)
   })
 
   it("reads the reset time of each limit message", () => {

@@ -8,6 +8,12 @@ import path from "node:path"
 import { limitReset } from "../review/provider-routing.mjs"
 import { classifyExit, classifyProviderQuota } from "../review/runner-table.mjs"
 
+/** One line in which the Claude CLI reports the usage limits. A worker's words are in other events. */
+export const limitEvent = (line) => {
+  const event = line.includes('"rate_limit_event"') ? parseEvent(line) : null
+  return event?.type === "rate_limit_event" ? event : null
+}
+
 const PROVIDERS = { claude: "claude", codex: "codex", gemini: "gemini", agent: "cursor", "cursor-agent": "cursor" }
 
 /** The service whose availability a runner depends on, or "". */
@@ -78,8 +84,10 @@ function codexFailure(stdout) {
  */
 export function classifyRun({ executable, exitCode = null, spawnError = "", stdout = "", stderr = "", stopped = null, completed = false }, now) {
   const provider = providerOf(executable)
+  // However the run ended, the usage that it paid for stays paid.
+  const paid = provider === "claude" && stdout.split("\n").some((line) => limitEvent(line)?.rate_limit_info?.isUsingOverage === true)
   const answer = (failure, { evidence = "", resetAt = null, denied = [] } = {}) =>
-    ({ failure, provider, resetAt, denied, evidence: evidence.slice(0, 300) })
+    ({ failure, provider, resetAt, denied, evidence: evidence.slice(0, 300), ...(paid ? { paid } : {}) })
 
   if (spawnError === "ENOENT" || (exitCode === 127 && !stdout.trim())) return answer("missing", { evidence: "the runner was not found" })
 
@@ -94,8 +102,6 @@ export function classifyRun({ executable, exitCode = null, spawnError = "", stdo
     return completed ? answer(null) : answer("crashed", { evidence: `exit ${exitCode} without a result` })
   }
 
-  // `rate_limit_event` comes from the CLI. A worker's words are in other events.
-  const paid = stdout.split("\n").some((line) => line.includes('"rate_limit_event"') && parseEvent(line)?.type === "rate_limit_event" && parseEvent(line).rate_limit_info?.isUsingOverage === true)
   const last = parseEvent(stdout.trimEnd().split("\n").at(-1))
   if (last?.type === "system" && last.subtype === "api_retry") {
     const failure = fromStatus(last.error_status ?? null)
@@ -110,7 +116,7 @@ export function classifyRun({ executable, exitCode = null, spawnError = "", stdo
   const denied = [...new Set(denials.map(({ tool_name: tool, tool_input: input }) =>
     `${tool}: ${input?.command ?? input?.file_path ?? ""}`.slice(0, 200)))]
   // A commit alone does not show that the builder had finished.
-  if (completed && exitCode === 0 && last?.type === "result" && last.is_error !== true) return { ...answer(null, { denied }), paid }
+  if (completed && exitCode === 0 && last?.type === "result" && last.is_error !== true) return answer(null, { denied })
   if (denied.length) return answer("denied", { denied, evidence: denied[0] })
   return answer("crashed", { evidence: `exit ${exitCode} without a finished slice` })
 }

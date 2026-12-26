@@ -57,6 +57,13 @@ describe("a review", { concurrency: 4 }, () => {
     assert.deepEqual([ran, more], [0, 2])
   })
 
+  it("keeps an approval, and holds the provider, when the review used paid extra usage", async (t) => {
+    const run = await checked(t, { reviewers: ["claude-reviewer"], review: 'console.log(JSON.stringify({ type: "rate_limit_event", rate_limit_info: { isUsingOverage: true } })); approve()' })
+    const { event, providers } = await review(run)
+    assert.equal(event.decision, "approved")
+    assert.deepEqual(providers.map(({ provider, reason }) => [provider, reason]), [["claude", "billing"]])
+  })
+
   it("goes to another lab first, and its approval starts the next slice", async (t) => {
     const run = await checked(t, { review: "require('fs').writeFileSync(process.env.HOME + '/seen', btrain('handoff') + JSON.stringify(process.env)); approve()" })
     const home = path.join(run.root, "home")

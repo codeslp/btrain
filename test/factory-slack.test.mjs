@@ -217,7 +217,8 @@ describe("the Slack link of a run", () => {
     const thread = await threadOf("app")
     await type("go with Bob", { thread })
     await appendEvent(runDir, { type: "owner-decision", feature: "one", decision: "continue", note: "Eve" })
-    await park("Which color?")
+    // The same words at the same commit are still a new question.
+    await park("Which name?")
     assert.match((await type("yes", { thread })).at(-1).text, /one changed after I asked you/)
     assert.equal((await one()).state, "parked")
     assert.equal((await one()).answer, "Eve")

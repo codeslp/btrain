@@ -16,7 +16,7 @@ import { runnerExecutable } from "../review/runner-table.mjs"
 import { checkForms, quote, reviewerArgsInBash, writeCheckProgram } from "./checks.mjs"
 import { classifyRun } from "./classify.mjs"
 import { clonePaths, discardClone, featureBranch, git, openWorktree, prepareClone, saveUncommitted, setAside, setUnavailable, statusOf } from "./clone.mjs"
-import { factoryRootOf, failed, jobDir, providerReports, readJobFile, readTail, workerEnv } from "./job.mjs"
+import { factoryRootOf, failed, jobDir, providerReports, readJobFile, readOutput, readTail, workerEnv } from "./job.mjs"
 import { knownWork, readProblems, SERIOUS } from "./problems.mjs"
 import { processIdentity, runCommand, stopGroup } from "./process.mjs"
 
@@ -94,7 +94,7 @@ async function readOutcomes(dir, stopped) {
   const outcomes = []
   for (const attempt of await listAttempts(dir)) {
     const [executable, code] = [await readText(path.join(attempt, "name")), await readText(path.join(attempt, "exit"))]
-    const [stdout, stderr] = [await readTail(path.join(attempt, "stdout")).catch(() => ""), await readTail(path.join(attempt, "stderr")).catch(() => "")]
+    const [stdout, stderr] = [await readOutput(path.join(attempt, "stdout")).catch(() => ""), await readTail(path.join(attempt, "stderr")).catch(() => "")]
     outcomes.push(classifyRun({ executable, exitCode: code ? Number(code) : null, stdout, stderr, stopped }, Date.now()))
   }
   return outcomes

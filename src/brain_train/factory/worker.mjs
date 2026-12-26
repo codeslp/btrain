@@ -16,7 +16,7 @@ import {
   clearLocks, clonePaths, discardCopy, featureBranch, git, hasMark, openCheckCopy, openWorktree, saveUncommitted, setAside, setMark, statusOf,
 } from "./clone.mjs"
 import { readLedger } from "./ledger.mjs"
-import { claimJob, failed, factoryRootOf, jobDir, providerReports, readJobFile, readTail, recordPrograms, stopPrograms, stopReason, workerEnv } from "./job.mjs"
+import { claimJob, failed, factoryRootOf, jobDir, providerReports, readJobFile, readOutput, readTail, recordPrograms, stopPrograms, stopReason, workerEnv } from "./job.mjs"
 import { cleanProblems, isFix, knownWork, SERIOUS, specOf } from "./problems.mjs"
 import { runCommand } from "./process.mjs"
 import { availabilityNotice, readProviders } from "./providers.mjs"
@@ -244,7 +244,7 @@ async function runBuild(context) {
   const empty = head !== state.base && !await git(tree, ["diff", "--name-only", state.base, head])
   const completed = !problems.length && !unsaved && head !== state.base && !empty
 
-  const text = await readTail(stdout)
+  const text = await readOutput(stdout)
   const outcome = classifyRun({
     executable, exitCode: run.exitCode, spawnError: run.spawnError, stdout: text, stderr: await readTail(stderr),
     stopped: run.timedOut ? "overtime" : null, completed,

@@ -1,9 +1,12 @@
 // Spec 029: what every kind of factory job shares.
 
 import { randomUUID } from "node:crypto"
+import { createReadStream } from "node:fs"
 import fs from "node:fs/promises"
 import path from "node:path"
+import { createInterface } from "node:readline"
 import { writeJsonAtomic } from "../slack/outbox.mjs"
+import { limitEvent } from "./classify.mjs"
 import { endGroup, processIdentity, stopDetached, stopGroup } from "./process.mjs"
 
 const TAIL_BYTES = 1024 * 1024
@@ -30,6 +33,15 @@ export async function readTail(file) {
   } finally {
     await handle.close()
   }
+}
+
+/** The end of a program's output, after every usage report that came before it. */
+export async function readOutput(file) {
+  const limits = []
+  for await (const line of createInterface({ input: createReadStream(file), crlfDelay: Infinity })) {
+    if (limitEvent(line)) limits.push(line)
+  }
+  return [...limits, await readTail(file)].join("\n")
 }
 
 export const readJobFile = async (runDir, job, name) => {

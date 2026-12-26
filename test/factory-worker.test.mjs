@@ -156,7 +156,7 @@ else { commit("src/a.txt", "v" + n); finish({ summary: "Slice work " + n }) }` }
   })
 
   it("waits for the provider, without a lost try or commit, when a finished build used paid extra usage", async (t) => {
-    const run = await factoryRun(t, { builder: `console.log(JSON.stringify({ type: "rate_limit_event", rate_limit_info: { isUsingOverage: true } })); commit("src/a.txt", "two"); finish()` })
+    const run = await factoryRun(t, { builder: `console.log(JSON.stringify({ type: "rate_limit_event", rate_limit_info: { isUsingOverage: true } })); fs.writeSync(1, ("x".repeat(1023) + "\\n").repeat(1500)); commit("src/a.txt", "two"); finish()` })
     const { event, state, providers } = await work(run, "build")
     assert.equal(event.failure, "billing")
     assert.equal(providers[0].reason, "billing")

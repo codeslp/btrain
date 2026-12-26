@@ -76,7 +76,7 @@ function planDebt(state, event, feature) {
 }
 
 const newFeature = (feature) => ({
-  ...feature, state: "queued", slice: 1, approvedInBatch: 0, fixRounds: 0, retries: 0, head: null, base: null, job: null, recheck: false, lastFailure: null, hidden: null, hiddenFails: 0, repair: "", otherLab: false, interrupted: 0, parked: null, answer: "",
+  ...feature, state: "queued", slice: 1, approvedInBatch: 0, fixRounds: 0, retries: 0, head: null, base: null, job: null, recheck: false, lastFailure: null, hidden: null, hiddenFails: 0, repair: "", otherLab: false, interrupted: 0, parked: null, answer: "", asked: 0,
 })
 
 const APPLY = {
@@ -242,6 +242,7 @@ const APPLY = {
     const { hidden } = feature
     need(!feature.hasHidden || feature.slice < feature.slices || (hidden?.passed && hidden.head === feature.head), `${feature.id} has hidden scenarios that did not pass.`)
     advance(feature, "ready")
+    feature.asked += 1
   },
   "feature-parked"(state, event, feature) {
     need(!feature.job, `Job ${feature.job} is still running for ${feature.id}.`)
@@ -250,9 +251,10 @@ const APPLY = {
     const { reason, question, tried, suggestedDefault } = event
     feature.parked = { reason, question, tried, suggestedDefault, from: feature.state }
     feature.state = "parked"
+    feature.asked += 1
   },
   "owner-decision"(state, event, feature) {
-    if (event.shown) need(Object.entries(shownWork(feature)).every(([key, value]) => event.shown[key] === value), `${feature.id} changed after I asked you. Look at it again.`)
+    if (event.shown) need(Object.entries(shownWork(feature)).every(([key, value]) => (event.shown[key] ?? value) === value), `${feature.id} changed after I asked you. Look at it again.`)
     need(["ready", "parked"].includes(feature.state), `${feature.id} is ${feature.state}, so there is nothing to decide.`)
     feature.decision = event.decision
     feature.answer = event.note ?? ""
@@ -382,8 +384,11 @@ export async function appendEvent(runDir, event, { now = Date.now } = {}) {
   })
 }
 
-/** The work that a question to the owner was about: any change to it ends the question. */
-export const shownWork = ({ state, slice, head, parked }) => ({ state, slice, head: head ?? "", question: parked?.question ?? "" })
+/**
+ * The work that a question to the owner was about: any change to it ends the
+ * question. `asked` tells two equal questions apart. Older runs do not have it.
+ */
+export const shownWork = ({ state, slice, head, parked, asked }) => ({ state, slice, head: head ?? "", question: parked?.question ?? "", asked })
 
 /** FR-029: files held for features the owner has not accepted or rejected. */
 export function reservations(state) {
