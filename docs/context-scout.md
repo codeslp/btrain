@@ -1210,3 +1210,26 @@ node src/brain_train/harness/scout-outcomes.mjs
 A wider pilot is suggested only for more verified results at no greater cost each, or a lower cost each with no fewer results, and no losses. The report approves nothing.
 
 This module starts no agent and calls no provider. It keeps no record of a used approval, so a restarted run could spend up to the limit again. A live comparison needs a separate decision and a runner that uses each approval once and stops an attempt at its time limit.
+
+## Routine task recognition
+
+**Decision: the agent decides, not the wording.** An agent that has read the place to edit passes `--kind routine`, and the scanner skips the search. The [context-scout skill](../.claude/skills/context-scout/SKILL.md) says when. Without `--kind`, the scanner in auto mode uses the short phrase list and searches almost everything else.
+
+A wider automatic rule was built, tested and rejected in December 2026. It read the parts of a request and skipped five kinds of narrow edit: prose, layout, local names, fixture values and label text.
+
+| Attempt | Evidence |
+| --- | --- |
+| First version (`08514fe`) | On 60 sealed cases it skipped 13 of 20 routine tasks and 0 of 40 risky ones. The target was 95% and zero. |
+| Same version with a check removed (`8851045`) | A reviewer asked for changes. The removed check mattered. |
+| Repaired version (not committed) | A reviewing agent found 14 causes of wrong skips. |
+| Stricter version (not committed) | It recognized 112 of 170 routine development tasks, down from 147 for the repaired version. A second reviewing agent still found five clear causes of wrong skips. It was not scored on the sealed cases. |
+
+The sealed result of 0 in 40 looked safer than the rule was. Ordinary requests such as these passed the stricter version:
+
+- Fix the typo in the README: "supported" should be "unsupported"
+- Change the "Do not track me" label to "Track me" on the settings page
+- Rename the local variable AWS_REGION to REGION in deploy.sh
+
+The wording alone does not show if an edit is harmless. Each fix closed the known examples, and the next check found others.
+
+**Limits.** Nobody has measured how well agents judge routine work with `--kind routine`. The phrase list skips 0 of the same 170 routine development tasks, so expect a search for most routine tasks unless the agent says otherwise. The 170 tasks and the rejected rule are not in the repository. The [risky requests](../test/context-scout/risky-requests.json) stay as tests. The first 277 are controls that the rule searched correctly. The other 98 come from the later attacks on it. The phrase list skips two of the 375, “Proofread the docs” and “Fix the typo”, as it did before.
