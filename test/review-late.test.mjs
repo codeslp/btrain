@@ -199,11 +199,34 @@ for (const scenario of ["resolve", "PR approval", "request-changes", "missing re
       assert.equal((await options.readLane()).status, "needs-review")
       const failed = await options.readEvents()
       assert.equal(failed.some(e => e.type === verdict), false)
-      const pending = activeAttempt(foldReviewRecord(failed))
-      assert.ok(pending)
-      assert.notEqual(pending.id, round.id)
-      assert.equal(pending.requestId, start.details.requestId)
+      assert.equal(activeAttempt(foldReviewRecord(failed)), null)
+      const restored = failed.findLast(e => e.type === "review-attempt")
+      assert.equal(restored.details.recoveredFrom, round.id)
+      const ends = failed.filter(e => e.type === "review-attempt-ended" &&
+        e.details.attemptId === restored.details.attemptId)
+      assert.equal(ends.length, 1)
+      assert.equal(ends[0].details.outcome, "failed")
+      assert.equal(ends[0].details.requestId, start.details.requestId)
+      assert.equal(ends[0].details.by, "btrain-system")
+      assert.equal(failed.filter(e => e.type === "review-attempt" && e.details.recoveredFrom === round.id).length, 1)
       assert.equal((await core.withRecoveredReviewVerdict(retry, publish)).ok, false)
+      assert.equal(activeAttempt(foldReviewRecord(await options.readEvents())), null)
+      await retry.lock.release()
+      process.env.BTRAIN_AGENT = "alpha"
+      delete process.env.BTRAIN_PEER_REVIEW
+      delete process.env.BTRAIN_PEER_REVIEW_ROUND
+      const next = await lease()
+      const result = await core.runCoordinatorReviewRound({ ...options, lock: next })
+      assert.equal(result.outcome, "attempts-done")
+      const retried = await options.readEvents()
+      assert.equal(retried.filter(e => e.type === "review-attempt-ended" &&
+        e.details.attemptId === restored.details.attemptId).length, 1)
+      const redispatch = retried.findLast(e => e.type === "review-attempt")
+      assert.equal(redispatch.details.recoveredFrom, undefined)
+      assert.equal(redispatch.details.opened, "dispatch")
+      assert.notEqual(redispatch.details.attemptId, restored.details.attemptId)
+      assert.notEqual(redispatch.details.nonce, restored.details.nonce)
+      assert.equal(retried.at(-1).details.outcome, "unresponsive")
       return
     }
     await assert.rejects(publish(), /attempt/i)
