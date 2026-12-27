@@ -48,6 +48,52 @@ const contends = id => `
   record.spend.searches = Number(searches)
   storage.save(record)
 `
+// Waiting for a file without the event loop, in short naps that leave the processor free.
+const naps = `
+  const nap = () => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5)
+  const awaits = file => { const deadline = Date.now() + 30000
+    while (!existsSync(file) && Date.now() < deadline) nap() }
+`
+// A holder that keeps the lock until it is released, then publishes its own revision.
+const holdsUntil = id => `
+  import { existsSync, writeFileSync } from "node:fs"
+` + opens(id) + naps + `
+  const [,, held, release] = process.argv
+  record.spend.searches = 7
+  storage.save(record, { get aborted() { writeFileSync(held, ""); awaits(release); return false } })
+`
+// A writer that judges the lock and then waits, both before and after the first move it makes
+// on the lock file, so that the holder can take the lock over in between and a third writer
+// can try the moment after. The waits sit in the file calls themselves, patched before the
+// store is loaded, because the judgement and the move are only microseconds apart.
+const judges = id => `
+  import { createRequire, syncBuiltinESMExports } from "node:module"
+  const fs = createRequire(process.argv[1] + "/package.json")("fs")
+  const { existsSync, writeFileSync } = fs
+` + naps + `
+  const [,, lock, judged, acted, resume, go] = process.argv
+  let stage = 0
+  // The private folder is reached by its real path, so the lock is recognized by its name.
+  const isLock = argument => typeof argument === "string" && argument.endsWith("/" + lock)
+  for (const name of ["linkSync", "renameSync", "unlinkSync", "rmSync"]) {
+    const real = fs[name]
+    fs[name] = (...args) => {
+      if (stage === 0 && isLock(args[0])) { stage = 1; writeFileSync(judged, name); awaits(resume) }
+      const result = real(...args)
+      if (stage === 1) { stage = 2; writeFileSync(acted, name); awaits(go) }
+      return result
+    }
+  }
+  syncBuiltinESMExports()
+  const { store } = await import("${modules}store.mjs")
+  const { checkout } = await import("${modules}identity.mjs")
+  const { budget } = await import("${modules}limits.mjs")
+  const storage = store(await checkout(process.argv[1], budget(60000)), "${id}")
+  const record = storage.load()
+  record.revision++
+  record.spend.searches = 5
+  storage.save(record)
+`
 const child = (f, script, ...args) =>
   spawn(process.execPath, ["--input-type=module", "-e", script, f.repo, ...args],
     { cwd: f.repo, env: f.env, stdio: ["ignore", "ignore", "pipe"] })
@@ -141,6 +187,46 @@ test("two contenders for one abandoned lock publish a single revision", async t 
   assert.equal(record.revision, 2)
   assert.ok([7, 9].includes(record.spend.searches))
   // The loser leaves the lock it moved aside exactly where it found it.
+  assert.equal(existsSync(lock), false)
+  assert.deepEqual(leftovers(home, id), [])
+})
+
+test("a writer that judged a stale lock never displaces the holder that replaced it", async t => {
+  const { f, home, id, lock, file } = privately(t)
+  writeFileSync(lock, "", { mode: 0o600 })
+  utimesSync(lock, stale(), stale())
+  const at = name => join(f.base, name)
+  const late = child(f, judges(id), id + ".json.lock", at("judged"), at("acted"), at("resume"), at("go"))
+  t.after(() => late.kill("SIGKILL"))
+  const lateStopped = exited(late)
+  // The late writer has judged the abandoned lock and has not yet touched it.
+  await until(() => existsSync(at("judged")))
+  const holder = child(f, holdsUntil(id), at("held"), at("release"))
+  t.after(() => holder.kill("SIGKILL"))
+  const holderStopped = exited(holder)
+  // The holder recovers the same lock and waits inside it, just short of publishing.
+  await until(() => existsSync(at("held")))
+  const held = readFileSync(lock, "utf8")
+  assert.equal(JSON.parse(held).pid, holder.pid)
+  writeFileSync(at("resume"), "")
+  // The late writer has now made its single move on the lock, which must leave it in place.
+  await until(() => existsSync(at("acted")))
+  assert.ok(existsSync(lock), "the late writer took the holder's lock away")
+  assert.equal(readFileSync(lock, "utf8"), held)
+  // A third writer finds the holder, not an opening left by the late one.
+  assert.match(f.run(["ask", id, "uniqueGamma"], 1).error, /busy/)
+  writeFileSync(at("go"), "")
+  const abandonedAttempt = await lateStopped
+  assert.notEqual(abandonedAttempt.code, 0)
+  assert.match(abandonedAttempt.stderr, /busy/)
+  assert.equal(readFileSync(lock, "utf8"), held)
+  writeFileSync(at("release"), "")
+  const published = await holderStopped
+  assert.equal(published.code, 0, published.stderr)
+  // Only the holder published, and its revision 2 is the one that survived.
+  const { record } = JSON.parse(readFileSync(file, "utf8"))
+  assert.equal(record.revision, 2)
+  assert.equal(record.spend.searches, 7)
   assert.equal(existsSync(lock), false)
   assert.deepEqual(leftovers(home, id), [])
 })

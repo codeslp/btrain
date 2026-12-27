@@ -86,13 +86,14 @@ export function store(context, id, create = false) {
       return { pid, host, nonce }
     } catch { return null }
   }
+  const identity = stat => `${stat.dev}:${stat.ino}`
   // Owner, mode and file type are checked as for the record, without following a link.
   function inspect() {
     const stat = lstatSync(lock, { throwIfNoEntry: false })
     if (!stat) return null
     check(stat, context.owner)
     if (!stat.isFile()) deny()
-    return { text: read(lock), mtimeMs: stat.mtimeMs }
+    return { text: read(lock), mtimeMs: stat.mtimeMs, identity: identity(stat) }
   }
   function abandoned({ text, mtimeMs }) {
     const owner = text === null ? null : holder(text)
@@ -103,47 +104,68 @@ export function store(context, id, create = false) {
     }
     return Date.now() - mtimeMs > abandonMs
   }
-  // Claim an abandoned lock by moving it aside. Different content means another writer was first.
-  function takeover(found) {
-    const spare = lock + "." + newId()
-    try { renameSync(lock, spare) } catch { throw busy() }
-    if (read(spare) !== found.text) {
-      try { linkSync(spare, lock) } catch { /* the newer writer has already replaced it */ }
-      rmSync(spare, { force: true })
-      throw busy()
+  // An exclusive create that leaves no half-written file behind.
+  function create(target, text) {
+    const fd = openSync(target, "wx", 0o600)
+    try { writeFileSync(fd, text) }
+    catch (error) { rmSync(target, { force: true }); throw error }
+    finally { closeSync(fd) }
+  }
+  // Claim an abandoned lock without ever taking it away. The judged file is linked to a
+  // unique name and read again: a different file or different content means another writer
+  // was first, and that writer's lock is left untouched. The replacement is created with the
+  // exclusive flag and renamed over the judged one, so no moment passes without a lock.
+  function takeover(found, text) {
+    const witness = lock + "." + newId()
+    try { linkSync(lock, witness) } catch { throw busy() }
+    try {
+      const stat = lstatSync(witness, { throwIfNoEntry: false })
+      if (!stat) throw busy()
+      check(stat, context.owner)
+      if (!stat.isFile() || identity(stat) !== found.identity || read(witness) !== found.text) throw busy()
+      const spare = lock + "." + newId()
+      try { create(spare, text); renameSync(spare, lock) }
+      catch { rmSync(spare, { force: true }); throw busy() }
     }
-    rmSync(spare, { force: true })
+    finally { rmSync(witness, { force: true }) }
   }
   const mine = nonce => holder(read(lock) ?? "")?.nonce === nonce
   function locked(action) {
+    const nonce = newId()
+    const text = JSON.stringify({ pid: process.pid, host: hostname(), nonce })
     const found = inspect()
     if (found) {
       if (!abandoned(found)) throw busy()
-      takeover(found)
+      takeover(found, text)
+      // Two writers may recover the same abandoned lock at once; only the one the lock
+      // names goes on, and the other leaves the work to it.
+      if (!mine(nonce)) throw busy()
     }
-    const nonce = newId()
-    let fd
-    try { fd = openSync(lock, "wx", 0o600) }
-    catch { throw busy() }
-    try {
-      writeFileSync(fd, JSON.stringify({ pid: process.pid, host: hostname(), nonce }))
-      return action(nonce)
+    else {
+      try { create(lock, text) } catch { throw busy() }
     }
-    finally { closeSync(fd); if (mine(nonce)) rmSync(lock, { force: true }) }
+    try { return action(nonce) }
+    finally { if (mine(nonce)) rmSync(lock, { force: true }) }
   }
   function save(record, signal) {
     if (!privateDir()) deny()
     const text = JSON.stringify({ record, checksum: digest(JSON.stringify(record)) })
     if (Buffer.byteLength(text) > maxBytes) throw new ScoutError("Investigation size limit reached.", 1)
-    locked(nonce => {
+    const unchanged = () => {
       if ((load()?.revision ?? 0) !== record.revision - 1) throw new ScoutError("Revision changed. Reopen first.", 1)
+    }
+    locked(nonce => {
+      unchanged()
       const tmp = path + "." + newId()
       const fd = openSync(tmp, "wx", 0o600)
       try {
         writeFileSync(fd, text)
         fsyncSync(fd)
         if (signal?.aborted) throw new ScoutError("Save cancelled.", 1)
+        // Publish only while this process still holds the lock and nothing else has
+        // published in the meantime.
         if (!mine(nonce)) throw busy()
+        unchanged()
         renameSync(tmp, path)
       } finally { closeSync(fd); rmSync(tmp, { force: true }) }
     })
