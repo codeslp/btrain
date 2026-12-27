@@ -5,6 +5,37 @@ const path = require('path');
 
 const PORT = Number(process.env.PORT) || 3333;
 
+// The dashboard serves one operator on the loopback interface. A page from
+// anywhere else may still reach it through the browser, so every request must
+// name this server by a loopback host and the port it listens on, and a change
+// must come from this page: the right content type, and an origin that is this
+// server when the browser sends one. No CORS header is ever added, so a
+// foreign page cannot read an answer either.
+const ALLOWED_HOSTS = [`127.0.0.1:${PORT}`, `localhost:${PORT}`];
+const ALLOWED_ORIGINS = ALLOWED_HOSTS.map((host) => `http://${host}`);
+
+function isAllowedHost(host) {
+  return ALLOWED_HOSTS.includes(String(host || '').toLowerCase());
+}
+
+function isAllowedOrigin(origin) {
+  return ALLOWED_ORIGINS.includes(String(origin || '').toLowerCase());
+}
+
+function isJsonContentType(contentType) {
+  // `application/json; charset=utf-8` is the same media type as plain
+  // `application/json`; anything else is not JSON.
+  return String(contentType || '').split(';')[0].trim().toLowerCase() === 'application/json';
+}
+
+// Answer a request this server will not act on. The body is drained first so
+// the client can read the answer instead of seeing a reset connection.
+function refuse(req, res, statusCode, error) {
+  req.resume();
+  res.writeHead(statusCode, { 'Content-Type': 'application/json' });
+  res.end(JSON.stringify({ ok: false, error }));
+}
+
 const HOT_SEAT_RESOLVERS = {
   'in-progress': ({ writer }) => writer,
   'needs-review': ({ reviewer }) => reviewer,
@@ -325,13 +356,23 @@ function getBtrainStatus() {
 }
 
 const server = http.createServer(async (req, res) => {
-  if (req.url === '/api/status' && req.method === 'GET') {
+  if (!isAllowedHost(req.headers.host)) {
+    refuse(req, res, 403, 'This dashboard answers only on its own host and port.');
+  } else if (req.url === '/api/status' && req.method === 'GET') {
     res.writeHead(200, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify(getBtrainStatus()));
   } else if (req.url === '/api/health' && req.method === 'GET') {
     res.writeHead(200, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify({ ok: true, scope: 'global', port: PORT }));
   } else if (req.url === '/api/repositories' && req.method === 'POST') {
+    if (!isJsonContentType(req.headers['content-type'])) {
+      refuse(req, res, 415, 'Repository changes must be sent as application/json.');
+      return;
+    }
+    if (req.headers.origin !== undefined && !isAllowedOrigin(req.headers.origin)) {
+      refuse(req, res, 403, 'Repository changes are accepted only from this dashboard.');
+      return;
+    }
     try {
       const body = await readJsonBody(req);
       updateRegisteredRepo(body.action, body.path);
@@ -996,6 +1037,9 @@ const server = http.createServer(async (req, res) => {
     const openCardIds = new Set();
     const statusClassNames = ${JSON.stringify(STATUS_CLASS_NAMES)};
 
+    // Every colour here is a fixed literal, so it is safe inside a style
+    // attribute; only \`short\` can carry an agent's own name, and each
+    // template escapes it.
     const getAgentIdentity = (name) => {
       if (!name || name === 'Unassigned') return { short: '---', color: '#666' };
       const n = name.toLowerCase();
@@ -1064,6 +1108,11 @@ const server = http.createServer(async (req, res) => {
       .replace(/"/g, '&quot;')
       .replace(/'/g, '&#39;');
 
+    // Lane ids and statuses also reach class names, element ids and the
+    // argument of an onclick handler, where escaping is not enough: keep only
+    // the characters a lane id and a workflow status are made of.
+    const safeToken = (value) => (value || '').toString().replace(/[^A-Za-z0-9_-]/g, '');
+
     const updateDOMIfChanged = (elId, newHtml) => {
       const el = document.getElementById(elId);
       if (!el) return;
@@ -1121,11 +1170,11 @@ const server = http.createServer(async (req, res) => {
           const identity = getAgentIdentity(lane.hotSeat);
 
           return \`
-            <div class="indicator-pill status-\${lane.status} \${hasHotSeat ? 'active' : ''}" onclick="scrollToCard('\${lane.id}', event)" title="\${escapeHtml(lane.repoName)} // \${escapeHtml((lane.display || lane.status).toUpperCase())}">
+            <div class="indicator-pill status-\${safeToken(lane.status)} \${hasHotSeat ? 'active' : ''}" onclick="scrollToCard('\${safeToken(lane.id)}', event)" title="\${escapeAttribute(lane.repoName)} // \${escapeAttribute((lane.display || lane.status).toUpperCase())}">
               <div class="indicator-repo">\${escapeHtml(lane.repoName)}</div>
-              <div class="lane-box \${lane.status}">\${escapeHtml(lane.laneId)}</div>
+              <div class="lane-box \${safeToken(lane.status)}">\${escapeHtml(lane.laneId)}</div>
               \${hasHotSeat ? \`
-                <div class="indicator-agent" style="color: \${identity.color};">\${identity.short}</div>
+                <div class="indicator-agent" style="color: \${identity.color};">\${escapeHtml(identity.short)}</div>
               \` : \`
                 <div class="indicator-agent" style="color: var(--text-muted); text-shadow: none;">---</div>
               \`}
@@ -1136,18 +1185,21 @@ const server = http.createServer(async (req, res) => {
 
         // Lane Cards
         const lanesHtml = data.lanes.map(lane => {
-          const isExpanded = openCardIds.has(lane.id) ? 'expanded' : '';
+          // The same id the card element carries, so a card the operator
+          // opened is still found on the next poll.
+          const cardId = safeToken(lane.id);
+          const isExpanded = openCardIds.has(cardId) ? 'expanded' : '';
           const hasHotSeat = lane.hotSeat && lane.hotSeat !== 'Unassigned' && lane.status !== 'resolved';
           const hsIdentity = getAgentIdentity(lane.hotSeat);
           const wIdentity = getAgentIdentity(lane.writer);
           const rIdentity = getAgentIdentity(lane.reviewer);
           
           return \`
-          <div id="card-\${lane.id}" class="lane-card \${isExpanded}" data-status="\${lane.status}" onclick="toggleCard('\${lane.id}')">
+          <div id="card-\${cardId}" class="lane-card \${isExpanded}" data-status="\${safeToken(lane.status)}" onclick="toggleCard('\${cardId}')">
             <div class="repo-tag" title="\${escapeAttribute(lane.repoPath)}">REPO // \${escapeHtml(lane.repoName)}</div>
             \${hasHotSeat ? \`
               <div class="lane-hot-seat" style="color: \${hsIdentity.color}; border-color: \${hsIdentity.color}; box-shadow: 0 0 12px \${hsIdentity.color}40;">
-                HOTSEAT // \${hsIdentity.short}
+                HOTSEAT // \${escapeHtml(hsIdentity.short)}
               </div>
             \` : ''}
             
@@ -1159,13 +1211,13 @@ const server = http.createServer(async (req, res) => {
             \${lane.writer || lane.reviewer || lane.repairOwner ? \`
               <div class="lane-agents-meta">
                 \${lane.writer && lane.writer !== '(none)' && lane.writer !== '(unassigned)' ? \`
-                  <div class="lane-owner">W // <strong style="color:\${wIdentity.color}">\${lane.writer}</strong></div>
+                  <div class="lane-owner">W // <strong style="color:\${wIdentity.color}">\${escapeHtml(lane.writer)}</strong></div>
                 \` : ''}
                 \${lane.reviewer && lane.reviewer !== '(none)' && lane.reviewer !== '(unassigned)' ? \`
-                  <div class="lane-owner">R // <strong style="color:\${rIdentity.color}">\${lane.reviewer}</strong></div>
+                  <div class="lane-owner">R // <strong style="color:\${rIdentity.color}">\${escapeHtml(lane.reviewer)}</strong></div>
                 \` : ''}
                 \${lane.status === 'repair-needed' && lane.repairOwner ? \`
-                  <div class="lane-owner repair-owner">FIX // <strong>\${lane.repairOwner}</strong></div>
+                  <div class="lane-owner repair-owner">FIX // <strong>\${escapeHtml(lane.repairOwner)}</strong></div>
                 \` : ''}
               </div>
             \` : ''}
@@ -1187,7 +1239,7 @@ const server = http.createServer(async (req, res) => {
                 \` : ''}
               </div>
             \` : ''}
-            \${lane.locks ? \`<div class="lane-locks">\${lane.locks}</div>\` : ''}
+            \${lane.locks ? \`<div class="lane-locks">\${escapeHtml(lane.locks)}</div>\` : ''}
 
             <div class="details-wrapper">
               <div class="details-overflow-guard">
