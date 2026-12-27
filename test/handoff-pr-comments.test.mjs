@@ -1078,3 +1078,346 @@ describe("advanceStoredCursor", () => {
     }
   })
 })
+
+// An inline comment written inside a pending review keeps the draft's
+// created_at. Its reviewer may submit the review days later: by then the cursor
+// has moved past that created_at, and the comment would count as already read.
+// It becomes visible when the review is submitted, so that is the time to read
+// it by.
+describe("shapeComments gives an inline comment a visibleAt", () => {
+  const draft = (overrides = {}) => ({
+    id: 11,
+    user: { login: "bob" },
+    body: "nit: fix typo",
+    html_url: "u",
+    created_at: "2026-05-01T00:00:00Z",
+    path: "src/foo.ts",
+    line: 7,
+    pull_request_review_id: 99,
+    ...overrides,
+  })
+  const review = (overrides = {}) => ({
+    id: 99,
+    user: { login: "bob" },
+    body: "",
+    state: "COMMENTED",
+    html_url: "r",
+    submitted_at: "2026-05-03T00:00:00Z",
+    ...overrides,
+  })
+
+  it("takes the submitted_at of the review that carried the draft", () => {
+    const [inline] = shapeComments({ reviewComments: [draft()], reviews: [review()] })
+    assert.equal(inline.surface, "inline")
+    assert.equal(inline.at, "2026-05-01T00:00:00Z")
+    assert.equal(inline.visibleAt, "2026-05-03T00:00:00Z")
+  })
+
+  it("keeps created_at when the comment is the later of the two", () => {
+    const [inline] = shapeComments({
+      reviewComments: [draft({ created_at: "2026-05-04T00:00:00Z" })],
+      reviews: [review()],
+    })
+    assert.equal(inline.visibleAt, "2026-05-04T00:00:00Z")
+  })
+
+  it("sets no visibleAt when the review is not in the list", () => {
+    const [inline] = shapeComments({ reviewComments: [draft()], reviews: [] })
+    assert.equal(inline.visibleAt, undefined)
+    assert.equal(inline.at, "2026-05-01T00:00:00Z")
+  })
+
+  it("sets no visibleAt on issue and review surfaces", () => {
+    const out = shapeComments({
+      issueComments: [{ id: 1, user: { login: "a" }, body: "x", html_url: "u", created_at: "2026-05-01T00:00:00Z" }],
+      reviews: [review({ body: "blocking", state: "CHANGES_REQUESTED" })],
+    })
+    assert.deepEqual(out.map((c) => c.visibleAt), [undefined, undefined])
+  })
+
+  it("still drops a draft whose review has not been submitted", () => {
+    const out = shapeComments({
+      reviewComments: [draft()],
+      reviews: [review({ state: "PENDING", submitted_at: null })],
+    })
+    assert.deepEqual(out, [])
+  })
+})
+
+describe("shapeComments carries updated_at on every comment surface", () => {
+  it("gives an inline comment its updatedAt, as an issue comment has", () => {
+    const [inline] = shapeComments({
+      reviewComments: [{
+        id: 11, user: { login: "bob" }, body: "nit", html_url: "u",
+        created_at: "2026-05-01T00:00:00Z", updated_at: "2026-05-02T00:00:00Z",
+      }],
+    })
+    assert.equal(inline.at, "2026-05-01T00:00:00Z")
+    assert.equal(inline.updatedAt, "2026-05-02T00:00:00Z")
+  })
+
+  it("gives an inline comment with no updated_at a null updatedAt", () => {
+    const [inline] = shapeComments({
+      reviewComments: [{ id: 11, user: { login: "bob" }, body: "nit", html_url: "u", created_at: "2026-05-01T00:00:00Z" }],
+    })
+    assert.equal(inline.updatedAt, null)
+  })
+})
+
+describe("reading by visibleAt", () => {
+  const late = { surface: "inline", id: 11, at: "2026-05-01T00:00:00Z", visibleAt: "2026-05-03T00:00:00Z" }
+  const cursors = { inline: "2026-05-02T00:00:00Z" }
+
+  it("filterDeltas shows a comment submitted after the cursor", () => {
+    assert.deepEqual(filterDeltas([late], cursors), [late])
+  })
+
+  it("countUnread counts a comment submitted after the cursor", () => {
+    assert.deepEqual(countUnread([late], cursors), { unread: 1, changesRequested: 0 })
+  })
+
+  it("advanceCursor moves the cursor to visibleAt, not to created_at", () => {
+    assert.deepEqual(advanceCursor(cursors, [late]), { inline: "2026-05-03T00:00:00Z" })
+  })
+
+  it("acknowledging leaves nothing unread", () => {
+    const advanced = advanceCursor(cursors, [late])
+    assert.deepEqual(filterDeltas([late], advanced), [])
+    assert.equal(countUnread([late], advanced).unread, 0)
+  })
+
+  it("falls back to at when there is no visibleAt", () => {
+    const plain = { surface: "inline", id: 12, at: "2026-05-01T00:00:00Z" }
+    assert.deepEqual(filterDeltas([plain], cursors), [])
+    assert.deepEqual(advanceCursor({}, [plain]), { inline: "2026-05-01T00:00:00Z" })
+  })
+})
+
+// An edit rewrites a comment the agent has already read. The new text is new
+// feedback, so the comment is unread again from the time it was edited.
+describe("reading an edited comment", () => {
+  const edited = {
+    surface: "issue", id: 1, at: "2026-05-01T00:00:00Z", updatedAt: "2026-05-03T00:00:00Z",
+  }
+  const cursors = { issue: "2026-05-02T00:00:00Z" }
+
+  it("filterDeltas shows a comment edited after the cursor", () => {
+    assert.deepEqual(filterDeltas([edited], cursors), [edited])
+  })
+
+  it("countUnread counts it, and a CHANGES_REQUESTED edit once", () => {
+    assert.deepEqual(countUnread([edited], cursors), { unread: 1, changesRequested: 0 })
+    const review = { surface: "review", id: 5, state: "CHANGES_REQUESTED", at: "2026-05-01T00:00:00Z", updatedAt: "2026-05-03T00:00:00Z" }
+    assert.deepEqual(countUnread([review], { review: "2026-05-02T00:00:00Z" }), { unread: 1, changesRequested: 1 })
+  })
+
+  it("advanceCursor moves the cursor to the edit time", () => {
+    assert.deepEqual(advanceCursor(cursors, [edited]), { issue: "2026-05-03T00:00:00Z" })
+  })
+
+  it("moves the cursor to the latest of visibleAt and updatedAt", () => {
+    const inline = { surface: "inline", id: 11, at: "2026-05-01T00:00:00Z", visibleAt: "2026-05-03T00:00:00Z", updatedAt: "2026-05-05T00:00:00Z" }
+    assert.deepEqual(advanceCursor({}, [inline]), { inline: "2026-05-05T00:00:00Z" })
+    const unedited = { surface: "inline", id: 12, at: "2026-05-01T00:00:00Z", visibleAt: "2026-05-04T00:00:00Z", updatedAt: "2026-05-01T00:00:00Z" }
+    assert.deepEqual(advanceCursor({}, [unedited]), { inline: "2026-05-04T00:00:00Z" })
+  })
+
+  it("leaves a comment read when updatedAt only repeats created_at", () => {
+    const untouched = { surface: "issue", id: 2, at: "2026-05-01T00:00:00Z", updatedAt: "2026-05-01T00:00:00Z" }
+    assert.deepEqual(filterDeltas([untouched], { issue: "2026-05-01T00:00:00Z" }), [])
+    assert.equal(countUnread([untouched], { issue: "2026-05-01T00:00:00Z" }).unread, 0)
+  })
+
+  it("leaves a comment read when it has no updatedAt at all", () => {
+    const old = { surface: "issue", id: 3, at: "2026-05-01T00:00:00Z", updatedAt: null }
+    assert.deepEqual(filterDeltas([old], { issue: "2026-05-01T00:00:00Z" }), [])
+  })
+})
+
+// The log is append-only: an edit is a second record of the same comment, kept
+// beside the text it replaced. Storing it on every poll would grow the log
+// without bound, so only a real edit is stored again.
+describe("appendComments stores an edited comment again", () => {
+  const comment = (overrides = {}) => ({
+    surface: "issue", id: 1, author: "alice", body: "first", url: "u",
+    at: "2026-05-01T00:00:00Z", updatedAt: "2026-05-01T00:00:00Z", ...overrides,
+  })
+
+  async function withRepo(fn) {
+    const root = await makeTempRepo("btrain-pr-comments-edit-")
+    try {
+      return await fn(root)
+    } finally {
+      await fs.rm(root, { recursive: true, force: true })
+    }
+  }
+
+  it("appends the new text and keeps the old record", async () => {
+    await withRepo(async (root) => {
+      await appendComments(root, "a", "7", [comment()])
+      const second = comment({ body: "second", updatedAt: "2026-05-02T00:00:00Z" })
+      const appended = await appendComments(root, "a", "7", [second])
+      assert.deepEqual(appended, [second])
+      const stored = await readComments(root, "a", "7")
+      assert.deepEqual(stored.map((row) => row.body), ["first", "second"])
+    })
+  })
+
+  it("appends nothing when the same input arrives a second time", async () => {
+    await withRepo(async (root) => {
+      const rows = [comment(), comment({ surface: "inline", id: 11, body: "nit", updatedAt: "2026-05-02T00:00:00Z" })]
+      assert.equal((await appendComments(root, "a", "7", rows)).length, 2)
+      assert.deepEqual(await appendComments(root, "a", "7", rows), [])
+      assert.equal((await readComments(root, "a", "7")).length, 2)
+    })
+  })
+
+  it("appends nothing when the edit time moves but the body does not", async () => {
+    await withRepo(async (root) => {
+      await appendComments(root, "a", "7", [comment()])
+      const touched = comment({ updatedAt: "2026-05-02T00:00:00Z" })
+      assert.deepEqual(await appendComments(root, "a", "7", [touched]), [])
+      assert.equal((await readComments(root, "a", "7")).length, 1)
+    })
+  })
+
+  it("appends nothing when the body differs but the edit time does not", async () => {
+    await withRepo(async (root) => {
+      await appendComments(root, "a", "7", [comment()])
+      assert.deepEqual(await appendComments(root, "a", "7", [comment({ body: "second" })]), [])
+      assert.equal((await readComments(root, "a", "7")).length, 1)
+    })
+  })
+
+  it("compares against the newest stored record, not the first", async () => {
+    await withRepo(async (root) => {
+      await appendComments(root, "a", "7", [comment()])
+      await appendComments(root, "a", "7", [comment({ body: "second", updatedAt: "2026-05-02T00:00:00Z" })])
+      // Same as the stored second version: nothing to add.
+      assert.deepEqual(await appendComments(root, "a", "7", [comment({ body: "second", updatedAt: "2026-05-02T00:00:00Z" })]), [])
+      // An older version arriving late is not a new edit either.
+      assert.deepEqual(await appendComments(root, "a", "7", [comment()]), [])
+      assert.equal((await readComments(root, "a", "7")).length, 2)
+    })
+  })
+
+  it("does not store the whole history again on the first run after this change", async () => {
+    await withRepo(async (root) => {
+      // Records written before comments carried updatedAt.
+      const logPath = getPrCommentsLogPath(root, "a", "7")
+      await fs.mkdir(path.dirname(logPath), { recursive: true })
+      const old = [
+        { surface: "issue", id: 1, author: "alice", body: "first", url: "u", at: "2026-05-01T00:00:00Z" },
+        { surface: "inline", id: 11, author: "bob", body: "nit", url: "u", at: "2026-05-01T00:00:00Z" },
+      ]
+      await fs.writeFile(logPath, `${old.map((row) => JSON.stringify(row)).join("\n")}\n`, "utf8")
+      const now = [
+        comment({ updatedAt: "2026-05-04T00:00:00Z" }),
+        comment({ surface: "inline", id: 11, author: "bob", body: "nit", updatedAt: "2026-05-04T00:00:00Z" }),
+      ]
+      assert.deepEqual(await appendComments(root, "a", "7", now), [])
+      assert.equal((await readComments(root, "a", "7")).length, 2)
+    })
+  })
+
+  it("stores an edit of a record written before updatedAt existed, once", async () => {
+    await withRepo(async (root) => {
+      const logPath = getPrCommentsLogPath(root, "a", "7")
+      await fs.mkdir(path.dirname(logPath), { recursive: true })
+      const old = { surface: "issue", id: 1, author: "alice", body: "first", url: "u", at: "2026-05-01T00:00:00Z" }
+      await fs.writeFile(logPath, `${JSON.stringify(old)}\n`, "utf8")
+      const rewritten = comment({ body: "rewritten", updatedAt: "2026-05-04T00:00:00Z" })
+      assert.equal((await appendComments(root, "a", "7", [rewritten])).length, 1)
+      assert.deepEqual(await appendComments(root, "a", "7", [rewritten]), [])
+      assert.deepEqual((await readComments(root, "a", "7")).map((row) => row.body), ["first", "rewritten"])
+    })
+  })
+})
+
+describe("formatComment marks an edited comment", () => {
+  it("says edited when the comment changed after it was written", () => {
+    const out = formatComment({
+      surface: "issue", author: "alice", at: "2026-05-01T12:00:00Z",
+      updatedAt: "2026-05-02T09:30:00Z", url: "u", body: "rewritten",
+    })
+    assert.match(out, /edited/)
+    assert.match(out, /rewritten/)
+  })
+
+  it("says nothing about edits when updatedAt only repeats the write time", () => {
+    const out = formatComment({
+      surface: "inline", author: "bob", at: "2026-05-01T12:00:00Z",
+      updatedAt: "2026-05-01T12:00:00Z", url: "u", body: "nit", file: "f", line: 1,
+    })
+    assert.doesNotMatch(out, /edited/)
+  })
+
+  it("says nothing about edits when there is no updatedAt", () => {
+    const out = formatComment({ surface: "issue", author: "alice", at: "2026-05-01T12:00:00Z", url: "u", body: "x" })
+    assert.doesNotMatch(out, /edited/)
+  })
+})
+
+// The whole path, from prepared GitHub records to what a lane is shown, with no
+// network: a reviewer drafts an inline comment, the lane reads and
+// acknowledges, the reviewer submits the review and edits an issue comment.
+describe("a late review and an edit through the capture pipeline", () => {
+  it("shows both as unread after the lane had acknowledged everything", async () => {
+    const root = await makeTempRepo("btrain-pr-late-review-")
+    try {
+      const identity = { owner: "o", repo: "r" }
+      const issueComment = (body, updatedAt) => ({
+        id: 1, user: { login: "alice" }, body, html_url: "https://example.test/1",
+        created_at: "2026-05-01T00:00:00Z", updated_at: updatedAt,
+      })
+      const inlineComment = (id, body, createdAt, reviewId) => ({
+        id, user: { login: "bob" }, body, html_url: `https://example.test/${id}`,
+        created_at: createdAt, updated_at: createdAt, path: "src/foo.ts", line: 7,
+        pull_request_review_id: reviewId,
+      })
+      // Review 98 was submitted before the lane read; 99 is still a draft.
+      const submittedReview = { id: 98, user: { login: "bob" }, body: "", state: "COMMENTED", html_url: "https://example.test/98", submitted_at: "2026-05-02T00:00:00Z" }
+      const draftReview = { id: 99, user: { login: "bob" }, body: "", state: "PENDING", html_url: "https://example.test/99", submitted_at: null }
+      const reviewComments = [
+        inlineComment(10, "earlier nit", "2026-05-01T05:00:00Z", 98),
+        inlineComment(11, "late nit", "2026-05-01T06:00:00Z", 99),
+      ]
+
+      const firstPull = shapeComments({
+        issueComments: [issueComment("ship it", "2026-05-01T00:00:00Z")],
+        reviewComments,
+        reviews: [submittedReview, draftReview],
+      })
+      await persistCapturedComments(root, {
+        identity, laneId: "a", prNumber: "7", comments: firstPull,
+        captureHead: { head: "a".repeat(40), observedAt: "2026-05-02T06:00:00Z" },
+        capturedAt: "2026-05-02T06:00:00Z",
+      })
+      await advanceStoredCursor(root, "a", "7", firstPull)
+
+      // The reviewer submits review 99 and rewrites the issue comment.
+      const secondPull = shapeComments({
+        issueComments: [issueComment("hold on", "2026-05-03T00:00:00Z")],
+        reviewComments,
+        reviews: [submittedReview, { ...draftReview, state: "COMMENTED", submitted_at: "2026-05-03T00:00:00Z" }],
+      })
+      const appended = await persistCapturedComments(root, {
+        identity, laneId: "a", prNumber: "7", comments: secondPull,
+        captureHead: { head: "a".repeat(40), observedAt: "2026-05-04T00:00:00Z" },
+        capturedAt: "2026-05-04T00:00:00Z",
+      })
+      const surfaceCursors = (await readCursors(root))[getCursorKey("a", "7")]
+      assert.equal(surfaceCursors.inline, "2026-05-02T00:00:00Z")
+      const unread = filterDeltas(secondPull, surfaceCursors)
+      assert.deepEqual(unread.map((c) => `${c.surface}:${c.id}`).sort(), ["inline:11", "issue:1"])
+      assert.equal(countUnread(secondPull, surfaceCursors).unread, 2)
+      // The edited issue comment is stored beside its earlier text; the late
+      // inline comment was never stored while its review was pending.
+      assert.deepEqual(appended.map((c) => `${c.surface}:${c.id}`), ["issue:1", "inline:11"])
+      assert.deepEqual((await readComments(root, "a", "7")).map((c) => c.body), ["ship it", "earlier nit", "hold on", "late nit"])
+      assert.match(formatComment(unread.find((c) => c.surface === "issue")), /edited/)
+    } finally {
+      await fs.rm(root, { recursive: true, force: true })
+    }
+  })
+})

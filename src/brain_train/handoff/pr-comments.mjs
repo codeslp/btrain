@@ -177,13 +177,23 @@ export async function advanceStoredCursor(repoRoot, laneId, prNumber, comments) 
 // ---- JSONL log I/O ----
 
 // Dedup-on-append: any comment whose (surface, id) pair already exists in the
-// log is skipped. Returns the records that were actually appended so callers
-// can report an accurate "N new" number independent of the read-cursor.
+// log is skipped, unless it has been edited since the stored version — an edit
+// replaces the text the agent read, so the new text is kept beside the old one.
+// Returns the records that were actually appended so callers can report an
+// accurate "N new" number independent of the read-cursor.
 export async function appendComments(repoRoot, laneId, prNumber, comments) {
   if (!Array.isArray(comments) || comments.length === 0) return []
   const existing = await readComments(repoRoot, laneId, prNumber)
-  const seen = new Set(existing.map((c) => `${c.surface}:${c.id}`))
-  const fresh = comments.filter((c) => !seen.has(`${c.surface}:${c.id}`))
+  // The last record of a pair is the version the log currently holds.
+  const stored = new Map(existing.map((c) => [`${c.surface}:${c.id}`, c]))
+  const fresh = []
+  for (const c of comments) {
+    const key = `${c.surface}:${c.id}`
+    const previous = stored.get(key)
+    if (previous && !isEditOf(c, previous)) continue
+    stored.set(key, c)
+    fresh.push(c)
+  }
   if (fresh.length === 0) return []
   const logPath = getPrCommentsLogPath(repoRoot, laneId, prNumber)
   await fs.mkdir(path.dirname(logPath), { recursive: true })
@@ -194,6 +204,20 @@ export async function appendComments(repoRoot, laneId, prNumber, comments) {
   const separator = (await endsWithNewline(logPath)) ? "" : "\n"
   await fs.appendFile(logPath, `${separator}${lines}\n`, "utf8")
   return fresh
+}
+
+// A later edit time on its own is not an edit: GitHub moves updated_at for
+// reactions and other changes that leave the text alone, and a log that grew a
+// record per poll would bury the comments. The text has to differ too. A record
+// stored before comments carried updatedAt counts as the same version as long
+// as its body is the same, so the first run after this change does not store
+// the whole history again.
+function isEditOf(comment, previous) {
+  if ((comment.body || "") === (previous.body || "")) return false
+  const now = Date.parse(comment.updatedAt ?? "")
+  const before = Date.parse(previous.updatedAt ?? previous.at ?? "")
+  if (!Number.isFinite(now)) return false
+  return !Number.isFinite(before) || now > before
 }
 
 async function endsWithNewline(filePath) {
@@ -441,6 +465,12 @@ export function shapeComments({ issueComments, reviewComments, reviews }) {
   const unsubmittedReviewIds = new Set((reviews || [])
     .filter((review) => review.id != null && (review.state === "PENDING" || !review.submitted_at))
     .map((review) => review.id))
+  // An inline comment written in a pending review carries the draft's
+  // created_at, which can be days before anyone could read it. The review's
+  // submitted_at is when it became visible.
+  const submittedAtByReviewId = new Map((reviews || [])
+    .filter((review) => review.id != null && review.submitted_at)
+    .map((review) => [review.id, review.submitted_at]))
   for (const c of issueComments || []) {
     out.push({
       surface: "issue",
@@ -454,6 +484,7 @@ export function shapeComments({ issueComments, reviewComments, reviews }) {
   }
   for (const c of reviewComments || []) {
     if (unsubmittedReviewIds.has(c.pull_request_review_id)) continue
+    const submittedAt = submittedAtByReviewId.get(c.pull_request_review_id)
     out.push({
       surface: "inline",
       id: c.id,
@@ -461,6 +492,10 @@ export function shapeComments({ issueComments, reviewComments, reviews }) {
       body: c.body || "",
       url: c.html_url,
       at: c.created_at,
+      // Only when the review is in the list: without it there is nothing to
+      // say the comment was held back, and `at` is the best time there is.
+      ...(submittedAt ? { visibleAt: laterTime(c.created_at, submittedAt) } : {}),
+      updatedAt: c.updated_at || null,
       file: c.path || null,
       line: c.line ?? c.original_line ?? null,
       review_id: c.pull_request_review_id || null,
@@ -496,11 +531,26 @@ export function shapeComments({ issueComments, reviewComments, reviews }) {
 
 // ---- delta + cursor logic ----
 
+// The later of two timestamps, keeping the string the caller gave: a time that
+// does not parse never wins, so a damaged field cannot push a cursor forward.
+function laterTime(first, second) {
+  if (!first) return second
+  if (!second) return first
+  return new Date(second).getTime() > new Date(first).getTime() ? second : first
+}
+
+// When a comment counts as new. A comment is visible from `visibleAt` if the
+// review that carried it was submitted later than it was written, and an edit
+// makes it worth reading again from the time it was edited.
+function readableAt(c) {
+  return laterTime(c.visibleAt || c.at, c.updatedAt)
+}
+
 export function filterDeltas(comments, surfaceCursors) {
   return comments.filter((c) => {
     const cursor = surfaceCursors?.[c.surface]
     if (!cursor) return true
-    return new Date(c.at).getTime() > new Date(cursor).getTime()
+    return new Date(readableAt(c)).getTime() > new Date(cursor).getTime()
   })
 }
 
@@ -508,8 +558,9 @@ export function advanceCursor(surfaceCursors, comments) {
   const updated = { ...(surfaceCursors || {}) }
   for (const c of comments) {
     const prev = updated[c.surface]
-    if (!prev || new Date(c.at).getTime() > new Date(prev).getTime()) {
-      updated[c.surface] = c.at
+    const at = readableAt(c)
+    if (!prev || new Date(at).getTime() > new Date(prev).getTime()) {
+      updated[c.surface] = at
     }
   }
   return updated
@@ -520,7 +571,7 @@ export function countUnread(comments, surfaceCursors) {
   let changesRequested = 0
   for (const c of comments) {
     const cursor = surfaceCursors?.[c.surface]
-    const isNew = !cursor || new Date(c.at).getTime() > new Date(cursor).getTime()
+    const isNew = !cursor || new Date(readableAt(c)).getTime() > new Date(cursor).getTime()
     if (!isNew) continue
     unread++
     if (c.surface === "review" && c.state === "CHANGES_REQUESTED") {
@@ -533,12 +584,18 @@ export function countUnread(comments, surfaceCursors) {
 // ---- formatting for --show ----
 
 export function formatComment(c) {
-  const at = c.at ? c.at.replace("T", " ").replace("Z", "") : "(no timestamp)"
+  const stamp = (value) => value.replace("T", " ").replace("Z", "")
+  const at = c.at ? stamp(c.at) : "(no timestamp)"
+  // The text on screen is not the text the agent read last time: say so, and
+  // say when, so a reply to the old wording is not written by mistake.
+  const edited = c.updatedAt && c.at && new Date(c.updatedAt).getTime() > new Date(c.at).getTime()
+    ? ` (edited ${stamp(c.updatedAt)})`
+    : ""
   const header = c.surface === "review"
-    ? `[${c.surface}:${c.state || "?"}] ${c.author} @ ${at}`
+    ? `[${c.surface}:${c.state || "?"}] ${c.author} @ ${at}${edited}`
     : c.surface === "inline"
-      ? `[${c.surface}] ${c.author} @ ${at} on ${c.file || "?"}:${c.line ?? "?"}`
-      : `[${c.surface}] ${c.author} @ ${at}`
+      ? `[${c.surface}] ${c.author} @ ${at}${edited} on ${c.file || "?"}:${c.line ?? "?"}`
+      : `[${c.surface}] ${c.author} @ ${at}${edited}`
   const body = (c.body || "").trim() || "(no body)"
   return `${header}\n  ${c.url}\n  ${body.split("\n").join("\n  ")}`
 }
