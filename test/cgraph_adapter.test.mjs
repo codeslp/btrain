@@ -1315,6 +1315,69 @@ describe("cgraph_adapter", () => {
       assert.equal(written.length, 2, `no temporary file is left behind: ${written.join(", ")}`)
     })
 
+    // Where hard links are refused the name has to be claimed before the
+    // finished file is renamed onto it. Claiming it with an empty
+    // `-needs-review.json` would publish a name an event can already point at
+    // while the file behind it is not evidence yet.
+    it("never leaves an unfinished artifact under a name a reader follows", async () => {
+      const { repoRoot, adapter } = await adapterFor("no-placeholder")
+      adapter._artifactTimestamp = () => "2026-12-27T12-00-00-000"
+      adapter._hardLink = async () => {
+        const error = new Error("hard links are not supported here")
+        error.code = "ENOTSUP"
+        throw error
+      }
+      const dir = laneDir(repoRoot, "review-packets")
+      const seenBeforeRename = []
+      let renames = 0
+      let renamedFrom = null
+      adapter._rename = async (from, to) => {
+        renames += 1
+        renamedFrom = await fs.readFile(from, "utf8")
+        // Everything a reader could open by the artifact naming rule, at the
+        // one moment the destination is not yet in place.
+        for (const entry of await fs.readdir(dir)) {
+          if (!entry.endsWith("-needs-review.json")) continue
+          seenBeforeRename.push([entry, await fs.readFile(path.join(dir, entry), "utf8")])
+        }
+        return fs.rename(from, to)
+      }
+
+      const artifact = await adapter.persistReviewPacket("a", { source: "diff", seq: 1 })
+
+      assert.notEqual(artifact, null, "the fallback still publishes the artifact")
+      assert.equal(renames, 1, "the artifact is published by one rename, not written into place under its own name")
+      assert.deepEqual(
+        seenBeforeRename, [],
+        `no artifact name exists before the finished file is in place: ${JSON.stringify(seenBeforeRename)}`,
+      )
+      assert.deepEqual(
+        JSON.parse(renamedFrom), { source: "diff", seq: 1 },
+        "what is renamed into place is already the whole payload",
+      )
+      assert.deepEqual(
+        JSON.parse(await fs.readFile(path.resolve(repoRoot, artifact), "utf8")),
+        { source: "diff", seq: 1 },
+      )
+    })
+
+    it("leaves nothing behind when publishing is interrupted where hard links are refused", async () => {
+      const { repoRoot, adapter } = await adapterFor("interrupted")
+      adapter._artifactTimestamp = () => "2026-12-27T12-00-00-000"
+      adapter._hardLink = async () => {
+        const error = new Error("hard links are not supported here")
+        error.code = "ENOTSUP"
+        throw error
+      }
+      // The process stops between claiming the name and putting the file in place.
+      adapter._rename = async () => { throw Object.assign(new Error("interrupted"), { code: "EIO" }) }
+
+      assert.equal(await adapter.persistReviewPacket("a", { source: "diff", seq: 1 }), null)
+
+      const written = await fs.readdir(laneDir(repoRoot, "review-packets"))
+      assert.deepEqual(written, [], `an interrupted artifact leaves no evidence file: ${written.join(", ")}`)
+    })
+
     it("reports nothing rather than overwriting when no free name is left", async () => {
       const { repoRoot, adapter } = await adapterFor("exhausted")
       adapter._artifactTimestamp = () => "2026-12-27T12-00-00-000"

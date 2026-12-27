@@ -15,6 +15,7 @@ import { execFile } from "node:child_process"
 import { promisify } from "node:util"
 import { randomBytes } from "node:crypto"
 import fs from "node:fs/promises"
+import { constants as fsConstants } from "node:fs"
 import path from "node:path"
 import { resolveStateRoot } from "./worktree.mjs"
 import net from "node:net"
@@ -882,6 +883,15 @@ class CgraphAdapter {
   }
 
   /**
+   * Put a finished file in place under its published name, in one step.
+   *
+   * A seam: tests look at the destination at the one moment it is not there.
+   */
+  _rename(from, to) {
+    return fs.rename(from, to)
+  }
+
+  /**
    * Write one artifact and return how an event should name it.
    *
    * The name used to be the millisecond alone, so two artifacts of one lane
@@ -939,7 +949,8 @@ class CgraphAdapter {
   async _placeArtifact(tempPath, dir) {
     const stamp = this._artifactTimestamp()
     for (let attempt = 0; attempt < ARTIFACT_NAME_ATTEMPTS; attempt++) {
-      const filePath = path.join(dir, `${stamp}-${this._artifactSuffix()}-needs-review.json`)
+      const name = `${stamp}-${this._artifactSuffix()}`
+      const filePath = path.join(dir, artifactFileName(name))
       try {
         // link never replaces an existing name: it fails with EEXIST, which is
         // exactly the "someone got there first" answer a retry needs.
@@ -950,29 +961,74 @@ class CgraphAdapter {
         if (!NO_HARD_LINKS.has(error.code)) throw error
 
         // A filesystem with no hard links (some network and container mounts).
-        // Claim the name with an exclusive create, then rename the finished
-        // file onto the claim: rename replaces in one step, and the claim
-        // keeps a second artifact of the same millisecond off this name.
-        let handle = null
-        try {
-          handle = await fs.open(filePath, "wx")
-        } catch (claimError) {
-          if (claimError.code === "EEXIST") continue
-          throw claimError
-        }
-        await handle.close()
-        try {
-          await fs.rename(tempPath, filePath)
-        } catch (renameError) {
-          // Leaving the claim behind would put an empty `-needs-review.json`
-          // in the lane's folder for someone to read as evidence.
-          await fs.rm(filePath, { force: true }).catch(() => {})
-          throw renameError
-        }
-        return filePath
+        const placed = await this._placeWithoutHardLink(tempPath, dir, name)
+        if (placed === null) continue
+        return placed
       }
     }
     return null
+  }
+
+  /**
+   * Publish where one file cannot have two names.
+   *
+   * rename puts the finished file in place in one step, but unlike link it
+   * also replaces whatever the name already holds, so the name has to be
+   * claimed first. The claim is not an empty `-needs-review.json`: that name
+   * is one a lane event points at, so a reader following the event would open
+   * it as damaged evidence, and a process that stopped before its rename would
+   * leave it there for good. The claim is a dot-prefixed copy of the finished
+   * file instead -- a name no event carries and no reader looks for, holding
+   * the whole payload, so the published name goes from absent to complete.
+   *
+   * The exclusive copy keeps another process of the same millisecond off this
+   * name while the rename happens; the existence check covers a name an
+   * earlier artifact already published and then released.
+   *
+   * @param {string} tempPath - The finished file
+   * @param {string} dir - The lane's artifact folder
+   * @param {string} name - Stamp and random part, without the suffix
+   * @returns {Promise<string|null>} The published path, or null if this name
+   *   is taken and the caller should draw another
+   */
+  async _placeWithoutHardLink(tempPath, dir, name) {
+    const filePath = path.join(dir, artifactFileName(name))
+    const claimPath = path.join(dir, `.claim-${name}.json`)
+    try {
+      await fs.copyFile(tempPath, claimPath, fsConstants.COPYFILE_EXCL)
+    } catch (error) {
+      if (error.code === "EEXIST") return null
+      throw error
+    }
+    try {
+      if (await pathExists(filePath)) return null
+      await this._rename(claimPath, filePath)
+      return filePath
+    } finally {
+      // Nothing to drop once the rename moved the claim onto the artifact;
+      // on every other way out this is the claim itself.
+      await fs.rm(claimPath, { force: true }).catch(() => {})
+    }
+  }
+}
+
+/**
+ * The published file name for an artifact's stamp-and-random part.
+ *
+ * `-needs-review.json` is the part readers recognise, so it belongs in one
+ * place: whatever carries this ending is evidence an event can point at.
+ */
+function artifactFileName(name) {
+  return `${name}-needs-review.json`
+}
+
+/** Is there anything at `target`, file or otherwise? */
+async function pathExists(target) {
+  try {
+    await fs.lstat(target)
+    return true
+  } catch {
+    return false
   }
 }
 
