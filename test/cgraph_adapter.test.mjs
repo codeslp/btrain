@@ -1,9 +1,12 @@
 import { describe, it, before, after } from "node:test"
 import assert from "node:assert/strict"
+import { execFile } from "node:child_process"
 import fs from "node:fs/promises"
 import net from "node:net"
 import os from "node:os"
 import path from "node:path"
+import { promisify } from "node:util"
+import { clearStateRootCache } from "../src/brain_train/worktree.mjs"
 import {
   createAdapter,
   daemonAnswerNeedsSubprocess,
@@ -20,6 +23,8 @@ import {
 // ──────────────────────────────────────────────
 // Helpers
 // ──────────────────────────────────────────────
+
+const exec = promisify(execFile)
 
 async function makeTmpDir() {
   return fs.mkdtemp(path.join(os.tmpdir(), "btrain-cgraph-test-"))
@@ -1196,6 +1201,207 @@ describe("cgraph_adapter", () => {
         assert.equal(results[2].timed_out, true, "a killed-by-the-clock subprocess is a timeout")
         assert.equal(results[3].source, "daemon")
       } finally { await daemon.close() }
+    })
+  })
+
+  // Spec 005 / cgraph adapter limits. An artifact name was the millisecond
+  // alone, so two artifacts of one lane inside one millisecond shared a file
+  // name: the second overwrote the first while the first lane's event still
+  // pointed at it, and the reviewer opened the other lane's evidence.
+  describe("artifact names and paths", () => {
+    let tmpDir
+    let binPath
+
+    before(async () => {
+      // realpath: /var/folders on macOS is a symlink, and these tests compare
+      // the returned path against the directory they created.
+      tmpDir = await fs.realpath(await makeTmpDir())
+      binPath = await writeFakeBinary(tmpDir, { stdout: JSON.stringify(fakeManifestWithCommands()) })
+    })
+    after(async () => { await rmDir(tmpDir) })
+
+    const cgraphConfig = () => ({ cgraph: { timeouts: GENEROUS_TIMEOUTS, bin_path: binPath } })
+
+    /** An adapter over its own empty repo root, so each test owns its artifacts. */
+    async function adapterFor(name) {
+      const repoRoot = path.join(tmpDir, name)
+      await fs.mkdir(repoRoot, { recursive: true })
+      return { repoRoot, adapter: await createAdapter(repoRoot, cgraphConfig()) }
+    }
+
+    const laneDir = (repoRoot, category) =>
+      path.join(repoRoot, ".btrain", "artifacts", "cgraph", category, "lane-a")
+
+    async function exists(target) {
+      try { await fs.access(target); return true } catch { return false }
+    }
+
+    it("gives 20 artifacts of one lane in one millisecond 20 different files", async () => {
+      const { repoRoot, adapter } = await adapterFor("same-millisecond")
+      // The stamp is the part that used to be the whole name. Frozen here, the
+      // random part is the only thing keeping these 20 apart.
+      adapter._artifactTimestamp = () => "2026-12-27T12-00-00-000"
+
+      const payloads = Array.from({ length: 20 }, (_, seq) => ({ source: "diff", seq }))
+      const paths = await Promise.all(payloads.map((payload) => adapter.persistReviewPacket("a", payload)))
+
+      assert.equal(paths.filter((p) => p === null).length, 0, "every artifact is persisted")
+      assert.equal(new Set(paths).size, 20, "every artifact gets its own name")
+
+      for (const [seq, relative] of paths.entries()) {
+        assert.match(
+          relative,
+          /^\.btrain\/artifacts\/cgraph\/review-packets\/lane-a\/2026-12-27T12-00-00-000-[0-9a-f]+-needs-review\.json$/,
+          "the random part sits between the stamp and -needs-review.json",
+        )
+        const content = JSON.parse(await fs.readFile(path.resolve(repoRoot, relative), "utf8"))
+        assert.deepEqual(content, payloads[seq], "no artifact was overwritten by a later one")
+      }
+
+      const written = await fs.readdir(laneDir(repoRoot, "review-packets"))
+      assert.equal(written.length, 20, `no temporary file is left behind: ${written.join(", ")}`)
+    })
+
+    it("tries another random part when the name it drew is already there", async () => {
+      const { repoRoot, adapter } = await adapterFor("retry")
+      adapter._artifactTimestamp = () => "2026-12-27T12-00-00-000"
+      // The second artifact draws the first one's name, then a free one.
+      const parts = ["aaaa1111", "aaaa1111", "bbbb2222"]
+      let draw = 0
+      adapter._artifactSuffix = () => parts[Math.min(draw++, parts.length - 1)]
+
+      const first = await adapter.persistAuditSummary("a", { counts: { warn: 1, hard: 0 } })
+      const second = await adapter.persistAuditSummary("a", { counts: { warn: 7, hard: 0 } })
+
+      assert.match(first, /2026-12-27T12-00-00-000-aaaa1111-needs-review\.json$/)
+      assert.match(second, /2026-12-27T12-00-00-000-bbbb2222-needs-review\.json$/)
+      assert.deepEqual(
+        JSON.parse(await fs.readFile(path.resolve(repoRoot, first), "utf8")),
+        { counts: { warn: 1, hard: 0 } },
+        "the first artifact still holds its own evidence",
+      )
+      assert.deepEqual(
+        JSON.parse(await fs.readFile(path.resolve(repoRoot, second), "utf8")),
+        { counts: { warn: 7, hard: 0 } },
+      )
+    })
+
+    it("claims the name and renames onto it where hard links are refused", async () => {
+      const { repoRoot, adapter } = await adapterFor("no-hard-links")
+      adapter._artifactTimestamp = () => "2026-12-27T12-00-00-000"
+      const parts = ["dddd4444", "dddd4444", "eeee5555"]
+      let draw = 0
+      adapter._artifactSuffix = () => parts[Math.min(draw++, parts.length - 1)]
+      adapter._hardLink = async () => {
+        const error = new Error("hard links are not supported here")
+        error.code = "EPERM"
+        throw error
+      }
+
+      const first = await adapter.persistReviewPacket("a", { source: "diff", seq: 1 })
+      const second = await adapter.persistReviewPacket("a", { source: "diff", seq: 2 })
+
+      assert.match(first, /-dddd4444-needs-review\.json$/)
+      assert.match(second, /-eeee5555-needs-review\.json$/, "a claimed name is not handed out twice")
+      assert.deepEqual(
+        JSON.parse(await fs.readFile(path.resolve(repoRoot, first), "utf8")),
+        { source: "diff", seq: 1 },
+      )
+      assert.deepEqual(
+        JSON.parse(await fs.readFile(path.resolve(repoRoot, second), "utf8")),
+        { source: "diff", seq: 2 },
+      )
+      const written = await fs.readdir(laneDir(repoRoot, "review-packets"))
+      assert.equal(written.length, 2, `no temporary file is left behind: ${written.join(", ")}`)
+    })
+
+    it("reports nothing rather than overwriting when no free name is left", async () => {
+      const { repoRoot, adapter } = await adapterFor("exhausted")
+      adapter._artifactTimestamp = () => "2026-12-27T12-00-00-000"
+      adapter._artifactSuffix = () => "cccc3333"
+
+      const first = await adapter.persistReviewPacket("a", { source: "diff", seq: 1 })
+      assert.notEqual(first, null)
+      assert.equal(await adapter.persistReviewPacket("a", { source: "diff", seq: 2 }), null)
+
+      assert.deepEqual(
+        JSON.parse(await fs.readFile(path.resolve(repoRoot, first), "utf8")),
+        { source: "diff", seq: 1 },
+      )
+      const written = await fs.readdir(laneDir(repoRoot, "review-packets"))
+      assert.deepEqual(written, [path.basename(first)], "the failed attempt leaves nothing behind")
+    })
+
+    it("returns an absolute path when lane state lives in another checkout", async () => {
+      const root = path.join(tmpDir, "worktree-case")
+      const repo = path.join(root, "repo")
+      await fs.mkdir(repo, { recursive: true })
+      await exec("git", ["init", "-q", "-b", "main", repo])
+      await exec("git", ["-C", repo, "config", "user.email", "test@example.com"])
+      await exec("git", ["-C", repo, "config", "user.name", "Test Bot"])
+      await exec("git", ["-C", repo, "config", "commit.gpgsign", "false"])
+      await fs.writeFile(path.join(repo, "README.md"), "base\n")
+      await exec("git", ["-C", repo, "add", "-A"])
+      await exec("git", ["-C", repo, "commit", "-q", "-m", "base"])
+      const worktree = path.join(root, "lane-a")
+      await exec("git", ["-C", repo, "worktree", "add", "-q", "-b", "lane-a", worktree])
+      clearStateRootCache()
+
+      const adapter = await createAdapter(worktree, cgraphConfig())
+      const artifact = await adapter.persistAuditSummary("a", { counts: { warn: 0, hard: 0 } })
+
+      // path.relative would answer `../repo/.btrain/...`, which resolves from
+      // the wrong place and from nowhere at all once the worktree is gone.
+      assert.equal(path.isAbsolute(artifact), true, `artifact path must be absolute, got ${artifact}`)
+      assert.equal(artifact.startsWith(path.join(repo, ".btrain") + path.sep), true, artifact)
+      assert.deepEqual(JSON.parse(await fs.readFile(artifact, "utf8")), { counts: { warn: 0, hard: 0 } })
+
+      await exec("git", ["-C", repo, "worktree", "remove", "--force", worktree])
+      assert.equal(await exists(artifact), true, "the evidence outlives the worktree it was produced in")
+
+      // The main checkout keeps the relative form the handoff output prints.
+      clearStateRootCache()
+      const mainAdapter = await createAdapter(repo, cgraphConfig())
+      const relative = await mainAdapter.persistAuditSummary("a", { counts: { warn: 0, hard: 0 } })
+      assert.equal(path.isAbsolute(relative), false, relative)
+      assert.equal(await exists(path.resolve(repo, relative)), true)
+    })
+
+    it("refuses a lane id that is not a folder name of its own", async () => {
+      const { repoRoot, adapter } = await adapterFor("lane-ids")
+      for (const laneId of ["a/b", "../../etc", "..", ".", "a\\b", "", "  ", "a\0b", null, undefined, 7]) {
+        assert.equal(
+          await adapter.persistReviewPacket(laneId, { source: "diff" }),
+          null,
+          `lane id ${JSON.stringify(laneId)} must be refused`,
+        )
+      }
+      assert.equal(await exists(path.join(repoRoot, ".btrain")), false, "a refused lane id writes nothing")
+
+      // An ordinary lane id is unaffected.
+      assert.notEqual(await adapter.persistReviewPacket("a", { source: "diff" }), null)
+    })
+
+    it("reports nothing when the artifact folder cannot be written", {
+      skip: process.platform === "win32" || process.getuid?.() === 0 ? "needs a non-root POSIX user" : false,
+    }, async () => {
+      const { repoRoot, adapter } = await adapterFor("read-only")
+      const category = path.join(repoRoot, ".btrain", "artifacts", "cgraph", "review-packets")
+      await fs.mkdir(category, { recursive: true })
+      await fs.chmod(category, 0o500)
+      try {
+        assert.equal(await adapter.persistReviewPacket("a", { source: "diff" }), null)
+      } finally {
+        await fs.chmod(category, 0o700)
+      }
+    })
+
+    it("reports nothing without a payload", async () => {
+      const { repoRoot, adapter } = await adapterFor("no-payload")
+      for (const payload of [null, undefined, 0, ""]) {
+        assert.equal(await adapter.persistReviewPacket("a", payload), null)
+      }
+      assert.equal(await exists(path.join(repoRoot, ".btrain")), false)
     })
   })
 

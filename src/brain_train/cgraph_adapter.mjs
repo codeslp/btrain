@@ -13,6 +13,7 @@
 
 import { execFile } from "node:child_process"
 import { promisify } from "node:util"
+import { randomBytes } from "node:crypto"
 import fs from "node:fs/promises"
 import path from "node:path"
 import { resolveStateRoot } from "./worktree.mjs"
@@ -62,6 +63,15 @@ function resolveTimeouts(overrides) {
 const DAEMON_CONNECT_TIMEOUT = 1_000
 const STDERR_MAX_CHARS = 500
 const MAX_BUFFER = 10 * 1024 * 1024 // 10 MB
+
+// How many names one artifact tries before giving up. Each try draws a fresh
+// random part, so a second try means an exact collision and a third is already
+// vanishingly unlikely; the limit is only there so a filesystem that answers
+// EEXIST for some other reason cannot spin forever.
+const ARTIFACT_NAME_ATTEMPTS = 8
+
+// What `link` reports on a filesystem that cannot give one file two names.
+const NO_HARD_LINKS = new Set(["EPERM", "ENOSYS", "ENOTSUP", "EOPNOTSUPP", "EMLINK", "EXDEV"])
 
 // ---------------------------------------------------------------------------
 // Binary resolution
@@ -843,23 +853,164 @@ class CgraphAdapter {
     })
   }
 
+  /**
+   * The millisecond stamp an artifact name starts with.
+   *
+   * A seam: tests freeze it to put many artifacts in one millisecond, which is
+   * the collision this naming exists to survive.
+   */
+  _artifactTimestamp() {
+    return new Date().toISOString().replace(/[:.]/g, "-").slice(0, -1)
+  }
+
+  /**
+   * The random part between the stamp and `-needs-review.json`.
+   *
+   * A seam: tests make it repeat, to drive the retry.
+   */
+  _artifactSuffix() {
+    return randomBytes(4).toString("hex")
+  }
+
+  /**
+   * Give the finished temporary file its published name.
+   *
+   * A seam: tests make it fail the way a filesystem without hard links does.
+   */
+  _hardLink(from, to) {
+    return fs.link(from, to)
+  }
+
+  /**
+   * Write one artifact and return how an event should name it.
+   *
+   * The name used to be the millisecond alone, so two artifacts of one lane
+   * inside one millisecond shared a file: the second overwrote the first while
+   * the first lane event still pointed at it, and the reviewer opened evidence
+   * that was no longer theirs. A random part makes the names distinct, and the
+   * exclusive create makes "distinct" a fact rather than a hope -- whoever
+   * loses the race is told so and draws again.
+   *
+   * @returns {Promise<string|null>} The path for the event, or null on any
+   *   failure (this is fail-open: a missing artifact degrades messaging, it
+   *   never blocks a lane).
+   */
   async _persistArtifact(category, laneId, payload) {
     if (!payload) return null
+    // The lane id becomes a folder name. One that holds a separator, or is `.`
+    // or `..`, would put a lane's evidence somewhere else entirely.
+    if (!isUsableLaneSegment(laneId)) return null
+
+    let tempPath = null
     try {
-      const ts = new Date().toISOString().replace(/[:.]/g, "-").slice(0, -1)
       const dir = path.join(
         resolveStateRoot(this.repoRoot), ".btrain", "artifacts", "cgraph",
         category, `lane-${laneId}`,
       )
       await fs.mkdir(dir, { recursive: true })
-      const filename = `${ts}-needs-review.json`
-      const filePath = path.join(dir, filename)
-      await fs.writeFile(filePath, JSON.stringify(payload, null, 2))
-      return path.relative(this.repoRoot, filePath)
+
+      // The payload is written under a name nothing points at and only then
+      // put in place, in one step, so a reader following the event's path
+      // never opens a half-written file. The temp name carries the pid and its
+      // own random part: two processes persisting at once must not collide
+      // here either.
+      tempPath = path.join(dir, `.tmp-${process.pid}-${randomBytes(6).toString("hex")}`)
+      await fs.writeFile(tempPath, JSON.stringify(payload, null, 2), { flag: "wx" })
+
+      const filePath = await this._placeArtifact(tempPath, dir)
+      return filePath ? artifactPathForEvent(this.repoRoot, filePath) : null
     } catch {
       return null
+    } finally {
+      // On success this drops the second name of a linked file, leaving the
+      // artifact; on failure it drops the whole thing.
+      if (tempPath) await fs.rm(tempPath, { force: true }).catch(() => {})
     }
   }
+
+  /**
+   * Publish `tempPath` under a name no other artifact of this lane holds.
+   *
+   * @param {string} tempPath - The finished file, written but not yet named
+   * @param {string} dir - The lane's artifact folder
+   * @returns {Promise<string|null>} The published path, or null if every name
+   *   this tried was taken
+   */
+  async _placeArtifact(tempPath, dir) {
+    const stamp = this._artifactTimestamp()
+    for (let attempt = 0; attempt < ARTIFACT_NAME_ATTEMPTS; attempt++) {
+      const filePath = path.join(dir, `${stamp}-${this._artifactSuffix()}-needs-review.json`)
+      try {
+        // link never replaces an existing name: it fails with EEXIST, which is
+        // exactly the "someone got there first" answer a retry needs.
+        await this._hardLink(tempPath, filePath)
+        return filePath
+      } catch (error) {
+        if (error.code === "EEXIST") continue
+        if (!NO_HARD_LINKS.has(error.code)) throw error
+
+        // A filesystem with no hard links (some network and container mounts).
+        // Claim the name with an exclusive create, then rename the finished
+        // file onto the claim: rename replaces in one step, and the claim
+        // keeps a second artifact of the same millisecond off this name.
+        let handle = null
+        try {
+          handle = await fs.open(filePath, "wx")
+        } catch (claimError) {
+          if (claimError.code === "EEXIST") continue
+          throw claimError
+        }
+        await handle.close()
+        try {
+          await fs.rename(tempPath, filePath)
+        } catch (renameError) {
+          // Leaving the claim behind would put an empty `-needs-review.json`
+          // in the lane's folder for someone to read as evidence.
+          await fs.rm(filePath, { force: true }).catch(() => {})
+          throw renameError
+        }
+        return filePath
+      }
+    }
+    return null
+  }
+}
+
+/**
+ * Can `laneId` stand on its own as a folder name?
+ *
+ * The lane id is joined into the artifact path as `lane-<id>`, so a separator
+ * or a `..` would write a lane's evidence outside the folder that names it --
+ * and `path.join` would quietly accept it. Anything unusable here is refused
+ * like every other failure in _persistArtifact: with a null, never a throw.
+ */
+function isUsableLaneSegment(laneId) {
+  if (typeof laneId !== "string" || !laneId.trim()) return false
+  if (laneId === "." || laneId === "..") return false
+  if (laneId.includes("/") || laneId.includes("\\") || laneId.includes("\0")) return false
+  return true
+}
+
+/**
+ * How a lane event should name an artifact that was written to `filePath`.
+ *
+ * Lane state belongs to the repository, not to one checkout of it, so from a
+ * linked worktree the artifact lands in the main checkout (resolveStateRoot)
+ * -- outside repoRoot. `path.relative` answers `../../main/.btrain/...` there:
+ * a path that resolves from the wrong place for anyone reading it from the
+ * repository root, and from nowhere at all once `git worktree remove` has run.
+ * Those get the absolute path, which stays true wherever it is read.
+ *
+ * Everything inside repoRoot keeps the relative form that handoff output has
+ * always printed, and that resolves from the repository root.
+ */
+function artifactPathForEvent(repoRoot, filePath) {
+  const relative = path.relative(path.resolve(repoRoot), filePath)
+  const escapes = !relative
+    || relative === ".."
+    || relative.startsWith(`..${path.sep}`)
+    || path.isAbsolute(relative)
+  return escapes ? filePath : relative
 }
 
 // ---------------------------------------------------------------------------
