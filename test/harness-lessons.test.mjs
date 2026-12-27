@@ -870,3 +870,22 @@ test("a nomination cannot outlive its evidence or be downgraded to direct captur
   await assert.rejects(writer.nominateVerified({ ...input, check: "new" }, "writer"))
   assert.equal((await rows()).notes[0].id, rejected.id)
 })
+
+test("equivalent work across claims uses independent outcome IDs or direct FR8 evidence", async t => {
+  for (const direct of [false, true]) {
+    const { host, writer, verifier, input, outcome, rows } = await nominationFixture(t)
+    const original = await verifier.change(await writer.nominateVerified(input, "writer"), "verify")
+    const other = { ...host, claim: "second", canPrompt: () => true, canVerify: () => true,
+      workOutcome: ({ claim }) => claim === outcome.claim ? outcome : { ...outcome, claim, id: "result-2" } }
+    const contributor = lessonStore(other)
+    const independent = lessonStore({ ...other, actor: "delta" })
+    if (!direct) await contributor.withLessonPrompt(() => 0, { hook: "pre-handoff",
+      change: () => input.source, render: () => "local only" })
+    const ref = direct ? await contributor.propose(input) : await contributor.nominateVerified(input, "writer")
+    outcome.conflict = true
+    await assert.rejects(independent.change(ref, "verify"))
+    outcome.conflict = false
+    assert.deepEqual(await independent.change(ref, "verify"), original)
+    assert.equal((await rows()).notes.filter(n => n.status === "verified").length, 1)
+  }
+})

@@ -259,8 +259,11 @@ export function lessonStore({ root, actor, claim, policy, canCapture, canPrompt,
         const existing = notes.find(n => n.status === "verified" && n.policy === version &&
           n.eventKey === eventKey && n.expires > Date.now())
         if (existing) {
-          requireValid(existing.outcomeId === note.outcomeId)
-          recheck(existing)
+          // Work IDs identify claim-specific proof, not the shared event.
+          beforePublish(() => {
+            recheck(note)
+            recheck(existing)
+          })
           notes[idx] = { ...next, status: "superseded", successor: existing.id,
             successorVersion: existing.version, approvedClaim: claim, expires: note.expires }
           return token(existing)
