@@ -505,7 +505,7 @@ export class LaneLockModel {
       if (["in-progress", "changes-requested"].includes(s.status) && status === "needs-review" && actor !== s.owner) {
         return this.#reject("needs-review-requires-owner")
       }
-      if (status === "in-progress" && s.status === "changes-requested" && actor !== s.owner)
+      if (status === "in-progress" && ["changes-requested", "needs-review"].includes(s.status) && actor !== s.owner)
         return this.#reject("in-progress-requires-owner")
       if (status === "in-progress" && s.status === "repair-needed" && actor !== s.repairOwner)
         return this.#reject("repair-clear-requires-repair-owner")
@@ -846,7 +846,7 @@ export class LaneLockModel {
     }
 
     if (this.mode === "implementation") {
-      if (["in-progress", "needs-review"].includes(s.status)) return this.#reject("pr-outcome-from-invalid-status")
+      if (["in-progress", "needs-review", "repair-needed"].includes(s.status)) return this.#reject("pr-outcome-from-invalid-status")
       // Non-terminal outcomes route through patchHandoff and inherit its
       // guards: crash on a missing handoff file, rejection while the handoff
       // record and registry disagree, locked files required for every active

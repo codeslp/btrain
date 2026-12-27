@@ -618,7 +618,7 @@ describe("lane transition contract", () => {
     )
   })
 
-  for (const status of ["in-progress", "needs-review"]) {
+  for (const status of ["in-progress", "needs-review", "repair-needed"]) {
     it(`blocks premature PR outcomes and merge readiness from ${status}`, () => {
       const lane = { status, owner: "codex", reviewer: "claude" }
       for (const actor of ["codex", "claude", "cursor"]) {
@@ -650,7 +650,7 @@ describe("lane transition contract", () => {
       targets: ["ready-for-pr", "pr-review", "ready-to-merge", "fix-confirmation"],
       actor: "$update-actor",
     })
-    assert.deepEqual(byId.get("L5").enforced, ["in-progress", "needs-review"])
+    assert.deepEqual(byId.get("L5").enforced, ["in-progress", "needs-review", "repair-needed"])
     assert.ok(byId.get("L6").enforced.includes("needs-review"))
     assert.equal(byId.get("L10").enforced, "$all")
     assert.equal(byId.get("L6").state, "enforced")
