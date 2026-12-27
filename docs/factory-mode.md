@@ -101,7 +101,7 @@ same_lab_review = true   # Claude may review Claude when no other lab is availab
 workers = 2
 check_runs = 1
 slices_per_feature = 3   # Then the feature waits for you
-fix_rounds = 2
+fix_rounds = 2           # See "How long it keeps fixing"
 found_fixes = 0          # Fixes for serious problems the run finds, in each project
 
 [repos.app]
@@ -180,6 +180,21 @@ A pass runs every five minutes and after each job. If a job dies, the next pass
 starts it again from its last commit. When a step fails too often, only that
 feature stops, with one question for you.
 
+### How long it keeps fixing
+
+The number of reviews never stops a feature. The factory fixes and asks for
+another review until no finding of medium severity or above is open. Reviewers
+approve when only low findings are left, and list them.
+
+`fix_rounds` sets two other things. After that many rounds on one slice, other
+work goes first. The feature continues when there is a free place.
+
+A feature stops with a question only when fixing makes no progress:
+
+- The checks failed more than `fix_rounds` times in a row.
+- The builder found nothing to change twice in a row. After the first time, the
+  failed checks run again, or the reviewer decides again with the builder's reason.
+
 A provider that reaches a limit, signs out or loses its connection is marked as
 out. Its work waits without using an attempt. The factory checks it at least
 once an hour with one small request. While other labs are out, the builder's lab
@@ -218,6 +233,29 @@ that stopped work, then those that a role had to work without. Each line shows
 the project, the role, the number of jobs and one example. Other refusals are only
 counted, apart from those in jobs that did not finish. If a reviewer approved work but was not able to run a check, the page and
 the pull request text say so. The factory's own checks still ran.
+
+A builder may run each command in `checks` and `commands` with more arguments,
+but a check with a number only as written. List a test command in its general form, such as
+`node --test`, so that the builder can run one test file. It gets a folder for
+temporary files outside the project. It can take back a new file that it does not
+need with `factory-drop <file>`. The file is kept in the job's folder.
+
+## Change a run
+
+You can change the charter of a run that is going on. Copy the charter, edit the
+copy, then:
+
+```bash
+btrain factory check --charter new-charter.toml
+btrain factory amend --charter new-charter.toml
+```
+
+`amend` shows what changes and asks for the name of the run. Like `start`, it works
+only in your own terminal. You can change limits, commands, checks, reviewers, Slack
+and the end date, and add features. You cannot change a project's folder, branch or
+builder, or a feature that is already in the charter. The run also moves to the btrain version that
+you use for this command. Running jobs finish first under the old charter. A
+question that a feature already asked still waits for you.
 
 ## When you return
 
@@ -282,7 +320,7 @@ A command works only in the thread of the feature's own project, or in its chann
 In the channel itself, mention the app first. Only messages that you type count.
 A `yes` counts only while the feature is as it was when btrain asked. If btrain
 stops in the middle of a command, it tells you and does not run it again.
-The charter stays fixed, so Slack cannot add work, merge, push or deploy. If Slack
+Slack cannot change the charter, so it cannot add work, merge, push or deploy. If Slack
 fails, the work continues and the news is sent later. Everyone in a channel can read
 the features, goals and questions of its projects. The run's own thread shows only the
 names of all projects and how many features are in each state.

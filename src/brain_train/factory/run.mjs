@@ -4,13 +4,13 @@ import fs from "node:fs/promises"
 import path from "node:path"
 import { setTimeout as delay } from "node:timers/promises"
 import { writeJsonAtomic } from "../slack/outbox.mjs"
-import { confirmCharter } from "./charter.mjs"
+import { compareCharters, confirmCharter, readCharter, readConfirmedCharter, saveAmendment } from "./charter.mjs"
 import { clonePaths, prepareClone, saveUncommitted } from "./clone.mjs"
 import { runningCombinations } from "./combined.mjs"
 import { hiddenPath, readHidden } from "./hidden.mjs"
 import { askToStop, jobDir, readJobFile, stopPrograms } from "./job.mjs"
 import { installEntry, isLoaded, labelFor, recoveryEntry, removeRunEntries, tickEntry } from "./launchd.mjs"
-import { appendEvent, readLedger, runStarted } from "./ledger.mjs"
+import { appendEvent, charterAmended, readLedger, runStarted } from "./ledger.mjs"
 import { endGroup } from "./process.mjs"
 import { SILENT_MS } from "./report.mjs"
 import { stopReviewers } from "./review.mjs"
@@ -25,6 +25,17 @@ export async function currentRun(root) {
   return runDir
 }
 
+async function copyHidden(runDir, features, folder) {
+  for (const { id, hidden } of features) {
+    if (!hidden) continue
+    // Copy it now, so a later edit does not change the run.
+    const scenarios = await readHidden(path.join(folder, hidden))
+    await fs.mkdir(path.dirname(hiddenPath(runDir, id)), { recursive: true, mode: 0o700 })
+    await fs.rm(hiddenPath(runDir, id), { force: true })
+    await fs.writeFile(hiddenPath(runDir, id), JSON.stringify({ scenarios }), { mode: 0o400 })
+  }
+}
+
 /** Save the confirmed charter, copy the projects and make the run active. */
 export async function createRun(root, { run, text, folder = "", now = Date.now() }) {
   if (!RUN.test(run)) throw new Error("A run name needs lowercase letters, digits and hyphens.")
@@ -33,15 +44,33 @@ export async function createRun(root, { run, text, folder = "", now = Date.now()
   const runDir = path.join(root, "runs", run)
   const { charter, digest } = await confirmCharter(runDir, text, { startedAt: now })
   for (const [name, repo] of Object.entries(charter.repos)) await prepareClone(runDir, name, repo)
-  for (const { id, hidden } of charter.features) {
-    if (!hidden) continue
-    // Copy it now, so a later edit does not change the run.
-    const scenarios = await readHidden(path.join(folder, hidden))
-    await fs.mkdir(path.dirname(hiddenPath(runDir, id)), { recursive: true, mode: 0o700 })
-    await fs.writeFile(hiddenPath(runDir, id), JSON.stringify({ scenarios }), { mode: 0o400 })
-  }
+  await copyHidden(runDir, charter.features, folder)
   await appendEvent(runDir, runStarted(charter, { digest, startedAt: now }))
   await writeJsonAtomic(path.join(root, "active.json"), { run })
+  return runDir
+}
+
+/** What `text` would change in the current run: `{ runDir, state, charter, changes, added }`. Changes nothing. */
+export async function readAmendment(root, text, { now = Date.now() } = {}) {
+  const runDir = await currentRun(root)
+  const state = await readLedger(runDir)
+  if (!["running", "paused"].includes(state.status)) throw new Error(`The run is ${state.status}, so it cannot be amended.`)
+  const startedAt = Date.parse(state.startedAt)
+  const { charter: before } = await readConfirmedCharter(runDir, { digest: state.digest, startedAt, now })
+  const charter = readCharter(text, { startedAt })
+  if (Date.parse(charter.expires) <= now) throw new Error("The new end date has passed.")
+  return { runDir, state, charter, ...compareCharters(before, charter) }
+}
+
+/** FR-060: use the charter that the owner confirmed from the next pass on. Running jobs finish under the old one. */
+export async function amendRun(root, { text, folder = "", now = Date.now() }) {
+  const { runDir, state, charter, added } = await readAmendment(root, text, { now })
+  await copyHidden(runDir, added, folder)
+  const digest = await saveAmendment(runDir, text)
+  await appendEvent(runDir, charterAmended(charter, { digest, from: state.digest, added }))
+  // It still has the old charter and version. The next pass starts it again.
+  const link = await fs.readFile(path.join(runDir, "slack-process.json"), "utf8").then(JSON.parse).catch(() => null)
+  if (link) await endGroup(link)
   return runDir
 }
 

@@ -129,11 +129,33 @@ describe("the next step", () => {
     assert.deepEqual(plans(next), ["build one"])
   })
 
-  it("parks after the last fix round", () => {
-    const refuse = (event) => (event.kind === "review" ? [{ ...succeed(event)[0], decision: "changes-requested" }] : succeed(event))
-    const played = play([start({ features: [feature("one")] })], {}, refuse)
-    assert.equal(played.steps.filter((event) => event.kind === "fix").length, 2)
-    assert.match(played.state.features.one.parked.question, /codex-reviewer still asks/)
+  it("fixes as long as a reviewer finds problems", () => {
+    let reviews = 0
+    const refuse = (event) => (event.kind === "review" && (reviews += 1) < 9 ? [{ ...succeed(event)[0], decision: "changes-requested" }] : succeed(event))
+    const played = play([start({ features: [feature("one", { slices: 1 })] })], {}, refuse)
+    assert.equal(played.steps.filter((event) => event.kind === "fix").length, 8)
+    assert.equal(played.state.features.one.state, "ready")
+  })
+
+  it("parks when the checks keep failing or the builder twice finds nothing to change", () => {
+    const one = start({ features: [feature("one")] })
+    const red = play([one], {}, (event) => (event.kind === "check" ? [{ ...succeed(event)[0], passed: false }] : succeed(event)))
+    assert.equal(red.steps.filter((event) => event.kind === "fix").length, 2)
+    assert.match(red.state.features.one.parked.question, /checks still fail\. The checks failed 3 times/)
+    const refuse = (event) => (event.kind === "review" ? [{ ...succeed(event)[0], decision: "changes-requested" }]
+      : event.kind === "fix" ? [{ type: "job-ended", job: event.job, outcome: "completed", head: event.head, unchanged: true }] : succeed(event))
+    const idle = play([one], {}, refuse)
+    assert.equal(idle.steps.filter((event) => event.kind === "fix").length, 2)
+    assert.match(idle.state.features.one.parked.question, /codex-reviewer still asks for changes\. The builder found nothing to change 2 times/)
+  })
+
+  it("lets other work go first after many rounds on one slice", () => {
+    let rounds = 0
+    const refuse = (event) => (event.feature === "one" && event.kind === "review" && (rounds += 1) < 5 ? [{ ...succeed(event)[0], decision: "changes-requested" }] : succeed(event))
+    const played = play([start({ features: [feature("one", { slices: 1 }), feature("two", { slices: 1 })], limits: { workers: 1, check_runs: 1, slices_per_feature: 3, fix_rounds: 2 } })], {}, refuse)
+    const order = plans(played)
+    assert.ok(order.indexOf("feature-ready two") < order.indexOf("feature-ready one"))
+    assert.ok(order.indexOf("build two") > order.indexOf("fix one"), "it does not wait before that")
   })
 
   it("runs hidden scenarios only after the last slice, and allows one fix", () => {
@@ -203,7 +225,7 @@ describe("what reviewers broke", () => {
     assert.deepEqual(plans(next).slice(0, 2), ["fix one", "check one"])
 
     const refuse = (event) => (event.kind === "review" ? [{ ...succeed(event)[0], decision: "changes-requested" }] : succeed(event))
-    const refused = play([one], {}, refuse)
+    const refused = play([one], {}, (event) => (event.kind === "fix" ? [{ type: "job-ended", job: event.job, outcome: "completed", head: event.head, unchanged: true }] : refuse(event)))
     const answered = play([...refused.history, { type: "owner-decision", feature: "one", decision: "continue", note: "Do it so" }], {}, succeed)
     assert.equal(plans(answered)[0], "fix one")
     // A failed check can be the computer's fault, so the same commit is checked again.
@@ -230,12 +252,10 @@ describe("what reviewers broke", () => {
   it("waits for another lab after the same lab refused twice", () => {
     const limit = new Proxy({}, { get: () => ({ question: { otherLab: true, question: "Continue?", tried: "Two rounds.", suggestedDefault: "Wait." } }) })
     const world = { record: out("codex"), results: limit }
-    const parked = play([start({ features: [feature("one")] })], world, (event) => (event.kind === "review" ? failing("question")(event) : succeed(event)))
-    assert.equal(parked.state.features.one.parked.reason, "other-lab")
-    const history = [...parked.history, { type: "owner-decision", feature: "one", decision: "continue" }]
-    const waiting = play(history, world, succeed)
-    assert.deepEqual([waiting.steps, waiting.waits.one], [[], "waits for a reviewer from another lab"])
-    assert.equal(play(history, {}, succeed).steps[0].tier, "other-lab")
+    const waiting = play([start({ features: [feature("one")] })], world, (event) => (event.kind === "review" ? failing("question")(event) : succeed(event)))
+    assert.equal(plans(waiting).at(-1), "other-lab-needed one")
+    assert.equal(waiting.waits.one, "waits for a reviewer from another lab")
+    assert.equal(play(waiting.history, {}, succeed).steps[0].tier, "other-lab")
   })
 })
 

@@ -1,0 +1,112 @@
+// Spec 029 FR-060: the owner changes the charter of a run that is going on.
+import { describe, it } from "node:test"
+import assert from "node:assert/strict"
+import { spawn } from "node:child_process"
+import fs from "node:fs/promises"
+import path from "node:path"
+import { compareCharters, readCharter, readConfirmedCharter } from "../src/brain_train/factory/charter.mjs"
+import { appendEvent, readLedger } from "../src/brain_train/factory/ledger.mjs"
+import { isAlive, processIdentity } from "../src/brain_train/factory/process.mjs"
+import { amendRun, readAmendment } from "../src/brain_train/factory/run.mjs"
+import { runJob } from "../src/brain_train/factory/worker.mjs"
+import { factoryRun } from "./helpers/factory-run.mjs"
+
+const NEW = `
+[[features]]
+id = "two"
+repo = "app"
+goal = "Say goodbye"
+files = ["docs"]
+exclude = []
+acceptance = ["It says goodbye"]
+slices = ["Write it"]
+`
+/** A run with an active.json, as the owner's start leaves it. */
+async function running(t, options) {
+  const run = await factoryRun(t, { hidden: false, ...options })
+  const factory = path.dirname(path.dirname(run.runDir))
+  await fs.writeFile(path.join(factory, "active.json"), JSON.stringify({ run: path.basename(run.runDir) }))
+  return { ...run, factory, text: await fs.readFile(path.join(run.runDir, "charter.toml"), "utf8") }
+}
+
+describe("an amendment", () => {
+  it("adds work and commands, keeps the first charter, and leaves work as it is", async (t) => {
+    const run = await running(t, { builder: 'commit("src/a.txt", "two"); finish()' })
+    const job = await run.plan("build")
+    const text = `${run.text.replace('commands = ["npm run lint"]', 'commands = ["npm run lint", "node --test"]').replace("[repos.app]", "[limits]\nfix_rounds = 4\n[repos.app]")}${NEW}`
+    const { changes, added } = await readAmendment(run.factory, text)
+    assert.deepEqual(changes, ["app builder may also run: node --test", "fix_rounds: 2 to 4"])
+    assert.deepEqual(added.map(({ id }) => id), ["two"])
+    const before = await readLedger(run.runDir)
+    await amendRun(run.factory, { text })
+    const state = await readLedger(run.runDir)
+    assert.notEqual(state.digest, before.digest)
+    assert.deepEqual([state.features.one.job, state.features.two.state, state.limits.fix_rounds], [job, "queued", 4])
+    assert.equal(await fs.readFile(path.join(run.runDir, "charter.toml"), "utf8"), run.text)
+    const startedAt = Date.parse(state.startedAt)
+    const { charter } = await readConfirmedCharter(run.runDir, { digest: state.digest, startedAt, now: Date.now() })
+    assert.ok(charter.repos.app.commands.includes("node --test"))
+    assert.equal((await readConfirmedCharter(run.runDir, { digest: before.digest, startedAt, now: Date.now() })).charter.features.length, 1)
+    // A job that was planned before goes on.
+    const { event } = await runJob(run.runDir, job, { env: run.env })
+    assert.equal(event.outcome, "completed", JSON.stringify(event))
+    await assert.rejects(appendEvent(run.runDir, { type: "charter-amended", digest: "x", from: before.digest, permissions: [], limits: {}, features: [] }), /in the meantime/)
+  })
+
+  it("finds a later edit of the amended text", async (t) => {
+    const run = await running(t)
+    const text = `${run.text}${NEW}`
+    await amendRun(run.factory, { text })
+    const { digest, startedAt } = await readLedger(run.runDir)
+    const file = path.join(run.runDir, `charter-${digest}.toml`)
+    await fs.chmod(file, 0o600)
+    await fs.writeFile(file, `${text}\n# more`)
+    await assert.rejects(readConfirmedCharter(run.runDir, { digest, startedAt: Date.parse(startedAt), now: Date.now() }), /was changed/)
+  })
+
+  it("may not change what the run works on, an ended run, or its past", async (t) => {
+    const run = await running(t)
+    const changed = (from, to) => readAmendment(run.factory, run.text.replace(from, to))
+    await assert.rejects(changed("Add the greeting", "Something else"), /feature one cannot change/)
+    await assert.rejects(changed('builder = "claude"', 'builder = "codex"'), /builder cannot change/)
+    await assert.rejects(changed('base = "main"', 'base = "other"'), /base cannot change/)
+    await assert.rejects(changed('confirmed_by = "Owner"', 'confirmed_by = "Agent"'), /confirmed_by/)
+    await assert.rejects(readAmendment(run.factory, run.text.replace('id = "one"', 'id = "other"')), /one cannot be removed/)
+    await assert.rejects(changed(/expires = "[^"]+"/, `expires = "${new Date(Date.now() + 11 * 86_400_000).toISOString()}"`), /within 10 days/)
+    await appendEvent(run.runDir, { type: "run-ended", reason: "test" })
+    await assert.rejects(readAmendment(run.factory, `${run.text}${NEW}`), /ended/)
+  })
+
+  it("ends the Slack program, which still has the old charter", async (t) => {
+    const run = await running(t)
+    const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { detached: true, stdio: "ignore" })
+    t.after(() => { try { process.kill(child.pid, "SIGKILL") } catch { /* it has ended */ } })
+    const identity = await processIdentity(child.pid)
+    await fs.writeFile(path.join(run.runDir, "slack-process.json"), JSON.stringify(identity))
+    await amendRun(run.factory, { text: `${run.text}${NEW}` })
+    assert.equal(await isAlive(identity), false)
+  })
+
+  it("names a permission that it takes away", () => {
+    const text = (commands) => `version = 1
+expires = "2026-01-12T12:00:00Z"
+confirmed_by = "Owner"
+[repos.app]
+path = "/work/app"
+base = "main"
+builder = "claude"
+reviewers = ["codex-reviewer"]
+checks = [["npm", "test"]]
+commands = ${JSON.stringify(commands)}
+[[features]]
+id = "one"
+repo = "app"
+goal = "Do it"
+files = ["src"]
+exclude = []
+acceptance = ["Works"]
+slices = ["Only"]`
+    const read = (commands) => readCharter(text(commands), { startedAt: Date.parse("2026-01-10T12:00:00Z") })
+    assert.deepEqual(compareCharters(read(["npm run a"]), read(["npm run b"])).changes, ["app builder may also run: npm run b", "app builder may no longer run: npm run a"])
+  })
+})
