@@ -1,5 +1,6 @@
 // Spec 026 D. Internal API for trusted callers. Actor, claim and current
 // owner policy come from the caller, never from worker-provided note text.
+import { dispositionKey } from "./lesson-report.mjs"
 import { lessonReconciliation } from "./lesson-reconcile.mjs"
 import { independent, nominationRow, outcomeId } from "./lesson-outcomes.mjs"
 import { lessonPrompts, promptGuard } from "./lesson-prompts.mjs"
@@ -23,7 +24,7 @@ function text(value, limit = 256) {
 }
 
 export function lessonStore({ root, actor, claim, policy, canCapture, canPrompt, canVerify, canPurge, canRecall, workOutcome,
-  canReport, historyVersion, scanChanges } = {}) {
+  canReport, historyVersion, scanChanges, localReceipt } = {}) {
   const eventKeyOf = n => digest(JSON.stringify([n.source, n.trigger, n.task, n.observation, n.check, n.recheck]))
   const tickets = new WeakMap()
   const references = new WeakMap()
@@ -235,6 +236,7 @@ export function lessonStore({ root, actor, claim, policy, canCapture, canPrompt,
       }
       const next = { id: note.id, version: note.version + 1, updated: Date.now(), by: actor }
       if (action === "withdraw" || action === "reject") {
+        next.dispositionKey = dispositionKey(state.store, note.claim, note.id)
         notes[idx] = action === "withdraw" ? { ...next, status: "withdrawn" } : { ...next, status: "rejected", key: note.key }
       } else if (action === "replace") {
         const replacement = notes.find(n => n.id === successor?.id && n.version === successor.version)
@@ -272,7 +274,7 @@ export function lessonStore({ root, actor, claim, policy, canCapture, canPrompt,
             successorVersion: existing.version, approvedClaim: claim, expires: Math.min(note.expires, existing.expires) }
           // Keep only the identity needed for renewal, never the duplicate text.
           if (Object.hasOwn(note, "outcomeId")) {
-            Object.assign(notes[idx], { key: note.key, actor: note.actor })
+            Object.assign(notes[idx], { key: note.key, actor: note.actor, proofId: note.outcomeId })
           }
           return token(existing)
         }
@@ -373,6 +375,22 @@ export function lessonStore({ root, actor, claim, policy, canCapture, canPrompt,
     }, "purge")
   }
   const withLessonPrompt = lessonPrompts({ root, actor, claim, policy, canPrompt, canCapture, location, write, text })
-  const reconcileLessons = lessonReconciliation({ root, actor, claim, policy, canReport, historyVersion, scanChanges, write, text })
-  return { reconcileLessons, propose, nominateVerified, change, lookup, expand, dispatch, withdraw, purge, withLessonPrompt }
+  async function snapshot(guard, project) {
+    const loc = await location()
+    guard()
+    return withFileLock(loc.file + ".lock", async () => {
+      guard()
+      const state = await read(loc)
+      guard()
+      const report = project(state)
+      // A host callback or external replacement may invalidate the snapshot.
+      guard()
+      requireValid(JSON.stringify(await read(loc)) === JSON.stringify(state))
+      guard()
+      return report
+    }, { timeoutMs: 500 })
+  }
+  const { reconcileLessons, reportLessons } = lessonReconciliation({ root, actor, claim, policy, canReport,
+    historyVersion, scanChanges, write, text, snapshot, recheck, localReceipt })
+  return { reportLessons, reconcileLessons, propose, nominateVerified, change, lookup, expand, dispatch, withdraw, purge, withLessonPrompt }
 }
