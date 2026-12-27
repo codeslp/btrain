@@ -405,6 +405,7 @@ const VALID_OVERRIDE_ACTIONS = new Set(["needs-review", "push", "force-release",
 const RESERVED_LANE_METADATA_KEYS = new Set(["enabled", "per_agent", "ids"])
 const ACTIVE_LANE_STATUSES = new Set([
   "in-progress",
+  "fix-confirmation",
   "needs-review",
   "ready-for-pr",
   "pr-review",
@@ -415,6 +416,7 @@ const ACTIVE_LANE_STATUSES = new Set([
 const VALID_HANDOFF_STATUSES = new Set([
   "idle",
   "in-progress",
+  "fix-confirmation",
   "needs-review",
   "ready-for-pr",
   "pr-review",
