@@ -1,8 +1,11 @@
 import { describe, it, before, after } from "node:test"
 import assert from "node:assert/strict"
+import { execFile } from "node:child_process"
 import fs from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
+import { fileURLToPath } from "node:url"
+import { promisify } from "node:util"
 import {
   HARNESS_TRACE_FAILURE_CATEGORIES,
   HARNESS_TRACE_OUTCOMES,
@@ -22,6 +25,23 @@ import {
   recordTraceEvent,
   writeTraceArtifact,
 } from "../src/brain_train/harness/trace-bundle.mjs"
+
+const exec = promisify(execFile)
+const CLI_PATH = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../src/brain_train/cli.mjs")
+
+// The session that runs the tests may itself be lane-locked, which would stop
+// `btrain harness` before it ever reads a bundle. These runs are unscoped.
+function unscopedEnv() {
+  const env = { ...process.env }
+  for (const key of ["BTRAIN_AGENT", "BRAIN_TRAIN_AGENT", "BTRAIN_LANE", "BTRAIN_LANE_LOCKED", "BTRAIN_REPO", "BTRAIN_LOOP_ACTIVE"]) {
+    delete env[key]
+  }
+  return env
+}
+
+function runCli(args) {
+  return exec("node", [CLI_PATH, ...args], { env: unscopedEnv() })
+}
 
 async function makeTmpRepo() {
   return fs.mkdtemp(path.join(os.tmpdir(), "btrain-trace-test-"))
@@ -720,6 +740,74 @@ describe("damaged summary.json on read and finalize", () => {
       /already exists/,
     )
     assert.equal(await fs.readFile(summaryPath, "utf8"), DAMAGED_BODY, "the damaged file is untouched")
+  })
+})
+
+// The list entry for a damaged bundle has to survive the readers that consume
+// it, so these drive the real `btrain harness trace` commands end to end.
+describe("btrain harness trace with a damaged bundle", () => {
+  let repoRoot = ""
+  let healthy = null
+  const damagedRunId = "run_20260419T180000Z_cli001"
+  const DAMAGED_MARKER = "do-not-print-this-content"
+  let summaryPath = ""
+
+  before(async () => {
+    repoRoot = await makeTmpRepo()
+    healthy = await createTraceBundle({
+      repoRoot,
+      scenarioId: "healthy-cli",
+      profileId: "default",
+      startedAt: "2026-04-19T17:00:00Z",
+    })
+    await finalizeTraceBundle(healthy.bundleDir, {
+      repoRoot,
+      outcome: "pass",
+      summary: "healthy cli run",
+      endedAt: "2026-04-19T17:05:00Z",
+    })
+    const bundleDir = getTraceBundleDir(repoRoot, damagedRunId)
+    await fs.mkdir(bundleDir, { recursive: true })
+    summaryPath = path.join(bundleDir, "summary.json")
+    await fs.writeFile(summaryPath, `{"runId": "${DAMAGED_MARKER}", "outcome"`, "utf8")
+  })
+  after(async () => {
+    await rmDir(repoRoot)
+  })
+
+  it("lists every run, with the damaged one marked as an error", async () => {
+    const { stdout } = await runCli(["harness", "trace", "list", "--repo", repoRoot])
+    assert.match(stdout, /total runs: 2/)
+    assert.ok(stdout.includes(healthy.runId), "the healthy run is still listed")
+    assert.ok(stdout.includes("healthy cli run"))
+    assert.match(
+      stdout,
+      new RegExp(`${damagedRunId} \\[error, artifact-missing\\]`),
+      "the damaged run is listed once, as an error",
+    )
+    assert.match(stdout, /Damaged summary\.json/)
+    assert.ok(!stdout.includes(DAMAGED_MARKER), "the damaged file's contents are never printed")
+  })
+
+  it("explains how to correct the damaged run when it is opened by id", async () => {
+    const failure = await runCli(["harness", "trace", "show", "--run-id", damagedRunId, "--repo", repoRoot])
+      .then(() => null, (err) => err)
+    assert.ok(failure, "opening a damaged run must fail")
+    assert.notEqual(failure.code, 0)
+    const output = `${failure.stdout || ""}${failure.stderr || ""}`
+    assert.ok(output.includes(summaryPath), "the message names the damaged path")
+    assert.match(output, /Fix:/, "the message offers a way to correct it")
+    assert.ok(
+      !/JSON\.parse|Unexpected (token|end of JSON)/.test(output),
+      "a parser message never reaches the terminal",
+    )
+    assert.ok(!output.includes(DAMAGED_MARKER), "the damaged file's contents are never printed")
+  })
+
+  it("still shows a healthy run beside the damaged one", async () => {
+    const { stdout } = await runCli(["harness", "trace", "show", "--run-id", healthy.runId, "--repo", repoRoot])
+    assert.ok(stdout.includes(healthy.runId))
+    assert.match(stdout, /pass/)
   })
 })
 
