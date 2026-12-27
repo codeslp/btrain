@@ -428,6 +428,21 @@ describe("dashboard active agents", () => {
     assert.deepEqual(agents, ["claude", "codex"], "only the [agents] table names an active agent")
   })
 
+  it("treats an array-of-tables header as the end of the agents table", async (t) => {
+    assert.deepEqual(await activeAgentsOf(t, '[agents]\n[[tools]]\nactive = ["ghost"]\n'), [],
+      "[[tools]] ends the [agents] table")
+    assert.deepEqual(await activeAgentsOf(t, '[agents]\n[[agents]]\nactive = ["ghost"]\n'), [],
+      "[[agents]] is an array of tables, not the [agents] table")
+    assert.deepEqual(await activeAgentsOf(t, [
+      "[[tools]]",
+      'active = ["ghost"]',
+      "",
+      "[agents]",
+      'active = ["codex"]',
+      "",
+    ].join("\n")), ["codex"], "the [agents] table after an array of tables is still read")
+  })
+
   it("reads the agents of this repository's own project.toml", async (t) => {
     const own = await fs.readFile(path.resolve(".btrain/project.toml"), "utf8")
     const agents = await activeAgentsOf(t, own)

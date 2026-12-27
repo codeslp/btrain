@@ -103,16 +103,27 @@ function stripTomlComments(text) {
   return out;
 }
 
+// A table header, either a plain `[table]` or an array of tables `[[table]]`.
+// Both end the table before them.
+function tomlTableHeader(line) {
+  const arrayHeader = /^\s*\[\[([^[\]]+)\]\]\s*$/.exec(line);
+  if (arrayHeader) {
+    return { name: arrayHeader[1].trim(), isArrayOfTables: true };
+  }
+  const header = /^\s*\[([^[\]]+)\]\s*$/.exec(line);
+  return header ? { name: header[1].trim(), isArrayOfTables: false } : null;
+}
+
 // The lines that belong to one table, so an `active` key of another table —
-// `[tools]` before it, or the subtable `[agents.runners]` after it — is never
-// read as this table's own.
+// `[tools]` before it, the subtable `[agents.runners]` after it, or an entry of
+// an array of tables such as `[[tools]]` — is never read as this table's own.
 function tomlTableLines(content, table) {
   const lines = [];
   let inside = false;
   for (const line of stripTomlComments(content).split('\n')) {
-    const header = /^\s*\[([^[\]]+)\]\s*$/.exec(line);
+    const header = tomlTableHeader(line);
     if (header) {
-      inside = header[1].trim() === table;
+      inside = !header.isArrayOfTables && header.name === table;
     } else if (inside) {
       lines.push(line);
     }
