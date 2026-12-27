@@ -35,8 +35,17 @@ const holds = id => opens(id) + `
   const block = new Int32Array(new SharedArrayBuffer(4))
   storage.save(record, { get aborted() { Atomics.wait(block, 0, 0); return false } })
 `
-const writes = id => opens(id) + `
-  record.spend.searches = Number(process.argv[2])
+// A contender reports the lock it found, waits for the release and only then publishes.
+const contends = id => `
+  import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs"
+` + opens(id) + `
+  const [,, searches, ready, go, lock] = process.argv
+  writeFileSync(ready, JSON.stringify({ text: readFileSync(lock, "utf8"),
+    age: Date.now() - statSync(lock).mtimeMs }))
+  // A spin, not a sleep: both contenders must wake within microseconds of each other.
+  const deadline = Date.now() + 30000
+  while (!existsSync(go) && Date.now() < deadline) { /* wait for the release */ }
+  record.spend.searches = Number(searches)
   storage.save(record)
 `
 const child = (f, script, ...args) =>
@@ -109,17 +118,31 @@ test("an old lock is taken over, a running or linked one is not", t => {
 })
 
 test("two contenders for one abandoned lock publish a single revision", async t => {
-  const { f, id, lock, file } = privately(t)
+  const { f, home, id, lock, file } = privately(t)
   writeFileSync(lock, "", { mode: 0o600 })
   utimesSync(lock, stale(), stale())
-  const contenders = ["7", "9"].map(searches => child(f, writes(id), searches))
-  t.after(() => { for (const one of contenders) one.kill("SIGKILL") })
-  const results = await Promise.all(contenders.map(exited))
+  const go = join(f.base, "release")
+  const contenders = ["7", "9"].map(searches => ({ searches, ready: join(f.base, "ready." + searches) }))
+  for (const one of contenders) one.run = child(f, contends(id), one.searches, one.ready, go, lock)
+  t.after(() => { for (const one of contenders) one.run.kill("SIGKILL") })
+  const stopped = contenders.map(one => exited(one.run))
+  // Neither may publish before both hold revision 1 and have seen the one abandoned lock.
+  await until(() => contenders.every(one => existsSync(one.ready)))
+  for (const one of contenders) {
+    const seen = JSON.parse(readFileSync(one.ready, "utf8"))
+    assert.equal(seen.text, "")
+    assert.ok(seen.age > 10 * 60 * 1000)
+  }
+  writeFileSync(go, "")
+  const results = await Promise.all(stopped)
   assert.equal(results.filter(result => result.code === 0).length, 1)
   assert.match(results.find(result => result.code !== 0).stderr, /busy|Revision changed/)
   const { record } = JSON.parse(readFileSync(file, "utf8"))
   assert.equal(record.revision, 2)
   assert.ok([7, 9].includes(record.spend.searches))
+  // The loser leaves the lock it moved aside exactly where it found it.
+  assert.equal(existsSync(lock), false)
+  assert.deepEqual(leftovers(home, id), [])
 })
 
 test("forget clears this investigation's leftovers, keeps other records and repeats safely", t => {
