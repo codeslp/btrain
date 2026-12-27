@@ -10,15 +10,24 @@
 // CHANGES_REQUESTED pre-push gate are deliberate phase-2 follow-ups.
 
 import { execFile } from "node:child_process"
+import { randomUUID } from "node:crypto"
 import { promisify } from "node:util"
 import path from "node:path"
 import { resolveStateRoot } from "../worktree.mjs"
 import fs from "node:fs/promises"
 import { appendSourceSnapshots, createSourceSnapshot } from "../jev/evidence.mjs"
+// No cycle: only pr-flow.mjs and cli.mjs import this module, and core.mjs
+// imports neither (nothing in src imports cli.mjs; only cli.mjs imports
+// pr-flow.mjs), so core.mjs finishes evaluating before this module needs it.
+import { withFileLock } from "../core.mjs"
 
 const execFileAsync = promisify(execFile)
 
 const GH_MAX_BUFFER = 16 * 1024 * 1024
+
+// Long enough for a crowd of lanes acknowledging together, short enough that a
+// genuinely wedged holder is reported rather than waited on for ever.
+const CURSOR_LOCK_TIMEOUT_MS = 30_000
 
 // ---- path helpers ----
 
@@ -43,21 +52,82 @@ export function getCursorKey(laneId, prNumber) {
 
 export async function readCursors(repoRoot) {
   const p = getPrCommentsCursorsPath(repoRoot)
+  let raw
   try {
-    const raw = await fs.readFile(p, "utf8")
-    return JSON.parse(raw)
+    raw = await fs.readFile(p, "utf8")
   } catch (err) {
     if (err.code === "ENOENT") return {}
     throw err
   }
+  const parsed = parseCursorsDocument(raw)
+  if (parsed) return parsed
+  await quarantineCursors(p)
+  return {}
+}
+
+function parseCursorsDocument(raw) {
+  try {
+    const value = JSON.parse(raw)
+    if (value && typeof value === "object" && !Array.isArray(value)) return value
+  } catch {
+    // The caller knows the path and does the reporting.
+  }
+  return null
+}
+
+// A cursors file that does not parse still is the only record of how far each
+// lane had read, so it is moved aside and kept, never deleted. Throwing instead
+// would stop every lane; deleting it would replay every comment as unread.
+async function quarantineCursors(cursorsPath) {
+  const stamp = new Date().toISOString().replace(/[:.]/g, "-")
+  const kept = `${cursorsPath}.damaged-${stamp}-${process.pid}`
+  try {
+    await fs.rename(cursorsPath, kept)
+  } catch (err) {
+    // Another process moved the same damaged file aside first.
+    if (err.code === "ENOENT") return
+    console.error(
+      `btrain: ${path.basename(cursorsPath)} did not parse and could not be moved aside: ${err.message}`,
+    )
+    return
+  }
+  console.error(
+    `btrain: ${path.basename(cursorsPath)} did not parse; it was kept as ${path.basename(kept)} `
+    + "and every lane starts again from no cursor.",
+  )
 }
 
 export async function writeCursors(repoRoot, cursors) {
   const p = getPrCommentsCursorsPath(repoRoot)
   await fs.mkdir(path.dirname(p), { recursive: true })
-  const tmp = `${p}.tmp`
-  await fs.writeFile(tmp, `${JSON.stringify(cursors, null, 2)}\n`, "utf8")
-  await fs.rename(tmp, p)
+  // One shared `.tmp` name lets two processes write over each other's bytes and
+  // rename a file the other already moved. A name of this write's own, in the
+  // same directory, keeps the rename atomic.
+  const tmp = `${p}.${process.pid}-${randomUUID()}.tmp`
+  try {
+    await fs.writeFile(tmp, `${JSON.stringify(cursors, null, 2)}\n`, "utf8")
+    await fs.rename(tmp, p)
+  } catch (err) {
+    await fs.rm(tmp, { force: true })
+    throw err
+  }
+}
+
+// Reading every lane's cursor, waiting for the network and writing the whole
+// object back drops the cursor of every lane that acknowledged in between. The
+// write re-reads the file under a short exclusive lock and changes only this
+// lane and pull request. A cursor only ever moves forward.
+export async function advanceStoredCursor(repoRoot, laneId, prNumber, comments) {
+  const cursorsPath = getPrCommentsCursorsPath(repoRoot)
+  await fs.mkdir(path.dirname(cursorsPath), { recursive: true })
+  return withFileLock(`${cursorsPath}.lock`, async () => {
+    const cursors = await readCursors(repoRoot)
+    const key = getCursorKey(laneId, prNumber)
+    const advanced = advanceCursor(cursors[key] || {}, comments || [])
+    cursors[key] = advanced
+    await writeCursors(repoRoot, cursors)
+    return advanced
+  }, { timeoutMs: CURSOR_LOCK_TIMEOUT_MS })
 }
 
 // ---- JSONL log I/O ----
@@ -74,23 +144,80 @@ export async function appendComments(repoRoot, laneId, prNumber, comments) {
   const logPath = getPrCommentsLogPath(repoRoot, laneId, prNumber)
   await fs.mkdir(path.dirname(logPath), { recursive: true })
   const lines = fresh.map((c) => JSON.stringify(c)).join("\n")
-  await fs.appendFile(logPath, `${lines}\n`, "utf8")
+  // A log whose last write was cut off has no final line break. Appending
+  // straight after the last byte would join the new record to the damaged one
+  // and lose both, so the new record starts on a line of its own.
+  const separator = (await endsWithNewline(logPath)) ? "" : "\n"
+  await fs.appendFile(logPath, `${separator}${lines}\n`, "utf8")
   return fresh
+}
+
+async function endsWithNewline(filePath) {
+  let handle
+  try {
+    handle = await fs.open(filePath, "r")
+    const { size } = await handle.stat()
+    if (size === 0) return true
+    const tail = Buffer.alloc(1)
+    await handle.read(tail, 0, 1, size - 1)
+    return tail[0] === 0x0a
+  } catch (err) {
+    if (err.code === "ENOENT") return true
+    throw err
+  } finally {
+    await handle?.close()
+  }
+}
+
+// A record this log can be used for: a JSON object carrying the (surface, id)
+// pair every reader keys on. Half a line, or a line an unrelated writer left
+// behind, is neither a comment nor a reason to hide the rest of the log.
+function isCommentRecord(value) {
+  return !!value
+    && typeof value === "object"
+    && !Array.isArray(value)
+    && typeof value.surface === "string"
+    && value.surface !== ""
+    && value.id !== undefined
+    && value.id !== null
 }
 
 export async function readComments(repoRoot, laneId, prNumber) {
   const logPath = getPrCommentsLogPath(repoRoot, laneId, prNumber)
+  let raw
   try {
-    const raw = await fs.readFile(logPath, "utf8")
-    return raw
-      .split("\n")
-      .map((line) => line.trim())
-      .filter(Boolean)
-      .map((line) => JSON.parse(line))
+    raw = await fs.readFile(logPath, "utf8")
   } catch (err) {
     if (err.code === "ENOENT") return []
     throw err
   }
+  const records = []
+  let skipped = 0
+  for (const line of raw.split("\n")) {
+    const text = line.trim()
+    if (!text) continue
+    let parsed
+    try {
+      parsed = JSON.parse(text)
+    } catch {
+      skipped++
+      continue
+    }
+    if (!isCommentRecord(parsed)) {
+      skipped++
+      continue
+    }
+    records.push(parsed)
+  }
+  if (skipped > 0) {
+    // One line per read, carrying counts only: a damaged line can hold half a
+    // comment body, and this log is read on every poll.
+    console.error(
+      `btrain: ${path.basename(logPath)}: skipped ${skipped} unreadable log line(s); `
+      + `kept ${records.length} complete comment(s).`,
+    )
+  }
+  return records
 }
 
 // ---- gh shellouts ----
@@ -436,8 +563,7 @@ export async function pullPrComments(repoRoot, options) {
   const captureHead = await fetchCaptureHead({ ...identity, prNumber, cwd: repoRoot })
 
   const cursors = await readCursors(repoRoot)
-  const cursorKey = getCursorKey(laneId, prNumber)
-  const surfaceCursors = cursors[cursorKey] || {}
+  const surfaceCursors = cursors[getCursorKey(laneId, prNumber)] || {}
 
   const appended = await persistCapturedComments(repoRoot, {
     identity, laneId, prNumber, comments: shaped, captureHead,
@@ -448,8 +574,9 @@ export async function pullPrComments(repoRoot, options) {
   const { unread, changesRequested } = countUnread(shaped, surfaceCursors)
 
   if (acknowledge) {
-    cursors[cursorKey] = advanceCursor(surfaceCursors, shaped)
-    await writeCursors(repoRoot, cursors)
+    // Not `cursors`, which was read before the network call: a lane that
+    // acknowledged meanwhile would lose its own cursor to this stale copy.
+    await advanceStoredCursor(repoRoot, laneId, prNumber, shaped)
   }
 
   console.log(

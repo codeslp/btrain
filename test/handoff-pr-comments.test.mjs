@@ -3,23 +3,53 @@ import assert from "node:assert/strict"
 import path from "node:path"
 import os from "node:os"
 import fs from "node:fs/promises"
+import { execFile } from "node:child_process"
+import { createHash } from "node:crypto"
+import { promisify } from "node:util"
 import {
   parseConcatenatedJsonArrays,
   shapeComments,
   filterDeltas,
   advanceCursor,
+  advanceStoredCursor,
   countUnread,
   formatComment,
   readCursors,
   writeCursors,
   appendComments,
   readComments,
+  getPrCommentsDir,
   getPrCommentsLogPath,
   getPrCommentsCursorsPath,
   getCursorKey,
   persistCapturedComments,
 } from "../src/brain_train/handoff/pr-comments.mjs"
 import { readEvidence } from "../src/brain_train/jev/evidence.mjs"
+
+const exec = promisify(execFile)
+const commentsModule = new URL("../src/brain_train/handoff/pr-comments.mjs", import.meta.url).href
+const posix = { skip: process.platform === "win32" }
+
+// A throwaway checkout: `.git` as a directory makes it a primary worktree, so
+// state paths resolve to the directory itself in this process and in children.
+async function makeTempRepo(prefix) {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), prefix))
+  await fs.mkdir(path.join(root, ".git"))
+  return root
+}
+
+// Reports about damaged state go to console.error. Tests read them back to
+// check both the count and that no comment text travelled with it.
+async function captureErrors(fn) {
+  const lines = []
+  const original = console.error
+  console.error = (...args) => lines.push(args.map(String).join(" "))
+  try {
+    return { result: await fn(), lines }
+  } finally {
+    console.error = original
+  }
+}
 
 describe("parseConcatenatedJsonArrays", () => {
   it("returns [] on empty input", () => {
@@ -621,5 +651,343 @@ describe("comment log append + read round-trip", () => {
     const exists = await fs.access(expectedPath).then(() => true).catch(() => false)
     assert.equal(exists, true)
     assert.match(expectedPath, /lane-z-99\.jsonl$/)
+  })
+})
+
+// A log line can be cut in half: the writer was killed, the disk filled up, or
+// an editor saved a partial file. One such line used to make every later
+// pull-pr and `btrain pr poll` of that pull request fail, which hid every
+// comment in the log. Every complete record has to survive it.
+describe("readComments on a damaged log", () => {
+  const secret = "do-not-leak-this-body"
+  const record = (id, body = "ok") => ({
+    surface: "issue", id, author: "a", body, url: "u", at: `2026-05-0${id}T00:00:00Z`,
+  })
+
+  async function writeRawLog(root, raw) {
+    const logPath = getPrCommentsLogPath(root, "a", "1")
+    await fs.mkdir(path.dirname(logPath), { recursive: true })
+    await fs.writeFile(logPath, raw, "utf8")
+    return logPath
+  }
+
+  async function withRepo(fn) {
+    const root = await makeTempRepo("btrain-pr-log-damaged-")
+    try {
+      return await fn(root)
+    } finally {
+      await fs.rm(root, { recursive: true, force: true })
+    }
+  }
+
+  it("keeps every complete record when the last line was cut off", async () => {
+    await withRepo(async (root) => {
+      await writeRawLog(root, [
+        JSON.stringify(record(1)),
+        JSON.stringify(record(2)),
+        `{"surface":"issue","id":3,"body":"${secret}`,
+      ].join("\n"))
+      const { result, lines } = await captureErrors(() => readComments(root, "a", "1"))
+      assert.deepEqual(result.map((row) => row.id), [1, 2])
+      assert.equal(lines.length, 1, `expected one report, got ${JSON.stringify(lines)}`)
+      assert.match(lines[0], /\b1\b/)
+      assert.ok(!lines[0].includes(secret), `report must not quote comment text: ${lines[0]}`)
+    })
+  })
+
+  it("skips lines that are not a JSON object with a surface and an id", async () => {
+    await withRepo(async (root) => {
+      await writeRawLog(root, [
+        '"just a string"',
+        "42",
+        "[1,2]",
+        "null",
+        '{"surface":"issue"}',
+        '{"id":7}',
+        JSON.stringify(record(4)),
+      ].join("\n"))
+      const { result, lines } = await captureErrors(() => readComments(root, "a", "1"))
+      assert.deepEqual(result.map((row) => row.id), [4])
+      assert.equal(lines.length, 1)
+      assert.match(lines[0], /\b6\b/)
+    })
+  })
+
+  it("reports the skipped lines once, not once per line", async () => {
+    await withRepo(async (root) => {
+      await writeRawLog(root, ["{broken", "{also broken", JSON.stringify(record(5)), "{"].join("\n"))
+      const { result, lines } = await captureErrors(() => readComments(root, "a", "1"))
+      assert.deepEqual(result.map((row) => row.id), [5])
+      assert.equal(lines.length, 1)
+      assert.match(lines[0], /\b3\b/)
+    })
+  })
+
+  it("reports nothing when every line is a complete record", async () => {
+    await withRepo(async (root) => {
+      await writeRawLog(root, `${[record(1), record(2)].map((r) => JSON.stringify(r)).join("\n")}\n`)
+      const { result, lines } = await captureErrors(() => readComments(root, "a", "1"))
+      assert.deepEqual(result.map((row) => row.id), [1, 2])
+      assert.deepEqual(lines, [])
+    })
+  })
+})
+
+// Appending straight after the last byte joins the new record to a half-written
+// one, losing both. A log that does not end in a line break gets one first.
+describe("appendComments after a log that does not end in a line break", () => {
+  const record = (id, body = "ok") => ({
+    surface: "issue", id, author: "a", body, url: "u", at: `2026-05-0${id}T00:00:00Z`,
+  })
+
+  async function withRepo(fn) {
+    const root = await makeTempRepo("btrain-pr-log-append-")
+    try {
+      return await fn(root)
+    } finally {
+      await fs.rm(root, { recursive: true, force: true })
+    }
+  }
+
+  it("does not join a new record to a cut-off last line", async () => {
+    await withRepo(async (root) => {
+      const logPath = getPrCommentsLogPath(root, "a", "1")
+      await fs.mkdir(path.dirname(logPath), { recursive: true })
+      await fs.writeFile(logPath, `${JSON.stringify(record(1))}\n{"surface":"issue","id":2,"bo`, "utf8")
+      const { result } = await captureErrors(() => appendComments(root, "a", "1", [record(3)]))
+      assert.deepEqual(result.map((row) => row.id), [3])
+      const { result: back } = await captureErrors(() => readComments(root, "a", "1"))
+      assert.deepEqual(back.map((row) => row.id), [1, 3])
+      const raw = await fs.readFile(logPath, "utf8")
+      assert.ok(raw.includes('{"surface":"issue","id":2,"bo\n'), "the damaged line is kept on its own line")
+    })
+  })
+
+  it("keeps a complete last line that has no trailing line break readable", async () => {
+    await withRepo(async (root) => {
+      const logPath = getPrCommentsLogPath(root, "a", "1")
+      await fs.mkdir(path.dirname(logPath), { recursive: true })
+      await fs.writeFile(logPath, JSON.stringify(record(1)), "utf8")
+      await appendComments(root, "a", "1", [record(2)])
+      const { result, lines } = await captureErrors(() => readComments(root, "a", "1"))
+      assert.deepEqual(result.map((row) => row.id), [1, 2])
+      assert.deepEqual(lines, [], "nothing was damaged, so nothing is reported")
+    })
+  })
+
+  it("adds no blank line to a log that already ends in a line break", async () => {
+    await withRepo(async (root) => {
+      await appendComments(root, "a", "1", [record(1)])
+      await appendComments(root, "a", "1", [record(2)])
+      const raw = await fs.readFile(getPrCommentsLogPath(root, "a", "1"), "utf8")
+      assert.equal(raw.split("\n").filter((line) => line === "").length, 1, "only the final newline")
+    })
+  })
+})
+
+// Two lanes writing cursors at the same moment used to race over one shared
+// `cursors.json.tmp`: one overwrote the other's bytes, or renamed a file the
+// other had already moved away.
+describe("writeCursors temporary file", () => {
+  async function withRepo(fn) {
+    const root = await makeTempRepo("btrain-pr-cursor-tmp-")
+    try {
+      return await fn(root)
+    } finally {
+      await fs.rm(root, { recursive: true, force: true })
+    }
+  }
+
+  it("does not reuse the one shared temporary name", async () => {
+    await withRepo(async (root) => {
+      const cursorsPath = getPrCommentsCursorsPath(root)
+      await fs.mkdir(`${cursorsPath}.tmp`, { recursive: true })
+      await writeCursors(root, { "lane-a-1": { issue: "2026-05-01T00:00:00Z" } })
+      assert.deepEqual(await readCursors(root), { "lane-a-1": { issue: "2026-05-01T00:00:00Z" } })
+    })
+  })
+
+  it("leaves no temporary file behind after parallel writes", async () => {
+    await withRepo(async (root) => {
+      await Promise.all([1, 2, 3, 4, 5, 6].map((n) => writeCursors(root, {
+        [`lane-a-${n}`]: { issue: "2026-05-01T00:00:00Z" },
+      })))
+      const left = (await fs.readdir(getPrCommentsDir(root))).filter((name) => name !== "cursors.json")
+      assert.deepEqual(left, [], `leftover temporary files: ${left.join(", ")}`)
+      assert.equal(Object.keys(await readCursors(root)).length, 1)
+    })
+  })
+
+  it("removes its temporary file when the rename fails", async () => {
+    await withRepo(async (root) => {
+      const cursorsPath = getPrCommentsCursorsPath(root)
+      // A non-empty directory where the file belongs: rename cannot replace it.
+      await fs.mkdir(cursorsPath, { recursive: true })
+      await fs.writeFile(path.join(cursorsPath, "blocker"), "x", "utf8")
+      await assert.rejects(writeCursors(root, { "lane-a-1": {} }))
+      const left = (await fs.readdir(getPrCommentsDir(root))).filter((name) => name !== "cursors.json")
+      assert.deepEqual(left, [], `leftover temporary files: ${left.join(", ")}`)
+    })
+  })
+})
+
+// A cursors file that does not parse must not throw away the read state of
+// every lane, and must not be deleted either: it is the only record of where
+// each lane had got to.
+describe("readCursors on a damaged cursors.json", () => {
+  async function withDamaged(raw, fn) {
+    const root = await makeTempRepo("btrain-pr-cursor-damaged-")
+    try {
+      const cursorsPath = getPrCommentsCursorsPath(root)
+      await fs.mkdir(path.dirname(cursorsPath), { recursive: true })
+      await fs.writeFile(cursorsPath, raw, "utf8")
+      return await fn(root, cursorsPath)
+    } finally {
+      await fs.rm(root, { recursive: true, force: true })
+    }
+  }
+
+  it("counts as no cursors and reports once", async () => {
+    await withDamaged('{"lane-a-1": {"issue": "2026-05-0', async (root) => {
+      const { result, lines } = await captureErrors(() => readCursors(root))
+      assert.deepEqual(result, {})
+      assert.equal(lines.length, 1, `expected one report, got ${JSON.stringify(lines)}`)
+      assert.match(lines[0], /cursors\.json/)
+    })
+  })
+
+  it("renames the damaged file beside itself and keeps its bytes", async () => {
+    const raw = '{"lane-a-1": {"issue": "2026-05-0'
+    await withDamaged(raw, async (root, cursorsPath) => {
+      await captureErrors(() => readCursors(root))
+      await assert.rejects(fs.stat(cursorsPath), { code: "ENOENT" })
+      const kept = (await fs.readdir(getPrCommentsDir(root))).filter((name) => name !== "cursors.json")
+      assert.equal(kept.length, 1, `expected one quarantined file, got ${kept.join(", ")}`)
+      assert.match(kept[0], /^cursors\.json\./)
+      assert.equal(await fs.readFile(path.join(getPrCommentsDir(root), kept[0]), "utf8"), raw)
+    })
+  })
+
+  it("treats JSON that is not an object as damaged", async () => {
+    await withDamaged('["lane-a-1"]', async (root) => {
+      const { result, lines } = await captureErrors(() => readCursors(root))
+      assert.deepEqual(result, {})
+      assert.equal(lines.length, 1)
+    })
+  })
+
+  it("lets the next write start a fresh cursors file", async () => {
+    await withDamaged("not json at all", async (root) => {
+      await captureErrors(() => readCursors(root))
+      await writeCursors(root, { "lane-b-2": { issue: "2026-05-02T00:00:00Z" } })
+      assert.deepEqual(await readCursors(root), { "lane-b-2": { issue: "2026-05-02T00:00:00Z" } })
+    })
+  })
+})
+
+// Read-everything / wait for the network / write-everything-back loses the
+// cursor of every lane that acknowledged in between. The locked helper re-reads
+// the file and touches only its own key.
+describe("advanceStoredCursor", () => {
+  const comment = (at, surface = "issue") => ({ surface, at })
+
+  async function withRepo(fn) {
+    const root = await makeTempRepo("btrain-pr-cursor-update-")
+    try {
+      return await fn(root)
+    } finally {
+      await fs.rm(root, { recursive: true, force: true })
+    }
+  }
+
+  it("creates the cursors file when there is none", async () => {
+    await withRepo(async (root) => {
+      const out = await advanceStoredCursor(root, "a", "7", [comment("2026-05-01T00:00:00Z")])
+      assert.deepEqual(out, { issue: "2026-05-01T00:00:00Z" })
+      assert.deepEqual(await readCursors(root), { "lane-a-7": { issue: "2026-05-01T00:00:00Z" } })
+    })
+  })
+
+  it("changes only the key of this lane and pull request", async () => {
+    await withRepo(async (root) => {
+      await writeCursors(root, {
+        "lane-a-7": { issue: "2026-04-01T00:00:00Z" },
+        "lane-b-7": { issue: "2026-04-02T00:00:00Z" },
+        "lane-a-8": { review: "2026-04-03T00:00:00Z" },
+      })
+      await advanceStoredCursor(root, "a", "7", [comment("2026-05-01T00:00:00Z")])
+      assert.deepEqual(await readCursors(root), {
+        "lane-a-7": { issue: "2026-05-01T00:00:00Z" },
+        "lane-b-7": { issue: "2026-04-02T00:00:00Z" },
+        "lane-a-8": { review: "2026-04-03T00:00:00Z" },
+      })
+    })
+  })
+
+  it("never moves a cursor back", async () => {
+    await withRepo(async (root) => {
+      await writeCursors(root, { "lane-a-7": { issue: "2026-05-05T00:00:00Z", review: "2026-05-06T00:00:00Z" } })
+      const out = await advanceStoredCursor(root, "a", "7", [comment("2026-05-01T00:00:00Z")])
+      assert.deepEqual(out, { issue: "2026-05-05T00:00:00Z", review: "2026-05-06T00:00:00Z" })
+    })
+  })
+
+  it("re-reads the file under the lock instead of trusting a stale copy", async () => {
+    await withRepo(async (root) => {
+      // What a lane that read before the network call would hold.
+      await writeCursors(root, { "lane-a-7": { issue: "2026-04-01T00:00:00Z" } })
+      const stale = await readCursors(root)
+      await writeCursors(root, { ...stale, "lane-z-9": { issue: "2026-04-09T00:00:00Z" } })
+      await advanceStoredCursor(root, "a", "7", [comment("2026-05-01T00:00:00Z")])
+      const after = await readCursors(root)
+      assert.equal(after["lane-z-9"].issue, "2026-04-09T00:00:00Z")
+      assert.equal(after["lane-a-7"].issue, "2026-05-01T00:00:00Z")
+    })
+  })
+
+  it("starts from no cursors when the file on disk is damaged", async () => {
+    await withRepo(async (root) => {
+      const cursorsPath = getPrCommentsCursorsPath(root)
+      await fs.mkdir(path.dirname(cursorsPath), { recursive: true })
+      await fs.writeFile(cursorsPath, "{not json", "utf8")
+      const { result } = await captureErrors(() => advanceStoredCursor(root, "a", "7", [comment("2026-05-01T00:00:00Z")]))
+      assert.deepEqual(result, { issue: "2026-05-01T00:00:00Z" })
+      const { result: back } = await captureErrors(() => readCursors(root))
+      assert.deepEqual(back, { "lane-a-7": { issue: "2026-05-01T00:00:00Z" } })
+    })
+  })
+
+  it("does not wait for ever on a lock left by a stopped process", posix, async () => {
+    await withRepo(async (root) => {
+      const lock = `${getPrCommentsCursorsPath(root)}.lock`
+      await fs.mkdir(lock, { recursive: true })
+      const host = createHash("sha256").update(os.hostname()).digest("hex").slice(0, 16)
+      // Above every platform's process-id limit: nothing can still own it.
+      const owner = path.join(lock, `owner-${host}-2147483647-00000000-0000-4000-8000-000000000000`)
+      await fs.writeFile(owner, "", "utf8")
+      const past = new Date(Date.now() - 31_000)
+      await fs.utimes(owner, past, past)
+      const out = await advanceStoredCursor(root, "a", "7", [comment("2026-05-01T00:00:00Z")])
+      assert.deepEqual(out, { issue: "2026-05-01T00:00:00Z" })
+    })
+  })
+
+  it("keeps all eight cursors when eight lanes acknowledge at the same time", async () => {
+    const root = await makeTempRepo("btrain-pr-cursor-lanes-")
+    const lanes = ["a", "b", "c", "d", "e", "f", "g", "h"]
+    try {
+      await Promise.all(lanes.map((lane) => exec(process.execPath, ["--input-type=module", "-e", `
+        const [root, lane] = process.argv.slice(1)
+        const { advanceStoredCursor } = await import(${JSON.stringify(commentsModule)})
+        await advanceStoredCursor(root, lane, "7", [{ surface: "issue", at: "2026-05-01T00:00:00Z" }])
+      `, root, lane])))
+      const cursors = await readCursors(root)
+      assert.deepEqual(Object.keys(cursors).sort(), lanes.map((lane) => `lane-${lane}-7`))
+      for (const lane of lanes) {
+        assert.deepEqual(cursors[`lane-${lane}-7`], { issue: "2026-05-01T00:00:00Z" })
+      }
+    } finally {
+      await fs.rm(root, { recursive: true, force: true })
+    }
   })
 })
