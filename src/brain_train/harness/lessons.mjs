@@ -1,5 +1,6 @@
 // Spec 026 D. Internal API for trusted callers. Actor, claim and current
 // owner policy come from the caller, never from worker-provided note text.
+import { lessonReconciliation } from "./lesson-reconcile.mjs"
 import { independent, nominationRow, outcomeId } from "./lesson-outcomes.mjs"
 import { lessonPrompts, promptGuard } from "./lesson-prompts.mjs"
 import fs from "node:fs/promises"
@@ -21,7 +22,8 @@ function text(value, limit = 256) {
   return value
 }
 
-export function lessonStore({ root, actor, claim, policy, canCapture, canPrompt, canVerify, canPurge, canRecall, workOutcome } = {}) {
+export function lessonStore({ root, actor, claim, policy, canCapture, canPrompt, canVerify, canPurge, canRecall, workOutcome,
+  canReport, historyVersion, scanChanges } = {}) {
   const eventKeyOf = n => digest(JSON.stringify([n.source, n.trigger, n.task, n.observation, n.check, n.recheck]))
   const tickets = new WeakMap()
   const references = new WeakMap()
@@ -371,5 +373,6 @@ export function lessonStore({ root, actor, claim, policy, canCapture, canPrompt,
     }, "purge")
   }
   const withLessonPrompt = lessonPrompts({ root, actor, claim, policy, canPrompt, canCapture, location, write, text })
-  return { propose, nominateVerified, change, lookup, expand, dispatch, withdraw, purge, withLessonPrompt }
+  const reconcileLessons = lessonReconciliation({ root, actor, claim, policy, canReport, historyVersion, scanChanges, write, text })
+  return { reconcileLessons, propose, nominateVerified, change, lookup, expand, dispatch, withdraw, purge, withLessonPrompt }
 }
