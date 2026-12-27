@@ -922,3 +922,134 @@ test("expired prompted nominations renew only as drafts with fresh work and sepa
   assert.ok(await writer.lookup(query))
   assert.equal(await writer.expand(pointer, query), null)
 })
+
+const day = 86_400_000
+async function reportFixture(t) {
+  const f = await fixture(t)
+  const { host, offer, rows } = promptFixture(f)
+  await lessonStore(host).withLessonPrompt(() => 0, { ...offer, render: () => "nothing transferable" })
+  Object.assign(f.policy, { lessonPrompts: false, missedLessonReport: true, reportSources: ["tests"],
+    reportClaims: ["c1"], reportMaintainer: "lee" })
+  const item = { id: "outside", category: "evaluation", ...f.input.source }
+  const calls = []
+  const feed = { history: "a", items: [item], complete: true }
+  const options = { ...host, actor: "lee", canReport: grant => grant.destination === "local",
+    historyVersion: () => feed.history, scanChanges: request => {
+      calls.push(request)
+      return { through: request.to, complete: feed.complete, items: feed.items }
+    } }
+  const reconcile = (now, extra) => lessonStore({ ...options, ...extra }).reconcileLessons("tests", now)
+  return { ...f, feed, calls, item, reconcile, rows }
+}
+
+test("report checkpoint catches up across long gaps and merges verified aliases without touching dismissal", async t => {
+  const { feed, calls, item, reconcile, rows } = await reportFixture(t)
+  feed.items.push({ ...item }, { ...item, id: "internal", claim: "c1", verifiedLink: true })
+  const start = 20 * day
+  const initial = await reconcile(start)
+  assert.equal(initial.from, start - 7 * day)
+  assert.equal(initial.through, start)
+  assert.equal(initial.incomplete, false)
+  assert.equal(initial.distinct, 2)
+  assert.equal((await reconcile(start)).distinct, 2)
+  feed.complete = false
+  const gap = await reconcile(40 * day)
+  assert.equal(gap.incomplete, true)
+  assert.equal(gap.through, start)
+  feed.complete = true
+  feed.items = [{ ...item, claim: "c1", verifiedLink: true }]
+  assert.equal((await reconcile(41 * day)).distinct, 1)
+  assert.equal(calls.at(-1).from, start)
+  const state = await rows()
+  assert.equal(state.prompts[0].response.choice, "dismiss")
+  assert.equal(state.coverage[0].through, 41 * day)
+  assert.equal(state.coverage[0].items.length, 2)
+  assert.equal(state.coverage[0].items[0].claim, "c1")
+})
+
+test("report repairs rewritten history and filters from the original start, never labels unknown work complete", async t => {
+  const { feed, calls, item, reconcile, rows, policy } = await reportFixture(t)
+  await reconcile(20 * day)
+  feed.items = [{ ...item, id: undefined }]
+  const unknown = await reconcile(31 * day)
+  assert.equal(unknown.incomplete, true)
+  assert.equal(unknown.through, 20 * day)
+  assert.equal(unknown.distinct, null)
+  assert.equal((await rows()).coverage[0].items.length, 1)
+  feed.items = [{ ...item, revision: "a".repeat(40) }]
+  feed.history = "rewritten"
+  feed.complete = false
+  const failed = await reconcile(32 * day)
+  assert.equal(failed.reason, "history")
+  assert.equal(failed.through, 13 * day)
+  assert.equal(calls.at(-1).from, 13 * day)
+  feed.complete = true
+  assert.equal((await reconcile(33 * day)).incomplete, false)
+  assert.equal(calls.at(-1).from, 13 * day)
+  assert.equal((await rows()).coverage[0].items[0].revision, "a".repeat(40))
+  policy.reportCategories = ["retrieval"]
+  const filtered = await reconcile(34 * day)
+  assert.equal(calls.at(-1).from, 13 * day)
+  assert.equal(filtered.reason, "filters")
+  assert.equal(filtered.distinct, 0)
+})
+
+test("report requires current local grants before scanning and publishing, and never persists scanner errors", async t => {
+  const { reconcile, policy, calls, rows } = await reportFixture(t)
+  policy.missedLessonReport = false
+  assert.equal(await reconcile(20 * day), null)
+  policy.missedLessonReport = true
+  assert.equal(await reconcile(20 * day, { canReport: () => false }), null)
+  assert.equal(await reconcile(20 * day, { actor: "other" }), null)
+  assert.equal(calls.length, 0)
+  assert.equal(await reconcile(20 * day, { scanChanges: ({ to }) => {
+    policy.missedLessonReport = false
+    return { through: to, items: [], complete: true }
+  } }), null)
+  assert.equal((await rows()).coverage[0].through, 13 * day)
+  policy.missedLessonReport = true
+  const gap = await reconcile(20 * day, { scanChanges: () => { throw Error("private-marker") } })
+  assert.equal(gap.incomplete, true)
+  assert.equal(gap.distinct, null)
+  assert.ok(!JSON.stringify([gap, await rows()]).includes("private-marker"))
+  await reconcile(31 * day)
+  assert.equal(calls.at(-1).from, 13 * day)
+})
+
+test("report refuses stale completions across concurrent scans and purge", async t => {
+  const { reconcile, rows, opts } = await reportFixture(t)
+  for (const purge of [false, true]) {
+    let release, ready
+    const waiting = new Promise(resolve => { ready = resolve })
+    const old = reconcile(25 * day, { scanChanges: async ({ to }) => {
+      ready()
+      await new Promise(resolve => { release = resolve })
+      return { complete: true, through: to, items: [] }
+    } })
+    await waiting
+    if (purge) await lessonStore({ ...opts, canPurge: () => true }).purge()
+    else assert.equal((await reconcile(24 * day)).distinct, 1)
+    release()
+    assert.equal(await old, null)
+    assert.equal((await rows()).coverage?.[0]?.items.length, purge ? undefined : 1)
+  }
+})
+
+test("report never advances through a partial scan, ambiguous attachment or moving history", async t => {
+  const { reconcile, feed, rows, item } = await reportFixture(t)
+  await reconcile(20 * day)
+  for (const invalid of [{ ...item, claim: "c1" }, { ...item, verifiedLink: true, claim: "other" },
+    { ...item, fingerprint: "broken" }, { ...item, category: "" }]) {
+    feed.items = [invalid]
+    assert.equal((await reconcile(21 * day)).incomplete, true)
+  }
+  const result = await reconcile(22 * day, { scanChanges: ({ to }) => {
+    feed.history = "moved"
+    return { through: to, complete: true, items: [] }
+  } })
+  assert.equal(result.incomplete, true)
+  assert.equal(result.through, 13 * day)
+  const state = await rows()
+  assert.equal(state.coverage[0].through, 20 * day)
+  assert.equal(state.coverage[0].items.length, 1)
+})
