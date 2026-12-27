@@ -564,3 +564,219 @@ test("a second npm installation receives the lesson code without the source proj
   await installedStore({ ...target.opts, actor: "beta" }).change(local, "verify")
   assert.equal(await consumer.expand(await consumer.lookup(query), query), "consumer only")
 })
+
+function promptFixture({ root, opts, policy, input }) {
+  Object.assign(policy, { lessonPrompts: true, lessonPaths: ["state.js"] })
+  const host = { ...opts, canPrompt: ({ actor, role, destination, claim }) =>
+    destination === "local" && claim === opts.claim && actor === (role === "writer" ? "alpha" : "beta") }
+  const rows = async () => JSON.parse(await fs.readFile(path.join(root, ".git/btrain-lessons/records.json"), "utf8"))
+  const offer = { hook: "pre-handoff", change: () => input.source }
+  return { host, rows, offer }
+}
+
+test("prompt and report opt-ins are independent and preserve every mandatory result", async t => {
+  for (const lessonPrompts of [false, true]) for (const missedLessonReport of [false, true]) {
+    const f = await fixture(t)
+    const { host, offer, rows } = promptFixture(f)
+    Object.assign(f.policy, { lessonPrompts, missedLessonReport, mode: "record", recall: false })
+    let checks = 0, reads = 0, renders = 0
+    const store = lessonStore(host)
+    for (const code of [1, 0]) {
+      const result = { code }
+      assert.equal(await store.withLessonPrompt(() => { checks++; return result }, {
+        ...offer, change: () => { reads++; return f.input.source },
+        render: question => { renders++; assert.equal(question, "What should another project test after this change?"); return "propose a generic example" },
+      }), result)
+    }
+    assert.equal(checks, 2)
+    assert.equal(renders, Number(lessonPrompts))
+    if (!lessonPrompts) {
+      assert.equal(reads, 0)
+      await assert.rejects(rows(), { code: "ENOENT" })
+    } else {
+      const state = await rows()
+      assert.equal(state.prompts[0].response.choice, "generic")
+      assert.deepEqual(state.notes, [])
+      assert.equal(await store.lookup(f.query), null)
+    }
+  }
+})
+
+test("linked worktrees consume one offer even when its renderer fails", async t => {
+  const f = await fixture(t)
+  const { host, rows, offer } = promptFixture(f)
+  const linked = path.join(f.root, "linked")
+  await f.git("worktree", "add", "-qb", "topic", linked)
+  let renders = 0
+  const run = root => lessonStore({ ...host, root }).withLessonPrompt(() => 7, {
+    ...offer, render() { renders++; throw new Error("private marker") },
+  })
+  assert.deepEqual(await Promise.all([run(f.root), run(linked)]), [7, 7])
+  assert.equal(await run(f.root), 7)
+  assert.equal(renders, 1)
+  const [entry] = (await rows()).prompts
+  assert.equal(entry.response, undefined)
+  assert.equal(JSON.stringify(entry).includes("private marker"), false)
+})
+
+test("unattached, denied and disabled hooks never collect change evidence", async t => {
+  const f = await fixture(t)
+  const { host, rows, offer } = promptFixture(f)
+  const plain = path.join(f.root, "unattached")
+  await fs.mkdir(plain)
+  let reads = 0
+  for (const patch of [
+    { root: null }, { root: plain }, { actor: "" }, { claim: "" }, { canPrompt: undefined },
+    { canPrompt: () => false }, { canCapture: () => false }, { canPrompt: async () => true },
+    ...[{ capture: false }, { mode: "off" }, { destinations: ["hosted"] }, { lessonPrompts: false }]
+      .map(fields => ({ policy: () => ({ ...f.policy, ...fields }) })),
+  ]) {
+    const store = lessonStore({ ...host, ...patch })
+    await store.withLessonPrompt(() => true, { ...offer, change: () => { reads++; return f.input.source }, render: () => {} })
+  }
+  assert.equal(reads, 0)
+  await assert.rejects(rows(), { code: "ENOENT" })
+})
+
+test("eligibility, skipped offers, manual decisions and reviewer flags stay separate", async t => {
+  const f = await fixture(t)
+  const { host, rows, offer } = promptFixture(f)
+  const writer = lessonStore(host)
+  const reviewer = lessonStore({ ...host, actor: "beta" })
+  let renders = 0
+  const skip = { ...offer, render: () => { renders++ } }
+  f.policy.lessonPaths = ["parser/"]
+  await writer.withLessonPrompt(() => 0, skip)
+  await assert.rejects(rows(), { code: "ENOENT" })
+  f.policy.lessonCategories = ["evaluation"]
+  const change = () => ({ ...f.input.source, category: "evaluation" })
+  await reviewer.withLessonPrompt(() => 0, { ...skip, change })
+  assert.equal(renders, 0)
+  await writer.withLessonPrompt(() => 0, { ...skip, change })
+  assert.equal(renders, 1)
+  assert.equal((await rows()).prompts[0].response, undefined)
+  const flag = { hook: "reflect", change, flag: true }
+  await writer.withLessonPrompt(() => 0, flag)
+  assert.equal((await rows()).prompts[0].flag, undefined)
+  await reviewer.withLessonPrompt(() => 0, flag)
+  await reviewer.withLessonPrompt(() => 0, flag)
+  await writer.withLessonPrompt(() => 0, { ...offer, change, response: "dismiss" })
+  await writer.withLessonPrompt(() => 0, { ...offer, change, response: "generic" })
+  const state = await rows()
+  assert.equal(state.prompts.length, 1)
+  assert.equal(state.prompts[0].response.choice, "dismiss")
+  assert.equal(state.prompts[0].flag.actor, "beta")
+  assert.deepEqual(state.notes, [])
+})
+
+test("a changed revision keeps its reservation and a reused lane receives another", async t => {
+  const f = await fixture(t)
+  const { host, rows, offer } = promptFixture(f)
+  let renders = 0
+  const run = options => lessonStore(options).withLessonPrompt(() => 0, {
+    ...offer, render: () => { renders++; return "local only" },
+  })
+  await run(host)
+  await f.git("-c", "user.name=fixture", "-c", "user.email=fixture@example.org", "-c", "commit.gpgsign=false",
+    "commit", "--allow-empty", "-qm", "new version")
+  f.input.source.revision = await f.git("rev-parse", "HEAD")
+  await run(host)
+  assert.equal(renders, 1)
+  await run({ ...host, claim: "new-claim", canPrompt: () => true })
+  assert.equal(renders, 2)
+  assert.deepEqual((await rows()).prompts.map(r => r.response.choice), ["local", "local"])
+})
+
+test("failure before reservation, revocation, timeout and purge preserve the original checks", async t => {
+  const f = await fixture(t)
+  const { host, rows, offer } = promptFixture(f)
+  const store = lessonStore({ ...host, canPurge: () => true })
+  const failure = new Error("mandatory failure")
+  await assert.rejects(store.withLessonPrompt(() => { throw failure }, offer), error => error === failure)
+  assert.equal(await store.withLessonPrompt(() => 1, { ...offer, change: () => { throw failure } }), 1)
+  await assert.rejects(rows(), { code: "ENOENT" })
+  let resume
+  const stalled = new Promise(resolve => { resume = resolve })
+  const result = await store.withLessonPrompt(() => 1, { ...offer, render: () => stalled, timeoutMs: 800 })
+  assert.equal(result, 1)
+  resume("nothing transferable")
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal((await rows()).prompts[0].response, undefined)
+  f.policy.lessonPrompts = false
+  await store.withLessonPrompt(() => 0, { ...offer, response: "local" })
+  assert.equal((await rows()).prompts[0].response, undefined)
+  await store.purge()
+  assert.equal((await rows()).prompts, undefined)
+})
+
+test("a revoked response stays unanswered and optional errors never leak into mandatory output", async t => {
+  const f = await fixture(t)
+  const { host, rows, offer } = promptFixture(f)
+  const store = lessonStore(host)
+  const result = await store.withLessonPrompt(() => "original", {
+    ...offer, render: () => { f.policy.version = "v2"; return "nothing transferable" },
+  })
+  assert.equal(result, "original")
+  assert.equal((await rows()).prompts[0].response, undefined)
+  const file = path.join(f.root, ".git/btrain-lessons/records.json")
+  await fs.writeFile(file, "private unreadable marker")
+  let renders = 0
+  assert.equal(await store.withLessonPrompt(() => 3, { ...offer, render() { renders++ } }), 3)
+  assert.equal(renders, 0)
+  assert.equal(await fs.readFile(file, "utf8"), "private unreadable marker")
+})
+
+for (const phase of ["before", "after"]) {
+  test("process exit " + phase + " reservation preserves the once-per-claim rule", async t => {
+    const f = await fixture(t)
+    const { host, rows, offer } = promptFixture(f)
+    const module = new URL("../src/brain_train/harness/lessons.mjs", import.meta.url).href
+    const script = `
+      import { lessonStore } from ${JSON.stringify(module)}
+      const store = lessonStore({
+        root: process.cwd(), claim: "c1", actor: "alpha", policy: () => (${JSON.stringify(f.policy)}),
+        canCapture: () => true, canPrompt: () => true,
+      })
+      await store.withLessonPrompt(() => 0, {
+        hook: "pre-handoff", timeoutMs: 5000,
+        change() {
+          if (process.argv[1] === "before") process.exit(75)
+          return ${JSON.stringify(f.input.source)}
+        },
+        render() { process.exit(76) },
+      })
+    `
+    await assert.rejects(promisify(execFile)(process.execPath, ["--input-type=module", "-e", script, phase],
+      { cwd: f.root }), { code: phase === "before" ? 75 : 76 })
+    let renders = 0
+    await lessonStore(host).withLessonPrompt(() => 0, { ...offer, render() { renders++ } })
+    assert.equal(renders, phase === "before" ? 1 : 0)
+    assert.equal((await rows()).prompts[0].response, undefined)
+  })
+}
+
+test("timed out authorization releases the store lock before the callback settles", async t => {
+  const f = await fixture(t)
+  const { host, rows, offer } = promptFixture(f)
+  const lock = path.join(f.root, ".git/btrain-lessons/records.json.lock")
+  let release, blocked = false
+  const pending = new Promise(resolve => { release = resolve })
+  const store = lessonStore({ ...host, canCapture: async () => {
+    if (!await fs.stat(lock).catch(() => null)) return true
+    blocked = true
+    return pending
+  } })
+  try {
+    assert.equal(await store.withLessonPrompt(() => 2, { ...offer, render: () => {}, timeoutMs: 800 }), 2)
+    assert.equal(blocked, true)
+    for (let i = 0; i < 30 && await fs.stat(lock).catch(() => null); i++) {
+      await new Promise(resolve => setTimeout(resolve, 10))
+    }
+    await assert.rejects(fs.stat(lock), { code: "ENOENT" })
+    await assert.rejects(rows(), { code: "ENOENT" })
+    await f.author.propose(f.input)
+    assert.equal((await rows()).notes.length, 1)
+  } finally {
+    release(true)
+  }
+})
