@@ -887,6 +887,18 @@ test("equivalent work across claims uses independent outcome IDs or direct FR8 e
     outcome.conflict = false
     assert.deepEqual(await independent.change(ref, "verify"), original)
     assert.equal((await rows()).notes.filter(n => n.status === "verified").length, 1)
+    if (direct) continue
+    await assert.rejects(contributor.nominateVerified(input, "writer"))
+    const now = Date.now
+    t.mock.method(Date, "now", () => now() + 200_000)
+    const renewal = { ...input, expires: Date.now() + 100_000 }
+    await assert.rejects(contributor.nominateVerified({ ...renewal, check: "changed" }, "writer"))
+    const draft = await contributor.nominateVerified(renewal, "writer")
+    assert.deepEqual(draft, { id: ref.id, version: ref.version + 2 })
+    await assert.rejects(contributor.change(draft, "verify"))
+    await independent.change(draft, "verify")
+    assert.equal((await rows()).notes.find(n => n.id === draft.id).status, "verified")
+    t.mock.restoreAll()
   }
 })
 

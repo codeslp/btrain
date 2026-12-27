@@ -193,7 +193,8 @@ export function lessonStore({ root, actor, claim, policy, canCapture, canPrompt,
       const index = notes.findIndex(n => n.key === key)
       const duplicate = notes[index]
       if (row?.nomination) {
-        requireValid(duplicate?.id === row.nomination && ["draft", "verified"].includes(duplicate.status))
+        requireValid(duplicate?.id === row.nomination && (["draft", "verified"].includes(duplicate.status) ||
+          (duplicate.status === "superseded" && duplicate.approvedClaim === claim && duplicate.expires <= Date.now())))
         if (duplicate.expires > Date.now()) {
           requireValid(duplicate.outcomeId === proof && duplicate.policy === version)
           return token(duplicate)
@@ -266,7 +267,11 @@ export function lessonStore({ root, actor, claim, policy, canCapture, canPrompt,
             recheck(existing)
           })
           notes[idx] = { ...next, status: "superseded", successor: existing.id,
-            successorVersion: existing.version, approvedClaim: claim, expires: note.expires }
+            successorVersion: existing.version, approvedClaim: claim, expires: Math.min(note.expires, existing.expires) }
+          // Keep only the identity needed for renewal, never the duplicate text.
+          if (Object.hasOwn(note, "outcomeId")) {
+            Object.assign(notes[idx], { key: note.key, actor: note.actor })
+          }
           return token(existing)
         }
         Object.assign(note, next, { status: "verified", policy: version, eventKey })
