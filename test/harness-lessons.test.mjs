@@ -1204,3 +1204,33 @@ test("local report suppresses dispositions after a concurrent purge or newer sna
     assert.equal(await store.reportLessons(["tests"]), null)
   }
 })
+
+test("local report validates a duplicate approval without counting the canonical claim", async t => {
+  const { writer, verifier, policy, host, outcome, input } = await nominationFixture(t)
+  const canonical = await verifier.change(await writer.nominateVerified(input, "writer"), "verify")
+  const claim = "second"
+  const proof = { ...outcome, claim, id: "second-proof" }
+  const other = { ...host, claim, canPrompt: () => true, canVerify: () => true,
+    workOutcome: request => request.claim === claim ? proof : outcome }
+  const contributor = lessonStore(other)
+  await contributor.withLessonPrompt(() => 0, { hook: "pre-handoff",
+    change: () => input.source, render: () => "propose a generic example" })
+  const draft = await contributor.nominateVerified(input, "writer")
+  assert.deepEqual(await lessonStore({ ...other, actor: "delta" }).change(draft, "verify"), canonical)
+  Object.assign(policy, { missedLessonReport: true, reportMaintainer: "lee", reportSources: ["tests"],
+    reportClaims: [claim] })
+  const report = () => lessonStore({ ...other, actor: "lee", canReport: () => true, historyVersion: () => "a",
+    scanChanges: ({ to }) => ({ complete: true, through: to, items: [
+      { ...input.source, id: "bound", category: "evaluation", claim, verifiedLink: true }] }),
+    localReceipt: () => ({ claim, status: "awaitingPronto" }) }).reportLessons(["tests"])
+  const valid = await report()
+  assert.equal(valid.nominations.verified, 1)
+  assert.equal(valid.nominations.stale, 0)
+  assert.equal(valid.proposals.awaitingPronto, 1)
+  assert.deepEqual(valid.followUp, [])
+  proof.conflict = true
+  assert.equal((await report()).nominations.stale, 1)
+  proof.conflict = false
+  await writer.change(canonical, "withdraw")
+  assert.equal((await report()).nominations.stale, 1)
+})

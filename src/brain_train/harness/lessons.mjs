@@ -274,7 +274,7 @@ export function lessonStore({ root, actor, claim, policy, canCapture, canPrompt,
             successorVersion: existing.version, approvedClaim: claim, expires: Math.min(note.expires, existing.expires) }
           // Keep only the identity needed for renewal, never the duplicate text.
           if (Object.hasOwn(note, "outcomeId")) {
-            Object.assign(notes[idx], { key: note.key, actor: note.actor })
+            Object.assign(notes[idx], { key: note.key, actor: note.actor, proofId: note.outcomeId })
           }
           return token(existing)
         }
