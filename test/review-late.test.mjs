@@ -3,7 +3,7 @@ import test from "node:test"
 import { activeAttempt, foldReviewRecord, eventsSinceLastClaim } from "../src/brain_train/review/record.mjs"
 import { loadRunner } from "./helpers/review-core.mjs"
 import assert from "node:assert/strict"
-import { lateDecision, guardLateReviews, acknowledge, lateWarnings, lateRecoverySourceConsumed } from "../src/brain_train/review/late.mjs"
+import { lateDecision, guardLateReviews, acknowledge, lateWarnings, readCancellationSignal, lateRecoverySourceConsumed } from "../src/brain_train/review/late.mjs"
 import { VERDICT_DONE_FILE_ENV } from "../src/brain_train/review/verdict-return.mjs"
 
 const head = "a".repeat(40)
@@ -80,7 +80,7 @@ import path from "node:path"
 import { appendWorkflowEvent, readProjectConfig, readWorkflowEvents } from "../src/brain_train/core.mjs"
 const exec = promisify(execFile)
 
-async function lateRepo(t, { dispatch = false, prFlow = false, fallback = false } = {}) {
+async function lateRepo(t, { dispatch = false, prFlow = false, fallback = false, foreground = false } = {}) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "late-review-"))
   t.after(() => fs.rm(root, { recursive: true, force: true }))
   const repo = path.join(root, "repo")
@@ -98,7 +98,7 @@ async function lateRepo(t, { dispatch = false, prFlow = false, fallback = false 
     const extraLab = fallback ? 'gamma = "anthropic"\n' : ""
     await fs.writeFile(toml, text.replace(/\[agents\.runners\][\s\S]*?\n\[reviews\]/,
       '[agents.runners]\n"alpha" = "notify"\n"beta" = "codex exec"\n' + extraRunner + '\n[reviews]') +
-      '\n[agents.labs]\nalpha = "anthropic"\nbeta = "openai"\n' + extraLab + '[review]\nreviewer_order = ["beta"' + (fallback ? ', "gamma"' : "") + ']\n')
+      '\n[agents.labs]\nalpha = "anthropic"\nbeta = "openai"\n' + extraLab + '[review]\nreviewer_order = ["beta"' + (fallback ? ', "gamma"' : "") + ']\n' + (foreground ? 'other_lab_window = "1ms"\n' : ''))
   }
   await git("commit", "--allow-empty", "-qm", "base")
   await git("checkout", "-qb", "topic")
@@ -209,13 +209,13 @@ for (const scenario of ["resolve", "PR approval", "request-changes", "missing re
   })
 }
 
-async function idleUnresponsiveOtherLab(t, { prFlow = false, fallback = false } = {}) {
+async function idleUnresponsiveOtherLab(t, { prFlow = false, fallback = false, activeFallback = false, foreground = false } = {}) {
   const original = process.env
   process.env = { ...original }
   t.after(() => { process.env = original })
   delete process.env[VERDICT_DONE_FILE_ENV]
   const core = await loadRunner(t)
-  const { repo, root, config, git } = await lateRepo(t, { dispatch: true, prFlow, fallback })
+  const { repo, root, config, git } = await lateRepo(t, { dispatch: true, prFlow, fallback, foreground })
   const laneId = "a"
   const handoffPath = core.getLaneHandoffPath(repo, config, laneId)
   const file = core.requestLockPath(path.join(repo, ".btrain", "reviews"), laneId)
@@ -256,7 +256,7 @@ async function idleUnresponsiveOtherLab(t, { prFlow = false, fallback = false } 
   assert.match(reviewHead, /^[a-f0-9]{40}$/)
   assert.equal(activeAttempt(foldReviewRecord(history)), null)
   await lock.release()
-  if (fallback) {
+  if (fallback && !activeFallback) {
     await options.sleep(16 * 60_000)
     const replacement = await lease()
     const result = await core.runCoordinatorReviewRound({
@@ -272,7 +272,7 @@ async function idleUnresponsiveOtherLab(t, { prFlow = false, fallback = false } 
 
 function peerVerdictExec(root, repo, agent, round, argv, doneFile) {
   return exec(process.execPath, [path.resolve("src/brain_train/cli.mjs"), ...argv],
-    { cwd: repo, env: {
+    { cwd: repo, timeout: 15000, env: {
       ...process.env, BRAIN_TRAIN_HOME: path.join(root, "home"), BTRAIN_AGENT: agent, CI: "true",
       BTRAIN_PEER_REVIEW: "1", BTRAIN_PEER_REVIEW_ROUND: JSON.stringify(round),
       ...(doneFile ? { [VERDICT_DONE_FILE_ENV]: doneFile } : {}),
@@ -379,4 +379,102 @@ test("an idle late verdict cannot take a live lease or approve a moved branch", 
   assert.equal((await readLane()).status, "needs-review")
   assert.equal((await readEvents()).some(e => e.type === "resolve" || e.details?.recoveredFrom), false)
   assert.equal(await doneFileExists(done), false)
+})
+
+for (const [verdict, exitsEarly] of [["resolve", false], ["request-changes", false], ["resolve", true]]) {
+  const race = exitsEarly ? " after exit before poll" : ""
+  test("active fallback stops before late CLI " + verdict + race, { timeout: 30000 }, async t => {
+    const { repo, root, core, options, lease, laneId, round, reviewHead, readEvents } =
+      await idleUnresponsiveOtherLab(t, { fallback: true, activeFallback: true })
+    await options.sleep(16 * 60_000)
+    const lock = await lease()
+    const done = path.join(root, "late-done")
+    const args = ["handoff", verdict, "--lane", laneId, "--reviewed-head", reviewHead, "--summary", "late review"]
+    if (verdict === "request-changes") args.push("--reason-code", "spec-mismatch")
+    let submission, staged, aborted = false
+    const result = await core.runCoordinatorReviewRound({
+      ...options, lock, readCancellationSignal,
+      launch: async ({ signal, attemptId, reviewer }) => {
+        assert.equal(reviewer, "gamma")
+        await assert.rejects(peerVerdictExec(root, repo, "beta", { ...round, nonce: "bad" }, args))
+        await assert.rejects(peerVerdictExec(root, repo, "beta", round, args.slice(0, 6)), /summary/)
+        assert.equal(readCancellationSignal(await readEvents()), null)
+        submission = peerVerdictExec(root, repo, "beta", round, args, done).catch(error => error)
+        for (let i = 0; i < 150; i++) {
+          const response = await Promise.race([submission, new Promise(resolve => setTimeout(resolve, 25))])
+          staged = readCancellationSignal(await readEvents())
+          if (response || staged) break
+        }
+        assert.equal(await doneFileExists(done), false)
+        if (!staged) return { exit: Promise.resolve({ exitCode: 1 }) }
+        assert.equal(staged.replacementAttemptId, attemptId)
+        if (exitsEarly) return { exit: Promise.resolve({ exitCode: 0 }) }
+        return { exit: new Promise(resolve => signal.addEventListener("abort", () => {
+          aborted = true
+          resolve({ exitCode: 1 })
+        }, { once: true })) }
+      },
+    }).finally(() => lock.release())
+    const response = await submission
+    assert.ok(staged, response?.stderr || "no cancellation staged")
+    assert.equal(result.outcome, "same-lab-ended")
+    assert.equal(aborted, !exitsEarly)
+    assert.equal(await doneFileExists(done), true, response?.stderr)
+    const history = await readEvents()
+    const stop = history.findIndex(e => e.type === "review-attempt-ended" &&
+      e.details.attemptId === staged.replacementAttemptId && e.details.outcome === "superseded" &&
+      e.details.detail === "other-lab-recovered")
+    const restore = history.findIndex(e => e.type === "review-attempt" && e.details.recoveredFrom === round.id)
+    assert.ok(stop >= 0 && restore > stop)
+    const decisions = history.filter(e => e.type === verdict)
+    assert.equal(decisions.length, 1)
+    assert.equal(decisions[0].details.attemptId, history[restore].details.attemptId)
+    const replay = await peerVerdictExec(root, repo, "beta", round, args)
+    assert.match(replay.stdout, /already recorded/)
+    assert.equal((await readEvents()).filter(e => e.type === verdict).length, 1)
+  })
+}
+
+test("foreground fallback exits before the original reviewer can resolve", {
+  skip: process.platform === "win32", timeout: 45000,
+}, async t => {
+  const { repo, root, laneId, round, reviewHead, readEvents, readLane } =
+    await idleUnresponsiveOtherLab(t, { fallback: true, activeFallback: true, foreground: true })
+  const marker = path.join(root, "started")
+  for (const tool of ["claude", "codex"]) {
+    await fs.writeFile(path.join(root, tool), `#!${process.execPath}
+if (process.argv.includes("--version")) { console.log("${tool} 1.0"); process.exit(0) }
+require("node:fs").writeFileSync(${JSON.stringify(marker)}, "${tool}:" + process.pid)
+setTimeout(() => process.exit(1), 12000)
+`, { mode: 0o755 })
+  }
+  const loop = exec(process.execPath, [path.resolve("src/brain_train/cli.mjs"), "loop",
+    "--lane", laneId, "--max-rounds", "2", "--timeout", "20", "--poll-interval", "0.05"],
+    { cwd: repo, timeout: 25000, env: { ...process.env, CI: "true", PATH: root + path.delimiter + process.env.PATH } })
+    .catch(error => error)
+  try {
+    for (let i = 0; i < 200 && !await doneFileExists(marker); i++) {
+      if (await Promise.race([loop, new Promise(resolve => setTimeout(resolve, 40))])) break
+    }
+    if (!await doneFileExists(marker)) {
+      const result = await loop
+      assert.fail(result.stdout + result.stderr)
+    }
+    const [tool, pid] = (await fs.readFile(marker, "utf8")).split(":")
+    assert.equal(tool, "claude")
+    const done = path.join(root, "verdict-done")
+    await peerVerdictExec(root, repo, "beta", round,
+      ["handoff", "resolve", "--lane", laneId, "--reviewed-head", reviewHead, "--summary", "late approval"], done)
+    assert.throws(() => process.kill(Number(pid), 0), { code: "ESRCH" })
+    assert.equal(await doneFileExists(done), true)
+    const result = await loop
+    assert.ok(!(result instanceof Error), result.stdout + result.stderr)
+    assert.equal((await readLane()).status, "resolved")
+    const history = await readEvents()
+    assert.equal(history.filter(e => e.type === "review-attempt").length, 3)
+    assert.equal(history.filter(e => e.type === "resolve").length, 1)
+    assert.equal(history.filter(e => e.details?.detail === "other-lab-recovered").length, 1)
+  } finally {
+    await loop
+  }
 })

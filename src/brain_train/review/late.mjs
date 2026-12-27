@@ -101,6 +101,15 @@ function stagedLateRecoveryVerdict(history, sourceAttemptId, restored) {
   return signal.verdict
 }
 
+// A peer waiting on a staged cancellation needs affirmative shutdown proof.
+// An ordinary idle recovery can proceed without any cancellation event.
+export function replacementStoppedFor(events, replacementId, sourceId, verdict) {
+  const history = eventsSinceLastClaim(events)
+  const staged = history.find(e => e.type === CANCEL_REQUEST_TYPE && e.details?.sourceAttemptId === sourceId)
+  return staged?.details.replacementAttemptId === replacementId && !activeAttempt(foldReviewRecord(history)) &&
+    stagedLateRecoveryVerdict(history, sourceId) === verdict && !lateRecoverySourceConsumed(history, sourceId)
+}
+
 export function lateRecoveryVerdictMatches(history, sourceAttemptId, verdict) {
   if (!sourceAttemptId || !["resolve", "request-changes"].includes(verdict)) return false
   const bound = stagedLateRecoveryVerdict(history, sourceAttemptId)

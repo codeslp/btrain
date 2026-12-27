@@ -745,7 +745,9 @@ async function recordMovedReview(options, verdict, round) {
     if (lateDecision({ ...source, lane, head }) === "recover") {
       const problem = verdictIntentProblem({ subcommand: verdict, options, laneId, reviewHead: head })
       if (problem) throw new BtrainError(problem)
-      return { actor, round, file }
+      const active = activeAttempt(foldReviewRecord(events))
+      const replacementAttemptId = active?.tier === "same-lab" && active.opened === "dispatch" ? active.id : undefined
+      return { actor, round, file, replacementAttemptId }
     }
     const summary = typeof options.summary === "string" ? options.summary : ""
     const start = events.findLast(e => e.type === "review-attempt" && e.details?.attemptId === attemptId)
