@@ -889,3 +889,24 @@ test("equivalent work across claims uses independent outcome IDs or direct FR8 e
     assert.equal((await rows()).notes.filter(n => n.status === "verified").length, 1)
   }
 })
+
+test("expired prompted nominations renew only as drafts with fresh work and separate approval", async t => {
+  const { writer, verifier, input, query, outcome } = await nominationFixture(t)
+  const original = await verifier.change(await writer.nominateVerified(input, "writer"), "verify")
+  const pointer = await writer.lookup(query)
+  assert.ok(pointer)
+  const now = Date.now
+  t.mock.method(Date, "now", () => now() + 200_000)
+  const renewal = { ...input, expires: Date.now() + 100_000 }
+  outcome.conflict = true
+  await assert.rejects(writer.nominateVerified(renewal, "writer"))
+  outcome.conflict = false
+  const renewed = await writer.nominateVerified(renewal, "writer")
+  assert.deepEqual(renewed, { id: original.id, version: original.version + 1 })
+  assert.deepEqual(await writer.nominateVerified(renewal, "writer"), renewed)
+  await assert.rejects(writer.change(renewed, "verify"))
+  assert.equal(await writer.lookup(query), null)
+  await verifier.change(renewed, "verify")
+  assert.ok(await writer.lookup(query))
+  assert.equal(await writer.expand(pointer, query), null)
+})

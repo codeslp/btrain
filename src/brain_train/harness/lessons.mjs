@@ -193,12 +193,13 @@ export function lessonStore({ root, actor, claim, policy, canCapture, canPrompt,
       const index = notes.findIndex(n => n.key === key)
       const duplicate = notes[index]
       if (row?.nomination) {
-        requireValid(duplicate?.id === row.nomination && duplicate.outcomeId === proof &&
-          duplicate.policy === version && ["draft", "verified"].includes(duplicate.status) &&
-          duplicate.expires > Date.now())
-        return token(duplicate)
-      }
-      if (duplicate) {
+        requireValid(duplicate?.id === row.nomination && ["draft", "verified"].includes(duplicate.status))
+        if (duplicate.expires > Date.now()) {
+          requireValid(duplicate.outcomeId === proof && duplicate.policy === version)
+          return token(duplicate)
+        }
+        requireValid(duplicate.actor === actor)
+      } else if (duplicate) {
         requireValid(!role && !Object.hasOwn(duplicate, "outcomeId"))
         requireValid(duplicate.status !== "rejected" && (duplicate.actor === actor || duplicate.status === "verified"))
         if (duplicate.expires > Date.now()) return token(duplicate)
