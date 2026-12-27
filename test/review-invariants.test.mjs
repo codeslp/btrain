@@ -541,6 +541,30 @@ describe("spec 023 invariants", () => {
     assert.equal((await repo.record()).fix.confirmed, false)
   })
 
+  it("keeps a 40s confirmation deadline after the reviewer shutdown grace", async () => {
+    const review = '[review]\nother_lab_window = "40s"\nattempt_max = "50s"'
+    const repo = await createReviewRepo({ prFlow: true, reviewers: ["otherLabA"], review })
+    await repo.scenario({ agents: {
+      [AGENTS.otherLabA.name]: [
+        { do: "silent", ms: 1100 },
+        { do: "commit", file: "src/feature.mjs", content: "export const feature = 3\n" },
+        { do: "fix", summary: "Correct the feature" },
+      ],
+      [AGENTS.owner.name]: [{ do: "exit", code: 1 }],
+    } })
+    const args = needsReviewArgs()
+    args[args.indexOf("--timeout") + 1] = "55"
+    const update = await repo.btrain(args, { env: DISPATCH_ON })
+    const log = await repo.events()
+    const applied = log.find(e => e.type === "fix-applied")
+    assert.ok(applied, update.stdout + update.stderr)
+    const alerts = log.filter(e => e.type === "review-escalation" && e.details.reason === "fix-unconfirmed")
+    assert.equal(alerts.length, 1, update.stdout + update.stderr)
+    assert.equal(alerts[0].details.attemptId, applied.details.attemptId)
+    assert.ok(Date.parse(alerts[0].recordedAt) - Date.parse(applied.recordedAt) >= 40_000)
+    assert.equal((await repo.record()).fix.confirmed, false)
+  })
+
   it("6. a lane enters ready-for-pr only by row 4 or ConfirmFix, and leaves fix-confirmation only by the owner's hand-off to needs-review", async () => {
     const repo = await createReviewRepo({ prFlow: true, review: '[review]\nother_lab_window = "1s"' })
     for (const actor of [AGENTS.owner.name, AGENTS.otherLabA.name, "someone-else"]) {

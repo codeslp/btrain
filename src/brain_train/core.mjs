@@ -10332,6 +10332,15 @@ async function executeLoopCliRunnerWithStreaming(
     }
   }
 
+  // The reviewer process group can end before the owner's pickup window.
+  // Its parent retains the deadline for this attempt only. The lane-locked
+  // recheck suppresses duplicates when the verdict command already alerted.
+  if (reviewState?.attemptId && runner.peerReview) {
+    const { checkFixDeadline } = await import("./review/fixes.mjs")
+    const warning = await checkFixDeadline(repoRoot, laneId, { waitFor: reviewState.attemptId })
+    if (warning) onEvent(warning)
+  }
+
   observer.flush()
   const completedAt = formatIsoTimestamp()
 
