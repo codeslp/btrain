@@ -23,7 +23,7 @@ function text(value, limit = 256) {
 }
 
 export function lessonStore({ root, actor, claim, policy, canCapture, canPrompt, canVerify, canPurge, canRecall, workOutcome,
-  canReport, historyVersion, scanChanges } = {}) {
+  canReport, historyVersion, scanChanges, localReceipt } = {}) {
   const eventKeyOf = n => digest(JSON.stringify([n.source, n.trigger, n.task, n.observation, n.check, n.recheck]))
   const tickets = new WeakMap()
   const references = new WeakMap()
@@ -373,6 +373,12 @@ export function lessonStore({ root, actor, claim, policy, canCapture, canPrompt,
     }, "purge")
   }
   const withLessonPrompt = lessonPrompts({ root, actor, claim, policy, canPrompt, canCapture, location, write, text })
-  const reconcileLessons = lessonReconciliation({ root, actor, claim, policy, canReport, historyVersion, scanChanges, write, text })
-  return { reconcileLessons, propose, nominateVerified, change, lookup, expand, dispatch, withdraw, purge, withLessonPrompt }
+  async function snapshot(guard) {
+    const loc = await location()
+    guard()
+    return read(loc)
+  }
+  const { reconcileLessons, reportLessons } = lessonReconciliation({ root, actor, claim, policy, canReport,
+    historyVersion, scanChanges, write, text, snapshot, recheck, localReceipt })
+  return { reportLessons, reconcileLessons, propose, nominateVerified, change, lookup, expand, dispatch, withdraw, purge, withLessonPrompt }
 }

@@ -1,6 +1,7 @@
 // Internal local adapter. The trusted source enumerates reviewed changes in
 // [from,to), supplies stable IDs and attests attachments. Its history epoch
 // changes on rewrites, not on ordinary appends. No scanner runs under lock.
+import { renderReport } from "./lesson-report.mjs"
 import { randomUUID } from "node:crypto"
 
 const week = 7 * 86_400_000
@@ -41,31 +42,40 @@ function merge(items, batch, scope, text) {
   return [...byId.values()]
 }
 
-export function lessonReconciliation({ root, actor, claim, policy, canReport, historyVersion, scanChanges, write, text }) {
-  return async function reconcileLessons(source, to = Date.now()) {
+export function lessonReconciliation({ root, actor, claim, policy, canReport, historyVersion, scanChanges, write, text,
+  snapshot, recheck, localReceipt }) {
+  function access(source) {
+    valid(root && text(actor) && text(claim) && text(source))
+    function scopeOf() {
+      const p = policy?.()
+      valid(p?.missedLessonReport === true && p.capture === true && ["record", "recall"].includes(p.mode) &&
+        p.reportMaintainer === actor && Array.isArray(p.destinations) && p.destinations.includes("local") &&
+        Array.isArray(p.reportSources) && p.reportSources.includes(source))
+      const list = values => {
+        valid(Array.isArray(values))
+        return Object.freeze([...new Set(values.map(v => text(v)))].sort())
+      }
+      const categories = list(p.reportCategories ?? defaults)
+      valid(categories.length)
+      return Object.freeze({ root, actor, claim, source, destination: "local", version: text(p.version),
+        claims: list(p.reportClaims ?? []), categories })
+    }
+    const scope = scopeOf()
+    const filters = JSON.stringify([scope.version, scope.claims, scope.categories])
+    function guard() {
+      valid(JSON.stringify(scopeOf()) === JSON.stringify(scope))
+      valid(synchronous(canReport?.(scope)) === true)
+      valid(JSON.stringify(scopeOf()) === JSON.stringify(scope))
+    }
+    guard()
+    return { scope, filters, guard }
+  }
+
+  const receipts = new WeakMap()
+  async function reconcileLessons(source, to = Date.now()) {
     try {
-      valid(root && text(actor) && text(claim) && text(source) && Number.isSafeInteger(to) && to >= week)
-      function scopeOf() {
-        const p = policy?.()
-        valid(p?.missedLessonReport === true && p.capture === true && ["record", "recall"].includes(p.mode) &&
-          p.reportMaintainer === actor && Array.isArray(p.destinations) && p.destinations.includes("local") &&
-          Array.isArray(p.reportSources) && p.reportSources.includes(source))
-        const list = values => {
-          valid(Array.isArray(values))
-          return Object.freeze([...new Set(values.map(v => text(v)))].sort())
-        }
-        const categories = list(p.reportCategories ?? defaults)
-        valid(categories.length)
-        return Object.freeze({ root, actor, claim, source, destination: "local", version: text(p.version),
-          claims: list(p.reportClaims ?? []), categories })
-      }
-      const scope = scopeOf()
-      const filters = JSON.stringify([scope.version, scope.claims, scope.categories])
-      function guard() {
-        valid(JSON.stringify(scopeOf()) === JSON.stringify(scope))
-        valid(synchronous(canReport?.(scope)) === true)
-        valid(JSON.stringify(scopeOf()) === JSON.stringify(scope))
-      }
+      valid(Number.isSafeInteger(to) && to >= week)
+      const { scope, filters, guard } = access(source)
       const transaction = update => write((_notes, _version, _reviewer, _head, state, beforePublish) => {
         guard()
         state.coverage ??= []
@@ -117,7 +127,9 @@ export function lessonReconciliation({ root, actor, claim, policy, canReport, hi
         beforePublish(() => { valid(epoch() === history); guard() })
         Object.assign(row, { through: to, history, filters, items, ticket: randomUUID() })
         const distinct = new Set(items.map(item => item.claim ? "claim:" + item.claim : "external:" + item.id)).size
-        return { from: row.start, through: to, to, incomplete: false, distinct, reason }
+        const summary = { from: row.start, through: to, to, incomplete: false, distinct, reason }
+        receipts.set(summary, row.ticket)
+        return summary
       })
       guard()
       return result
@@ -125,4 +137,53 @@ export function lessonReconciliation({ root, actor, claim, policy, canReport, hi
       return null
     }
   }
+
+  async function reportLessons(sources, { to = Date.now(), sample = 0 } = {}) {
+    try {
+      valid(Array.isArray(sources) && sources.length && Number.isSafeInteger(sample) && sample >= 0)
+      const grants = [...new Set(sources)].map(access)
+      const guard = () => grants.forEach(grant => grant.guard())
+      const coverage = []
+      const scans = []
+      for (const { scope } of grants) {
+        guard()
+        const scan = await reconcileLessons(scope.source, to)
+        guard()
+        valid(scan)
+        coverage.push({ source: scope.source, from: scan.from, through: scan.through, to,
+          incomplete: scan.incomplete, reason: scan.reason })
+        scans.push(scan)
+      }
+      const gaps = coverage.filter(row => row.incomplete)
+      if (gaps.length) return { coverage, incomplete: true, changes: null, nominations: null, proposals: null,
+        followUp: gaps.map(({ source }) => ({ source, assignee: actor, action: "rescan" })) }
+
+      const state = await snapshot(guard)
+      function current() {
+        guard()
+        const rows = grants.map(({ scope, filters }, index) => {
+          const row = state.coverage.find(entry => entry.source === scope.source)
+          valid(row && row.filters === filters && row.ticket === receipts.get(scans[index]) &&
+            row.history === synchronous(historyVersion(scope)) && row.through === to)
+          return row
+        })
+        guard()
+        return rows
+      }
+      const rows = current()
+      const report = renderReport({ rows, state, scope: grants[0].scope, sample, recheck,
+        receipt: claim => {
+          guard()
+          const value = synchronous(localReceipt?.({ root, actor, claim, destination: "local" }))
+          guard()
+          return value?.claim === claim ? value : null
+        } })
+      current()
+      return { coverage, incomplete: false, ...report }
+    } catch {
+      return null
+    }
+  }
+
+  return { reconcileLessons, reportLessons }
 }

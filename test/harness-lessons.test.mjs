@@ -939,7 +939,7 @@ async function reportFixture(t) {
       return { through: request.to, complete: feed.complete, items: feed.items }
     } }
   const reconcile = (now, extra) => lessonStore({ ...options, ...extra }).reconcileLessons("tests", now)
-  return { ...f, feed, calls, item, reconcile, rows }
+  return { ...f, feed, calls, item, reconcile, rows, options }
 }
 
 test("report checkpoint catches up across long gaps and merges verified aliases without touching dismissal", async t => {
@@ -1052,4 +1052,111 @@ test("report never advances through a partial scan, ambiguous attachment or movi
   const state = await rows()
   assert.equal(state.coverage[0].through, 20 * day)
   assert.equal(state.coverage[0].items.length, 1)
+})
+
+test("local report groups verified claims across sources but never infers links by fingerprint", async t => {
+  const { policy, options, item } = await reportFixture(t)
+  policy.reportSources.push("other")
+  const report = await lessonStore({ ...options, scanChanges: ({ to }) => ({ complete: true, through: to,
+    items: [item, { ...item, id: "bound", claim: "c1", verifiedLink: true }] }),
+    localReceipt: ({ claim }) => ({ claim, reviewMs: 12, raw: "private-marker" })
+  }).reportLessons(["tests", "other", "tests"], { sample: 1 })
+  assert.equal(report.coverage.length, 2)
+  assert.equal(report.changes.distinct, 3)
+  assert.equal(report.changes.neverPrompted, 2)
+  assert.equal(report.changes.dismissed, 1)
+  assert.deepEqual(report.noise, { dismissalSample: ["c1"], reviewMs: 12 })
+  assert.ok(!/private-marker|state.js|fingerprint|alpha|secret-example/.test(JSON.stringify(report)))
+})
+
+test("local report withholds totals across a gap and refuses changed or missing grants", async t => {
+  const { policy, options, calls, rows, feed } = await reportFixture(t)
+  const original = await rows()
+  const store = lessonStore(options)
+  policy.missedLessonReport = false
+  assert.equal(await store.reportLessons(["tests"]), null)
+  policy.missedLessonReport = true
+  assert.equal(await store.reportLessons([]), null)
+  assert.equal(await store.reportLessons(["tests", "unauthorized"]), null)
+  assert.equal(calls.length, 0)
+  assert.deepEqual(await rows(), original)
+  feed.complete = false
+  const gap = await store.reportLessons(["tests"])
+  assert.equal(gap.incomplete, true)
+  assert.equal(gap.changes, null)
+  assert.equal(gap.nominations, null)
+  assert.equal(gap.followUp[0].assignee, "lee")
+  assert.equal(gap.followUp[0].action, "rescan")
+  feed.complete = true
+  feed.items = [{ ...feed.items[0], claim: "c1", verifiedLink: true }]
+  const revoked = lessonStore({ ...options, localReceipt: () => { policy.reportClaims = []; return {} } })
+  assert.equal(await revoked.reportLessons(["tests"]), null)
+})
+
+test("local report routes unanswered and stale work and exposes only local receipt status", async t => {
+  const f = await nominationFixture(t, "propose a generic example")
+  const ref = await f.writer.nominateVerified(f.input, "writer")
+  const skipped = lessonStore({ ...f.host, claim: "c2", canPrompt: () => true })
+  await skipped.withLessonPrompt(() => 0, { hook: "pre-handoff", change: () => f.input.source, render: () => undefined })
+  Object.assign(f.policy, { missedLessonReport: true, reportMaintainer: "lee", reportSources: ["tests"],
+    reportClaims: ["c1", "c2"] })
+  const report = extra => lessonStore({ ...f.host, actor: "lee", canReport: () => true,
+    workOutcome: () => f.outcome, historyVersion: () => "v1",
+    scanChanges: ({ to }) => ({ through: to, complete: true, items: ["c1", "c2"].map(claim =>
+      ({ ...f.input.source, claim, id: claim, category: "evaluation", verifiedLink: true })) }), ...extra
+  }).reportLessons(["tests"])
+  const pending = await report()
+  assert.equal(pending.nominations.pending, 1)
+  assert.equal(pending.changes.unanswered, 1)
+  assert.equal(pending.proposals.awaitingReview, 1)
+  assert.equal(pending.followUp[0].claim, "c2")
+  const verified = await f.verifier.change(ref, "verify")
+  const result = await report({ localReceipt: ({ claim }) => claim === "c1" ?
+    { claim, status: "awaitingPronto", reviewMs: 25, draft: "private-marker" } : null })
+  assert.equal(result.nominations.verified, 1)
+  assert.equal(result.proposals.awaitingPronto, 1)
+  assert.ok(!/private-marker|secret-example|state.js|result-1/.test(JSON.stringify(result)))
+  f.outcome.conflict = true
+  const stale = await report()
+  assert.equal(stale.nominations.stale, 1)
+  assert.ok(stale.followUp.some(r => r.claim === "c1" && r.assignee === "lee" && r.action === "revalidate"))
+  await f.writer.change(verified, "withdraw")
+  assert.equal((await report()).nominations.withdrawn, 1)
+})
+
+test("local report isolates clones, excluded claims, receipts, diagnostics and external identifiers", async t => {
+  const { options, item, policy, input } = await reportFixture(t)
+  const clone = await fixture(t)
+  const seen = []
+  const host = { ...options, scanChanges: ({ to }) => ({ through: to, complete: true,
+    items: [{ ...item, claim: "c1", verifiedLink: true }] }),
+    localReceipt: ({ claim }) => { seen.push(claim); return { claim: "hidden", status: "replayed" } } }
+  const other = await lessonStore({ ...host, root: clone.root }).reportLessons(["tests"])
+  assert.equal(other.changes.dismissed, 0)
+  assert.equal(other.changes.neverPrompted, 1)
+  assert.equal(other.proposals.replayed, 0)
+  assert.deepEqual(seen, ["c1"])
+  policy.reportClaims = []
+  const external = await lessonStore(options).reportLessons(["tests"])
+  assert.equal(external.changes.dismissed, 0)
+  assert.deepEqual(external.decisions, [{ source: "tests", id: item.id, disposition: "neverPrompted" }])
+  const gap = await lessonStore({ ...options, scanChanges: () => { throw Error(input.observation) } }).reportLessons(["tests"])
+  assert.ok(!JSON.stringify([other, external, gap]).includes(input.observation))
+})
+
+test("local report includes direct nominations and marks obsolete generic proposals stale", async t => {
+  const { options, policy, item, input } = await reportFixture(t)
+  policy.reportClaims.push("direct", "generic")
+  const direct = lessonStore({ ...options, claim: "direct" })
+  await direct.propose(input)
+  policy.lessonPrompts = true
+  await lessonStore({ ...options, claim: "generic", canPrompt: () => true }).withLessonPrompt(() => 0,
+    { hook: "pre-handoff", change: () => input.source, render: () => "propose a generic example" })
+  const report = await lessonStore({ ...options, scanChanges: ({ to }) => ({ complete: true, through: to, items: [
+    { ...item, id: "1", claim: "direct", verifiedLink: true },
+    { ...item, id: "2", claim: "generic", verifiedLink: true, fingerprint: "b".repeat(64) }
+  ] }) }).reportLessons(["tests"])
+  assert.equal(report.nominations.pending, 1)
+  assert.equal(report.proposals.stale, 1)
+  assert.ok(report.followUp.some(r => r.claim === "generic" && r.action === "revalidate"))
 })
