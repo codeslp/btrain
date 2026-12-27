@@ -8,6 +8,7 @@ import { compareCharters, readCharter, readConfirmedCharter } from "../src/brain
 import { appendEvent, readLedger } from "../src/brain_train/factory/ledger.mjs"
 import { isAlive, processIdentity } from "../src/brain_train/factory/process.mjs"
 import { amendRun, readAmendment } from "../src/brain_train/factory/run.mjs"
+import { hiddenPath } from "../src/brain_train/factory/hidden.mjs"
 import { runJob } from "../src/brain_train/factory/worker.mjs"
 import { factoryRun } from "./helpers/factory-run.mjs"
 
@@ -43,10 +44,21 @@ describe("an amendment", () => {
     await assert.rejects(amendRun(run.factory, late), /changed after its changes were shown/)
     assert.deepEqual([scheduled, await fs.readdir(run.runDir)], [0, before], "nothing was written")
     await assert.rejects(amendRun(run.factory, { ...late, shown: { ...await shown(run), run: "run-other" } }), /changed after/)
-    // Both terminals can also pass that look at the same time.
+    // Two terminals at the same time: the late one leaves no trace of itself.
     const now = await shown(run)
-    const results = await Promise.allSettled([`${run.text}${NEW}`, run.text].map((text) => amendRun(run.factory, { text, shown: now })))
-    assert.equal(results.filter(({ status }) => status === "fulfilled").length, 1)
+    const schedules = []
+    const hidden = `${run.text}${NEW}`.replace('id = "two"', 'id = "two"\nhidden = "two.json"')
+    const folder = (name) => path.join(run.root, name)
+    for (const name of ["a", "b"]) {
+      await fs.mkdir(folder(name))
+      await fs.writeFile(path.join(folder(name), "two.json"), JSON.stringify({ scenarios: [{ behavior: name, command: ["true"] }] }))
+    }
+    const amended = (name) => amendRun(run.factory, { text: hidden, folder: folder(name), shown: now, schedule: async () => { schedules.push(name); await new Promise((done) => setTimeout(done, 200)) } })
+    const results = await Promise.allSettled([amended("a"), amended("b")])
+    assert.deepEqual(results.map(({ status }) => status).sort(), ["fulfilled", "rejected"])
+    const winner = results[0].status === "fulfilled" ? "a" : "b"
+    assert.deepEqual(schedules, [winner])
+    assert.equal(JSON.parse(await fs.readFile(hiddenPath(run.runDir, "two"), "utf8")).scenarios[0].behavior, winner)
   })
 
   it("can be given again after an interruption, before or after the event", async (t) => {
@@ -101,6 +113,8 @@ describe("an amendment", () => {
     const changed = (from, to) => readAmendment(run.factory, run.text.replace(from, to))
     await assert.rejects(changed("Add the greeting", "Something else"), /feature one cannot change/)
     await assert.rejects(changed('builder = "claude"', 'builder = "codex"'), /builder cannot change/)
+    await assert.rejects(changed(/reviewers = \[[^\]]*\]/, 'reviewers = ["cursor-reviewer"]'), /reviewers cannot change/)
+    await assert.rejects(changed("setup = []", 'setup = [["true"]]'), /setup cannot change/)
     await assert.rejects(changed('base = "main"', 'base = "other"'), /base cannot change/)
     await assert.rejects(changed('confirmed_by = "Owner"', 'confirmed_by = "Agent"'), /confirmed_by/)
     await assert.rejects(readAmendment(run.factory, run.text.replace('id = "one"', 'id = "other"')), /one cannot be removed/)

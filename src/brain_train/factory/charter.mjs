@@ -358,7 +358,7 @@ const same = (left, right) => JSON.stringify(left) === JSON.stringify(right)
 /**
  * FR-060: what an amendment changes, for the owner to read, and its new
  * features. It may not touch what the run already works on: the projects, their
- * branches and agents, and the text of each feature.
+ * branches, setup and agents, and the text of each feature.
  */
 export function compareCharters(before, after) {
   const problems = []
@@ -368,9 +368,12 @@ export function compareCharters(before, after) {
   if (!same(names, Object.keys(after.repos))) problems.push("an amendment cannot add or remove a project")
   else for (const name of names) {
     const [old, now] = [before.repos[name], after.repos[name]]
-    for (const key of ["path", "base", "builder", "push", "draft_pr"]) if (!same(old[key], now[key])) problems.push(`repos.${name}.${key} cannot change during a run`)
-    for (const key of ["reviewers", "setup", "checks"]) if (!same(old[key], now[key])) changes.push(`${name} ${key}: ${JSON.stringify(now[key])}`)
-    if (!same(old.checks, now.checks)) rechecked.push(name)
+    // The copies of the project were made from these.
+    for (const key of ["path", "base", "builder", "reviewers", "setup", "push", "draft_pr"]) if (!same(old[key], now[key])) problems.push(`repos.${name}.${key} cannot change during a run`)
+    if (!same(old.checks, now.checks)) {
+      rechecked.push(name)
+      changes.push(`${name} checks: ${JSON.stringify(now.checks)}`)
+    }
     const [added, removed] = [now.commands.filter((entry) => !old.commands.includes(entry)), old.commands.filter((entry) => !now.commands.includes(entry))]
     if (added.length) changes.push(`${name} builder may also run: ${added.join("; ")}`)
     if (removed.length) changes.push(`${name} builder may no longer run: ${removed.join("; ")}`)

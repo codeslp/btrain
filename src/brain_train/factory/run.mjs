@@ -3,6 +3,7 @@
 import fs from "node:fs/promises"
 import path from "node:path"
 import { setTimeout as delay } from "node:timers/promises"
+import { withFileLock } from "../core.mjs"
 import { writeJsonAtomic } from "../slack/outbox.mjs"
 import { compareCharters, confirmCharter, readCharter, readConfirmedCharter, saveAmendment } from "./charter.mjs"
 import { clonePaths, prepareClone, saveUncommitted } from "./clone.mjs"
@@ -70,16 +71,19 @@ export async function readAmendment(root, text, { now = Date.now() } = {}) {
  * owner can give the same command again.
  */
 export async function amendRun(root, { text, shown, schedule = async () => {}, folder = "", now = Date.now() }) {
-  const { runDir, state, charter, added, rechecked } = await readAmendment(root, text, { now })
-  if (path.basename(runDir) !== shown.run || state.digest !== shown.digest) throw new Error("The run changed after its changes were shown. Nothing was amended. Give the command again.")
-  await copyHidden(runDir, added, folder)
-  const digest = await saveAmendment(runDir, text)
-  await schedule()
-  await appendEvent(runDir, charterAmended(charter, { digest, from: shown.digest, added, rechecked }))
-  // It still has the old charter and version. The next pass starts it again.
-  const link = await fs.readFile(path.join(runDir, "slack-process.json"), "utf8").then(JSON.parse).catch(() => null)
-  if (link) await endGroup(link)
-  return runDir
+  // One amendment at a time, from the look at the digest to the last write.
+  return withFileLock(path.join(root, "amend.lock"), async () => {
+    const { runDir, state, charter, added, rechecked } = await readAmendment(root, text, { now })
+    if (path.basename(runDir) !== shown.run || state.digest !== shown.digest) throw new Error("The run changed after its changes were shown. Nothing was amended. Give the command again.")
+    await copyHidden(runDir, added, folder)
+    const digest = await saveAmendment(runDir, text)
+    await schedule()
+    await appendEvent(runDir, charterAmended(charter, { digest, from: shown.digest, added, rechecked }))
+    // It still has the old charter and version. The next pass starts it again.
+    const link = await fs.readFile(path.join(runDir, "slack-process.json"), "utf8").then(JSON.parse).catch(() => null)
+    if (link) await endGroup(link)
+    return runDir
+  })
 }
 
 /** Let launchd run the ticks and the check that restarts them, with `cli` from the fixed copy of btrain. */
