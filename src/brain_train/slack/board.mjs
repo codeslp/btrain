@@ -32,7 +32,7 @@ export function boardLanes(lanes) {
     .filter((lane) => lane && !INACTIVE.has(String(lane.status || "")))
     .map((lane) => ({
       lane: String(lane.lane ?? lane.laneId ?? lane._laneId ?? ""),
-      status: String(lane.display || lane.displayStatus || lane.status || ""),
+      status: String(lane.review?.display || lane.display || lane.displayStatus || lane.status || ""),
       owner: String(lane.owner || ""),
       reviewer: String(lane.reviewer || ""),
       prNumber: String(lane.prNumber || ""),
