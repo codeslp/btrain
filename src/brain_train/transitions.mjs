@@ -365,7 +365,7 @@ function unauthorizedUpdate(state, input) {
     return !actorMatches("repair-owner, system, or override", state, input.actor, input)
   }
   if (delegatedInitialLink(state, input)) return false
-  const resume = state.status === "changes-requested" && input.to === "in-progress"
+  const resume = ["changes-requested", "needs-review"].includes(state.status) && input.to === "in-progress"
   const link = input.to === "pr-review" && (state.status === "ready-for-pr"
     || (state.status === "changes-requested" && input.prLinked && input.prFlowChangesRequested))
   return (resume || link) && !actorMatches("owner", state, input.actor)

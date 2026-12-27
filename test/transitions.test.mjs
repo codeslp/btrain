@@ -925,3 +925,11 @@ describe("lane transition contract", () => {
     assert.match(mermaidRun.stdout, /^stateDiagram-v2/m)
   })
 })
+
+it("reserving a review restart for the owner prevents a reviewer taking back the lane", () => {
+  const lane = { status: "needs-review", owner: "gamma", reviewer: "alpha" }
+  const restart = actor => applyTransition(lane, "handoff update --status", { actor, to: "in-progress" })
+  assert.throws(() => restart("alpha"), /L4/)
+  assert.throws(() => restart("beta"), /L4/)
+  assert.equal(restart("gamma").row.id, "L4")
+})
