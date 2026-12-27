@@ -391,13 +391,17 @@ export function compareCharters(before, after) {
   return { changes, added, rechecked }
 }
 
-/** Save an amendment that the owner confirmed. Only the owner's `amend` command may call this (FR-007). */
+/**
+ * Save an amendment that the owner confirmed. Only the owner's `amend` command
+ * may call this (FR-007), one at a time. The file appears complete or not at
+ * all, and a copy that an earlier attempt cut off is replaced.
+ */
 export async function saveAmendment(runDir, text) {
   const digest = digestOf(text)
-  await fs.writeFile(amendedFile(runDir, digest), text, { flag: "wx", mode: 0o400 }).catch((error) => {
-    // The same text from an attempt that stopped here.
-    if (error.code !== "EEXIST") throw error
-  })
+  const file = amendedFile(runDir, digest)
+  await fs.rm(`${file}.new`, { force: true })
+  await fs.writeFile(`${file}.new`, text, { flag: "wx", mode: 0o400, flush: true })
+  await fs.rename(`${file}.new`, file)
   return digest
 }
 

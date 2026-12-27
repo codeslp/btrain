@@ -2,6 +2,7 @@
 import { describe, it } from "node:test"
 import assert from "node:assert/strict"
 import { spawn } from "node:child_process"
+import { createHash } from "node:crypto"
 import fs from "node:fs/promises"
 import path from "node:path"
 import { compareCharters, readCharter, readConfirmedCharter } from "../src/brain_train/factory/charter.mjs"
@@ -59,6 +60,19 @@ describe("an amendment", () => {
     const winner = results[0].status === "fulfilled" ? "a" : "b"
     assert.deepEqual(schedules, [winner])
     assert.equal(JSON.parse(await fs.readFile(hiddenPath(run.runDir, "two"), "utf8")).scenarios[0].behavior, winner)
+  })
+
+  it("replaces a charter file that an interrupted attempt cut off", async (t) => {
+    const run = await running(t)
+    const text = `${run.text}${NEW}`
+    const digest = createHash("sha256").update(text).digest("hex")
+    await fs.writeFile(path.join(run.runDir, `charter-${digest}.toml`), text.slice(0, 40), { mode: 0o400 })
+    await fs.writeFile(path.join(run.runDir, `charter-${digest}.toml.new`), text.slice(0, 20), { mode: 0o400 })
+    await amendRun(run.factory, { text, shown: await shown(run) })
+    const state = await readLedger(run.runDir)
+    const { charter } = await readConfirmedCharter(run.runDir, { digest: state.digest, startedAt: Date.parse(state.startedAt), now: Date.now() })
+    assert.ok(charter.features.some(({ id }) => id === "two"))
+    assert.deepEqual((await fs.readdir(run.runDir)).filter((name) => name.endsWith(".new")), [])
   })
 
   it("can be given again after an interruption, before or after the event", async (t) => {
