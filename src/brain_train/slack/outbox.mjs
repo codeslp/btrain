@@ -59,6 +59,93 @@ export async function readJsonOr(filePath, fallback) {
   }
 }
 
+export const STATE_DAMAGED = "BTRAIN_STATE_DAMAGED"
+const STATE_LOG_FILENAME = "publisher.log"
+// Another process may move or replace a damaged file between the read and the
+// rename; look again this many times.
+const MAX_STATE_READS = 5
+
+/**
+ * Read a state file, which holds one JSON object. A missing file gives
+ * `fallback`. Any other read error is thrown: a file that cannot be read now
+ * is not an empty one. Anything but a JSON object is damaged and throws
+ * `STATE_DAMAGED` with the path, and without the content.
+ */
+export async function readStateJson(filePath, fallback) {
+  let text
+  try {
+    text = await fs.readFile(filePath, "utf8")
+  } catch (error) {
+    if (error.code === "ENOENT") return fallback
+    throw error
+  }
+  let value = null
+  try {
+    value = JSON.parse(text)
+  } catch {
+    // The parser's message quotes the content, so it is not passed on.
+  }
+  if (value && typeof value === "object" && !Array.isArray(value)) return value
+  throw Object.assign(new Error(`${path.basename(filePath)} is damaged`), { code: STATE_DAMAGED, path: filePath })
+}
+
+/** For a reader that writes nothing: a damaged file gives `fallback` and stays where it is. */
+export async function readStateOrDamaged(filePath, fallback) {
+  try {
+    return await readStateJson(filePath, fallback)
+  } catch (error) {
+    if (error.code === STATE_DAMAGED) return fallback
+    throw error
+  }
+}
+
+/**
+ * Read a state file in order to write it again; the caller holds the lock of
+ * that file. A damaged file is first moved to `<name>.damaged-<stamp>-<pid>`
+ * and the move is logged. Returns `{ value, damage }`: `value` is `{}` for a
+ * missing or moved file, and `damage` says what was moved, or is "".
+ */
+export async function readStateForUpdate(filePath) {
+  for (let reads = 1; ; reads += 1) {
+    try {
+      return { value: await readStateJson(filePath, {}), damage: "" }
+    } catch (error) {
+      if (error.code !== STATE_DAMAGED) throw error
+      const copy = await freeDamagedName(filePath)
+      try {
+        await fs.rename(filePath, copy)
+      } catch (renameError) {
+        if (renameError.code === "ENOENT" && reads < MAX_STATE_READS) continue
+        throw renameError
+      }
+      const damage = `${path.basename(filePath)} was damaged; the old copy is ${path.basename(copy)}`
+      await logStateProblem(filePath, damage)
+      return { value: {}, damage }
+    }
+  }
+}
+
+async function freeDamagedName(filePath) {
+  const base = `${filePath}.damaged-${formatStamp(Date.now())}-${process.pid}`
+  for (let count = 1; ; count += 1) {
+    const candidate = count === 1 ? base : `${base}-${count}`
+    const taken = await fs.lstat(candidate).then(() => true, (error) => {
+      if (error.code === "ENOENT") return false
+      throw error
+    })
+    if (!taken) return candidate
+  }
+}
+
+/**
+ * One line in the publisher log beside a state file, in the form index.mjs
+ * writes. `message` holds file names and codes only. Never throws.
+ */
+export async function logStateProblem(filePath, message) {
+  const line = `${new Date().toISOString()} state: ${message}\n`
+  await fs.appendFile(path.join(path.dirname(filePath), STATE_LOG_FILENAME), line, { mode: 0o600 }).catch(() => {})
+}
+
 /**
  * Queue one entry. `entry` holds `laneId`, `claimKey`, `kind`, `reply`,
  * `mention`, and `fields` already prepared by the text pipeline; `id` and
@@ -127,11 +214,21 @@ export function emptyDeliveryState() {
   return { entries: {}, cards: {}, paused: null, counters: { sent: 0, dropped: 0, collapsed: 0 }, lastError: "" }
 }
 
-/** The delivery state, with defaults for anything missing. */
+/**
+ * The delivery state, with defaults for anything missing. A damaged file gives
+ * the defaults and says so in `lastError`; it is moved aside by the next
+ * write. A file that cannot be read is an error: its pause must not be lost.
+ */
 export async function readDeliveryState(slackDir) {
-  const stored = await readJsonOr(path.join(slackDir, DELIVERY_STATE_FILENAME), null)
   const state = emptyDeliveryState()
-  if (!stored || typeof stored !== "object") return state
+  let stored
+  try {
+    stored = await readStateJson(path.join(slackDir, DELIVERY_STATE_FILENAME), {})
+  } catch (error) {
+    if (error.code !== STATE_DAMAGED) throw error
+    state.lastError = error.message
+    return state
+  }
   for (const key of ["entries", "cards"]) {
     if (stored[key] && typeof stored[key] === "object" && !Array.isArray(stored[key])) state[key] = { ...stored[key] }
   }
@@ -146,6 +243,14 @@ export async function readDeliveryState(slackDir) {
   return state
 }
 
+/**
+ * Write the delivery state. When the file on disk is damaged, it is moved
+ * aside first and `state.lastError` names the old copy, also for the caller's
+ * later writes of the same state.
+ */
 export async function writeDeliveryState(slackDir, state) {
-  await writeJsonAtomic(path.join(slackDir, DELIVERY_STATE_FILENAME), state)
+  const filePath = path.join(slackDir, DELIVERY_STATE_FILENAME)
+  const { damage } = await readStateForUpdate(filePath)
+  if (damage) state.lastError = damage
+  await writeJsonAtomic(filePath, state)
 }
