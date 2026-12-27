@@ -1234,3 +1234,15 @@ test("local report validates a duplicate approval without counting the canonical
   await writer.change(canonical, "withdraw")
   assert.equal((await report()).nominations.stale, 1)
 })
+
+test("T29 synthetic local report finds a missed nomination alongside a dismissal", async t => {
+  const { options, item, rows } = await reportFixture(t)
+  const report = await lessonStore({ ...options, scanChanges: ({ to }) => ({
+    through: to, complete: true, items: [item, { ...item, id: "dismissal", claim: "c1", verifiedLink: true }]
+  }) }).reportLessons(["tests"])
+  assert.equal(report.incomplete, false)
+  assert.deepEqual(report.decisions.filter(row => row.disposition === "neverPrompted"),
+    [{ source: "tests", id: "outside", disposition: "neverPrompted" }])
+  assert.equal(report.changes.dismissed, 1)
+  assert.equal((await rows()).notes.length, 0)
+})
