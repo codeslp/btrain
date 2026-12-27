@@ -29,7 +29,39 @@ async function running(t, options) {
   return { ...run, factory, text: await fs.readFile(path.join(run.runDir, "charter.toml"), "utf8") }
 }
 
+const shown = async (run) => ({ run: path.basename(run.runDir), digest: (await readLedger(run.runDir)).digest })
+
 describe("an amendment", () => {
+  it("counts only for the charter that the owner was shown", async (t) => {
+    const run = await running(t)
+    const seen = await shown(run)
+    // Another terminal takes a command away while this one waits for the name.
+    await amendRun(run.factory, { text: run.text.replace('commands = ["npm run lint"]', "commands = []"), shown: seen })
+    const before = await fs.readdir(run.runDir)
+    let scheduled = 0
+    const late = { text: `${run.text}${NEW}`, shown: seen, schedule: async () => { scheduled += 1 } }
+    await assert.rejects(amendRun(run.factory, late), /changed after its changes were shown/)
+    assert.deepEqual([scheduled, await fs.readdir(run.runDir)], [0, before], "nothing was written")
+    await assert.rejects(amendRun(run.factory, { ...late, shown: { ...await shown(run), run: "run-other" } }), /changed after/)
+    // Both terminals can also pass that look at the same time.
+    const now = await shown(run)
+    const results = await Promise.allSettled([`${run.text}${NEW}`, run.text].map((text) => amendRun(run.factory, { text, shown: now })))
+    assert.equal(results.filter(({ status }) => status === "fulfilled").length, 1)
+  })
+
+  it("can be given again after an interruption, before or after the event", async (t) => {
+    const run = await running(t)
+    const text = `${run.text}${NEW}`
+    const order = []
+    const { digest } = await readLedger(run.runDir)
+    await assert.rejects(amendRun(run.factory, { text, shown: await shown(run), schedule: async () => { throw new Error("launchd") } }), /launchd/)
+    assert.equal((await readLedger(run.runDir)).digest, digest, "an old version never sees the new event")
+    await amendRun(run.factory, { text, shown: await shown(run), schedule: async () => { order.push((await readLedger(run.runDir)).digest) } })
+    assert.deepEqual(order, [digest], "the version comes first")
+    await amendRun(run.factory, { text, shown: await shown(run) })
+    assert.ok((await readLedger(run.runDir)).features.two)
+  })
+
   it("adds work and commands, keeps the first charter, and leaves work as it is", async (t) => {
     const run = await running(t, { builder: 'commit("src/a.txt", "two"); finish()' })
     const job = await run.plan("build")
@@ -38,7 +70,7 @@ describe("an amendment", () => {
     assert.deepEqual(changes, ["app builder may also run: node --test", "fix_rounds: 2 to 4"])
     assert.deepEqual(added.map(({ id }) => id), ["two"])
     const before = await readLedger(run.runDir)
-    await amendRun(run.factory, { text })
+    await amendRun(run.factory, { text, shown: await shown(run) })
     const state = await readLedger(run.runDir)
     assert.notEqual(state.digest, before.digest)
     assert.deepEqual([state.features.one.job, state.features.two.state, state.limits.fix_rounds], [job, "queued", 4])
@@ -50,13 +82,13 @@ describe("an amendment", () => {
     // A job that was planned before goes on.
     const { event } = await runJob(run.runDir, job, { env: run.env })
     assert.equal(event.outcome, "completed", JSON.stringify(event))
-    await assert.rejects(appendEvent(run.runDir, { type: "charter-amended", digest: "x", from: before.digest, permissions: [], limits: {}, features: [] }), /in the meantime/)
+    await assert.rejects(appendEvent(run.runDir, { type: "charter-amended", digest: "x", from: before.digest, permissions: [], limits: {}, features: [], rechecked: [] }), /in the meantime/)
   })
 
   it("finds a later edit of the amended text", async (t) => {
     const run = await running(t)
     const text = `${run.text}${NEW}`
-    await amendRun(run.factory, { text })
+    await amendRun(run.factory, { text, shown: await shown(run) })
     const { digest, startedAt } = await readLedger(run.runDir)
     const file = path.join(run.runDir, `charter-${digest}.toml`)
     await fs.chmod(file, 0o600)
@@ -83,7 +115,7 @@ describe("an amendment", () => {
     t.after(() => { try { process.kill(child.pid, "SIGKILL") } catch { /* it has ended */ } })
     const identity = await processIdentity(child.pid)
     await fs.writeFile(path.join(run.runDir, "slack-process.json"), JSON.stringify(identity))
-    await amendRun(run.factory, { text: `${run.text}${NEW}` })
+    await amendRun(run.factory, { text: `${run.text}${NEW}`, shown: await shown(run) })
     assert.equal(await isAlive(identity), false)
   })
 
@@ -107,6 +139,9 @@ exclude = []
 acceptance = ["Works"]
 slices = ["Only"]`
     const read = (commands) => readCharter(text(commands), { startedAt: Date.parse("2026-01-10T12:00:00Z") })
+    assert.deepEqual(compareCharters(read(["npm run a"]), read(["npm run b"])).rechecked, [])
+    const other = readCharter(text([]).replace("npm\", \"test", "npm\", \"run\", \"all"), { startedAt: Date.parse("2026-01-10T12:00:00Z") })
+    assert.deepEqual(compareCharters(read([]), other).rechecked, ["app"])
     assert.deepEqual(compareCharters(read(["npm run a"]), read(["npm run b"])).changes, ["app builder may also run: npm run b", "app builder may no longer run: npm run a"])
   })
 })

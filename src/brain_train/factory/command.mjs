@@ -133,13 +133,12 @@ async function confirmed(question, run) {
 async function amend(root, options, env) {
   ownerOnly("amend a run", env)
   const { file, body, cli, last } = await readyCharter(root, options)
-  const { runDir, changes, added } = await readAmendment(root, body)
+  const { runDir, state, changes, added } = await readAmendment(root, body)
   const run = path.basename(runDir)
   const lines = [...changes, ...added.map(({ id, repo, goal, files }) => `new feature ${id} in ${repo}: ${goal} Files: ${files.join(", ")}`), `btrain ${commitOf(cli).slice(0, 10)} runs the factory from now on`]
   console.log(`Changes in ${run}:\n${lines.map((line) => `- ${line}`).join("\n")}\n\n${renderReadiness(last)}\n`)
   if (!await confirmed("To change this run", run)) { console.log("Nothing was changed."); return 1 }
-  await amendRun(root, { text: body, folder: path.dirname(file) })
-  await scheduleRun(root, { cli, env })
+  await amendRun(root, { text: body, shown: { run, digest: state.digest }, schedule: () => scheduleRun(root, { cli, env }), folder: path.dirname(file) })
   console.log(`${run} goes on with the new charter. Work that runs now finishes first.`)
   return 0
 }

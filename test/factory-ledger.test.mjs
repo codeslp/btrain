@@ -279,6 +279,42 @@ describe("a fix that changes nothing", () => {
   })
 })
 
+describe("checks that the owner changes during the run", () => {
+  const amended = { type: "charter-amended", from: "d".repeat(64), digest: "e".repeat(64), rechecked: ["example"], permissions: [], limits: { workers: 2, check_runs: 1, slices_per_feature: 3, fix_rounds: 2 }, features: [] }
+  const checks = (n) => plan("check", `c${n}`, { head: HEAD(2) })
+  const review = plan("review", "r1", { head: HEAD(2) })
+  const passed = [built(), checks(1), check("c1", true)]
+
+  it("must pass before a review or the next slice", () => {
+    assert.equal(one(...passed, amended).state, "checking")
+    assert.equal(one(...passed, { ...amended, rechecked: ["other"] }).state, "reviewing")
+    // A check of the old list ends: its result does not count, good or bad.
+    for (const result of [true, false]) {
+      const old = one(built(), checks(1), amended, check("c1", result))
+      assert.deepEqual([old.state, old.check, old.failedChecks], ["checking", undefined, 0])
+    }
+  })
+
+  it("holds an approval of a running review until they pass", () => {
+    const approved = [...passed, review, amended, verdict("r1", "approved")]
+    assert.deepEqual([one(...approved).state, one(...approved).slice], ["checking", 1])
+    assert.deepEqual([one(...approved, checks(2), check("c2", true)).state, one(...approved, checks(2), check("c2", true)).slice], ["building", 2])
+    const red = one(...approved, checks(2), check("c2", false))
+    assert.deepEqual([red.state, red.slice, red.approval], ["fixing", 1, null])
+    // A fix that changes nothing cannot bring the old approval back.
+    const later = one(...approved, checks(2), check("c2", false), plan("fix", "f1", { head: HEAD(2) }), ended("f1", { outcome: "completed", head: HEAD(2), unchanged: true }), checks(3), check("c3", true))
+    assert.deepEqual([later.state, later.slice], ["reviewing", 1])
+  })
+
+  it("run again after a refusal or a pause, and leave approved work alone", () => {
+    const refused = one(...passed, review, amended, verdict("r1", "changes-requested"), plan("fix", "f1", { head: HEAD(2) }), ended("f1", { outcome: "completed", head: HEAD(2), unchanged: true }))
+    assert.equal(refused.state, "checking")
+    const park = { type: "feature-parked", feature: "one", reason: "crashed", question: "Again?", tried: "Three times", suggestedDefault: "Yes" }
+    assert.equal(one(...passed, park, amended, { type: "owner-decision", feature: "one", decision: "continue" }).state, "checking")
+    assert.equal(one(slice(1, 2), amended).state, "building")
+  })
+})
+
 describe("limits and owner answers", () => {
   it("never runs more jobs at once than the charter allows", () => {
     const three = start({ features: ["one", "two", "three"].map((id) => feature(id)) })

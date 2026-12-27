@@ -47,9 +47,9 @@ export function runStarted(charter, { digest, startedAt }) {
   }
 }
 
-/** FR-060: the owner confirmed another charter for this run. `added` holds its new features. */
-export const charterAmended = (charter, { digest, from, added }) => ({
-  type: "charter-amended", digest, from, permissions: grantedPermissions(charter), limits: charter.limits, features: planned(charter, added),
+/** FR-060: the owner confirmed another charter. `added` holds its new features, and `rechecked` the projects whose checks changed. */
+export const charterAmended = (charter, { digest, from, added, rechecked }) => ({
+  type: "charter-amended", digest, from, rechecked, permissions: grantedPermissions(charter), limits: charter.limits, features: planned(charter, added),
 })
 
 /** FR-061: why another fix would not help, or "". Findings alone are never a reason. */
@@ -61,6 +61,23 @@ export function stuck(feature, limits) {
 /** Start a new stage. `base` is the commit that this stage must improve on. */
 function advance(feature, state) {
   Object.assign(feature, { state, base: feature.head, retries: 0, interrupted: 0, recheck: false, lastFailure: null })
+}
+
+/** FR-060: a pass of the old checks proves nothing under new ones. A slice that is approved already stays approved. */
+function forgetChecks(state, feature) {
+  if (feature.check?.passed) feature.check = null
+  if (feature.job && state.jobs[feature.job].kind === "check") state.jobs[feature.job].oldChecks = true
+  if (feature.state === "reviewing" && !feature.job) advance(feature, "checking")
+  if (feature.parked?.from === "reviewing") feature.parked.from = "checking"
+}
+
+/** The slice is approved, and its checks passed. */
+function finishSlice(state, feature) {
+  Object.assign(feature, { repair: "", otherLab: false, fixRounds: 0, unchanged: 0, approval: null })
+  feature.approvedInBatch += 1
+  const last = feature.slice >= feature.slices
+  if (last || feature.approvedInBatch >= state.limits.slices_per_feature) advance(feature, "finishing")
+  else { feature.slice += 1; advance(feature, "building") }
 }
 
 /** The running job of `kind`, which the event must end for the current commit. */
@@ -89,7 +106,7 @@ function planDebt(state, event, feature) {
 }
 
 const newFeature = (feature) => ({
-  ...feature, state: "queued", slice: 1, approvedInBatch: 0, fixRounds: 0, retries: 0, head: null, base: null, job: null, recheck: false, unchanged: 0, failedChecks: 0, lastFailure: null, hidden: null, hiddenFails: 0, repair: "", otherLab: false, interrupted: 0, parked: null, answer: "", asked: 0,
+  ...feature, state: "queued", slice: 1, approvedInBatch: 0, fixRounds: 0, retries: 0, head: null, base: null, job: null, recheck: false, unchanged: 0, failedChecks: 0, lastFailure: null, hidden: null, hiddenFails: 0, repair: "", otherLab: false, interrupted: 0, parked: null, answer: "", asked: 0, approval: null,
 })
 
 const APPLY = {
@@ -106,6 +123,7 @@ const APPLY = {
     for (const { id } of event.features) need(!Object.hasOwn(state.features, id), `Feature ${id} already exists.`)
     const { digest, permissions, limits } = event
     Object.assign(state, { digest, permissions, limits })
+    for (const feature of Object.values(state.features)) if (event.rechecked.includes(feature.repo)) forgetChecks(state, feature)
     for (const feature of event.features) state.features[feature.id] = newFeature(feature)
   },
   "run-paused"(state, event) {
@@ -203,8 +221,11 @@ const APPLY = {
   "check-recorded"(state, event) {
     need(typeof event.passed === "boolean", "A check result must say whether it passed.")
     const feature = finishJob(state, event, "check")
+    if (state.jobs[event.job].oldChecks) { advance(feature, "checking"); return }
     feature.check = { head: event.head, passed: event.passed, evidence: event.evidence ?? null }
     feature.failedChecks = event.passed ? 0 : feature.failedChecks + 1
+    if (event.passed && feature.approval === event.head) { finishSlice(state, feature); return }
+    feature.approval = null
     advance(feature, event.passed ? "reviewing" : "fixing")
   },
   "hidden-recorded"(state, event) {
@@ -235,11 +256,9 @@ const APPLY = {
     if (decision === "changes-requested") { advance(feature, "fixing"); return }
     // FR-018. The approval and its debt are one event, so neither can be lost.
     if (sameLab) state.debt.push({ feature: feature.id, slice: feature.slice, head, reviewer, openedAt: event.at, job: null, tries: 0, paidBy: null })
-    Object.assign(feature, { repair: "", otherLab: false, fixRounds: 0, unchanged: 0 })
-    feature.approvedInBatch += 1
-    const last = feature.slice >= feature.slices
-    if (last || feature.approvedInBatch >= state.limits.slices_per_feature) advance(feature, "finishing")
-    else { feature.slice += 1; advance(feature, "building") }
+    // The checks changed during this review, so the approval counts when the new ones pass.
+    if (!feature.check?.passed) { feature.approval = head; advance(feature, "checking"); return }
+    finishSlice(state, feature)
   },
   "debt-paid"(state, event) {
     const job = state.jobs[event.job]

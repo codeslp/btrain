@@ -363,12 +363,14 @@ const same = (left, right) => JSON.stringify(left) === JSON.stringify(right)
 export function compareCharters(before, after) {
   const problems = []
   const changes = []
+  const rechecked = []
   const names = Object.keys(before.repos)
   if (!same(names, Object.keys(after.repos))) problems.push("an amendment cannot add or remove a project")
   else for (const name of names) {
     const [old, now] = [before.repos[name], after.repos[name]]
     for (const key of ["path", "base", "builder", "push", "draft_pr"]) if (!same(old[key], now[key])) problems.push(`repos.${name}.${key} cannot change during a run`)
     for (const key of ["reviewers", "setup", "checks"]) if (!same(old[key], now[key])) changes.push(`${name} ${key}: ${JSON.stringify(now[key])}`)
+    if (!same(old.checks, now.checks)) rechecked.push(name)
     const [added, removed] = [now.commands.filter((entry) => !old.commands.includes(entry)), old.commands.filter((entry) => !now.commands.includes(entry))]
     if (added.length) changes.push(`${name} builder may also run: ${added.join("; ")}`)
     if (removed.length) changes.push(`${name} builder may no longer run: ${removed.join("; ")}`)
@@ -383,7 +385,7 @@ export function compareCharters(before, after) {
   if (before.confirmed_by !== after.confirmed_by) problems.push("confirmed_by cannot change during a run")
   const added = after.features.filter((feature) => !old.has(feature.id))
   if (problems.length) throw new CharterError(problems)
-  return { changes, added }
+  return { changes, added, rechecked }
 }
 
 /** Save an amendment that the owner confirmed. Only the owner's `amend` command may call this (FR-007). */

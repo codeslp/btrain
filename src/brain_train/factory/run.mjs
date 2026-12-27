@@ -62,12 +62,20 @@ export async function readAmendment(root, text, { now = Date.now() } = {}) {
   return { runDir, state, charter, ...compareCharters(before, charter) }
 }
 
-/** FR-060: use the charter that the owner confirmed from the next pass on. Running jobs finish under the old one. */
-export async function amendRun(root, { text, folder = "", now = Date.now() }) {
-  const { runDir, state, charter, added } = await readAmendment(root, text, { now })
+/**
+ * FR-060: use the charter that the owner confirmed from the next pass on. Running
+ * jobs finish under the old one. `shown` is the run and digest that the owner saw.
+ * `schedule` moves the run to this version of btrain. It comes before the event,
+ * because an older version may not know that event. After an interruption the
+ * owner can give the same command again.
+ */
+export async function amendRun(root, { text, shown, schedule = async () => {}, folder = "", now = Date.now() }) {
+  const { runDir, state, charter, added, rechecked } = await readAmendment(root, text, { now })
+  if (path.basename(runDir) !== shown.run || state.digest !== shown.digest) throw new Error("The run changed after its changes were shown. Nothing was amended. Give the command again.")
   await copyHidden(runDir, added, folder)
   const digest = await saveAmendment(runDir, text)
-  await appendEvent(runDir, charterAmended(charter, { digest, from: state.digest, added }))
+  await schedule()
+  await appendEvent(runDir, charterAmended(charter, { digest, from: shown.digest, added, rechecked }))
   // It still has the old charter and version. The next pass starts it again.
   const link = await fs.readFile(path.join(runDir, "slack-process.json"), "utf8").then(JSON.parse).catch(() => null)
   if (link) await endGroup(link)

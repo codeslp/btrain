@@ -254,7 +254,8 @@ btrain factory amend --charter new-charter.toml
 only in your own terminal. You can change limits, commands, checks, reviewers, Slack
 and the end date, and add features. You cannot change a project's folder, branch or
 builder, or a feature that is already in the charter. The run also moves to the btrain version that
-you use for this command. Running jobs finish first under the old charter. A
+you use for this command. Running jobs finish first under the old charter. If you
+change the checks, work that is not approved yet must pass the new ones. A
 question that a feature already asked still waits for you.
 
 ## When you return
