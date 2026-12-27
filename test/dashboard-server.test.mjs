@@ -66,7 +66,7 @@ async function writeFakeBtrain(bin, { reposPath, statusPath, argsLog, readDelayS
 // `prepare` can lay out files under the temporary root — a repo with its own
 // `.btrain/project.toml`, say — and return the status and repos JSON that name
 // them, for the values the server reads from disk rather than from `btrain`.
-async function startDashboard(t, { status = STATUS, repos = REPOS, prepare, readDelaySeconds = 0, failStatus = false, slowChanges = false } = {}) {
+async function startDashboard(t, { status = STATUS, repos = REPOS, prepare, readDelaySeconds = 0, failStatus = false, slowChanges = false, namedPort } = {}) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "btrain-dashboard-server-"))
   t.after(() => fs.rm(root, { recursive: true, force: true }))
   const prepared = prepare ? await prepare(root) : {}
@@ -79,9 +79,18 @@ async function startDashboard(t, { status = STATUS, repos = REPOS, prepare, read
   await writeFakeBtrain(bin, { reposPath, statusPath, argsLog, readDelaySeconds, failStatus, slowChanges })
 
   const port = await freePort()
-  const child = spawn(process.execPath, [DASHBOARD_PATH], {
+  // `namedPort` starts the server for a port a test may not open, such as 80,
+  // while it really listens on the free one.
+  const preload = path.join(root, "listen.cjs")
+  await fs.writeFile(preload, [
+    'const { Server } = require("node:net")',
+    "const { listen } = Server.prototype",
+    `Server.prototype.listen = function (port, ...rest) { return listen.call(this, port === ${Number(namedPort)} ? ${port} : port, ...rest) }`,
+    "",
+  ].join("\n"), "utf8")
+  const child = spawn(process.execPath, [...(namedPort ? ["--require", preload] : []), DASHBOARD_PATH], {
     cwd: root,
-    env: { ...process.env, PATH: `${bin}${path.delimiter}${process.env.PATH}`, PORT: String(port) },
+    env: { ...process.env, PATH: `${bin}${path.delimiter}${process.env.PATH}`, PORT: String(namedPort || port) },
     stdio: ["ignore", "pipe", "pipe"],
   })
   // Stop the child in every test, including a failing one.
@@ -146,6 +155,23 @@ describe("dashboard server request handling", () => {
       socket.on("error", reject)
     })
     assert.match(withoutHost, /^HTTP\/1\.1 403 /)
+  })
+
+  it("answers on port 80 with and without the port, which browsers leave out", async (t) => {
+    const { request, ranCommands } = await startDashboard(t, { namedPort: 80 })
+    for (const host of ["127.0.0.1", "localhost", "127.0.0.1:80", "localhost:80"]) {
+      assert.equal((await request("/api/health", { headers: { host } })).status, 200, `Host "${host}" must be accepted`)
+      const changed = await request("/api/repositories", jsonPost({ headers: { host, Origin: `http://${host}` } }))
+      assert.equal(changed.status, 200, `Origin "http://${host}" must be accepted`)
+    }
+    const accepted = (await ranCommands()).length
+    for (const host of ["btrain.example", "127.0.0.1:3333"]) {
+      assert.equal((await request("/api/health", { headers: { host } })).status, 403, `Host "${host}" must be refused`)
+    }
+    for (const Origin of ["https://localhost", "http://btrain.example"]) {
+      assert.equal((await request("/api/repositories", jsonPost({ headers: { host: "localhost", Origin } }))).status, 403)
+    }
+    assert.equal((await ranCommands()).length, accepted, "a refused request must start no btrain command")
   })
 
   it("refuses a repository change from a foreign host and runs no command", async (t) => {

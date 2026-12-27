@@ -11,7 +11,11 @@ const PORT = Number(process.env.PORT) || 3333;
 // must come from this page: the right content type, and an origin that is this
 // server when the browser sends one. No CORS header is ever added, so a
 // foreign page cannot read an answer either.
-const ALLOWED_HOSTS = [`127.0.0.1:${PORT}`, `localhost:${PORT}`];
+// Browsers leave out port 80, the default of http, so there the bare host
+// names this server too.
+const ALLOWED_HOSTS = ['127.0.0.1', 'localhost'].flatMap((host) => (
+  PORT === 80 ? [host, `${host}:80`] : [`${host}:${PORT}`]
+));
 const ALLOWED_ORIGINS = ALLOWED_HOSTS.map((host) => `http://${host}`);
 
 function isAllowedHost(host) {
