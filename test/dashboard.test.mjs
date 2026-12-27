@@ -53,13 +53,10 @@ function realLockIo() {
 }
 
 // Records what another process would read from the lock file around every
-// step of the take.
+// step of the take. A moment with no lock file at all is recorded as null.
 function watchingLockIo(file, seen) {
   const look = async () => {
-    const raw = await fs.readFile(file, "utf8").catch(() => null)
-    if (raw !== null) {
-      seen.push(raw)
-    }
+    seen.push(await fs.readFile(file, "utf8").catch(() => null))
   }
   const io = realLockIo()
   for (const name of LOCK_IO_METHODS) {
@@ -669,8 +666,9 @@ describe("dashboard single start", () => {
     const lock = await acquireStartLock(file, { io: watchingLockIo(file, seen) })
     try {
       assert.ok(lock, "the lock must be taken when nobody holds it")
-      assert.ok(seen.length > 0, "the lock file was never visible to another caller")
-      for (const raw of seen) {
+      const records = seen.filter((raw) => raw !== null)
+      assert.ok(records.length > 0, "the lock file was never visible to another caller")
+      for (const raw of records) {
         const holder = parseHolder(raw)
         assert.ok(holder, `a start lock was visible without its holder: ${JSON.stringify(raw)}`)
         assert.equal(holder.pid, process.pid)
@@ -692,31 +690,30 @@ describe("dashboard single start", () => {
       const replacement = `${JSON.stringify({ pid: live.pid, nonce: "took-it-first" })}\n`
       const newcomer = `${JSON.stringify({ pid: process.pid, nonce: "third-caller" })}\n`
       // Another process takes the lock of the dead holder over and now holds
-      // it, in the instant before this caller touches the file. A third
-      // caller publishes its own lock the moment the slot is free.
+      // it, in the instant after this caller read the dead holder and before
+      // it may replace it. A third caller publishes its own lock the moment
+      // the slot is free.
       let interfered = false
       let newcomerPublished = false
       const io = realLockIo()
-      for (const name of ["link", "rename"]) {
-        const step = io[name]
-        io[name] = async (from, to) => {
-          if (interfered || from !== file) {
-            return step(from, to)
-          }
-          interfered = true
-          const handover = `${file}.handover`
-          await fs.writeFile(handover, replacement, "utf8")
-          await fs.rename(handover, file)
-          try {
-            return await step(from, to)
-          } finally {
-            newcomerPublished = await fs.writeFile(file, newcomer, { flag: "wx" }).then(() => true, () => false)
-          }
+      const link = io.link
+      io.link = async (from, to) => {
+        if (interfered || !String(to).endsWith(".claim")) {
+          return link(from, to)
+        }
+        interfered = true
+        const handover = `${file}.handover`
+        await fs.writeFile(handover, replacement, "utf8")
+        await fs.rename(handover, file)
+        try {
+          return await link(from, to)
+        } finally {
+          newcomerPublished = await fs.writeFile(file, newcomer, { flag: "wx" }).then(() => true, () => false)
         }
       }
 
       const lock = await acquireStartLock(file, { io })
-      assert.equal(interfered, true, "the take-over never touched the lock file")
+      assert.equal(interfered, true, "the take-over never claimed the dead holder's record")
       assert.equal(lock, null, "a lock that another live process holds must not be taken")
       assert.equal(newcomerPublished, false, "the lock must never leave its place during a take-over")
       assert.equal(await fs.readFile(file, "utf8"), replacement, "a live holder's lock must survive a take-over")
@@ -724,6 +721,85 @@ describe("dashboard single start", () => {
       live.kill("SIGKILL")
       await fs.rm(file, { force: true })
     }
+  })
+
+  it("keeps a holder in the lock file through a take-over", async () => {
+    const { env } = await createDashboardRepo()
+    const file = dashboardLockFile(env)
+    const dead = await exitedChild()
+    await writeStartLock(env, { pid: dead.pid, nonce: "left-behind" })
+    // A take-over that empties the place, even for an instant, lets another
+    // caller publish its own lock there while this one believes it holds it.
+    const seen = []
+    const lock = await acquireStartLock(file, { io: watchingLockIo(file, seen) })
+    const observed = seen.slice()
+    try {
+      assert.ok(lock, "a lock left by a process that is gone must be taken over")
+      assert.ok(observed.length > 0, "the lock file was never visible to another caller")
+      assert.equal(observed.includes(null), false, "the lock left its place during the take-over")
+      for (const raw of observed) {
+        const holder = parseHolder(raw)
+        assert.ok(holder, `a start lock was visible without its holder: ${JSON.stringify(raw)}`)
+        assert.ok(
+          holder.pid === dead.pid || holder.pid === process.pid,
+          `the lock named a holder nobody wrote: ${JSON.stringify(raw)}`,
+        )
+      }
+    } finally {
+      await lock?.release()
+    }
+  })
+
+  it("hands the lock to one caller only, whatever moment another takes over in", async () => {
+    const { env } = await createDashboardRepo()
+    const file = dashboardLockFile(env)
+    const dead = await exitedChild()
+    const deadHolder = { pid: dead.pid, nonce: "left-behind" }
+    // A caller can be held up between any two of its file steps -- the
+    // machine is busy, the disk is slow. At every one of those moments,
+    // another caller runs a whole take-over of the same dead holder and
+    // returns. Both may not come away holding the lock.
+    for (let step = 0; step < 60; step += 1) {
+      await fs.rm(env.BRAIN_TRAIN_HOME, { recursive: true, force: true })
+      await writeStartLock(env, deadHolder)
+      let calls = 0
+      let paused = false
+      let other = null
+      // Only the take itself is held up. A caller that takes the lock while
+      // this one gives it back is in the right, and has nothing to wait for.
+      let taking = true
+      const io = realLockIo()
+      for (const name of LOCK_IO_METHODS) {
+        const inner = io[name]
+        io[name] = async (...args) => {
+          if (taking && calls === step) {
+            paused = true
+            other = await acquireStartLock(file)
+          }
+          calls += 1
+          return inner(...args)
+        }
+      }
+
+      const mine = await acquireStartLock(file, { io })
+      taking = false
+      const holders = [mine, other].filter(Boolean)
+      const held = await fs.readFile(file, "utf8").catch(() => null)
+      try {
+        assert.equal(holders.length, 1, `${holders.length} callers held the start lock at once at step ${step}`)
+        assert.equal(parseHolder(held)?.pid, process.pid, `the lock file did not name its holder at step ${step}`)
+      } finally {
+        for (const holder of holders) {
+          await holder.release()
+        }
+      }
+      assert.equal(await lockFileExists(env), false, `a released lock stayed behind at step ${step}`)
+      if (!paused) {
+        assert.ok(step > 0, "the take-over made no file steps to pause between")
+        return
+      }
+    }
+    assert.fail("the take-over never ran out of steps to pause between")
   })
 
   it("waits for another process's start and uses the dashboard it records", async () => {

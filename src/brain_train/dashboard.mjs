@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process"
-import { randomUUID } from "node:crypto"
+import { createHash, randomUUID } from "node:crypto"
 import fs from "node:fs/promises"
 import net from "node:net"
 import os from "node:os"
@@ -165,17 +165,35 @@ async function readStartLock(file, io) {
   }
 }
 
-async function holdsStartLock(file, nonce, io) {
-  const { holder } = await readStartLock(file, io)
-  return holder?.nonce === nonce
-}
-
-async function sameFile(left, right, io) {
-  const [one, other] = await Promise.all([
-    io.stat(left).catch(() => null),
-    io.stat(right).catch(() => null),
-  ])
-  return Boolean(one && other) && one.dev === other.dev && one.ino === other.ino
+// Removes a file while it still holds exactly the record that was judged,
+// and never destroys another one: the file is moved aside in one step, read
+// where no other caller can reach it, and put back when it turns out to hold
+// something else. Every record carries a random value of its own, so a record
+// that reads back unchanged is the very one that was judged.
+async function discardRecord(file, record, io) {
+  const aside = siblingName(file, "stale")
+  try {
+    await io.rename(file, aside)
+  } catch (error) {
+    if (error.code !== "ENOENT") {
+      throw error
+    }
+    return false
+  }
+  try {
+    if (await io.readFile(aside, "utf8").catch(() => null) === record) {
+      return true
+    }
+    // Not the record we judged: put it back and leave it to its holder.
+    await io.link(aside, file).catch((error) => {
+      if (error.code !== "EEXIST") {
+        throw error
+      }
+    })
+    return false
+  } finally {
+    await io.rm(aside, { force: true })
+  }
 }
 
 // The lock appears with its holder in it, in one step: the content is written
@@ -204,26 +222,42 @@ const LOCK_TAKEN = "taken"
 const LOCK_GONE = "gone"
 const LOCK_HELD_BY_ANOTHER = "held"
 
-// A lock whose holder no longer exists is taken over, never deleted in place.
-// Its content is copied to a unique name -- by a hard link, so the lock keeps
-// its place -- and the copy must still hold exactly what was judged dead; a
-// live holder's lock can never match, because every lock carries its own
-// random value. Only then is the lock replaced, by one rename, so the lock
-// never leaves its place for another caller to slip into.
+// The one name under which a given lock may be taken over. It is derived from
+// the lock's own content, which carries a random value, so every caller that
+// judged the same lock dead competes for the same name and the atomic create
+// picks exactly one of them.
+function claimName(file, raw) {
+  return `${file}.${createHash("sha256").update(raw).digest("hex").slice(0, 16)}.claim`
+}
+
+// A lock whose holder no longer exists is taken over under a claim of its
+// own. Judging the lock dead and replacing it are two steps, and a caller can
+// be held up for any length of time between them; the claim is what keeps a
+// second caller from judging and replacing the same lock in that gap, which
+// would leave both of them believing they hold it. Comparing the lock's
+// content again under the claim covers the caller that was held up before it
+// claimed. The lock is then replaced by one rename, so it never leaves its
+// place for another caller to slip into.
 async function takeOverStartLock(file, raw, content, io) {
-  const aside = siblingName(file, "stale")
-  try {
-    await io.link(file, aside)
-  } catch (error) {
-    if (error.code !== "ENOENT") {
-      throw error
+  const claim = claimName(file, raw)
+  const mine = `${JSON.stringify({ pid: process.pid, nonce: randomUUID() })}\n`
+  if (!await publishStartLock(claim, mine, io)) {
+    const { raw: claimed, holder } = await readStartLock(claim, io)
+    // A claim of a caller that is gone -- killed in the middle of its
+    // take-over -- is cleared, so it blocks no later start; a claim of a
+    // caller that is still running is simply waited for.
+    if (claimed !== null && !isProcessAlive(holder?.pid)) {
+      await discardRecord(claim, claimed, io)
     }
-    return LOCK_GONE
+    return LOCK_HELD_BY_ANOTHER
   }
   try {
-    const copied = await io.readFile(aside, "utf8").catch(() => null)
-    if (copied !== raw || !await sameFile(file, aside, io)) {
-      // Someone else wrote the lock after we judged it: leave it alone.
+    const current = await readStartLock(file, io)
+    if (current.raw === null) {
+      return LOCK_GONE
+    }
+    if (current.raw !== raw) {
+      // Someone else took the lock over after we judged it: leave it alone.
       return LOCK_HELD_BY_ANOTHER
     }
     const temporary = siblingName(file, "tmp")
@@ -236,14 +270,13 @@ async function takeOverStartLock(file, raw, content, io) {
     }
     return LOCK_TAKEN
   } finally {
-    await io.rm(aside, { force: true })
+    await discardRecord(claim, mine, io)
   }
 }
 
 async function acquireStartLock(file, { io = fs } = {}) {
   await io.mkdir(path.dirname(file), { recursive: true })
-  const nonce = randomUUID()
-  const content = `${JSON.stringify({ pid: process.pid, nonce })}\n`
+  const content = `${JSON.stringify({ pid: process.pid, nonce: randomUUID() })}\n`
   for (let attempt = 0; attempt < 3; attempt += 1) {
     if (!await publishStartLock(file, content, io)) {
       const { raw, holder } = await readStartLock(file, io)
@@ -251,7 +284,7 @@ async function acquireStartLock(file, { io = fs } = {}) {
         // Released between our attempt and our read: try to take it.
         continue
       }
-      if (holder && isProcessAlive(holder.pid)) {
+      if (isProcessAlive(holder?.pid)) {
         return null
       }
       const taken = await takeOverStartLock(file, raw, content, io)
@@ -262,18 +295,13 @@ async function acquireStartLock(file, { io = fs } = {}) {
         return null
       }
     }
-    // Two callers can still judge the same lock dead and replace it in the
-    // same instant. The lock file names only one of them, and that is the
-    // one that holds it; the other waits.
-    if (!await holdsStartLock(file, nonce, io)) {
-      return null
-    }
+    // The lock was either created where there was none, which only one caller
+    // can do, or taken over under the claim, which only one caller holds. No
+    // second caller is left believing it holds the lock.
     return {
-      // Remove the lock only while it is still this holder's.
+      // Remove the lock only while it still holds this caller's record.
       async release() {
-        if (await holdsStartLock(file, nonce, io)) {
-          await io.rm(file, { force: true })
-        }
+        await discardRecord(file, content, io)
       },
     }
   }
