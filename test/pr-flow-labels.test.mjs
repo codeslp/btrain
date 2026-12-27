@@ -14,6 +14,7 @@ import {
   applyPrStatusToHandoff,
   buildReviewRequestBody,
   formatPrStatusSummary,
+  formatRequestedBotLine,
   runPrPoll,
   runPrStatus,
 } from "../src/brain_train/pr-flow.mjs"
@@ -100,6 +101,14 @@ describe("btrain pr status labels bots and agents (spec 018 FR-4)", () => {
     const body = buildReviewRequestBody({ id: "gh-codex", requestBody: "@gh-codex review" }, { laneId: "a" })
 
     assert.match(body, /<!-- btrain-pr-review bot=gh-codex lane=a -->/)
+  })
+
+  // `btrain pr poll --request-review` prints these lines under the status
+  // view, so the posted request sits in the same view as the owner line.
+  it("labels the bot a review request was posted to, and keeps the mention bare", () => {
+    const line = formatRequestedBotLine({ bot: "gh-codex", body: "@gh-codex review" })
+
+    assert.equal(line, "requested bot gh-codex: @gh-codex review")
   })
 })
 

@@ -981,6 +981,13 @@ export function formatPrStatusSummary(status, { owner = "" } = {}) {
   return lines.join("\n")
 }
 
+// `pr poll --request-review` prints this under the status view, beside the
+// owner line, so the id says which kind it is too. The request body keeps the
+// bare id: it is the GitHub mention the bot answers to.
+export function formatRequestedBotLine(item) {
+  return `requested bot ${item.bot}: ${item.body}`
+}
+
 async function ghJson(args, cwd, options = {}) {
   const { stdout } = await execFileAsync("gh", args, { cwd, maxBuffer: GH_MAX_BUFFER, ...options })
   return JSON.parse(stdout)
@@ -2080,7 +2087,7 @@ export async function runPrPoll(repoRoot, options = {}) {
       base: { repo: canonicalRepoIdentity(prRepoIdentityFromUrl(status.pr.url)), ref: status.pr.base, sha: status.pr.baseSha },
     })
     for (const item of posted) {
-      console.log(`requested ${item.bot}: ${item.body}`)
+      console.log(formatRequestedBotLine(item))
     }
   }
 
@@ -2100,7 +2107,7 @@ export async function runPrRequestReview(repoRoot, options = {}) {
   })
 
   for (const item of posted) {
-    console.log(`requested ${item.bot}: ${item.body}`)
+    console.log(formatRequestedBotLine(item))
   }
   if (posted.length === 0) {
     console.log("no bot review requests posted")
@@ -2423,7 +2430,7 @@ export async function runPrCreate(repoRoot, options = {}) {
     laneId, prRepo, headSha, actor: options.actor, allowPr, base: ghRepoFlagFor(targetBase.repo) ? targetBase : null,
   })
   for (const item of posted) {
-    console.log(`requested ${item.bot}: ${item.body}`)
+    console.log(formatRequestedBotLine(item))
   }
 
   return { url, number, posted }
