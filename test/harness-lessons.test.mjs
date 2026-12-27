@@ -780,3 +780,145 @@ test("timed out authorization releases the store lock before the callback settle
     release(true)
   }
 })
+
+async function nominationFixture(t, reply = "local only") {
+  const f = await fixture(t)
+  const { host, rows, offer } = promptFixture(f)
+  const outcome = { kind: "verified-work", id: "result-1", claim: host.claim, source: { ...f.input.source }, conflict: false }
+  const store = (actor, extra) => lessonStore({ ...host, actor, workOutcome: () => outcome,
+    canVerify: () => true, ...extra })
+  const writer = store("alpha")
+  const reviewer = store("beta")
+  const verifier = store("gamma")
+  await writer.withLessonPrompt(() => 0, { ...offer, render: () => reply })
+  const flag = () => reviewer.withLessonPrompt(() => 0, { ...offer, hook: "reflect", flag: true })
+  return { ...f, host, rows, store, writer, reviewer, verifier, flag, outcome }
+}
+
+test("verified work creates one private nomination and requires a separate lesson reviewer", async t => {
+  const { writer, reviewer, verifier, rows, flag, input, query, outcome } = await nominationFixture(t, "propose a generic example")
+  const first = await writer.nominateVerified(input, "writer")
+  await flag()
+  const second = await reviewer.nominateVerified(input, "reviewer")
+  assert.deepEqual(first, second)
+  const state = await rows()
+  assert.equal(state.notes.length, 1)
+  assert.equal(state.notes[0].status, "draft")
+  assert.equal(state.notes[0].outcomeId, outcome.id)
+  assert.equal(await writer.lookup(query), null)
+  await assert.rejects(writer.change(first, "verify"))
+  await assert.rejects(reviewer.change(first, "verify"))
+  await verifier.change(first, "verify")
+  const pointer = await writer.lookup(query)
+  assert.ok(pointer)
+  outcome.conflict = true
+  assert.equal(await writer.expand(pointer, query), null)
+  assert.equal(await writer.lookup(query), null)
+})
+
+test("a missed lesson flag has its own authority even when the writer dismisses", async t => {
+  const { writer, reviewer, verifier, rows, flag, input, policy } = await nominationFixture(t, "nothing transferable")
+  await assert.rejects(writer.nominateVerified(input, "writer"))
+  await assert.rejects(reviewer.nominateVerified(input, "reviewer"))
+  await flag()
+  const ref = await reviewer.nominateVerified(input, "reviewer")
+  await assert.rejects(reviewer.change(ref, "verify"))
+  const checked = await verifier.change(ref, "verify")
+  Object.assign(policy, { capture: false, mode: "off", lessonPrompts: false })
+  await reviewer.change(checked, "withdraw")
+  const state = await rows()
+  assert.equal(state.notes[0].status, "withdrawn")
+  assert.equal(state.prompts[0].response.choice, "dismiss")
+  assert.ok(!JSON.stringify(state).includes(input.observation))
+})
+
+test("missing, mismatched or conflicting work and merge alone cannot support a nomination", async t => {
+  const { store, input, rows, outcome, writer, git } = await nominationFixture(t)
+  for (const proof of [undefined, true, { ...outcome, kind: "merge" }, { ...outcome, kind: "peer-approval" },
+    { ...outcome, kind: "passed" }, { ...outcome, conflict: true }, { ...outcome, claim: "other" },
+    { ...outcome, source: { ...input.source, fingerprint: "f".repeat(64) } },
+    { ...outcome, source: { ...input.source, revision: "a".repeat(40) } }]) {
+    await assert.rejects(store("alpha", { workOutcome: () => proof }).nominateVerified({ ...input, outcome }, "writer"))
+  }
+  await assert.rejects(store("alpha", { canPrompt: () => false }).nominateVerified(input, "writer"))
+  await assert.rejects(store("alpha", { claim: "reused", canPrompt: () => true,
+    workOutcome: () => ({ ...outcome, claim: "reused" }) }).nominateVerified(input, "writer"))
+  await git("-c", "user.name=fixture", "-c", "user.email=fixture@example.org", "-c", "commit.gpgsign=false",
+    "commit", "--allow-empty", "-qm", "changed revision")
+  await assert.rejects(writer.nominateVerified(input, "writer"))
+  assert.equal((await rows()).notes.length, 0)
+})
+
+test("a nomination cannot outlive its evidence or be downgraded to direct capture", async t => {
+  const { writer, verifier, store, rows, input, outcome, policy } = await nominationFixture(t)
+  let calls = 0
+  const changing = store("alpha", { workOutcome: () => ++calls === 1 ? outcome : undefined })
+  await assert.rejects(changing.nominateVerified(input, "writer"))
+  assert.equal((await rows()).notes.length, 0)
+  await assert.rejects(writer.propose(input))
+  await assert.rejects(writer.nominateVerified(input, "other"))
+  await assert.rejects(writer.nominateVerified({ ...input, expires: Date.now() - 1 }, "writer"))
+  policy.lessonPaths = []
+  await assert.rejects(writer.nominateVerified(input, "writer"))
+  policy.lessonPaths = ["state.js"]
+  const ref = await writer.nominateVerified(input, "writer")
+  outcome.id = "replacement"
+  await assert.rejects(verifier.change(ref, "verify"))
+  outcome.id = "result-1"
+  const rejected = await verifier.change(ref, "reject")
+  await assert.rejects(writer.nominateVerified(input, "writer"))
+  await assert.rejects(writer.nominateVerified({ ...input, check: "new" }, "writer"))
+  assert.equal((await rows()).notes[0].id, rejected.id)
+})
+
+test("equivalent work across claims uses independent outcome IDs or direct FR8 evidence", async t => {
+  for (const direct of [false, true]) {
+    const { host, writer, verifier, input, outcome, rows } = await nominationFixture(t)
+    const original = await verifier.change(await writer.nominateVerified(input, "writer"), "verify")
+    const other = { ...host, claim: "second", canPrompt: () => true, canVerify: () => true,
+      workOutcome: ({ claim }) => claim === outcome.claim ? outcome : { ...outcome, claim, id: "result-2" } }
+    const contributor = lessonStore(other)
+    const independent = lessonStore({ ...other, actor: "delta" })
+    if (!direct) await contributor.withLessonPrompt(() => 0, { hook: "pre-handoff",
+      change: () => input.source, render: () => "local only" })
+    const ref = direct ? await contributor.propose(input) : await contributor.nominateVerified(input, "writer")
+    outcome.conflict = true
+    await assert.rejects(independent.change(ref, "verify"))
+    outcome.conflict = false
+    assert.deepEqual(await independent.change(ref, "verify"), original)
+    assert.equal((await rows()).notes.filter(n => n.status === "verified").length, 1)
+    if (direct) continue
+    await assert.rejects(contributor.nominateVerified(input, "writer"))
+    const now = Date.now
+    t.mock.method(Date, "now", () => now() + 200_000)
+    const renewal = { ...input, expires: Date.now() + 100_000 }
+    await assert.rejects(contributor.nominateVerified({ ...renewal, check: "changed" }, "writer"))
+    const draft = await contributor.nominateVerified(renewal, "writer")
+    assert.deepEqual(draft, { id: ref.id, version: ref.version + 2 })
+    await assert.rejects(contributor.change(draft, "verify"))
+    await independent.change(draft, "verify")
+    assert.equal((await rows()).notes.find(n => n.id === draft.id).status, "verified")
+    t.mock.restoreAll()
+  }
+})
+
+test("expired prompted nominations renew only as drafts with fresh work and separate approval", async t => {
+  const { writer, verifier, input, query, outcome } = await nominationFixture(t)
+  const original = await verifier.change(await writer.nominateVerified(input, "writer"), "verify")
+  const pointer = await writer.lookup(query)
+  assert.ok(pointer)
+  const now = Date.now
+  t.mock.method(Date, "now", () => now() + 200_000)
+  const renewal = { ...input, expires: Date.now() + 100_000 }
+  outcome.conflict = true
+  await assert.rejects(writer.nominateVerified(renewal, "writer"))
+  outcome.conflict = false
+  const renewed = await writer.nominateVerified(renewal, "writer")
+  assert.deepEqual(renewed, { id: original.id, version: original.version + 1 })
+  assert.deepEqual(await writer.nominateVerified(renewal, "writer"), renewed)
+  await assert.rejects(writer.change(renewed, "verify"))
+  assert.equal(await writer.lookup(query), null)
+  await verifier.change(renewed, "verify")
+  assert.ok(await writer.lookup(query))
+  assert.equal(await writer.expand(pointer, query), null)
+})

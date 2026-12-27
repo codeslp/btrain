@@ -18,6 +18,26 @@ function matches(policy, source) {
     (Array.isArray(categories) && !!source.category && categories.includes(source.category))
 }
 
+export function promptGuard({ root, actor, claim, role, policy, canPrompt, version, signal }, getSource) {
+  function check() {
+    const p = policy()
+    const source = getSource()
+    requireAccess(!signal?.aborted && p?.lessonPrompts === true && p.capture === true &&
+      ["record", "recall"].includes(p.mode) && p.version === version &&
+      Array.isArray(p.destinations) && p.destinations.includes("local") &&
+      (!source || matches(p, source)))
+  }
+  // Policy and destination grants are synchronous, like recall grants.
+  // The host must bind the actor to the stated role on this claim.
+  return function guard() {
+    check()
+    const authorized = canPrompt?.({ root, actor, claim, version, role, destination: "local" })
+    if (authorized?.then) Promise.resolve(authorized).catch(() => {})
+    requireAccess(authorized === true)
+    check()
+  }
+}
+
 export function lessonPrompts({ root, actor, claim, policy, canPrompt, canCapture, location, write, text }) {
   async function offer(options, signal) {
     const { hook } = options
@@ -26,22 +46,7 @@ export function lessonPrompts({ root, actor, claim, policy, canPrompt, canCaptur
     requireAccess(root && text(actor) && text(claim))
     const version = text(policy?.()?.version)
     let source
-    function check() {
-      const p = policy()
-      requireAccess(!signal.aborted && p?.lessonPrompts === true && p.capture === true &&
-        ["record", "recall"].includes(p.mode) && p.version === version &&
-        Array.isArray(p.destinations) && p.destinations.includes("local") &&
-        (!source || matches(p, source)))
-    }
-    // Policy and destination grants are synchronous, like recall grants.
-    // The host must bind the actor to the stated role on this claim.
-    function guard() {
-      check()
-      const authorized = canPrompt?.({ root, actor, claim, version, role, destination: "local" })
-      if (authorized?.then) Promise.resolve(authorized).catch(() => {})
-      requireAccess(authorized === true)
-      check()
-    }
+    const guard = promptGuard({ root, actor, claim, role, policy, canPrompt, version, signal }, () => source)
     // A prompt timeout must unwind authorization inside the store lock,
     // even if the host never settles its capture permission check.
     const stopped = new Promise(resolve => signal.addEventListener("abort", () => resolve(false), { once: true }))
