@@ -339,7 +339,11 @@ describe("lane transition contract", () => {
     assert.ok(modeledActions.includes("Reassign"))
     assert.ok(modeledActions.includes("SystemReassign"))
     const actions = modeledActions.map((name) => name === "SystemReassign" ? reassignment.action : name)
-    assert.deepEqual(actions.filter((name) => !tableActions.has(name)), [])
+    // Spec 023 T031 stages exactly three actions before WS7 PR 2.
+    // Restore the empty difference when T032 adds all three runtime rows.
+    assert.deepEqual(actions.filter((name) => !tableActions.has(name)).sort(), [
+      "AmendFix", "ConfirmFix", "ReviewerFix",
+    ])
   })
 
   it("cross-checks designated acceptance against the contract model", () => {
