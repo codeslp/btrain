@@ -31,6 +31,8 @@ import { withFileLock } from "../src/brain_train/core.mjs"
 const exec = promisify(execFile)
 const commentsModule = new URL("../src/brain_train/handoff/pr-comments.mjs", import.meta.url).href
 const posix = { skip: process.platform === "win32" }
+// Root may write to a folder that its mode closes.
+const notRoot = { skip: posix.skip || process.getuid?.() === 0 }
 
 // A throwaway checkout: `.git` as a directory makes it a primary worktree, so
 // state paths resolve to the directory itself in this process and in children.
@@ -944,7 +946,7 @@ describe("readCursors moves damaged bytes aside under the cursor lock", () => {
     })
   })
 
-  it("counts as no cursors, and keeps the bytes, when the lock cannot be taken", posix, async () => {
+  it("counts as no cursors, and keeps the bytes, when the lock cannot be taken", notRoot, async () => {
     await withDamagedRepo(async (root, cursorsPath) => {
       // No new entries in this directory: the lock cannot be created at all.
       await fs.chmod(path.dirname(cursorsPath), 0o500)
