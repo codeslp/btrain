@@ -15,7 +15,7 @@ import { promisify } from "node:util"
 import path from "node:path"
 import { resolveStateRoot } from "../worktree.mjs"
 import fs from "node:fs/promises"
-import { appendSourceSnapshots, createSourceSnapshot } from "../jev/evidence.mjs"
+import { appendSourceSnapshots, createSourceSnapshot, endsWithNewline } from "../jev/evidence.mjs"
 // No cycle: only pr-flow.mjs and cli.mjs import this module, and core.mjs
 // imports neither (nothing in src imports cli.mjs; only cli.mjs imports
 // pr-flow.mjs), so core.mjs finishes evaluating before this module needs it.
@@ -218,23 +218,6 @@ function isEditOf(comment, previous) {
   const before = Date.parse(previous.updatedAt ?? previous.at ?? "")
   if (!Number.isFinite(now)) return false
   return !Number.isFinite(before) || now > before
-}
-
-async function endsWithNewline(filePath) {
-  let handle
-  try {
-    handle = await fs.open(filePath, "r")
-    const { size } = await handle.stat()
-    if (size === 0) return true
-    const tail = Buffer.alloc(1)
-    await handle.read(tail, 0, 1, size - 1)
-    return tail[0] === 0x0a
-  } catch (err) {
-    if (err.code === "ENOENT") return true
-    throw err
-  } finally {
-    await handle?.close()
-  }
 }
 
 // A record this log can be used for: a JSON object carrying the (surface, id)

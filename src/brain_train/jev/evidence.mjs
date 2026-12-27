@@ -65,7 +65,8 @@ async function readJsonl(file) {
   return { rows, damaged }
 }
 
-async function endsWithNewline(file) {
+/** Whether a line can be appended as it is. A write that was cut off leaves no final line break. */
+export async function endsWithNewline(file) {
   let handle
   try {
     handle = await fs.open(file, "r")
