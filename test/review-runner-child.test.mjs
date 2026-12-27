@@ -57,6 +57,15 @@ function pidAlive(pid) {
   return !exited(pid)
 }
 
+// One look is not enough on Linux: `exited` answers "not proven" when init
+// reaps the zombie between its signal probe and its read of /proc. The probe
+// that ignores SIGTERM lives for 12 seconds, so a real leftover is still found.
+async function assertGone(pid, message) {
+  const deadline = Date.now() + 1_000
+  while (pidAlive(pid) && Date.now() < deadline) await delay(20)
+  assert.equal(pidAlive(pid), false, message)
+}
+
 async function waitForPath(path, timeoutMs = 5_000) {
   const deadline = Date.now() + timeoutMs
   while (Date.now() < deadline) {
@@ -295,7 +304,7 @@ test("a tracked review run stops its leftover group after a normal exit and free
   assert.notEqual(result.aborted, true)
   await waitForPath(pidFile)
   survivorPid = Number.parseInt(await readFile(pidFile, "utf8"), 10)
-  assert.equal(pidAlive(survivorPid), false, "the leftover group member was still running")
+  await assertGone(survivorPid, "the leftover group member was still running")
   await reviewLock.release()
   await assert.rejects(access(lockPath), { code: "ENOENT" }, "the lock was retired instead of released")
 })
