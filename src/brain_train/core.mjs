@@ -85,6 +85,8 @@ import {
 } from "./unblocked/context.mjs"
 import { needsReviewGateScope } from "./needs_review_gate.mjs"
 import { ESCALATION_REASONS, withReviewDispatch } from "./review/request.mjs"
+import { COMMIT_MSG_HOOK_MARKER, renderCommitMsgHook } from "./review/commit-trailer-hook.mjs"
+import { ownerDispatch, terminalConfirmation } from "./review/fix-proof.mjs"
 import { lockOrigin, machineIdentity } from "./review/machine-identity.mjs"
 import { createIdleVerdictAdapter, idleVerdict } from "./review/idle-verdict.mjs"
 import { exited as groupExited } from "./review/request-lock.mjs"
@@ -405,6 +407,7 @@ const VALID_OVERRIDE_ACTIONS = new Set(["needs-review", "push", "force-release",
 const RESERVED_LANE_METADATA_KEYS = new Set(["enabled", "per_agent", "ids"])
 const ACTIVE_LANE_STATUSES = new Set([
   "in-progress",
+  "fix-confirmation",
   "needs-review",
   "ready-for-pr",
   "pr-review",
@@ -415,6 +418,7 @@ const ACTIVE_LANE_STATUSES = new Set([
 const VALID_HANDOFF_STATUSES = new Set([
   "idle",
   "in-progress",
+  "fix-confirmation",
   "needs-review",
   "ready-for-pr",
   "pr-review",
@@ -1029,11 +1033,11 @@ function renderPreCommitHook(mode = STORAGE_TRACKED) {
   return [
     "#!/bin/sh",
     PRE_COMMIT_HOOK_MARKER,
-    "# Blocks commits touching a needs-review lane's locked files unless run by the peer reviewer.",
+    "# Only the reviewer may commit during review and only the owner during fix confirmation.",
     "# Installed by: btrain init --hooks",
     "# Bypass with: git commit --no-verify",
     "",
-    'STAGED=$(git diff --cached --name-only -z | tr "\\000" "\\n")',
+    'STAGED=$(git diff --cached --no-renames --name-only -z | tr "\\000" "\\n")',
     nonHandoffFilter,
     'if [ -z "$NON_HANDOFF" ]; then',
     "  exit 0",
@@ -1050,10 +1054,12 @@ function renderPreCommitHook(mode = STORAGE_TRACKED) {
     `for HANDOFF in "\${STATE_ROOT:+$STATE_ROOT/}"${getHookHandoffGlob(mode)}; do`,
     '  if [ -f "$HANDOFF" ]; then',
     '    STATUS=$(grep -m1 "^Status:" "$HANDOFF" | sed \'s/^Status:[[:space:]]*//\' | sed \'s/[[:space:]]*$//\')',
-    '    if [ "$STATUS" = "needs-review" ]; then',
-    '      REVIEWER=$(grep -m1 "^Peer Reviewer:" "$HANDOFF" | sed \'s/^Peer Reviewer:[[:space:]]*//\' | sed \'s/[[:space:]]*$//\')',
-    '      REVIEWER_KEY=$(printf "%s" "$REVIEWER" | tr "[:upper:]" "[:lower:]")',
-    '      if [ -n "$CURRENT_AGENT_KEY" ] && [ "$CURRENT_AGENT_KEY" = "$REVIEWER_KEY" ]; then',
+    '    if [ "$STATUS" = "needs-review" ] || [ "$STATUS" = "fix-confirmation" ]; then',
+    '      ROLE="Peer Reviewer"',
+    '      if [ "$STATUS" = "fix-confirmation" ]; then ROLE="Active Agent"; fi',
+    '      ALLOWED=$(grep -m1 "^$ROLE:" "$HANDOFF" | sed \'s/^[^:]*:[[:space:]]*//;s/[[:space:]]*$//\')',
+    '      ALLOWED_AGENT=$(printf "%s" "$ALLOWED" | tr "[:upper:]" "[:lower:]")',
+    '      if [ -n "$CURRENT_AGENT_KEY" ] && [ "$CURRENT_AGENT_KEY" = "$ALLOWED_AGENT" ]; then',
     "        continue",
     "      fi",
     "",
@@ -1084,15 +1090,13 @@ function renderPreCommitHook(mode = STORAGE_TRACKED) {
     "",
     '      if [ -n "$BLOCKED_FILES" ]; then',
     '        echo ""',
-    '        echo "✖ btrain: blocked commit — $HANDOFF status is \'needs-review\'."',
-    '        echo "  ↳ Why: Staged files touch locked files for a lane waiting on peer review."',
-    '        echo ""',
-    '        echo "  Peer reviewer: ${REVIEWER:-unknown}"',
+    '        echo "✖ btrain: blocked commit — $HANDOFF status is \'$STATUS\'."',
+    '        echo "  ↳ Why: Only the $ROLE may commit to this lane’s locked files."',
+    '        echo "  $ROLE: ${ALLOWED:-unknown}"',
     '        echo "  Matching staged files:"',
     '        printf "%b" "$BLOCKED_FILES" | sed \'/^$/d; s/^/    /\'',
     '        echo ""',
-    '        echo "  ✦ Fix: Wait for the reviewer to resolve, or bypass with: git commit --no-verify"',
-    '        echo "         To resolve the lane: btrain handoff resolve --lane <id> --summary \\"...\\""',
+    '        echo "  ✦ Fix: Check btrain handoff and leave the locked files to the assigned agent."',
     '        exit 1',
     '      fi',
     '    fi',
@@ -1201,7 +1205,7 @@ function renderPrePushHook(mode = STORAGE_TRACKED) {
     '  BLOCKING=""',
     "  # pr-review and ready-to-merge block too: a new commit would invalidate the cleared review.",
     '  case "$STATUS" in',
-    '    in-progress|needs-review|repair-needed|pr-review|ready-to-merge)',
+    '    in-progress|needs-review|fix-confirmation|repair-needed|pr-review|ready-to-merge)',
     '      BLOCKING=1',
     '      ;;',
     '    changes-requested)',
@@ -1831,7 +1835,7 @@ async function acquireLocks(repoRoot, laneId, owner, files, { publishInsideLock,
 async function releaseLocks(
   repoRoot,
   laneId,
-  { auditInsideLock, publishInsideLock, isPublished } = {},
+  { auditInsideLock, publishInsideLock, isPublished, publishFirst = false } = {},
 ) {
   return withFileLock(getLocksLockfilePath(repoRoot), async () => {
     // Runs inside the registry critical section so the audit cannot be
@@ -1840,8 +1844,11 @@ async function releaseLocks(
     const registry = await readLockRegistry(repoRoot)
     const released = registry.locks.filter((lock) => lock.lane === laneId)
     registry.locks = registry.locks.filter((lock) => lock.lane !== laneId)
+    // Interrupted owner confirmations must retain coverage for retry.
+    // A resolved lane with leftover locks is recoverable by the watchdog.
+    if (publishFirst) await publishInsideLock()
     await writeLockRegistry(repoRoot, registry)
-    if (publishInsideLock) {
+    if (publishInsideLock && !publishFirst) {
       try {
         await publishInsideLock()
       } catch (publishError) {
@@ -2025,6 +2032,7 @@ function decorateLaneStates(laneStates, locks) {
 function managedHookSpecs(mode = STORAGE_TRACKED) {
   return [
     { key: "preCommit", filename: "pre-commit", marker: PRE_COMMIT_HOOK_MARKER, content: renderPreCommitHook(mode) },
+    { key: "commitMsg", filename: "commit-msg", marker: COMMIT_MSG_HOOK_MARKER, content: renderCommitMsgHook() },
     { key: "prePush", filename: "pre-push", marker: PRE_PUSH_HOOK_MARKER, content: renderPrePushHook(mode) },
   ]
 }
@@ -2081,7 +2089,10 @@ async function findStaleManagedHooks(repoRoot) {
   const stale = []
   for (const hook of managedHookSpecs(getStorageMode(await readProjectConfig(repoRoot).catch(() => null)))) {
     const hookPath = path.join(gitHooksDir, hook.filename)
-    if (!(await pathExists(hookPath))) continue
+    if (!(await pathExists(hookPath))) {
+      if (hook.key === "commitMsg") stale.push({ filename: hook.filename, reason: "missing" })
+      continue
+    }
     const existing = await readText(hookPath)
     if (!existing.includes(hook.marker)) continue
     if (existing !== hook.content) {
@@ -5908,6 +5919,15 @@ async function resolveReassignInputs(repoRoot, config, { laneId = "", existingCu
       reviewerLabAllowed = true
     }
   }
+  const gateFacts = reviewerLabAllowed === undefined ? {} : { reviewerLabAllowed }
+  if (existingCurrent.status === "fix-confirmation" && updates.status === "needs-review") {
+    const { amendment } = await import("./review/fixes.mjs")
+    const proof = await amendment(repoRoot, config, laneId, existingCurrent, actor, updates)
+    updates.reviewBase = proof.fixHead
+    // The normal context and committed diff checks below must run even on
+    // an override. No other update supplies these row 24 inputs.
+    Object.assign(gateFacts, { commitAfterFixHead: true, laneCovered: true, reviewContextComplete: true, diffPresent: true })
+  }
   // Preserve history and the publication-time recheck for explicit roles.
   // Only the extra row 20 gate is redundant on an exact linked re-review.
   const repeat = reassigning && transitionEvent === "handoff update --status"
@@ -5939,7 +5959,7 @@ async function resolveReassignInputs(repoRoot, config, { laneId = "", existingCu
       }
     },
     // Row 20's guard inputs that patchHandoff spreads into its gate calls.
-    gateFacts: reviewerLabAllowed === undefined ? {} : { reviewerLabAllowed },
+    gateFacts,
     // Spends the same-lab-review override this reassignment relies on. Called
     // immediately before the handoff write; it throws when another operation
     // already spent the override, so that operation alone publishes.
@@ -6399,6 +6419,10 @@ async function updateHandoff(repoRoot, updates, options = {}) {
       && (existingCurrent.status === "needs-review" || options.expectedAttempt || process.env.BTRAIN_PEER_REVIEW === "1")) {
       const laneId = options.laneId || ""
       const events = await readWorkflowEvents(repoRoot, config, laneId)
+      if (options.eventType === "resolve" && events.some(event => event.type === "fix-applied")) {
+        const { rejectOwnUnconfirmedFix } = await import("./review/fix-range.mjs")
+        await rejectOwnUnconfirmedFix(repoRoot, events, existingCurrent.reviewHead, options.actorLabel)
+      }
       const current = verdictAttempt(events, existingCurrent, options.actorLabel)
       if (current?.id !== options.expectedAttempt?.id || current?.pickup !== options.expectedAttempt?.pickup
         || current?.matches === false) {
@@ -6419,6 +6443,9 @@ async function updateHandoff(repoRoot, updates, options = {}) {
     }
     if (typeof options.precondition === "function") {
       await options.precondition({ existingCurrent, updates })
+    }
+    if (options.eventType === "fix-applied") {
+      options.eventDetails = await (await import("./formal/index.mjs")).recordDisposition(repoRoot, config, options.laneId || "", existingCurrent, options.eventDetails)
     }
     const nextCurrent = {
       ...existingCurrent,
@@ -6516,6 +6543,12 @@ async function updateHandoff(repoRoot, updates, options = {}) {
       await options.singleReassign.assertCurrent(existingCurrent)
       await options.singleReassign.consumeOverride()
     }
+    const amendment = options.eventType === "update" && existingCurrent.status === "fix-confirmation" && nextCurrent.status === "needs-review"
+      ? await (await import("./review/fixes.mjs")).amendment(repoRoot, config, options.laneId || "", existingCurrent, options.actorLabel, updates)
+      : null
+    if (amendment && !amendment.recorded) await appendWorkflowEvent(repoRoot, config, {
+      laneId: options.laneId || "", type: "fix-confirmed", actor: options.actorLabel, details: amendment.details,
+    })
     if (options.restoreArchive) await moveOverflow(source, handoffPath)
     try {
       await writeText(handoffPath, nextContent)
@@ -7063,6 +7096,7 @@ async function patchHandoff(repoRoot, options) {
       // spec 005 FR-5 reassignment (Q8, swap policy A-i): who may change which
       // role, and whether the resulting reviewer was ever an author of this
       // task. Recheck this snapshot under the mutex before publishing.
+      if (existingCurrent.status === "fix-confirmation") await pinReviewRevision(existingCurrent)
       const reassign = await resolveReassignInputs(repoRoot, config, { laneId, existingCurrent, updates, transitionEvent, actor: resolvedActor })
       const prFlowChangesRequested = existingCurrent.status === "changes-requested"
         ? enteredChangesRequestedViaPrPoll(await readWorkflowEvents(repoRoot, config, laneId), existingCurrent)
@@ -7115,7 +7149,7 @@ async function patchHandoff(repoRoot, options) {
       }
       await requirePrLinkAuthorization(existingCurrent)
       validateStructuralTransition(existingCurrent)
-      await pinReviewRevision(existingCurrent)
+      if (existingCurrent.status !== "fix-confirmation") await pinReviewRevision(existingCurrent)
 
       const statusChanging = options.status !== undefined && nextStatus !== existingCurrent.status
       const {
@@ -7242,9 +7276,9 @@ async function patchHandoff(repoRoot, options) {
       const overrideId = typeof options["override-id"] === "string" ? options["override-id"].trim() : ""
       let overrideRecord = null
 
-      const reviewGate = needsReviewGateScope(options, nextStatus)
+      const reviewGate = existingCurrent.status === "fix-confirmation" && nextStatus === "needs-review" ? "full" : needsReviewGateScope(options, nextStatus)
       if (reviewGate) {
-        if (overrideId) {
+        if (overrideId && existingCurrent.status !== "fix-confirmation") {
           overrideRecord = await consumeOverride(repoRoot, {
             config,
             action: "needs-review",
@@ -7258,10 +7292,10 @@ async function patchHandoff(repoRoot, options) {
             base: baseForReview,
             reviewBase: updates.reviewBase ?? existingCurrent.reviewBase,
             reviewHead: updates.reviewHead ?? existingCurrent.reviewHead,
-            committedOnly: options.head !== undefined,
+            committedOnly: existingCurrent.status === "fix-confirmation" || options.head !== undefined,
             contextSectionText: nextContextSectionText,
             pathspecs: effectiveFiles,
-            skipDiff: reviewGate === "context" || !getHandoffConfig(config).requireDiff || !!options["no-diff"],
+            skipDiff: existingCurrent.status !== "fix-confirmation" && (reviewGate === "context" || !getHandoffConfig(config).requireDiff || !!options["no-diff"]),
           })
         }
       }
@@ -7419,6 +7453,7 @@ async function patchHandoff(repoRoot, options) {
   updates.reasonCode = reasonMetadata.reasonCode
   updates.reasonTags = reasonMetadata.reasonTags
   const transitionEvent = classifyTransitionEvent(options, existingCurrent.status, nextStatus)
+  if (existingCurrent.status === "fix-confirmation") await pinReviewRevision(existingCurrent)
   const singleReassign = await resolveReassignInputs(repoRoot, config, { existingCurrent, updates, transitionEvent, actor: resolvedActor })
   const singlePrFlowChangesRequested = existingCurrent.status === "changes-requested"
     ? enteredChangesRequestedViaPrPoll(await readWorkflowEvents(repoRoot, config, ""), existingCurrent)
@@ -7435,7 +7470,7 @@ async function patchHandoff(repoRoot, options) {
     : ""
   const prDelegate = checkLocalReview(existingCurrent, nextStatus)
   await requirePrLinkAuthorization(existingCurrent)
-  await pinReviewRevision(existingCurrent)
+  if (existingCurrent.status !== "fix-confirmation") await pinReviewRevision(existingCurrent)
   const singleGateInput = {
     to: nextStatus,
     actor: resolvedActor,
@@ -7527,9 +7562,9 @@ async function patchHandoff(repoRoot, options) {
   const overrideId = typeof options["override-id"] === "string" ? options["override-id"].trim() : ""
   let overrideRecord = null
 
-  const reviewGate = needsReviewGateScope(options, nextStatus)
+  const reviewGate = existingCurrent.status === "fix-confirmation" && nextStatus === "needs-review" ? "full" : needsReviewGateScope(options, nextStatus)
   if (reviewGate) {
-    if (overrideId) {
+    if (overrideId && existingCurrent.status !== "fix-confirmation") {
       overrideRecord = await consumeOverride(repoRoot, {
         config,
         action: "needs-review",
@@ -7541,9 +7576,9 @@ async function patchHandoff(repoRoot, options) {
         base: options.base !== undefined ? options.base : existingCurrent.base,
         reviewBase: updates.reviewBase ?? existingCurrent.reviewBase,
         reviewHead: updates.reviewHead ?? existingCurrent.reviewHead,
-        committedOnly: options.head !== undefined,
+        committedOnly: existingCurrent.status === "fix-confirmation" || options.head !== undefined,
         contextSectionText: nextContextSectionText,
-        skipDiff: reviewGate === "context" || !getHandoffConfig(config).requireDiff || !!options["no-diff"],
+        skipDiff: existingCurrent.status !== "fix-confirmation" && (reviewGate === "context" || !getHandoffConfig(config).requireDiff || !!options["no-diff"]),
       })
     }
   }
@@ -8084,8 +8119,10 @@ async function resolveHandoff(repoRoot, options) {
         fix: `Re-read lane ${laneId || "(single)"}, verify its current state, then run the resolve command again.`,
       })
     }
-    const terminalEvent = options.viaPrOutcome === true ? "pr-poll" : "handoff resolve"
+    const confirmation = options.fixConfirmation?.[terminalConfirmation] ? options.fixConfirmation : null
+    const terminalEvent = confirmation ? options.transitionEvent : options.viaPrOutcome === true ? "pr-poll" : "handoff resolve"
     const terminalTransition = applyTransition(latestCurrent, terminalEvent, {
+      ...(confirmation ? await confirmation.verify(latestCurrent) : {}),
       laneId, attemptMatches: expectedAttempt?.matches,
       to: "resolved",
       actor: resolveActor,
@@ -8126,6 +8163,10 @@ async function resolveHandoff(repoRoot, options) {
         reviewResponseSummary: options.summary,
         config,
         eventType: "resolve",
+        precondition: confirmation && (async ({ existingCurrent: current }) => {
+          await confirmation.verify(current)
+          await confirmation.record()
+        }),
         expectedAttempt,
         laneId,
         eventDetails: {
@@ -8141,6 +8182,8 @@ async function resolveHandoff(repoRoot, options) {
 
   if (laneId) {
     await releaseLocks(repoRoot, laneId, {
+      auditInsideLock: options.fixConfirmation?.[terminalConfirmation] && (() => options.fixConfirmation.checkCoverage(existingCurrent)),
+      publishFirst: !!options.fixConfirmation?.[terminalConfirmation],
       publishInsideLock: publishTerminalResolve,
       isPublished: () => handoffPublished(overrideHandoffPath, terminalLastUpdated),
     })
@@ -8177,6 +8220,12 @@ function buildLaneGuidance(laneId, current) {
 
   const primaryAction = getPrimaryTransition(current.status)?.action
   switch (primaryAction) {
+    case "ConfirmFix":
+      return [
+        prefix + current.owner + ": review only git diff " + current.reviewBase + ".." + current.reviewHead,
+        lockLine,
+        "Confirm with btrain handoff confirm-fix --lane " + laneId + " --summary <text>, or commit an amendment and run btrain handoff update --lane " + laneId + " --status needs-review.",
+      ].join("\n")
     case "PeerResolve": {
       const reviewer = current.reviewer || "the peer reviewer"
       const owner = current.owner || "the active agent"
@@ -8198,6 +8247,7 @@ function buildLaneGuidance(laneId, current) {
         lockLine,
         prLine,
         reviewerInstruction,
+        "Only fix an unambiguous defect when confident in the correction and able to address every blocker. For doubt, design disagreements or unclear requirements use handoff request-changes without committing.",
         `${owner}: work on another lane, or monitor this one with \`bth wait --lane ${laneId}\`.`,
       ].filter(Boolean).join("\n")
     }
@@ -8428,6 +8478,10 @@ async function checkHandoff(repoRoot, options = {}) {
   let guidance
 
   switch (current.status) {
+    case "fix-confirmation":
+      guidance = current.owner + ": review only git diff " + current.reviewBase + ".." + current.reviewHead
+        + ". Run btrain handoff confirm-fix --summary <text> or commit an amendment and run btrain handoff update --status needs-review."
+      break
     case "needs-review": {
       const reviewer = current.reviewer || "the peer reviewer"
       const owner = current.owner || "the active agent"
@@ -8440,6 +8494,7 @@ async function checkHandoff(repoRoot, options = {}) {
       guidance = [
         `Waiting on peer review from ${reviewer}.`,
         reviewerInstruction,
+        "Use handoff fix only for an unambiguous correction that addresses every blocker. For doubt or design disagreements use request-changes without committing.",
         `If you are ${owner}: it's not your turn. Wait for the review.`,
       ].join("\n")
       break
@@ -9562,6 +9617,10 @@ async function getReviewStatus(repoRoot) {
 }
 
 function getLoopActorForState(current) {
+  const pending = ownerDispatch.getStore()
+  if (pending && (current.status !== "fix-confirmation" || pending.lastUpdated !== current.lastUpdated
+      || pending.owner !== current.owner || pending.reviewHead !== current.reviewHead)) return ""
+  if (current.status === "fix-confirmation") return current.owner || ""
   if (current.status === "in-progress") {
     return current.owner || ""
   }
@@ -10023,6 +10082,11 @@ function buildLoopRunnerEnv(agentName, laneId = "", repoRoot = "", reviewState, 
     [BTRAIN_LOOP_ACTIVE_ENV]: "1",
   }
 
+  if (ownerDispatch.getStore()) {
+    delete env.BTRAIN_PEER_REVIEW
+    delete env.BTRAIN_PEER_REVIEW_ROUND
+    delete env[VERDICT_DONE_FILE_ENV]
+  }
   if (reviewState) {
     env.BTRAIN_PEER_REVIEW = "1"
     env.BTRAIN_PEER_REVIEW_ROUND = reviewState.attemptId
@@ -10266,6 +10330,15 @@ async function executeLoopCliRunnerWithStreaming(
       if (Date.now() >= deadline) throw new Error("Reviewer process group termination unconfirmed")
       await delay(25)
     }
+  }
+
+  // The reviewer process group can end before the owner's pickup window.
+  // Its parent retains the deadline for this attempt only. The lane-locked
+  // recheck suppresses duplicates when the verdict command already alerted.
+  if (reviewState?.attemptId && runner.peerReview) {
+    const { checkFixDeadline } = await import("./review/fixes.mjs")
+    const warning = await checkFixDeadline(repoRoot, laneId, { waitFor: reviewState.attemptId })
+    if (warning) onEvent(warning)
   }
 
   observer.flush()
@@ -10642,6 +10715,7 @@ function describeLoopAgentReason(current) {
       ? "handoff status is changes-requested, so the writer acts next"
       : "handoff status is in-progress, so the active agent acts next"
   }
+  if (primaryAction === "ConfirmFix") return "the lane owner must review the reviewer fix"
   if (primaryAction === "RepairClear") {
     return "handoff status is repair-needed, so the assigned repair owner acts next"
   }
@@ -11985,6 +12059,18 @@ async function applyWatchdogRepairs(repoRoot, {
     // 3. Integrity checks (WS4)
     const integrityIssues = await analyzeLaneIntegrity(repoRoot, config, laneState)
     if (integrityIssues.length > 0) {
+      if (laneState.status === "fix-confirmation") {
+        const events = await readWorkflowEvents(repoRoot, config, laneState._laneId)
+        const fix = events.findLast(event => event.type === "fix-applied")
+        if (fix && !events.some(event => event.type === "review-escalation" &&
+            event.details?.reason === "fix-integrity" && event.details?.attemptId === fix.details?.attemptId)) {
+          await appendWorkflowEvent(repoRoot, config, {
+            laneId: laneState._laneId, actor: actorLabel, type: "review-escalation",
+            details: { by: "btrain-system", reason: "fix-integrity", attemptId: fix.details.attemptId },
+          })
+        }
+        continue
+      }
       // Use the first integrity issue as the primary repair reason
       const issue = integrityIssues[0]
       // spec 006 FR-18 (Q4): a re-write of a lane that is already
@@ -12004,6 +12090,7 @@ async function applyWatchdogRepairs(repoRoot, {
           })
 
       const laneHandoffPath = getLaneHandoffPath(repoRoot, config, laneState._laneId)
+
       applyTransition(laneState, "watchdog-repair", {
         to: "repair-needed",
         actor: actorLabel,
@@ -12786,6 +12873,10 @@ async function doctorRepo(repoRoot, { repair = false, skipFeedback = false, lane
     )
   }
   for (const hook of staleHooks) {
+    if (hook.reason === "missing") {
+      warnings.push("The commit-msg hook is missing. Run btrain hooks to record reviewer commit trailers.")
+      continue
+    }
     warnings.push(
       hook.reason === "not-executable"
         ? `\`${hook.filename}\` hook is not executable, so git skips it. Run \`btrain hooks\`.`
@@ -13146,6 +13237,7 @@ export {
   requestChangesHandoff,
   runPush,
   patchHandoff,
+  updateHandoff,
   resolveHandoff,
   resolveRepoRoot,
   runReview,

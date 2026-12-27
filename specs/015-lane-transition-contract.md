@@ -180,8 +180,8 @@ uses `explicitPr || linkedPr`, `pr-flow.mjs:394-420`).
 | L1 | legacy | `handoff resolve` | PrFlow, and `changes-requested` with a linked PR | `resolved` | any | PR-flow status, or `changes-requested` with a linked PR (an unlinked `changes-requested` abandon by a non-lane-agent is L11) | release | forbidden by 002 Lock Enforcement (locks held until merge or close) | advisory (#4; FR-5 evidence required) |
 | L2 | legacy | `handoff resolve` | `idle` | `resolved` | any | none | none | forbidden by 002 CLI Commands (Resolve, update, and claim authority: "Resolving an `idle` lane ... is rejected") | enforced (2026-10-13; #5. Apply the FR-5 evidence checks. The complete 2026-10-13 audit found a registered test-fixture L2 event at 19:15:31.714Z (ledger entry 13). `applyTransition` rejects the match; `transitions.mjs` carries `enforced: "$all"`) |
 | L3 | legacy | `handoff update --status needs-review` | any Active | `needs-review` | any | none (FR-9 fix: the reviewer is no longer reassigned) | retain | forbidden by 005 FR-5, FR-7 | advisory (#6; FR-5 evidence required) This draft enforces the `in-progress` and `changes-requested` sources. Entry 18 adds `repair-needed` for every actor under FR-29. Clear repair under row 14 before requesting review. Historical exits use the L4 advisory label. |
-| L4 | legacy | `handoff update --status <X>` | any | `<X>` | any | target name valid | per target | forbidden by 002 PR-flow states, 006 FR-29 repair entry and exits | advisory (#7; every case since spec 016 WS4, the repair cases since WS3). This draft rejects wrong-actor resumptions from changes-requested and repair clears. Spec 023 WS3 retires the three PR-flow targets (`ready-for-pr`, `pr-review`, `ready-to-merge`), so no `handoff update --status` enters the PR flow outside rows 7, 12 and 21 and the explicit `--allow-pr` delegate link; the FR-5 registry audit of 2026-12-20 is ledger entry 18, and it supersedes entry 17's `in-progress` and `needs-review` merge-readiness slices. An identity update stays row 19, and other L4 paths stay advisory. |
-| L5 | legacy | `pr-poll` waiting, feedback, clear | any Active with a linked PR (recorded or `--pr`), or an inactive lane whose registry still holds stale locks (`patchHandoff` falls back to `currentLane.lockPaths`) | per outcome | system | none | retain | forbidden by 002 PR-flow states | advisory (#9 residual; FR-5 evidence required) Entry 17 extends enforcement from `in-progress` to `needs-review`. Merge requires a fresh FR-5 audit. |
+| L4 | legacy | `handoff update --status <X>` | any | `<X>` | any | target name valid | per target | forbidden by 002 PR-flow states, 006 FR-29 repair entry and exits | advisory (#7; every case since spec 016 WS4, the repair cases since WS3). This draft rejects wrong-actor resumptions from changes-requested or needs-review and repair clears. Spec 023 WS3 retires the three PR-flow targets (`ready-for-pr`, `pr-review`, `ready-to-merge`), so no `handoff update --status` enters the PR flow outside rows 7, 12 and 21 and the explicit `--allow-pr` delegate link; the FR-5 registry audit of 2026-12-20 is ledger entry 18, and it supersedes entry 17's `in-progress` and `needs-review` merge-readiness slices. An identity update stays row 19, and other L4 paths stay advisory. |
+| L5 | legacy | `pr-poll` waiting, feedback, clear | any Active with a linked PR (recorded or `--pr`), or an inactive lane whose registry still holds stale locks (`patchHandoff` falls back to `currentLane.lockPaths`) | per outcome | system | none | retain | forbidden by 002 PR-flow states | advisory (#9 residual; FR-5 evidence required) Entry 17 extends enforcement from `in-progress` to `needs-review`. WS7 also protects `repair-needed`. Merge requires a fresh FR-5 audit. |
 | L6 | legacy | `handoff update --files` | any status | same | any | non-empty when Active | replace when Active; release both records when `idle` (`core.mjs:5292-5295`); in single-handoff mode set `lockedFiles` only | forbidden by 014 rescope designation | advisory (#10; FR-5 evidence required). Idle source enforced 2026-10-13: a rescope is an update on an active lane (spec 014), the complete 2026-10-13 registry audit found no idle `--files` event (ledger entry 13; recheck before merge), and `applyTransition` rejects it (`enforced: ["idle"]`); the active-status slice (rescope in review or the PR flow, non-owner rescope) stays advisory, last recorded 2026-10-10. Follow-up draft enforces idle and active file updates subject to a fresh whole-row FR-5 audit (ledger entry 17). |
 | L7 | legacy | `handoff resolve` | `repair-needed` | `resolved` | any | row 15 not satisfied: no recorded human disposition and no consumed override (the escalation flag alone does not satisfy row 15), or a disposition presented by an actor row 15 does not authorize | release | forbidden by 006 FR-29 | advisory (#11; FR-5 evidence required). Follow-up draft enforces row 15 subject to the FR-5 audit (ledger entry 17). |
 | L8 | legacy | `handoff resolve` | `needs-review` | `ready-for-pr` (PR flow on) or `resolved` (off) | any, actor unchecked | actor is not the recorded reviewer (the reviewer's approval on an uncovered lane is L9) | as rows 4 and 5 | forbidden by 002 PR-flow states row 1 (reviewer enters ready-for-pr) | advisory (FR-5 evidence required). Follow-up draft enforces all non-reviewer approvals subject to a fresh whole-row FR-5 audit (ledger entry 17). |
@@ -298,6 +298,26 @@ manual L4 merge readiness from in-progress or needs-review and nonterminal
 L5 poll results from those sources. Include every L6, L7, L8, L11 and L12
 advisory for the file, repair, approval, closure and metadata rules. Keep
 unknown statuses in scope. Report the remaining advisory rows separately.
+
+**Spec 023 WS7 scope, 2026-12-27 UTC.** Only the owner may withdraw a
+pending review to resume work (L4). A reviewer requests changes instead.
+PR polling cannot move a lane out of repair (L5). Clear repair through
+row 14 before resuming the normal review and PR steps. Seeds -299117162
+and -1822588309 reproduced both failures on 83f789e. Each replay passed
+117 tests after enforcement. The implementation mirror follows the guards.
+The repair memory witness uses the responsible actor to clear repair.
+
+The pre-review audit covered 26 registrations (109 logs, nine repositories
+without event directories) and 45 preserved registrations including the same
+11 deleted fixture gaps as entry 17. Raw transition counts were L1 92,
+L2 1, L3 171, L4 700, L5 39, L6 60, L8 258, L10 97, L11 13, L12 40,
+L14 37. There were 55 separate L10 role advisories. Of 264 withdrawals,
+263 were by owners. The reviewer withdrawal at 2026-11-20T03:09:08.570Z
+requires request-changes under this rule. No L5 event started in repair.
+Rollback on a scratch repair lane preserved the lock and event prefix.
+83f789e resumed the lane and the candidate read the resumed state.
+Recheck the audit before merge. Recover pending reviewer fixes before
+rolling back to a runtime without the new confirmation commands.
 
 **Authorized actions (2026-12-20 UTC, entry 16).** A proven authorized
 action needs no remediation. Keep every raw

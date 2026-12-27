@@ -1144,16 +1144,19 @@ describe("installPreCommitHook", () => {
     const prePushPath = path.join(commonGitDir, "hooks", "pre-push")
     const preCommitContent = await fs.readFile(preCommitPath, "utf8")
     const prePushContent = await fs.readFile(prePushPath, "utf8")
+    const commitMsg = await fs.readFile(path.join(commonGitDir, "hooks", "commit-msg"), "utf8")
+    assert.match(commitMsg, /# btrain:commit-msg-hook/)
 
     assert.deepStrictEqual(result, {
       preCommit: { installed: true, reason: "created" },
       prePush: { installed: true, reason: "created" },
+      commitMsg: { installed: true, reason: "created" },
     })
     assert.ok(preCommitContent.includes("# btrain:pre-commit-hook"), "Expected btrain pre-commit hook marker")
     assert.ok(prePushContent.includes("# btrain:pre-push-hook"), "Expected btrain pre-push hook marker")
     assert.match(
       prePushContent,
-      /in-progress\|needs-review\|repair-needed\|pr-review\|ready-to-merge/,
+      /in-progress\|needs-review\|fix-confirmation\|repair-needed\|pr-review\|ready-to-merge/,
       "pre-push hook should block pushes from pr-review and ready-to-merge so a clear-review SHA isn't invalidated by new commits",
     )
   })

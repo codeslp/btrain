@@ -49,10 +49,6 @@ function dispose(model) {
   return model.dispose({ lane: "x" })
 }
 
-function prWaiting(model) {
-  return model.prOutcome({ lane: "x", outcome: "waiting", pr: "101" })
-}
-
 // The doctor enters repair-needed (reason lock-mismatch) for a needs-review
 // lane whose registry entry is gone.
 const doctorEntry = [needsReview, dropRegistry, doctorRepair]
@@ -96,12 +92,12 @@ const CASES = [
     disposes: false,
     steps: [repair("invalid-handoff"), clear, repair("invalid-handoff"), clear, ...doctorEntry],
   },
-  // Contract mode has no PR outcome from repair-needed (L5).
+  // The repair owner clears the lane before the next repair entry.
   {
     name: "a new repair voids an earlier disposition",
-    modes: ["implementation"],
+    modes: BOTH,
     disposes: true,
-    steps: [repair("invalid-handoff"), clear, repair("invalid-handoff"), dispose, prWaiting, repair("invalid-handoff")],
+    steps: [repair("invalid-handoff"), clear, repair("invalid-handoff"), dispose, clear, repair("invalid-handoff")],
   },
 ]
 

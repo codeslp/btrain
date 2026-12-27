@@ -520,8 +520,53 @@ describe("spec 023 invariants", () => {
     assert.doesNotMatch(await repo.handoffFile(), /^Status: (in-review|confirming-fix)$/m)
   })
 
-  it("6. a lane enters ready-for-pr only by row 4 or ConfirmFix, and leaves fix-confirmation only by the owner's hand-off to needs-review", { skip: "WS7: reviewer fixes (T039); WS3 enforces the ready-for-pr half (T016)" }, async () => { // btrain-allow: skipped-test
-    const repo = await createReviewRepo({ prFlow: true })
+  it("dispatches the owner for a verified reviewer fix without giving it reviewer authority", async () => {
+    const repo = await createReviewRepo({ prFlow: true, reviewers: ["otherLabA"], review: SHORT_REVIEW })
+    await repo.scenario({ agents: {
+      [AGENTS.otherLabA.name]: [
+        { do: "silent", ms: 1100 }, // Git stores commit timestamps at second precision.
+        { do: "commit", file: "src/feature.mjs", content: "export const feature = 3\n" },
+        { do: "fix", summary: "Correct the feature" },
+      ],
+      [AGENTS.owner.name]: [{ do: "handoff" }],
+    } })
+    const update = await repo.btrain(needsReviewArgs(), { env: DISPATCH_ON })
+    const log = await repo.events()
+    const steps = (await readFakeRunnerLog(repo.logPath)).filter(entry => entry.kind === "step")
+    const applied = log.find(event => event.type === "fix-applied")
+    assert.ok(applied, JSON.stringify(steps.map(step => step.stderr)) + update.stderr)
+    assert.equal(update.code, 0, update.stdout + update.stderr)
+    assert.equal(applied.details.attemptId, log.find(event => event.type === "review-attempt").details.attemptId)
+    assert.ok(log.some(event => event.type === "review-pickup" && event.actor === AGENTS.owner.name && event.details.fixHead), JSON.stringify(steps.map(step => step.stderr)))
+    assert.equal((await repo.record()).fix.confirmed, false)
+  })
+
+  it("keeps a 40s confirmation deadline after the reviewer shutdown grace", async () => {
+    const review = '[review]\nother_lab_window = "40s"\nattempt_max = "50s"'
+    const repo = await createReviewRepo({ prFlow: true, reviewers: ["otherLabA"], review })
+    await repo.scenario({ agents: {
+      [AGENTS.otherLabA.name]: [
+        { do: "silent", ms: 1100 },
+        { do: "commit", file: "src/feature.mjs", content: "export const feature = 3\n" },
+        { do: "fix", summary: "Correct the feature" },
+      ],
+      [AGENTS.owner.name]: [{ do: "exit", code: 1 }],
+    } })
+    const args = needsReviewArgs()
+    args[args.indexOf("--timeout") + 1] = "55"
+    const update = await repo.btrain(args, { env: DISPATCH_ON })
+    const log = await repo.events()
+    const applied = log.find(e => e.type === "fix-applied")
+    assert.ok(applied, update.stdout + update.stderr)
+    const alerts = log.filter(e => e.type === "review-escalation" && e.details.reason === "fix-unconfirmed")
+    assert.equal(alerts.length, 1, update.stdout + update.stderr)
+    assert.equal(alerts[0].details.attemptId, applied.details.attemptId)
+    assert.ok(Date.parse(alerts[0].recordedAt) - Date.parse(applied.recordedAt) >= 40_000)
+    assert.equal((await repo.record()).fix.confirmed, false)
+  })
+
+  it("6. a lane enters ready-for-pr only by row 4 or ConfirmFix, and leaves fix-confirmation only by the owner's hand-off to needs-review", async () => {
+    const repo = await createReviewRepo({ prFlow: true, review: '[review]\nother_lab_window = "1s"' })
     for (const actor of [AGENTS.owner.name, AGENTS.otherLabA.name, "someone-else"]) {
       for (const status of ["ready-for-pr", "pr-review", "ready-to-merge", "fix-confirmation"]) {
         const result = await repo.btrain(["handoff", "update", "--lane", "a", "--status", status, "--actor", actor], { agent: actor })
@@ -532,12 +577,12 @@ describe("spec 023 invariants", () => {
 
     // Into fix-confirmation by the reviewer's fix, then no exit but the owner's.
     assert.equal((await repo.btrain(needsReviewArgs({ dispatch: false }))).code, 0)
-    await repo.appendEvents(openAttemptEvents({ head: await repo.head() }))
-    await repo.btrain(["handoff", "--lane", "a"], { agent: AGENTS.otherLabA.name })
+    const pickup = await repo.btrain(["handoff", "--lane", "a"], { agent: AGENTS.otherLabA.name })
+    assert.equal(pickup.code, 0, pickup.stderr)
     await repo.scenario({ agents: { [AGENTS.otherLabA.name]: [{ do: "commit", file: "src/feature.mjs", content: "export const feature = 3\n" }] } })
     await exec(path.join(repo.root, "bin", AGENTS.otherLabA.name, "codex"), [], {
       cwd: repo.repo,
-      env: { ...withoutLaneScope(), ...fakeRunnerEnv({ scenarioPath: repo.scenarioPath, logPath: repo.logPath, cliPath: CLI }), BTRAIN_AGENT: AGENTS.otherLabA.name, BTRAIN_LANE: "a", BRAIN_TRAIN_HOME: repo.home },
+      env: { ...withoutLaneScope(), GIT_COMMITTER_DATE: new Date(Date.now() + 2000).toISOString(), ...fakeRunnerEnv({ scenarioPath: repo.scenarioPath, logPath: repo.logPath, cliPath: CLI }), BTRAIN_AGENT: AGENTS.otherLabA.name, BTRAIN_LANE: "a", BRAIN_TRAIN_HOME: repo.home },
     })
     const fix = await repo.btrain(["handoff", "fix", "--lane", "a", "--summary", "one-line fix", "--actor", AGENTS.otherLabA.name], { agent: AGENTS.otherLabA.name })
     assert.equal(fix.code, 0, `${fix.stdout}\n${fix.stderr}`)
@@ -551,18 +596,18 @@ describe("spec 023 invariants", () => {
     assert.match(await repo.handoffFile(), /^Status: fix-confirmation$/m)
   })
 
-  it("7. the agent that confirms a fix is not in the lane's fixAuthors", { skip: "WS7: reviewer fixes (T039)" }, async () => { // btrain-allow: skipped-test
-    const repo = await createReviewRepo({ prFlow: true })
+  it("7. the agent that confirms a fix is not in the lane's fixAuthors", async () => {
+    const repo = await createReviewRepo({ prFlow: true, review: '[review]\nother_lab_window = "1s"' })
     assert.equal((await repo.btrain(needsReviewArgs({ dispatch: false }))).code, 0)
-    await repo.appendEvents(openAttemptEvents({ head: await repo.head() }))
-    await repo.btrain(["handoff", "--lane", "a"], { agent: AGENTS.otherLabA.name })
+    const pickup = await repo.btrain(["handoff", "--lane", "a"], { agent: AGENTS.otherLabA.name })
+    assert.equal(pickup.code, 0, pickup.stderr)
     await repo.scenario({ agents: { [AGENTS.otherLabA.name]: [
       { do: "commit", file: "src/feature.mjs", content: "export const feature = 3\n" },
       { do: "fix", summary: "one-line fix" },
     ] } })
     await exec(path.join(repo.root, "bin", AGENTS.otherLabA.name, "codex"), [], {
       cwd: repo.repo,
-      env: { ...withoutLaneScope(), ...fakeRunnerEnv({ scenarioPath: repo.scenarioPath, logPath: repo.logPath, cliPath: CLI }), BTRAIN_AGENT: AGENTS.otherLabA.name, BTRAIN_LANE: "a", BRAIN_TRAIN_HOME: repo.home },
+      env: { ...withoutLaneScope(), GIT_COMMITTER_DATE: new Date(Date.now() + 2000).toISOString(), ...fakeRunnerEnv({ scenarioPath: repo.scenarioPath, logPath: repo.logPath, cliPath: CLI }), BTRAIN_AGENT: AGENTS.otherLabA.name, BTRAIN_LANE: "a", BRAIN_TRAIN_HOME: repo.home },
     })
     assert.match(await repo.handoffFile(), /^Status: fix-confirmation$/m)
     assert.deepEqual((await repo.record()).fixAuthors, [AGENTS.otherLabA.name])
@@ -805,7 +850,7 @@ describe("spec 023 invariants", () => {
     assert.equal(messages.size, Object.keys(breaks).length, "every condition has its own message")
   })
 
-  it("12. core.mjs gains no function; the patchHandoff and runLoop pins change once each", { skip: "WS7: checked after the last core.mjs edit of spec 023 (T039)" }, async () => { // btrain-allow: skipped-test
+  it("12. core.mjs gains no function; the patchHandoff and runLoop pins change once each", async () => {
     const stages = await exec("node", [path.join(REPO_ROOT, "scripts/decomposition_inventory.mjs"), "--stages"], { cwd: REPO_ROOT }).then(
       () => 0,
       (error) => error.code ?? 1,
@@ -816,7 +861,7 @@ describe("spec 023 invariants", () => {
     // "No new function" is the stage check above: every function must be
     // assigned in specs/020-ws2-module-assignment.json, which spec 023 does
     // not edit. A raw count would fail whenever another lane adds one.
-    assert.equal(spans.find((span) => span.name === "patchHandoff").lines, 587, "WS4 adds one spread line to each gate input")
+    assert.equal(spans.find((span) => span.name === "patchHandoff").lines, 708, "WS7 pins the amendment before deriving the gate facts")
     const pinned = await fs.readFile(path.join(REPO_ROOT, "test/decomposition_inventory.test.mjs"), "utf8")
     const runLoopPin = Number(/name === "runLoop"\)\.lines, (\d+)/.exec(pinned)?.[1])
     assert.notEqual(runLoopPin, 422, "WS5 changed the runLoop pin")

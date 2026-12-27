@@ -1,12 +1,14 @@
 const ACTIVE_STATUSES = [
   "in-progress",
   "needs-review",
+  "fix-confirmation",
   "changes-requested",
   "ready-for-pr",
   "pr-review",
   "ready-to-merge",
   "repair-needed",
 ]
+const REPAIRABLE_STATUSES = ACTIVE_STATUSES.filter(status => status !== "fix-confirmation")
 const PR_FLOW_STATUSES = ["ready-for-pr", "pr-review", "ready-to-merge"]
 const ALL_STATUSES = ["idle", ...ACTIVE_STATUSES, "resolved"]
 
@@ -14,6 +16,7 @@ const PRIMARY_STATUSES_BY_ACTION = Object.freeze({
   Claim: ["idle", "resolved"],
   ToNeedsReview: ["in-progress", "changes-requested"],
   PeerResolve: ["needs-review"],
+  ConfirmFix: ["fix-confirmation"],
   LinkPr: ["ready-for-pr"],
   PrRepoll: ["pr-review"],
   PrTerminal: ["ready-to-merge"],
@@ -47,7 +50,7 @@ export const TRANSITION_ROWS = Object.freeze([
   row("10", "PrClear", "pr-poll", ["pr-review", "ready-to-merge", "changes-requested"], "ready-to-merge", "system", "linked PR; PR-flow changes-requested", "retain", "002 PR-flow row 3 (non-terminal outcomes)", "designated"),
   row("11", "PrTerminal", "pr-poll", [...PR_FLOW_STATUSES, "changes-requested"], "resolved", "system", "linked PR", "release", "002 PR-flow rows 5 and 6", "designated"),
   row("12", "ReturnToPr", "handoff update --status", ["changes-requested"], "pr-review", "owner", "linked PR; PR-flow changes-requested", "retain", "002 PR-flow changes-requested row (Q1)", "designated"),
-  row("13", "RepairEnter", ["handoff update --status", "watchdog-repair"], ACTIVE_STATUSES, "repair-needed", "any-agent or system", "reason and repair accounting", "retain", "006 FR-4, FR-20, and FR-29 entry authority (Q7)", "designated"),
+  row("13", "RepairEnter", ["handoff update --status", "watchdog-repair"], REPAIRABLE_STATUSES, "repair-needed", "any-agent or system", "reason and repair accounting", "retain", "006 FR-4, FR-20, and FR-29 entry authority (Q7)", "designated"),
   row("14", "RepairClear", "handoff update --status", ["repair-needed"], "in-progress", "repair-owner, system, or override", "none", "retain", "006 FR-15 and FR-29 exit to in-progress", "designated"),
   row("15", "RepairResolve", "handoff resolve", ["repair-needed"], "resolved", "lane-agent or override", "human disposition or override", "release", "006 FR-29 (Q3)", "designated"),
   row("16", "Rescope", "handoff update --files", ["in-progress", "changes-requested", "repair-needed"], "$same", "owner, system, or override", "non-empty and no conflict", "replace", "014 rescope designation; 006 FR-20", "designated"),
@@ -56,6 +59,10 @@ export const TRANSITION_ROWS = Object.freeze([
   row("19", "MetadataUpdate", "handoff update --metadata", "$any", "$same", "lane-agent", "none", "unchanged", "002 CLI Commands, update authority", "designated"),
   row("20", "Reassign", "handoff update --reassign", ["in-progress", "needs-review", "changes-requested"], "$same", "reassign authority", "distinct owner and reviewer; no prior author as reviewer; no linked PR", "unchanged", "005 FR-5 reassignment (Q8, swap policy A-i)", "designated"),
   row("21", "FallbackResolve", "handoff update --status", ["needs-review"], "ready-for-pr", "owner", "PR flow enabled; lane covered; current fallback evidence", "retain", "002 The evidenced reviewer-outage fallback; LaneLock FallbackResolve", "designated"),
+
+  row("22", "ReviewerFix", "handoff fix", ["needs-review"], "fix-confirmation", "reviewer", "fixAllowed; attemptMatches; lane covered", "retain", "023 FR-11 reviewer-applied fixes", "designated"),
+  row("23", "ConfirmFix", "handoff confirm-fix", ["fix-confirmation"], ["ready-for-pr", "resolved"], "owner", "fixHeadMatches; reviewerApprovalRecorded; actorNotFixAuthor; lane covered", "retain or release", "023 FR-12 fix confirmation by owner", "designated"),
+  row("24", "AmendFix", "handoff update --status", ["fix-confirmation"], "needs-review", "owner", "review context and diff; commitAfterFixHead; lane covered", "retain", "023 FR-10 owner amend after fix", "designated"),
 
   row("L1", "legacy", "handoff resolve", [...PR_FLOW_STATUSES, "changes-requested"], "resolved", "any", "PR flow or linked changes-requested", "release", "forbidden by 002 Lock Enforcement", "advisory", "legacy"),
   // spec 015 FR-5 retirements (2026-10-13; test/formal/README.md ledger entry
@@ -68,13 +75,13 @@ export const TRANSITION_ROWS = Object.freeze([
   // ledger entry 13. Recheck them before merging this enforcement change.
   // L6 also rejects unauthorized file updates on active lanes.
   row("L2", "legacy", "handoff resolve", ["idle"], "resolved", "any", "none", "none", "forbidden by 002 CLI Commands", "enforced", "legacy", "$all"),
-  row("L3", "legacy", "handoff update --status", ACTIVE_STATUSES, "needs-review", "any", "actor unchecked", "retain", "forbidden by 005 FR-5 and FR-7", "advisory", "legacy", ["in-progress", "changes-requested", "repair-needed"]),
+  row("L3", "legacy", "handoff update --status", REPAIRABLE_STATUSES, "needs-review", "any", "actor unchecked", "retain", "forbidden by 005 FR-5 and FR-7", "advisory", "legacy", ["in-progress", "changes-requested", "repair-needed"]),
   // spec 023 WS3 (T013, T015): L4 no longer carries a lane into the PR flow.
   // Rows 4, 7, 12 and 21 are its only entries, and `checkLocalReview`'s
   // explicit `--allow-pr` delegate keeps the initial link it already had.
   // The FR-5 registry audit of 2026-12-20 is ledger entry 18.
-  row("L4", "legacy", "handoff update --status", "$any", "$any", "any", "valid status", "per target", "forbidden by 002 and 014", "advisory", "legacy", { targets: PR_FLOW_STATUSES, actor: "$update-actor" }),
-  row("L5", "legacy", "pr-poll", "$any", "$any", "system", "linked PR or stale locks", "retain", "forbidden by 002 PR-flow states", "advisory", "legacy", ["in-progress", "needs-review"]),
+  row("L4", "legacy", "handoff update --status", "$any", "$any", "any", "valid status", "per target", "forbidden by 002 and 014", "advisory", "legacy", { sources: ["fix-confirmation"], targets: [...PR_FLOW_STATUSES, "fix-confirmation"], actor: "$update-actor" }),
+  row("L5", "legacy", "pr-poll", "$any", "$any", "system", "linked PR or stale locks", "retain", "forbidden by 002 PR-flow states", "advisory", "legacy", ["in-progress", "needs-review", "repair-needed"]),
   row("L6", "legacy", ["handoff update --files", "doctor repair"], "$any", "$same", "any", "current behavior", "replace or release", "forbidden by 014 rescope and resync designations (Q2)", "enforced", "legacy", ["idle", ...ACTIVE_STATUSES]),
   row("L7", "legacy", "handoff resolve", ["repair-needed"], "resolved", "any", "row 15 guard unmet", "release", "forbidden by 006 FR-29", "enforced", "legacy", "$all"),
   row("L8", "legacy", "handoff resolve", ["needs-review"], ["ready-for-pr", "resolved"], "any", "actor is not the recorded reviewer", "retain or release", "forbidden by 002 PR-flow row 1", "enforced", "legacy", "$all"),
@@ -157,7 +164,18 @@ function optionalFlag(input, name) {
 }
 
 function guardMatches(rowValue, state, input) {
+  const separatePeers = !!state.owner && !!state.reviewer
+    && String(state.owner).toLowerCase() !== String(state.reviewer).toLowerCase()
   const guards = {
+    "fixAllowed; attemptMatches; lane covered": () =>
+      separatePeers && input.fixAllowed === true && input.attemptMatches === true && input.laneCovered === true,
+    "fixHeadMatches; reviewerApprovalRecorded; actorNotFixAuthor; lane covered": () =>
+      separatePeers && input.fixHeadMatches === true && input.reviewerApprovalRecorded === true
+      && input.actorNotFixAuthor === true && input.laneCovered === true
+      && (input.to === "resolved" ? input.prFlowEnabled === false : input.prFlowEnabled === true),
+    "review context and diff; commitAfterFixHead; lane covered": () =>
+      separatePeers && input.reviewContextComplete === true && input.diffPresent === true
+      && input.commitAfterFixHead === true && input.laneCovered === true,
     "none": () => true,
     // spec 023 FR-3: `reviewerLabAllowed` is false for an explicit same-lab
     // or lab-less reviewer with no override while an other-lab agent exists.
@@ -347,7 +365,7 @@ function unauthorizedUpdate(state, input) {
     return !actorMatches("repair-owner, system, or override", state, input.actor, input)
   }
   if (delegatedInitialLink(state, input)) return false
-  const resume = state.status === "changes-requested" && input.to === "in-progress"
+  const resume = ["changes-requested", "needs-review"].includes(state.status) && input.to === "in-progress"
   const link = input.to === "pr-review" && (state.status === "ready-for-pr"
     || (state.status === "changes-requested" && input.prLinked && input.prFlowChangesRequested))
   return (resume || link) && !actorMatches("owner", state, input.actor)
@@ -445,6 +463,18 @@ export function applyTransition(state, event, input = {}) {
     applyTransition(current, "handoff update --files", { ...input, to: current.status })
   }
   const candidate = TRANSITION_ROWS.find((entry) => rowMatches(entry, current, event, input))
+  // Legacy PR polling and single-handoff replacement must never bypass
+  // the confirmation boundary, even with an existing PR or stale locks.
+  if (candidate?.kind === "legacy" && (current.status === "fix-confirmation" || target === "fix-confirmation")) {
+    throw new TransitionRejection({
+      rowId: candidate.id,
+      message: "Cannot use a legacy transition for a reviewer fix.",
+      reason: "Reviewer fixes require separate owner confirmation or amendment.",
+      fix: current.status === "fix-confirmation"
+        ? "Have the owner confirm the pending fix or commit an amendment and hand off again."
+        : "Use the assigned reviewer's fix path from needs-review.",
+    })
+  }
   if (!candidate) {
     throw new Error(`No transition row matches ${event}: ${current.status || "(unknown)"} -> ${target || "(unknown)"}`)
   }
@@ -506,7 +536,7 @@ export function getPrimaryTransition(status) {
 // caller cannot choose the row that gates its own change.
 export function classifyTransitionEvent(options, currentStatus, nextStatus) {
   if (options.transitionEvent) return options.transitionEvent
-  if (options.status !== undefined && nextStatus !== currentStatus) return "handoff update --status"
+  if (options.status !== undefined && (nextStatus !== currentStatus || nextStatus === "fix-confirmation")) return "handoff update --status"
   if (options.files !== undefined) return "handoff update --files"
   if (options.owner !== undefined || options.reviewer !== undefined) return "handoff update --reassign"
   return "handoff update --metadata"

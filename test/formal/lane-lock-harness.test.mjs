@@ -1648,18 +1648,18 @@ for (const { name, modes, disposes, steps } of [
     disposes: false,
     steps: [fr18Repair("invalid-handoff"), fr18Clear, fr18Repair("invalid-handoff"), fr18Clear, ...fr18DoctorEntry],
   },
-  // Contract mode has no PR outcome from repair-needed (L5). The new entry
+  // Clear the repair through its owner before re-entry. The new entry
   // voids the first repair's disposition (hasRepairDisposition).
   {
     name: "a new repair voids an earlier disposition",
-    modes: ["implementation"],
+    modes: ["contract", "implementation"],
     disposes: true,
     steps: [
       fr18Repair("invalid-handoff"),
       fr18Clear,
       fr18Repair("invalid-handoff"),
       { t: "dispose", lane: "x" },
-      { t: "prOutcome", lane: "x", outcome: "waiting" },
+      fr18Clear,
       fr18Repair("invalid-handoff"),
     ],
   },

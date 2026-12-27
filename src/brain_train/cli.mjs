@@ -146,6 +146,8 @@ Usage:
   btrain handoff claim --task <text> --owner <name> [--reviewer <name|any-other>] [--pr <number|url>] [options]
                                                                               Claim a new task. --pr links a GH PR; --unblocked-context records a soft claim-time context check.
   btrain handoff update [--pr <number|url>] [--no-dispatch] [options]              Update the current handoff state. Use --pr to link or relink the PR after the lane is claimed.
+  btrain handoff fix --lane <id> --summary <text> --actor <reviewer>               Submit a bounded reviewer fix
+  btrain handoff confirm-fix --lane <id> --summary <text> --actor <owner>          Confirm the reviewed fix range
   btrain handoff request-changes [--summary <text>] [--next <text>] [--actor <name>]
                                                                               Return review findings to the writer
   btrain handoff resolve [--summary <text>] [--next <text>] [--actor <name>]    Resolve the current handoff
@@ -1895,6 +1897,8 @@ async function enforcePeerReviewScope(command, rest) {
     || (command === "pr" && subcommand === "status")
   if (readOnly) return
   const { current } = await checkHandoff(await resolveRepoRoot(options.repo), { laneId: options.lane })
+  if (command === "handoff" && subcommand === "fix" && current?.status === "needs-review"
+      && current.lastUpdated === reviewRound().updated && reviewRound().id) return
   const verdict = command === "handoff" && ["resolve", "request-changes"].includes(subcommand)
   // A verdict must not link a PR or inject next-action instructions.
   if (verdict && !["final", "override-id", "pr", "next", "owner", "allow-pr", "allow-merge"].some(flag => options[flag] !== undefined)) {
@@ -2111,6 +2115,7 @@ async function run() {
     if (result.hookResult) {
       printHookInstallResult("pre-commit hook", result.hookResult.preCommit)
       printHookInstallResult("pre-push hook", result.hookResult.prePush)
+      printHookInstallResult("commit-msg hook", result.hookResult.commitMsg)
     }
     return
   }
@@ -2284,7 +2289,7 @@ async function run() {
   }
 
   if (command === "handoff") {
-    const subcommand = ["claim", "update", "request-changes", "resolve", "show-next", "pull-pr", "wait"].includes(rest[0]) ? rest[0] : null
+    const subcommand = ["claim", "update", "request-changes", "resolve", "fix", "confirm-fix", "show-next", "pull-pr", "wait"].includes(rest[0]) ? rest[0] : null
     const options = parseOptions(subcommand ? rest.slice(1) : rest)
 
     if (options.help || options.h) {
@@ -2382,6 +2387,18 @@ async function run() {
       })
       const result = await checkHandoff(repoRoot, displayedLane)
       printHandoffState(result)
+      return
+    }
+
+    if (subcommand === "fix" || subcommand === "confirm-fix") {
+      const { fixHandoff, confirmFixHandoff } = await import("./review/fixes.mjs")
+      if (Object.keys(options).some(key => !["_", "actor", "summary", "lane", "repo"].includes(key)) || options._.length) {
+        throw new Error("Use only --actor, --summary, --lane and --repo for a fix decision.")
+      }
+      const fix = subcommand === "fix"
+      await (fix ? fixHandoff : confirmFixHandoff)(repoRoot, { ...options, onEvent: line => console.log(line) })
+      if (fix) markVerdictReturnedAtExit()
+      console.log(fix ? "Reviewer fix recorded for owner confirmation." : "Owner confirmation recorded.")
       return
     }
 
@@ -2969,6 +2986,11 @@ async function run() {
     const options = parseOptions(rest)
     const repoRoot = await resolveRepoRoot(options.repo)
     await assertFeatureEnabled(repoRoot, "loop", "btrain loop")
+    if (!options["dry-run"]) {
+      const { checkFixDeadline } = await import("./review/fixes.mjs")
+      const warning = await checkFixDeadline(repoRoot, options.lane || "")
+      if (warning) console.log(warning)
+    }
     const result = await runLoop({
       repoRoot,
       lane: options.lane,
@@ -3129,6 +3151,7 @@ async function run() {
     }
     printHookInstallResult(`pre-commit hook (${repoRoot})`, result.preCommit)
     printHookInstallResult(`pre-push hook (${repoRoot})`, result.prePush)
+    printHookInstallResult(`commit-msg hook (${repoRoot})`, result.commitMsg)
     if (Object.values(result).every((hook) => hook.reason === "hooks-disabled")) {
       // Nothing was installed and the gates cannot run; a zero exit would
       // read as a successful remediation.
