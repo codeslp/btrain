@@ -271,6 +271,24 @@ async function execCommand(binPath, args, kind, opts = {}) {
   }
 }
 
+/**
+ * The file names worth handing to `index`, in the order they were given.
+ *
+ * A lane's locked-file list can repeat a path and can hold empty entries (a
+ * trailing comma in `--files`, a blank line in a lock table). Indexing those
+ * spends the shared budget on a repeat of work already done, or on a call that
+ * can only fail.
+ */
+function indexTargets(files) {
+  const targets = new Set()
+  for (const raw of files || []) {
+    if (typeof raw !== "string") continue
+    const file = raw.trim()
+    if (file) targets.add(file)
+  }
+  return [...targets]
+}
+
 // ---------------------------------------------------------------------------
 // High-level adapter API
 // ---------------------------------------------------------------------------
@@ -337,9 +355,7 @@ class CgraphAdapter {
     // Incrementally re-index in-scope files so audit rules see the current
     // working tree, not stale graph state. Best-effort: index failures do
     // not block audit; audit reports against whatever the graph currently has.
-    if (opts.files?.length) {
-      await Promise.all(opts.files.map((f) => this._indexFile(f)))
-    }
+    const index = opts.files?.length ? await this._indexFiles(indexTargets(opts.files)) : null
 
     const args = ["audit", "--format", "json"]
     if (opts.scope) args.push("--scope", opts.scope)
@@ -347,11 +363,47 @@ class CgraphAdapter {
     if (opts.profile) args.push("--profile", opts.profile)
     if (opts.requireHardZero) args.push("--require-hard-zero")
     if (opts.project) args.push("--project", opts.project)
-    return this._exec(args, "audit")
+    const result = await this._exec(args, "audit")
+    return index ? { ...result, index } : result
   }
 
-  async _indexFile(file) {
-    return this._exec(["index", file], "index")
+  /**
+   * Index files one at a time under a single shared budget.
+   *
+   * Fanning these out with Promise.all started one cgraph process per in-scope
+   * file at the same moment, all writing the same graph store, and each one
+   * carrying the full `index` budget -- so a 40-file lane could hold 40
+   * processes for 30 s apiece. One at a time, inside one budget, keeps the
+   * whole step bounded by `index` no matter how many files are in scope.
+   *
+   * @param {string[]} files - Already de-duplicated, non-empty file names
+   * @returns {{indexed: number, failed: number, skipped: number}}
+   */
+  async _indexFiles(files) {
+    const budget = this._timeouts.index || TIMEOUTS.index
+    const deadline = Date.now() + budget
+    let indexed = 0
+    let failed = 0
+    let skipped = 0
+
+    for (let i = 0; i < files.length; i++) {
+      const remaining = deadline - Date.now()
+      if (remaining <= 0) {
+        skipped = files.length - i
+        break
+      }
+      // Cap the call at what is left of the shared budget, so one slow file
+      // cannot spend the next file's time as well.
+      const result = await this._indexFile(files[i], remaining)
+      if (result?.ok) indexed += 1
+      else failed += 1
+    }
+
+    return { indexed, failed, skipped }
+  }
+
+  async _indexFile(file, timeoutMs) {
+    return this._exec(["index", file], "index", { timeoutMs })
   }
 
   async advise(situation, opts = {}, legacyContext = null) {
@@ -623,15 +675,25 @@ class CgraphAdapter {
 
   // ---- Internal helpers ----
 
-  async _exec(args, kind) {
+  /**
+   * @param {string[]} args - Not mutated: callers may reuse or retry with it
+   * @param {string} kind - Timeout-budget key
+   * @param {object} [opts]
+   * @param {number} [opts.timeoutMs] - Budget for this one call, overriding `kind`
+   */
+  async _exec(args, kind, opts = {}) {
     const project = this.cgraphConfig.project
-    if (project && !args.includes("--project")) {
-      args.push("--project", project)
-    }
-    return execCommand(this.binPath, args, kind, {
+    const argv = project && !args.includes("--project")
+      ? [...args, "--project", project]
+      : [...args]
+    const timeoutMs = opts.timeoutMs
+    const timeouts = Number.isFinite(timeoutMs) && timeoutMs > 0
+      ? { ...this._timeouts, [kind]: Math.ceil(timeoutMs) }
+      : this._timeouts
+    return execCommand(this.binPath, argv, kind, {
       socketPath: this._socketPath,
       cwd: this.repoRoot,
-      timeouts: this._timeouts,
+      timeouts,
     })
   }
 

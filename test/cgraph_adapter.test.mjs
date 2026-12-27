@@ -631,6 +631,176 @@ describe("cgraph_adapter", () => {
     })
   })
 
+  // Spec 005 / cgraph adapter limits. audit() used to fan its index step out
+  // with Promise.all, which starts one cgraph process per in-scope file at the
+  // same time against a single graph store, with no shared budget. These tests
+  // read a start/end log written by the fake binary itself, so they measure
+  // real process overlap rather than how the adapter was written.
+  describe("audit indexes files one at a time inside one budget", () => {
+    let tmpDir
+
+    before(async () => { tmpDir = await makeTmpDir() })
+    after(async () => { await rmDir(tmpDir) })
+
+    /**
+     * A fake kkg that brackets every non-manifest call with a "start" and an
+     * "end" line in a shared log. A call killed by its timeout never writes
+     * "end", which is how a skipped-vs-killed file is told apart.
+     */
+    async function writeIndexProbe(name, opts = {}) {
+      const dir = path.join(tmpDir, name)
+      await fs.mkdir(dir, { recursive: true })
+      const binPath = path.join(dir, "kkg")
+      const logPath = path.join(dir, "calls.jsonl")
+      const indexSleepMs = opts.indexSleepMs ?? 0
+      const failFiles = opts.failFiles ?? []
+
+      const script = [
+        "#!/usr/bin/env node",
+        `const fs = require("fs");`,
+        `const args = process.argv.slice(2);`,
+        `const cmd = args[0];`,
+        `const note = (phase) => fs.appendFileSync(${JSON.stringify(logPath)},`,
+        `  JSON.stringify({ phase, cmd, file: args[1] || "", argv: args, pid: process.pid, at: Date.now() }) + "\\n");`,
+        `(async () => {`,
+        `  if (cmd === "manifest") {`,
+        `    process.stdout.write(JSON.stringify(${JSON.stringify(fakeManifestWithCommands())}));`,
+        `    return;`,
+        `  }`,
+        `  note("start");`,
+        `  if (cmd === "index" && ${indexSleepMs} > 0) await new Promise(r => setTimeout(r, ${indexSleepMs}));`,
+        `  const failed = cmd === "index" && ${JSON.stringify(failFiles)}.includes(args[1]);`,
+        `  note("end");`,
+        `  process.stdout.write(JSON.stringify({ ok: !failed, kind: cmd }));`,
+        `  process.exit(failed ? 1 : 0);`,
+        `})();`,
+      ].join("\n")
+
+      await fs.writeFile(binPath, script)
+      await fs.chmod(binPath, 0o755)
+
+      const readLog = async () => {
+        let raw = ""
+        try { raw = await fs.readFile(logPath, "utf8") } catch { return [] }
+        return raw.trim().split("\n").filter(Boolean).map((line) => JSON.parse(line))
+      }
+      return { dir, binPath, readLog }
+    }
+
+    /** Highest number of index processes alive at the same moment, from the log. */
+    function peakIndexOverlap(entries) {
+      let live = 0
+      let peak = 0
+      for (const entry of entries) {
+        if (entry.cmd !== "index") continue
+        if (entry.phase === "start") { live += 1; peak = Math.max(peak, live) } else { live -= 1 }
+      }
+      return peak
+    }
+
+    it("never runs two index processes at the same time, and a failing file does not stop the rest", async () => {
+      const probe = await writeIndexProbe("serial", { indexSleepMs: 80, failFiles: ["src/bad.py"] })
+      const adapter = await createAdapter(probe.dir, {
+        cgraph: { timeouts: { ...GENEROUS_TIMEOUTS, index: "60000" }, bin_path: probe.binPath },
+      })
+
+      const files = ["src/a.py", "src/bad.py", "src/b.py", "src/c.py", "src/d.py"]
+      const result = await adapter.audit({ scope: "lane", files })
+
+      const entries = await probe.readLog()
+      assert.equal(peakIndexOverlap(entries), 1, "at most one index process may be alive at a time")
+
+      const indexStarts = entries.filter((e) => e.cmd === "index" && e.phase === "start")
+      assert.deepEqual(indexStarts.map((e) => e.file), files, "every file is indexed, in order")
+      const pids = new Set(indexStarts.map((e) => e.pid))
+      assert.equal(pids.size, files.length, "each file gets its own process, not a reused one")
+
+      // The failing file is reported, and the files after it still ran.
+      assert.deepEqual(result.index, { indexed: 4, failed: 1, skipped: 0 })
+      // Indexing is best effort: audit itself still runs, after the index step.
+      assert.equal(result.ok, true)
+      assert.equal(entries[entries.length - 1].cmd, "audit")
+    })
+
+    it("stops indexing when the shared index budget is used, and still audits", async () => {
+      // One index call sleeps far past the whole budget, so after it is killed
+      // the budget is certainly gone and every later file is skipped.
+      const probe = await writeIndexProbe("budget", { indexSleepMs: 5_000 })
+      const adapter = await createAdapter(probe.dir, {
+        cgraph: { timeouts: { ...GENEROUS_TIMEOUTS, index: "300" }, bin_path: probe.binPath },
+      })
+
+      const started = Date.now()
+      const result = await adapter.audit({ scope: "lane", files: ["src/a.py", "src/b.py", "src/c.py"] })
+      const elapsed = Date.now() - started
+
+      assert.deepEqual(result.index, { indexed: 0, failed: 1, skipped: 2 })
+      assert.ok(elapsed < 5_000, `the whole index step stays near its budget, took ${elapsed} ms`)
+
+      const entries = await probe.readLog()
+      const indexEntries = entries.filter((e) => e.cmd === "index")
+      assert.equal(indexEntries.filter((e) => e.phase === "start").length, 1, "only the first file is started")
+      assert.equal(indexEntries.filter((e) => e.phase === "end").length, 0, "that file was killed by the budget")
+      assert.equal(result.ok, true, "audit still runs after the index budget is used")
+    })
+
+    it("indexes a duplicate or empty file name only once", async () => {
+      const probe = await writeIndexProbe("dedupe")
+      const adapter = await createAdapter(probe.dir, {
+        cgraph: { timeouts: { ...GENEROUS_TIMEOUTS, index: "60000" }, bin_path: probe.binPath },
+      })
+
+      const result = await adapter.audit({
+        scope: "lane",
+        files: ["src/a.py", "src/a.py", "", "   ", "src/b.py", "src/a.py"],
+      })
+
+      const indexed = (await probe.readLog())
+        .filter((e) => e.cmd === "index" && e.phase === "start")
+        .map((e) => e.file)
+      assert.deepEqual(indexed, ["src/a.py", "src/b.py"])
+      assert.deepEqual(result.index, { indexed: 2, failed: 0, skipped: 0 })
+    })
+
+    it("reports no index work when every name is empty, and no index field without files", async () => {
+      const probe = await writeIndexProbe("nofiles")
+      const adapter = await createAdapter(probe.dir, {
+        cgraph: { timeouts: { ...GENEROUS_TIMEOUTS, index: "60000" }, bin_path: probe.binPath },
+      })
+
+      const blank = await adapter.audit({ scope: "lane", files: ["", "  "] })
+      assert.deepEqual(blank.index, { indexed: 0, failed: 0, skipped: 0 })
+
+      const none = await adapter.audit({ scope: "all" })
+      assert.equal("index" in none, false, "no files given means no index field")
+      assert.equal(none.ok, true)
+
+      const empty = await adapter.audit({ scope: "all", files: [] })
+      assert.equal("index" in empty, false)
+
+      const starts = (await probe.readLog()).filter((e) => e.cmd === "index")
+      assert.deepEqual(starts, [], "no index process runs without a usable file name")
+    })
+
+    it("_exec leaves the argument array its caller passed alone", async () => {
+      const probe = await writeIndexProbe("args")
+      const adapter = await createAdapter(probe.dir, {
+        cgraph: { timeouts: GENEROUS_TIMEOUTS, bin_path: probe.binPath, project: "btrain" },
+      })
+
+      const args = ["health"]
+      await adapter._exec(args, "health")
+      await adapter._exec(args, "health")
+
+      assert.deepEqual(args, ["health"], "the caller's array must not grow a --project flag")
+      const calls = (await probe.readLog()).filter((e) => e.cmd === "health" && e.phase === "start")
+      assert.equal(calls.length, 2)
+      for (const call of calls) {
+        assert.deepEqual(call.argv, ["health", "--project", "btrain"], "each call still carries --project once")
+      }
+    })
+  })
+
   describe("timeout overrides", () => {
     it("resolveTimeouts accepts only positive integers a timer can hold", () => {
       const kind = "advise"
