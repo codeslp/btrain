@@ -46,6 +46,118 @@ describe("parseConcatenatedJsonArrays", () => {
   })
 })
 
+// A comment body is free text: it may hold a lone `[`, a lone `]`, quotes and
+// backslashes. The page splitter counts brackets, so it has to know when it is
+// inside a JSON string and when a backslash escapes the next character.
+describe("parseConcatenatedJsonArrays with brackets inside comment text", () => {
+  const page = (...comments) => JSON.stringify(comments)
+  const bodies = (rows) => rows.map((row) => row.body)
+
+  it("keeps both pages when a body holds a single opening bracket", () => {
+    const input = page({ id: 1, body: "see [this" }) + page({ id: 2, body: "second page" })
+    assert.deepEqual(bodies(parseConcatenatedJsonArrays(input)), ["see [this", "second page"])
+  })
+
+  it("keeps both pages when a body holds a single closing bracket", () => {
+    const input = page({ id: 1, body: "see ] this" }) + page({ id: 2, body: "second page" })
+    assert.deepEqual(bodies(parseConcatenatedJsonArrays(input)), ["see ] this", "second page"])
+  })
+
+  it("keeps three pages of unbalanced brackets, quotes and backslashes in order", () => {
+    const input = [
+      page({ id: 1, body: 'a [ and a " quote' }, { id: 2, body: "b ]]] close" }),
+      page({ id: 3, body: 'trailing backslash \\' }, { id: 4, body: '\\" looks like a quote' }),
+      page({ id: 5, body: "plain" }),
+    ].join("")
+    assert.deepEqual(parseConcatenatedJsonArrays(input).map((row) => row.id), [1, 2, 3, 4, 5])
+    assert.deepEqual(bodies(parseConcatenatedJsonArrays(input)), [
+      'a [ and a " quote',
+      "b ]]] close",
+      "trailing backslash \\",
+      '\\" looks like a quote',
+      "plain",
+    ])
+  })
+
+  it("keeps a body that ends in an escaped backslash right before the closing quote", () => {
+    // The closing `"` must still end the string: the backslash before it is
+    // itself escaped, so it does not escape the quote.
+    const input = page({ id: 1, body: "C:\\path\\" }) + page({ id: 2, body: "next" })
+    assert.deepEqual(bodies(parseConcatenatedJsonArrays(input)), ["C:\\path\\", "next"])
+  })
+
+  it("keeps a fenced code block that contains JSON", () => {
+    const body = '```json\n{"items": [1, 2, 3], "note": "unbalanced ] here"}\n```'
+    const input = page({ id: 1, body }) + page({ id: 2, body: "ack" })
+    assert.deepEqual(bodies(parseConcatenatedJsonArrays(input)), [body, "ack"])
+  })
+
+  it("keeps non-ASCII text across pages", () => {
+    const input = page({ id: 1, body: "日本語のコメント ✅ café [未完" })
+      + page({ id: 2, body: "второй ответ ]" })
+    assert.deepEqual(bodies(parseConcatenatedJsonArrays(input)), [
+      "日本語のコメント ✅ café [未完",
+      "второй ответ ]",
+    ])
+  })
+
+  it("allows whitespace and line breaks between pages that contain brackets", () => {
+    const input = `${page({ id: 1, body: "[" })}\n\n  ${page({ id: 2, body: "]" })}\n`
+    assert.deepEqual(bodies(parseConcatenatedJsonArrays(input)), ["[", "]"])
+  })
+})
+
+describe("parseConcatenatedJsonArrays on truncated gh output", () => {
+  const page = (...comments) => JSON.stringify(comments)
+  const secret = "do-not-leak-this-body"
+
+  const assertIncomplete = (input) => {
+    let error
+    try {
+      const result = parseConcatenatedJsonArrays(input)
+      assert.fail(`expected an error, got ${JSON.stringify(result)}`)
+    } catch (err) {
+      error = err
+    }
+    assert.ok(error instanceof Error, `expected an Error, got ${error}`)
+    assert.equal(error.code, undefined, "an assertion failure, not a parser error")
+    assert.match(error.message, /GitHub output was incomplete/)
+    assert.ok(
+      !error.message.includes(secret),
+      `error message must not quote comment text: ${error.message}`,
+    )
+    return error
+  }
+
+  it("throws when the output is cut in the middle of a string", () => {
+    const full = page({ id: 1, body: "first" }) + page({ id: 2, body: secret })
+    assertIncomplete(full.slice(0, full.indexOf(secret) + 5))
+  })
+
+  it("throws when the last array never closes", () => {
+    const full = page({ id: 1, body: "first" }) + page({ id: 2, body: secret })
+    assertIncomplete(full.slice(0, full.length - 1))
+  })
+
+  it("throws when a single page never closes", () => {
+    assertIncomplete(`[{"id":1,"body":${JSON.stringify(secret)}}`)
+  })
+
+  it("throws on text left over after the last complete array", () => {
+    const full = page({ id: 1, body: secret }) + `{"id":2,"body":${JSON.stringify(secret)}`
+    assertIncomplete(full)
+  })
+
+  it("throws rather than returning a short list", () => {
+    const full = page({ id: 1, body: "first" }, { id: 2, body: secret })
+    assertIncomplete(full.slice(0, full.indexOf(secret)))
+  })
+
+  it("throws on a stray closing bracket from a damaged page", () => {
+    assertIncomplete(`${page({ id: 1, body: secret })}]`)
+  })
+})
+
 describe("comment capture and Jev evidence composition", () => {
   it("keeps submitted comments when GitHub also returns a pending review", async () => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), "btrain-pr-pending-"))

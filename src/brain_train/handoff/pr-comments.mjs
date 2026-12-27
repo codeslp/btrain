@@ -154,10 +154,21 @@ async function ghApiPaginated(endpoint, cwd, host = "") {
   return parseConcatenatedJsonArrays(stdout)
 }
 
+// Truncated or damaged output must never look like "no comments": a short
+// list would silently hide review feedback. The message carries counts only —
+// never a slice of the output — so comment text stays out of logs.
+function incompleteGhOutputError(pagesParsed, characters) {
+  return new Error(
+    "GitHub output was incomplete: gh --paginate returned "
+    + `${characters} characters holding ${pagesParsed} complete page(s) plus unparsed trailing data. `
+    + "Re-run the fetch.",
+  )
+}
+
 export function parseConcatenatedJsonArrays(text) {
   // gh --paginate emits each page as a separate JSON array (arrays joined
   // with no separator). Split into individual arrays and concatenate.
-  const trimmed = text.trim()
+  const trimmed = String(text ?? "").trim()
   if (!trimmed) return []
   // If it's a single valid JSON value, return as-is.
   try {
@@ -167,22 +178,57 @@ export function parseConcatenatedJsonArrays(text) {
     // Fall through to multi-array parser.
   }
   const out = []
+  let pages = 0
   let depth = 0
   let start = -1
+  let consumed = 0
+  // A comment body may hold any number of unmatched brackets, so only
+  // brackets outside JSON strings are counted. Inside a string a backslash
+  // escapes the next character, including a quote or another backslash.
+  let inString = false
+  let escaped = false
   for (let i = 0; i < trimmed.length; i++) {
     const ch = trimmed[i]
-    if (ch === "[") {
+    if (inString) {
+      if (escaped) escaped = false
+      else if (ch === "\\") escaped = true
+      else if (ch === '"') inString = false
+      continue
+    }
+    if (ch === '"') {
+      if (depth === 0) throw incompleteGhOutputError(pages, trimmed.length)
+      inString = true
+    } else if (ch === "[") {
       if (depth === 0) start = i
       depth++
     } else if (ch === "]") {
+      if (depth === 0) throw incompleteGhOutputError(pages, trimmed.length)
       depth--
-      if (depth === 0 && start !== -1) {
+      if (depth === 0) {
         const slice = trimmed.slice(start, i + 1)
-        const parsed = JSON.parse(slice)
-        if (Array.isArray(parsed)) out.push(...parsed)
+        let parsed
+        try {
+          parsed = JSON.parse(slice)
+        } catch {
+          throw new Error(
+            `GitHub output was incomplete: page ${pages + 1} of gh --paginate output `
+            + `(${slice.length} characters) was not valid JSON. Re-run the fetch.`,
+          )
+        }
+        out.push(...parsed)
+        pages++
         start = -1
+        consumed = i + 1
       }
+    } else if (depth === 0 && ch.trim() !== "") {
+      // Only whitespace is allowed between pages.
+      throw incompleteGhOutputError(pages, trimmed.length)
     }
+  }
+  // An array that never closed, a string that never closed, or anything but
+  // whitespace after the last complete page means the output was cut short.
+  if (depth !== 0 || inString || trimmed.slice(consumed).trim() !== "") {
+    throw incompleteGhOutputError(pages, trimmed.length)
   }
   return out
 }
