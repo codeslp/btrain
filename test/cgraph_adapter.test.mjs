@@ -1025,6 +1025,59 @@ describe("cgraph_adapter", () => {
       }
     })
 
+    it("keeps a real verdict that happens to contain a fall-back word", () => {
+      // The forms are whole words, and inside a sentence a hyphen binds a
+      // compound into one of them: `command-line` is not `command`. A daemon
+      // that rejected a flag, or named an unknown standard, has produced a
+      // verdict; running the same command again would spend the work twice and
+      // replace that verdict with the second run's.
+      const keep = [
+        { ok: false, error: "Unknown command-line option: --require-hard-zero" },
+        { ok: false, error: "unknown command-line flag --scope" },
+        { ok: false, error: "unsupported-format value for --format" },
+        { ok: false, error: "audit found an unknown-standard id" },
+        { ok: false, error: "not-implemented checks were skipped" },
+        { ok: false, error: "unsupported characters in the project path" },
+        { ok: false, error: "the file was not found" },
+        { ok: false, code: "UNKNOWN_STANDARD" },
+        { ok: false, code: "UNSUPPORTED_PROFILE" },
+        { ok: false, code: "NOT_FOUND", error: "lane c has no indexed files" },
+      ]
+      for (const answer of keep) {
+        assert.equal(daemonAnswerNeedsSubprocess(answer), false, `${JSON.stringify(answer)} is a real result`)
+      }
+
+      // The same words, this time as the daemon's way of saying it does not
+      // know the command.
+      const fallBack = [
+        { ok: false, error: "Unknown command: audit" },
+        { ok: false, error: "Error: unknown command 'audit'" },
+        { ok: false, code: "ERR_UNKNOWN_COMMAND" },
+        { ok: false, error: "audit is not implemented in this daemon build" },
+      ]
+      for (const answer of fallBack) {
+        assert.equal(daemonAnswerNeedsSubprocess(answer), true, `${JSON.stringify(answer)} must fall back`)
+      }
+    })
+
+    it("does not re-run a daemon failure that only names a command-line flag", async () => {
+      const answer = {
+        ok: false, kind: "audit",
+        error: "Unknown command-line option: --require-hard-zero",
+      }
+      const daemon = await startDaemon(answering(answer))
+      try {
+        const result = await execCommand("/nonexistent/kkg", ["audit", "--require-hard-zero"], "audit", {
+          socketPath: daemon.socketPath,
+        })
+
+        assert.equal(result.source, "daemon")
+        assert.equal(result.ok, false)
+        assert.deepEqual(result.payload, answer)
+        assert.equal(result.unavailable, false, "a second run would have hit the missing binary")
+      } finally { await daemon.close() }
+    })
+
     it("decodes an answer split across packets, even inside one letter", async () => {
       const answer = { ok: true, kind: "advise", note: "KùzuDB ✓ — re-index first" }
       const body = Buffer.from(JSON.stringify(answer), "utf8")

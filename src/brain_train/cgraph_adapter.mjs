@@ -239,14 +239,48 @@ const UNKNOWN_COMMAND_ANSWERS = [
   "unimplemented",
 ]
 
-// The multi-word forms also match inside a longer sentence ("Unknown command:
-// advise"). The bare words do not: "audit failed, unknown standard id C99" is
-// a real verdict, not a missing command.
-const UNKNOWN_COMMAND_PHRASES = UNKNOWN_COMMAND_ANSWERS.filter((form) => form.includes(" "))
+// The multi-word forms also match inside a longer sentence ("Error: unknown
+// command 'advise'"). The bare words do not: "audit failed, unknown standard
+// id C99" is a real verdict, not a missing command.
+const UNKNOWN_COMMAND_PHRASES = UNKNOWN_COMMAND_ANSWERS
+  .filter((form) => form.includes(" "))
+  .map((form) => form.split(" "))
 
 function normalizeDaemonReason(value) {
   if (typeof value !== "string") return ""
   return value.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim()
+}
+
+/**
+ * The words of a daemon reason, for whole-word phrase matching.
+ *
+ * A value with no whitespace is an error code, where `-` and `_` only join its
+ * parts: `unknown-command` and `ERR_UNSUPPORTED_COMMAND` are word lists.
+ *
+ * A value with whitespace is a sentence, and there a hyphen binds a compound
+ * into a single word. That distinction is the whole point of this function:
+ * "Unknown command-line option: --require-hard-zero" names the word
+ * `command-line`, not `command`. It is a rejected flag -- a real verdict --
+ * and matching it as "unknown command" re-ran the command and replaced the
+ * daemon's answer with the second run's.
+ */
+function daemonReasonWords(value) {
+  if (typeof value !== "string") return []
+  const lowered = value.toLowerCase().trim()
+  if (!lowered) return []
+  const separator = /\s/.test(lowered) ? /[^a-z0-9-]+/ : /[^a-z0-9]+/
+  return lowered
+    .split(separator)
+    .map((word) => word.replace(/^-+|-+$/g, "")) // "--scope" and a lone dash
+    .filter(Boolean)
+}
+
+/** Does `words` hold `phrase`'s words next to each other, in order? */
+function containsPhrase(words, phrase) {
+  for (let i = 0; i + phrase.length <= words.length; i++) {
+    if (phrase.every((word, offset) => words[i + offset] === word)) return true
+  }
+  return false
 }
 
 /**
@@ -269,7 +303,8 @@ function daemonAnswerNeedsSubprocess(answer) {
     const reason = normalizeDaemonReason(answer[field])
     if (!reason) continue
     if (UNKNOWN_COMMAND_ANSWERS.includes(reason)) return true
-    if (UNKNOWN_COMMAND_PHRASES.some((phrase) => reason.includes(phrase))) return true
+    const words = daemonReasonWords(answer[field])
+    if (UNKNOWN_COMMAND_PHRASES.some((phrase) => containsPhrase(words, phrase))) return true
   }
   return false
 }
