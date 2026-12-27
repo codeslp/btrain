@@ -115,12 +115,12 @@ async function checkHere(root, options, env) {
 /** The charter's text, and the fixed copy of btrain that its readiness check used. */
 async function readyCharter(root, options) {
   const { file, body } = await readCharterFile(options)
-  readCharter(body, { startedAt: Date.now() })
+  const charter = readCharter(body, { startedAt: Date.now() })
   const cli = await pinRuntime(root)
   const last = await fs.readFile(readinessPath(root), "utf8").then(JSON.parse).catch(() => null)
   const problem = startProblem(last, { digest: charterDigest(body), commit: commitOf(cli), now: Date.now() })
   if (problem) throw new Error(`${problem} Run: btrain factory check --charter ${file}`)
-  return { file, body, cli, last }
+  return { file, body, charter, cli, last }
 }
 
 /** Ask for the run's name, which nobody types by accident. */
@@ -145,8 +145,7 @@ async function amend(root, options, env) {
 
 async function start(root, options, env) {
   ownerOnly("start a run", env)
-  const { file, body, cli, last } = await readyCharter(root, options)
-  const charter = readCharter(body, { startedAt: Date.now() })
+  const { file, body, charter, cli, last } = await readyCharter(root, options)
   const run = `run-${new Date().toISOString().slice(0, 10)}-${randomUUID().slice(0, 4)}`
   console.log(`${describeCharter(charter)}\n\n${renderReadiness(last)}\n`)
   if (!await confirmed("To start this run", run)) { console.log("Nothing was started."); return 1 }
