@@ -1,15 +1,19 @@
 import { describe, it, before, after } from "node:test"
 import assert from "node:assert/strict"
 import fs from "node:fs/promises"
+import net from "node:net"
 import os from "node:os"
 import path from "node:path"
 import {
   createAdapter,
+  daemonAnswerNeedsSubprocess,
   execCommand,
   failOpen,
   hasCommand,
   resolveBinary,
   resolveTimeouts,
+  tryDaemon,
+  MAX_BUFFER,
   TIMEOUTS,
 } from "../src/brain_train/cgraph_adapter.mjs"
 
@@ -798,6 +802,347 @@ describe("cgraph_adapter", () => {
       for (const call of calls) {
         assert.deepEqual(call.argv, ["health", "--project", "btrain"], "each call still carries --project once")
       }
+    })
+  })
+
+  // Spec 005 / cgraph adapter limits. tryDaemon had one fixed 1 s limit for
+  // connecting AND answering, so every command with a smaller budget -- advise
+  // has 200 ms -- blew straight through it whenever a daemon accepted the
+  // connection and then went quiet. These tests run a real Unix socket server,
+  // so they measure what the adapter does on the wire rather than how it reads.
+  describe("daemon budget, fallback and framing", () => {
+    let dir
+    let okBin
+    let socketSeq = 0
+
+    before(async () => {
+      // A Unix socket address holds about 104 bytes on macOS, and the per-test
+      // os.tmpdir() is already most of that, so these sockets live under /tmp.
+      dir = await fs.mkdtemp("/tmp/btrain-cgd-")
+      okBin = await writeFakeBinaryIn("ok", { stdout: JSON.stringify({ ok: true, kind: "advise", via: "cli" }) })
+    })
+    after(async () => { await rmDir(dir) })
+
+    /** writeFakeBinary, but in its own subdirectory so several can coexist. */
+    async function writeFakeBinaryIn(name, opts) {
+      const binDir = path.join(dir, name)
+      await fs.mkdir(binDir, { recursive: true })
+      return writeFakeBinary(binDir, opts)
+    }
+
+    /**
+     * A one-connection-per-client daemon. `handler(socket, request)` runs once
+     * the newline-terminated request line has arrived and decides what, if
+     * anything, to answer.
+     */
+    async function startDaemon(handler) {
+      const socketPath = path.join(dir, `d${socketSeq++}.sock`)
+      const live = new Set()
+      const server = net.createServer((socket) => {
+        live.add(socket)
+        // The adapter drops the connection on its time limit and on an
+        // oversized answer; the write that was in flight then fails here.
+        socket.on("error", () => {})
+        socket.on("close", () => live.delete(socket))
+        let request = ""
+        socket.on("data", (chunk) => {
+          request += chunk.toString()
+          const newline = request.indexOf("\n")
+          if (newline === -1) return
+          const line = request.slice(0, newline)
+          request = ""
+          handler(socket, JSON.parse(line))
+        })
+      })
+      await new Promise((resolve, reject) => {
+        const onError = (err) => reject(err)
+        server.once("error", onError)
+        server.listen(socketPath, () => {
+          server.off("error", onError)
+          server.on("error", () => {})
+          resolve()
+        })
+      })
+      return {
+        socketPath,
+        async close() {
+          for (const socket of live) socket.destroy()
+          await new Promise((resolve) => server.close(resolve))
+        },
+      }
+    }
+
+    const answering = (payload) => (socket) => socket.end(JSON.stringify(payload))
+    const silent = () => {}
+
+    it("a silent daemon no longer costs advise a full second", async () => {
+      const daemon = await startDaemon(silent)
+      try {
+        const started = Date.now()
+        const result = await execCommand(okBin, ["advise", "lock_overlap"], "advise", {
+          socketPath: daemon.socketPath,
+          timeouts: { advise: 200 },
+        })
+        const elapsed = Date.now() - started
+
+        assert.equal(result.source, "subprocess", "a daemon that never answers must not swallow the command")
+        assert.ok(elapsed < 900, `advise on a 200 ms budget took ${elapsed} ms; the fixed 1 s daemon wait is gone`)
+      } finally { await daemon.close() }
+    })
+
+    it("keeps daemon and subprocess together near the command's own budget", async () => {
+      // Both ends hang. The daemon half is capped at half the budget and the
+      // subprocess gets the rest, so the pair lands near 600 ms rather than at
+      // a fixed second plus the full 600 ms.
+      const daemon = await startDaemon(silent)
+      const hungBin = await writeFakeBinaryIn("hung", { stdout: "{}", sleepMs: 30_000 })
+      try {
+        const started = Date.now()
+        const result = await execCommand(hungBin, ["advise", "lock_overlap"], "advise", {
+          socketPath: daemon.socketPath,
+          timeouts: { advise: 600 },
+        })
+        const elapsed = Date.now() - started
+
+        assert.equal(result.timed_out, true)
+        assert.ok(elapsed >= 400, `the subprocess kept a real slice of the budget; whole call took ${elapsed} ms`)
+        assert.ok(elapsed < 1_500, `whole call took ${elapsed} ms, near the 600 ms budget rather than 1 s on top of it`)
+      } finally { await daemon.close() }
+    })
+
+    it("uses the daemon's answer and never starts the subprocess", async () => {
+      const daemon = await startDaemon(answering({ ok: true, kind: "advise", suggestion: "warm" }))
+      try {
+        // A binary that cannot be spawned: `unavailable` would give the
+        // subprocess away.
+        const result = await execCommand("/nonexistent/kkg", ["advise", "lock_overlap"], "advise", {
+          socketPath: daemon.socketPath,
+          timeouts: { advise: 5_000 },
+        })
+
+        assert.equal(result.source, "daemon")
+        assert.equal(result.ok, true)
+        assert.equal(result.payload.suggestion, "warm")
+        assert.equal(result.unavailable, false, "the missing binary proves no subprocess ran")
+        assert.equal(result.timed_out, false)
+      } finally { await daemon.close() }
+    })
+
+    it("runs the subprocess when the daemon does not know the command", async () => {
+      const answers = [
+        { ok: false, code: "UNKNOWN_COMMAND" },
+        { ok: false, code: "unknown-command" },
+        { ok: false, error: "Unknown command: advise" },
+        { ok: false, error: "unsupported" },
+        { ok: false, error: "advise is not implemented yet" },
+        { ok: false, code: "ERR_UNSUPPORTED_COMMAND", error: "this build is older than btrain" },
+      ]
+      for (const answer of answers) {
+        const daemon = await startDaemon(answering(answer))
+        try {
+          const result = await execCommand(okBin, ["advise", "lock_overlap"], "advise", {
+            socketPath: daemon.socketPath,
+            timeouts: { advise: 10_000 },
+          })
+          assert.equal(result.source, "subprocess", `${JSON.stringify(answer)} must fall back`)
+          assert.equal(result.ok, true)
+          assert.equal(result.payload.via, "cli")
+        } finally { await daemon.close() }
+      }
+    })
+
+    it("keeps a real failed answer from the daemon and does not run it again", async () => {
+      const answer = {
+        ok: false, kind: "audit", error: "hard violations found",
+        counts: { warn: 0, hard: 2 }, hard_zero: false,
+      }
+      const daemon = await startDaemon(answering(answer))
+      try {
+        const result = await execCommand("/nonexistent/kkg", ["audit", "--require-hard-zero"], "audit", {
+          socketPath: daemon.socketPath,
+        })
+
+        assert.equal(result.source, "daemon")
+        assert.equal(result.ok, false)
+        assert.deepEqual(result.payload, answer)
+        assert.equal(result.timed_out, false)
+        assert.equal(result.unavailable, false, "re-running the audit would have hit the missing binary")
+      } finally { await daemon.close() }
+    })
+
+    it("falls back when the answer is not a JSON object", async () => {
+      for (const raw of ["[1,2,3]", '"nope"', "17", "not json at all", ""]) {
+        const daemon = await startDaemon((socket) => socket.end(raw))
+        try {
+          const result = await execCommand(okBin, ["advise", "lock_overlap"], "advise", {
+            socketPath: daemon.socketPath,
+            timeouts: { advise: 10_000 },
+          })
+          assert.equal(result.source, "subprocess", `${JSON.stringify(raw)} is not an answer`)
+          assert.equal(result.ok, true)
+        } finally { await daemon.close() }
+      }
+    })
+
+    it("daemonAnswerNeedsSubprocess separates 'I do not know that' from a real verdict", () => {
+      const fallBack = [
+        null, undefined, 17, "ok", true, [], [{ ok: true }],
+        { ok: false, code: "UNKNOWN_COMMAND" },
+        { ok: false, code: "unknown_command" },
+        { ok: false, code: "Unknown-Command" },
+        { ok: false, code: "unknown" },
+        { ok: false, code: "UNSUPPORTED" },
+        { ok: false, code: "unsupported_command" },
+        { ok: false, code: "NOT_IMPLEMENTED" },
+        { ok: false, code: "unimplemented" },
+        { ok: false, error: "unknown command: review-packet" },
+        { ok: false, error: "No such command 'sync-check'." },
+        { ok: false, error: "command not found" },
+        { ok: false, error: "method not found" },
+        { ok: false, error: "unsupported operation for this daemon build" },
+        { ok: false, error: "unknown subcommand" },
+      ]
+      for (const answer of fallBack) {
+        assert.equal(daemonAnswerNeedsSubprocess(answer), true, `${JSON.stringify(answer) ?? String(answer)} must fall back`)
+      }
+
+      const keep = [
+        { ok: true },
+        { ok: true, counts: { hard: 0 } },
+        {},
+        { ok: false },
+        { ok: false, error: "hard violations found" },
+        { ok: false, code: "HARD_VIOLATIONS" },
+        { ok: false, error: "audit failed" },
+        { ok: false, error: "unknown standard id C99" },
+        { ok: false, error: "the graph has unknown nodes" },
+        { ok: false, code: 1 },
+        { ok: false, code: null, error: null },
+        { ok: false, error: "KùzuDB store not found" },
+      ]
+      for (const answer of keep) {
+        assert.equal(daemonAnswerNeedsSubprocess(answer), false, `${JSON.stringify(answer)} is a real result`)
+      }
+    })
+
+    it("decodes an answer split across packets, even inside one letter", async () => {
+      const answer = { ok: true, kind: "advise", note: "KùzuDB ✓ — re-index first" }
+      const body = Buffer.from(JSON.stringify(answer), "utf8")
+      const tick = body.indexOf(Buffer.from("✓", "utf8"))
+      assert.ok(tick > 0, "the fixture must contain a multi-byte character")
+
+      // Cut one byte into a three-byte character, which is exactly what a
+      // packet boundary does. Decoding each packet on its own turns both
+      // halves into replacement characters.
+      const daemon = await startDaemon((socket) => {
+        socket.write(body.subarray(0, tick + 1))
+        setTimeout(() => socket.end(body.subarray(tick + 1)), 25)
+      })
+      try {
+        const result = await execCommand("/nonexistent/kkg", ["advise", "lock_overlap"], "advise", {
+          socketPath: daemon.socketPath,
+          timeouts: { advise: 5_000 },
+        })
+        assert.equal(result.source, "daemon")
+        assert.deepEqual(result.payload, answer)
+      } finally { await daemon.close() }
+    })
+
+    it("drops an answer past MAX_BUFFER and falls back to the subprocess", async () => {
+      const junk = Buffer.alloc(1024 * 1024, 0x20)
+      const chunkLimit = Math.ceil(MAX_BUFFER / junk.length) + 2
+      const daemon = await startDaemon((socket) => {
+        socket.write('{"ok":true,"kind":"advise","pad":"')
+        let sent = 0
+        const pump = () => {
+          while (sent < chunkLimit && socket.writable) {
+            sent += 1
+            if (!socket.write(junk)) return
+          }
+        }
+        socket.on("drain", pump)
+        pump()
+      })
+      try {
+        const result = await execCommand(okBin, ["advise", "lock_overlap"], "advise", {
+          socketPath: daemon.socketPath,
+          timeouts: { advise: 20_000 },
+        })
+        assert.equal(result.source, "subprocess", "an unbounded answer must not be buffered into the heap")
+        assert.equal(result.ok, true)
+        assert.equal(result.payload.via, "cli")
+      } finally { await daemon.close() }
+    })
+
+    it("clears its timer and closes the socket, on an answer and on an error", async () => {
+      // A leaked 30 s timer would still be pending the moment tryDaemon
+      // resolves, and would hold the event loop open long after the caller
+      // has given up on the daemon.
+      const pendingTimers = () => process.getActiveResourcesInfo().filter((r) => r === "Timeout").length
+
+      const daemon = await startDaemon(answering({ ok: true, kind: "ping" }))
+      try {
+        let before = pendingTimers()
+        assert.deepEqual(await tryDaemon(daemon.socketPath, "ping", [], 30_000), { ok: true, kind: "ping" })
+        assert.ok(pendingTimers() <= before, "the timer must not outlive the answer")
+
+        before = pendingTimers()
+        const started = Date.now()
+        assert.equal(await tryDaemon(path.join(dir, "no-such.sock"), "ping", [], 30_000), null)
+        assert.ok(pendingTimers() <= before, "the timer must not outlive a connection error")
+        assert.ok(Date.now() - started < 1_000, "a missing socket fails at once, it does not wait out the limit")
+      } finally { await daemon.close() }
+    })
+
+    it("tryDaemon still honours the fixed ceiling when no limit is given", async () => {
+      const daemon = await startDaemon(silent)
+      try {
+        const started = Date.now()
+        assert.equal(await tryDaemon(daemon.socketPath, "ping", []), null)
+        const elapsed = Date.now() - started
+        assert.ok(elapsed >= 800, `a silent daemon waits out the default ceiling, took ${elapsed} ms`)
+        assert.ok(elapsed < 2_500, `and no longer, took ${elapsed} ms`)
+      } finally { await daemon.close() }
+    })
+
+    it("a subprocess stopped for writing too much is not reported as a timeout", async () => {
+      const binDir = path.join(dir, "flood")
+      await fs.mkdir(binDir, { recursive: true })
+      const floodBin = path.join(binDir, "kkg")
+      await fs.writeFile(floodBin, [
+        "#!/usr/bin/env node",
+        `const chunk = Buffer.alloc(1024 * 1024, 120);`,
+        `for (let i = 0; i < ${Math.ceil(MAX_BUFFER / (1024 * 1024)) + 2}; i++) process.stdout.write(chunk);`,
+      ].join("\n"))
+      await fs.chmod(floodBin, 0o755)
+
+      const result = await execCommand(floodBin, ["audit"], "audit", {
+        skipDaemon: true,
+        timeouts: { audit: 60_000 },
+      })
+
+      assert.equal(result.ok, false)
+      assert.equal(result.timed_out, false, "too much output is not a clock problem; raising the budget would not help")
+      assert.equal(result.unavailable, false)
+      assert.equal(result.payload, null)
+    })
+
+    it("reports timed_out as a boolean on every path", async () => {
+      const daemon = await startDaemon(answering({ ok: false, kind: "audit", counts: { hard: 1 } }))
+      const slowBin = await writeFakeBinaryIn("slow", { stdout: "{}", sleepMs: 5_000 })
+      try {
+        const results = [
+          await execCommand(okBin, ["advise", "x"], "advise", { skipDaemon: true, timeouts: { advise: 10_000 } }),
+          await execCommand("/nonexistent/kkg", ["audit"], "audit", { skipDaemon: true }),
+          await execCommand(slowBin, ["audit"], "audit", { skipDaemon: true, timeouts: { audit: 300 } }),
+          await execCommand("/nonexistent/kkg", ["audit"], "audit", { socketPath: daemon.socketPath }),
+        ]
+        for (const result of results) {
+          assert.equal(typeof result.timed_out, "boolean", JSON.stringify(result))
+        }
+        assert.equal(results[2].timed_out, true, "a killed-by-the-clock subprocess is a timeout")
+        assert.equal(results[3].source, "daemon")
+      } finally { await daemon.close() }
     })
   })
 

@@ -142,37 +142,136 @@ const DEFAULT_SOCKET = path.join(
 
 /**
  * Try to send a command to the warm daemon via Unix socket.
- * Returns null if the daemon is unreachable (fail-open).
+ * Returns null if the daemon is unreachable or unusable (fail-open).
+ *
+ * @param {string} socketPath - Daemon socket, or falsy for DEFAULT_SOCKET
+ * @param {string} command
+ * @param {string[]} args
+ * @param {number} [timeoutMs] - Whole budget for connecting AND answering.
+ *   Defaults to DAEMON_CONNECT_TIMEOUT. A caller whose own budget is smaller
+ *   than a second must pass its share here, or a daemon that accepts the
+ *   connection and then says nothing spends a full second of it.
+ * @returns {Promise<object|null>} The parsed answer, or null
  */
-async function tryDaemon(socketPath, command, args) {
+async function tryDaemon(socketPath, command, args, timeoutMs = DAEMON_CONNECT_TIMEOUT) {
   socketPath = socketPath || DEFAULT_SOCKET
+  const limit = Number.isFinite(timeoutMs) && timeoutMs > 0
+    ? Math.ceil(timeoutMs)
+    : DAEMON_CONNECT_TIMEOUT
 
   return new Promise((resolve) => {
-    const client = net.createConnection({ path: socketPath }, () => {
-      const request = JSON.stringify({ command, args })
-      client.write(request + "\n")
-    })
+    let client = null
+    let timer = null
+    let settled = false
 
-    let data = ""
-    const timer = setTimeout(() => {
-      client.destroy()
-      resolve(null) // fail-open on timeout
-    }, DAEMON_CONNECT_TIMEOUT)
+    // Every exit runs through here, so the timer is always cleared and the
+    // socket always destroyed -- on the answer, on the time limit, on an
+    // oversized answer and on an error. A leaked timer holds the event loop
+    // open long after the caller has moved on.
+    const finish = (value) => {
+      if (settled) return
+      settled = true
+      if (timer) clearTimeout(timer)
+      try { client?.destroy() } catch { /* already gone */ }
+      resolve(value)
+    }
 
-    client.on("data", (chunk) => { data += chunk.toString() })
-    client.on("end", () => {
-      clearTimeout(timer)
-      try {
-        resolve(JSON.parse(data))
-      } catch {
-        resolve(null)
-      }
-    })
-    client.on("error", () => {
-      clearTimeout(timer)
+    try {
+      client = net.createConnection({ path: socketPath }, () => {
+        try {
+          client.write(JSON.stringify({ command, args }) + "\n")
+        } catch {
+          finish(null)
+        }
+      })
+    } catch {
       resolve(null)
+      return
+    }
+
+    timer = setTimeout(() => finish(null), limit)
+
+    // Answers are collected as bytes and decoded once at the end: a multi-byte
+    // character can straddle two packets, and decoding each packet on its own
+    // turns the halves into replacement characters that silently corrupt the
+    // payload.
+    const chunks = []
+    let size = 0
+
+    client.on("data", (chunk) => {
+      size += chunk.length
+      if (size > MAX_BUFFER) {
+        finish(null) // an answer this large is not worth buffering; use the CLI
+        return
+      }
+      chunks.push(chunk)
     })
+    client.on("end", () => {
+      let parsed = null
+      try {
+        parsed = JSON.parse(Buffer.concat(chunks).toString("utf8"))
+      } catch {
+        parsed = null
+      }
+      finish(parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : null)
+    })
+    client.on("close", () => finish(null))
+    client.on("error", () => finish(null))
   })
+}
+
+// The ways a daemon says "I do not know that command". Compared after
+// normalizing: lowercased, every run of non-alphanumeric characters folded to
+// a single space, ends trimmed -- so `UNKNOWN_COMMAND`, `unknown-command` and
+// `Unknown command.` all arrive here as `unknown command`.
+const UNKNOWN_COMMAND_ANSWERS = [
+  "unknown",
+  "unknown command",
+  "unknown subcommand",
+  "unknown method",
+  "unsupported",
+  "unsupported command",
+  "unsupported operation",
+  "command not found",
+  "method not found",
+  "no such command",
+  "not implemented",
+  "unimplemented",
+]
+
+// The multi-word forms also match inside a longer sentence ("Unknown command:
+// advise"). The bare words do not: "audit failed, unknown standard id C99" is
+// a real verdict, not a missing command.
+const UNKNOWN_COMMAND_PHRASES = UNKNOWN_COMMAND_ANSWERS.filter((form) => form.includes(" "))
+
+function normalizeDaemonReason(value) {
+  if (typeof value !== "string") return ""
+  return value.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim()
+}
+
+/**
+ * Should execCommand run the subprocess after this daemon answer?
+ *
+ * Only two answers deserve a second run: nothing usable came back, and the
+ * daemon said it does not know the command (an older daemon against a newer
+ * btrain). Every other `ok: false` is a real result -- an audit with hard
+ * violations, a blast-radius the graph could not resolve -- and re-running it
+ * as a subprocess would double the work and report the same failure twice.
+ *
+ * @param {unknown} answer - Whatever the daemon returned, already parsed
+ * @returns {boolean}
+ */
+function daemonAnswerNeedsSubprocess(answer) {
+  if (!answer || typeof answer !== "object" || Array.isArray(answer)) return true
+  if (answer.ok !== false) return false
+
+  for (const field of ["code", "error"]) {
+    const reason = normalizeDaemonReason(answer[field])
+    if (!reason) continue
+    if (UNKNOWN_COMMAND_ANSWERS.includes(reason)) return true
+    if (UNKNOWN_COMMAND_PHRASES.some((phrase) => reason.includes(phrase))) return true
+  }
+  return false
 }
 
 // ---------------------------------------------------------------------------
@@ -197,10 +296,14 @@ async function execCommand(binPath, args, kind, opts = {}) {
   const timeout = opts.timeouts?.[kind] || TIMEOUTS[kind] || DEFAULT_TIMEOUT
   const start = Date.now()
 
-  // Try daemon first unless skipped
+  // Try daemon first unless skipped. The daemon is an optimization, so it gets
+  // at most half the command's budget -- and never more than the fixed connect
+  // ceiling. Without that share, `advise`, whose whole budget is 200 ms, spent
+  // a full second on a socket that accepted the connection and never answered.
   if (!opts.skipDaemon) {
-    const daemonResult = await tryDaemon(opts.socketPath, args[0], args.slice(1))
-    if (daemonResult !== null) {
+    const daemonBudget = Math.max(1, Math.min(DAEMON_CONNECT_TIMEOUT, Math.floor(timeout / 2)))
+    const daemonResult = await tryDaemon(opts.socketPath, args[0], args.slice(1), daemonBudget)
+    if (!daemonAnswerNeedsSubprocess(daemonResult)) {
       const latency = Date.now() - start
       const ok = daemonResult.ok !== false
       return {
@@ -216,12 +319,16 @@ async function execCommand(binPath, args, kind, opts = {}) {
     }
   }
 
-  // Subprocess fallback
+  // Subprocess fallback. It gets whatever is left of the budget, and never
+  // less than half of it, so the daemon probe can never leave it no time to
+  // run in at all.
+  const subprocessTimeout = Math.max(Math.ceil(timeout / 2), timeout - (Date.now() - start))
+
   try {
     const { stdout, stderr } = await execFileAsync(binPath, args, {
       cwd: opts.cwd || process.cwd(),
       env: { ...process.env, ...opts.env },
-      timeout,
+      timeout: subprocessTimeout,
       maxBuffer: MAX_BUFFER,
     })
 
@@ -247,7 +354,11 @@ async function execCommand(binPath, args, kind, opts = {}) {
     }
   } catch (error) {
     const latency = Date.now() - start
-    const timedOut = error.killed || /timed out/i.test(error.message || "")
+    // execFile also kills the child when it writes past maxBuffer. That kill
+    // has nothing to do with the clock, so reporting it as a timeout tells the
+    // caller to raise a budget that was never the problem.
+    const overflowed = error.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER"
+    const timedOut = !overflowed && Boolean(error.killed || /timed out/i.test(error.message || ""))
 
     // Try to parse stdout even on non-zero exit (cgraph returns JSON on command failures)
     let payload = null
@@ -807,6 +918,7 @@ function flagInconclusiveBlastRadius(result) {
 export {
   CgraphAdapter,
   createAdapter,
+  daemonAnswerNeedsSubprocess,
   execCommand,
   failOpen,
   hasCommand,
@@ -817,6 +929,7 @@ export {
   // Constants for testing
   DEFAULT_TIMEOUT,
   DAEMON_CONNECT_TIMEOUT,
+  MAX_BUFFER,
   STDERR_MAX_CHARS,
   TIMEOUTS,
 }
