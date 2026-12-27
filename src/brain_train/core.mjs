@@ -85,6 +85,7 @@ import {
 } from "./unblocked/context.mjs"
 import { needsReviewGateScope } from "./needs_review_gate.mjs"
 import { ESCALATION_REASONS, withReviewDispatch } from "./review/request.mjs"
+import { COMMIT_MSG_HOOK_MARKER, renderCommitMsgHook } from "./review/commit-trailer-hook.mjs"
 import { lockOrigin, machineIdentity } from "./review/machine-identity.mjs"
 import { createIdleVerdictAdapter, idleVerdict } from "./review/idle-verdict.mjs"
 import { exited as groupExited } from "./review/request-lock.mjs"
@@ -1031,11 +1032,11 @@ function renderPreCommitHook(mode = STORAGE_TRACKED) {
   return [
     "#!/bin/sh",
     PRE_COMMIT_HOOK_MARKER,
-    "# Blocks commits touching a needs-review lane's locked files unless run by the peer reviewer.",
+    "# Only the reviewer may commit during review and only the owner during fix confirmation.",
     "# Installed by: btrain init --hooks",
     "# Bypass with: git commit --no-verify",
     "",
-    'STAGED=$(git diff --cached --name-only -z | tr "\\000" "\\n")',
+    'STAGED=$(git diff --cached --no-renames --name-only -z | tr "\\000" "\\n")',
     nonHandoffFilter,
     'if [ -z "$NON_HANDOFF" ]; then',
     "  exit 0",
@@ -1052,10 +1053,12 @@ function renderPreCommitHook(mode = STORAGE_TRACKED) {
     `for HANDOFF in "\${STATE_ROOT:+$STATE_ROOT/}"${getHookHandoffGlob(mode)}; do`,
     '  if [ -f "$HANDOFF" ]; then',
     '    STATUS=$(grep -m1 "^Status:" "$HANDOFF" | sed \'s/^Status:[[:space:]]*//\' | sed \'s/[[:space:]]*$//\')',
-    '    if [ "$STATUS" = "needs-review" ]; then',
-    '      REVIEWER=$(grep -m1 "^Peer Reviewer:" "$HANDOFF" | sed \'s/^Peer Reviewer:[[:space:]]*//\' | sed \'s/[[:space:]]*$//\')',
-    '      REVIEWER_KEY=$(printf "%s" "$REVIEWER" | tr "[:upper:]" "[:lower:]")',
-    '      if [ -n "$CURRENT_AGENT_KEY" ] && [ "$CURRENT_AGENT_KEY" = "$REVIEWER_KEY" ]; then',
+    '    if [ "$STATUS" = "needs-review" ] || [ "$STATUS" = "fix-confirmation" ]; then',
+    '      ROLE="Peer Reviewer"',
+    '      if [ "$STATUS" = "fix-confirmation" ]; then ROLE="Active Agent"; fi',
+    '      ALLOWED=$(grep -m1 "^$ROLE:" "$HANDOFF" | sed \'s/^[^:]*:[[:space:]]*//;s/[[:space:]]*$//\')',
+    '      ALLOWED_KEY=$(printf "%s" "$ALLOWED" | tr "[:upper:]" "[:lower:]")',
+    '      if [ -n "$CURRENT_AGENT_KEY" ] && [ "$CURRENT_AGENT_KEY" = "$ALLOWED_KEY" ]; then',
     "        continue",
     "      fi",
     "",
@@ -1086,15 +1089,13 @@ function renderPreCommitHook(mode = STORAGE_TRACKED) {
     "",
     '      if [ -n "$BLOCKED_FILES" ]; then',
     '        echo ""',
-    '        echo "✖ btrain: blocked commit — $HANDOFF status is \'needs-review\'."',
-    '        echo "  ↳ Why: Staged files touch locked files for a lane waiting on peer review."',
-    '        echo ""',
-    '        echo "  Peer reviewer: ${REVIEWER:-unknown}"',
+    '        echo "✖ btrain: blocked commit — $HANDOFF status is \'$STATUS\'."',
+    '        echo "  ↳ Why: Only the $ROLE may commit to this lane’s locked files."',
+    '        echo "  $ROLE: ${ALLOWED:-unknown}"',
     '        echo "  Matching staged files:"',
     '        printf "%b" "$BLOCKED_FILES" | sed \'/^$/d; s/^/    /\'',
     '        echo ""',
-    '        echo "  ✦ Fix: Wait for the reviewer to resolve, or bypass with: git commit --no-verify"',
-    '        echo "         To resolve the lane: btrain handoff resolve --lane <id> --summary \\"...\\""',
+    '        echo "  ✦ Fix: Check btrain handoff and leave the locked files to the assigned agent."',
     '        exit 1',
     '      fi',
     '    fi',
@@ -1203,7 +1204,7 @@ function renderPrePushHook(mode = STORAGE_TRACKED) {
     '  BLOCKING=""',
     "  # pr-review and ready-to-merge block too: a new commit would invalidate the cleared review.",
     '  case "$STATUS" in',
-    '    in-progress|needs-review|repair-needed|pr-review|ready-to-merge)',
+    '    in-progress|needs-review|fix-confirmation|repair-needed|pr-review|ready-to-merge)',
     '      BLOCKING=1',
     '      ;;',
     '    changes-requested)',
@@ -2027,6 +2028,7 @@ function decorateLaneStates(laneStates, locks) {
 function managedHookSpecs(mode = STORAGE_TRACKED) {
   return [
     { key: "preCommit", filename: "pre-commit", marker: PRE_COMMIT_HOOK_MARKER, content: renderPreCommitHook(mode) },
+    { key: "commitMsg", filename: "commit-msg", marker: COMMIT_MSG_HOOK_MARKER, content: renderCommitMsgHook() },
     { key: "prePush", filename: "pre-push", marker: PRE_PUSH_HOOK_MARKER, content: renderPrePushHook(mode) },
   ]
 }
@@ -2083,7 +2085,10 @@ async function findStaleManagedHooks(repoRoot) {
   const stale = []
   for (const hook of managedHookSpecs(getStorageMode(await readProjectConfig(repoRoot).catch(() => null)))) {
     const hookPath = path.join(gitHooksDir, hook.filename)
-    if (!(await pathExists(hookPath))) continue
+    if (!(await pathExists(hookPath))) {
+      if (hook.key === "commitMsg") stale.push({ filename: hook.filename, reason: "missing" })
+      continue
+    }
     const existing = await readText(hookPath)
     if (!existing.includes(hook.marker)) continue
     if (existing !== hook.content) {
@@ -12788,6 +12793,10 @@ async function doctorRepo(repoRoot, { repair = false, skipFeedback = false, lane
     )
   }
   for (const hook of staleHooks) {
+    if (hook.reason === "missing") {
+      warnings.push("The commit-msg hook is missing. Run \`btrain hooks\` to record reviewer commit trailers.")
+      continue
+    }
     warnings.push(
       hook.reason === "not-executable"
         ? `\`${hook.filename}\` hook is not executable, so git skips it. Run \`btrain hooks\`.`

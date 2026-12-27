@@ -7,8 +7,7 @@
 // `handoff fix`. A trailer typed by hand is accepted: this raises the bar and
 // is not proof.
 //
-// Pure. Wiring the hook into `managedHookSpecs` (core.mjs) is the rest of
-// T037 and lands with the core.mjs work.
+// Installed through managedHookSpecs alongside pre-commit and pre-push.
 
 export const COMMIT_MSG_HOOK_MARKER = "# btrain:commit-msg-hook"
 export const AGENT_TRAILER = "Btrain-Agent"

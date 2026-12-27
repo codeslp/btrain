@@ -2111,6 +2111,7 @@ async function run() {
     if (result.hookResult) {
       printHookInstallResult("pre-commit hook", result.hookResult.preCommit)
       printHookInstallResult("pre-push hook", result.hookResult.prePush)
+      printHookInstallResult("commit-msg hook", result.hookResult.commitMsg)
     }
     return
   }
@@ -3129,6 +3130,7 @@ async function run() {
     }
     printHookInstallResult(`pre-commit hook (${repoRoot})`, result.preCommit)
     printHookInstallResult(`pre-push hook (${repoRoot})`, result.prePush)
+    printHookInstallResult(`commit-msg hook (${repoRoot})`, result.commitMsg)
     if (Object.values(result).every((hook) => hook.reason === "hooks-disabled")) {
       // Nothing was installed and the gates cannot run; a zero exit would
       // read as a successful remediation.
