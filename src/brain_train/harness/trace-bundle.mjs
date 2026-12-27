@@ -143,6 +143,15 @@ async function writeJsonAtomic(filePath, value) {
   await fs.rename(tmpPath, filePath)
 }
 
+// The fields that a listed run shows and sorts by. Each is text or absent.
+const LISTED_FIELDS = [
+  "runId", "scenarioId", "profileId", "kind", "outcome", "failureCategory", "startedAt", "endedAt", "summary",
+]
+
+function findNonTextField(record) {
+  return LISTED_FIELDS.find((field) => record[field] != null && typeof record[field] !== "string") || ""
+}
+
 // summary.json is the primary source for a run, so every reader goes through
 // one state machine: missing, damaged (unreadable as a JSON object) or ok.
 // Anything else — a permission error, a directory in its place — still throws.
@@ -175,6 +184,14 @@ async function readSummaryFile(filePath, { expectedRunId = "" } = {}) {
       status: "damaged",
       value: null,
       reason: "A trace bundle summary must be a JSON object, and this file holds something else.",
+    }
+  }
+  const wrongField = findNonTextField(parsed)
+  if (wrongField) {
+    return {
+      status: "damaged",
+      value: null,
+      reason: `A trace bundle summary must hold text in "${wrongField}", and this file holds something else there.`,
     }
   }
   if (expectedRunId && parsed.runId !== expectedRunId) {
@@ -518,7 +535,7 @@ function parseIndexLines(raw) {
   for (const line of lines) {
     try {
       const parsed = JSON.parse(line)
-      if (parsed && typeof parsed === "object" && typeof parsed.runId === "string") {
+      if (parsed && typeof parsed === "object" && typeof parsed.runId === "string" && !findNonTextField(parsed)) {
         // Repeated finalize calls append duplicate lines; the last write wins.
         byRunId.set(parsed.runId, parsed)
       }

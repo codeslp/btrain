@@ -1,4 +1,4 @@
-import { describe, it, before, after } from "node:test"
+import { describe, it, before, after, beforeEach, afterEach } from "node:test"
 import assert from "node:assert/strict"
 import { execFile } from "node:child_process"
 import fs from "node:fs/promises"
@@ -831,6 +831,46 @@ describe("summary.json that names another run on read and finalize", () => {
 
 // The list entry for a damaged bundle has to survive the readers that consume
 // it, so these drive the real `btrain harness trace` commands end to end.
+describe("a listed field that is not text", () => {
+  let repoRoot = ""
+  let wrong = null
+  let healthy = null
+
+  beforeEach(async () => {
+    repoRoot = await makeTmpRepo()
+    wrong = await createTraceBundle({ repoRoot, scenarioId: "wrong", profileId: "default", startedAt: "2026-04-19T17:00:00Z" })
+    healthy = await createTraceBundle({ repoRoot, scenarioId: "healthy", profileId: "default", startedAt: "2026-04-19T18:00:00Z" })
+  })
+  afterEach(async () => {
+    await rmDir(repoRoot)
+  })
+
+  for (const [field, value] of [["startedAt", 123], ["summary", { text: "x" }], ["outcome", ["pass"]]]) {
+    it(`lists every run when a summary holds a wrong type in ${field}`, async () => {
+      const summaryPath = path.join(wrong.bundleDir, "summary.json")
+      const record = JSON.parse(await fs.readFile(summaryPath, "utf8"))
+      const damaged = JSON.stringify({ ...record, [field]: value })
+      await fs.writeFile(summaryPath, damaged, "utf8")
+
+      const { runs } = await listTraceBundles({ repoRoot })
+      assert.deepEqual(runs.map((run) => run.runId), [healthy.runId, wrong.runId])
+      assert.equal(runs[1].summary, "Damaged summary.json")
+      await assert.rejects(readTraceBundleSummary({ repoRoot, runId: wrong.runId }), /Damaged trace bundle summary/)
+      await assert.rejects(finalizeTraceBundle(wrong.bundleDir, { repoRoot, outcome: "pass" }), /Damaged trace bundle summary/)
+      assert.equal(await fs.readFile(summaryPath, "utf8"), damaged, "the file is left as it was")
+    })
+  }
+
+  it("passes over an index line with a wrong type and keeps the run from its summary", async () => {
+    const indexPath = (await listTraceBundles({ repoRoot })).indexPath
+    await fs.mkdir(path.dirname(indexPath), { recursive: true })
+    await fs.appendFile(indexPath, `${JSON.stringify({ runId: wrong.runId, startedAt: 5 })}\n`
+      + `${JSON.stringify({ runId: "run_20260419T190000Z_gone01", startedAt: 6 })}\n`, "utf8")
+    const { runs } = await listTraceBundles({ repoRoot })
+    assert.deepEqual(runs.map((run) => run.runId), [healthy.runId, wrong.runId])
+  })
+})
+
 describe("btrain harness trace with a damaged bundle", () => {
   let repoRoot = ""
   let healthy = null
