@@ -48,7 +48,8 @@ test("every author since the latest claim counts, and an unlabeled bot cannot sa
   assert.equal(status(multi, "primary", "other").overall, "waiting")
   const done = status(single, "primary", "other")
   assert.equal(done.overall, "ready-to-merge")
-  assert.match(formatPrStatusSummary(done), /outside-lab clearance: other/)
+  // Spec 018 FR-4 labels the clearing bot so it cannot read as a local agent.
+  assert.match(formatPrStatusSummary(done), /outside-lab clearance: bot other/)
   assert.equal(status(routeBots(config, flow, "writer", []), "primary").overall, "ready-to-merge")
 })
 
