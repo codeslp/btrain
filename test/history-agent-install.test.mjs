@@ -49,7 +49,7 @@ function run(file, args, { cwd, env }) {
   })
 }
 
-async function workspace(t, { slug = "install_paths_test" } = {}) {
+async function workspace(t, { slug = "install_paths_test", repoName = `repo ${AWKWARD}` } = {}) {
   // Realpath: the scripts report folders through `pwd`, which resolves
   // /var/folders to /private/var/folders on macOS.
   const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "btrain-history-agent-")))
@@ -68,7 +68,7 @@ async function workspace(t, { slug = "install_paths_test" } = {}) {
     codexHome,
     configDir,
     launchAgents,
-    repoDir: path.join(root, `repo ${AWKWARD}`),
+    repoDir: path.join(root, repoName),
     plistPath: path.join(launchAgents, `${label}.plist`),
     settingsPath: path.join(configDir, "handoff-history-agent.env"),
     watchListPath: path.join(configDir, "handoff-watch-paths.txt"),
@@ -399,6 +399,19 @@ describe("handoff history launch agent, install", () => {
       })
     })
   }
+
+  it("finds its own repo when the folder it sits in starts with a hyphen", async t => {
+    const space = await workspace(t, { repoName: `-dash repo ${AWKWARD}` })
+    // `bash -- <relative path>` is how a repo folder named with a leading hyphen
+    // reaches $0, and the script has to read that as a path, not as options.
+    const result = await run("/bin/bash", ["--", path.join(path.basename(space.repoDir), "scripts", INSTALL_SCRIPT)], {
+      cwd: space.root,
+      env: scriptEnv(space, { HANDOFF_HISTORY_PATH_OVERRIDE: space.historyPath }),
+    })
+    assert.equal(result.code, 0, `${result.stdout}${result.stderr}`)
+    assert.deepEqual(await readPlist(space), expectedPlist(space, space.historyPath))
+    assert.deepEqual(await watchList(space.watchListPath), [space.repoDir])
+  })
 
   it("refuses a history path with a line break before it writes anything", async t => {
     const space = await workspace(t)
