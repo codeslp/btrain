@@ -50,14 +50,18 @@ async function writeFakeBtrain(bin, { reposPath, statusPath, argsLog }) {
   ].join("\n"), { mode: 0o755 })
 }
 
-async function startDashboard(t, { status = STATUS, repos = REPOS } = {}) {
+// `prepare` can lay out files under the temporary root — a repo with its own
+// `.btrain/project.toml`, say — and return the status and repos JSON that name
+// them, for the values the server reads from disk rather than from `btrain`.
+async function startDashboard(t, { status = STATUS, repos = REPOS, prepare } = {}) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "btrain-dashboard-server-"))
   t.after(() => fs.rm(root, { recursive: true, force: true }))
+  const prepared = prepare ? await prepare(root) : {}
   const argsLog = path.join(root, "btrain-args.log")
   const reposPath = path.join(root, "repos.json")
   const statusPath = path.join(root, "status.json")
-  await fs.writeFile(reposPath, JSON.stringify(repos), "utf8")
-  await fs.writeFile(statusPath, JSON.stringify(status), "utf8")
+  await fs.writeFile(reposPath, JSON.stringify(prepared.repos || repos), "utf8")
+  await fs.writeFile(statusPath, JSON.stringify(prepared.status || status), "utf8")
   const bin = path.join(root, "bin")
   await writeFakeBtrain(bin, { reposPath, statusPath, argsLog })
 
@@ -114,8 +118,10 @@ describe("dashboard server request handling", () => {
     assert.equal((await request("/", { headers: { host: `localhost:${port}` } })).status, 200)
 
     for (const host of ["btrain.example", `btrain.example:${port}`, "127.0.0.1", "localhost", `127.0.0.1:${port + 1}`, `127.0.0.1:${port}.btrain.example`]) {
-      const refused = await request("/api/status", { headers: { host } })
-      assert.equal(refused.status, 403, `Host "${host}" must be refused`)
+      for (const route of ["/", "/api/status", "/api/health"]) {
+        const refused = await request(route, { headers: { host } })
+        assert.equal(refused.status, 403, `Host "${host}" must be refused on ${route}`)
+      }
     }
     // A client that sends no Host header at all names no host either.
     const withoutHost = await new Promise((resolve, reject) => {
@@ -198,8 +204,8 @@ describe("dashboard server request handling", () => {
 
 // The page's own script, run with a small fake document, so the rendered HTML
 // is checked the way a browser would build it.
-async function renderPage(t, { status = STATUS, repos = REPOS } = {}) {
-  const { request } = await startDashboard(t, { status, repos })
+async function renderPage(t, options = {}) {
+  const { request } = await startDashboard(t, options)
   const page = await request("/")
   assert.equal(page.status, 200)
   const apiStatus = JSON.parse((await request("/api/status")).body)
@@ -258,6 +264,57 @@ describe("dashboard page rendering", () => {
       assert.ok(cards.includes(shown), `${shown} must appear as text`)
     }
     assert.ok(cards.includes('src/"&gt;&lt;img src=x onerror=alert(1)&gt;.mjs'), "a lock path must appear as text")
+  })
+
+  // The rest of what a lane card and its indicator insert: the delegation
+  // packet summary, the review display that replaces the status, and the full
+  // detail text.
+  it("shows a lane's packet summary, display status and detail text as text", async (t) => {
+    const { cards, indicators } = await renderPage(t, { status: [{
+      name: "alpha",
+      path: "/tmp/alpha",
+      current: { status: "idle" },
+      lanes: [{
+        _laneId: "a",
+        status: "needs-review",
+        task: "a task",
+        owner: "claude",
+        reviewer: "cursor-reviewer",
+        review: { display: `review ${INJECTION}`, reviewer: `tier ${INJECTION}` },
+        delegationPacket: { objective: `objective ${INJECTION}`, doneWhen: `done ${INJECTION}` },
+        lockPaths: [],
+      }],
+    }] })
+    for (const rendered of [cards, indicators]) {
+      assert.doesNotMatch(rendered, /<img/, "no lane value may open a tag")
+    }
+    for (const shown of ['objective "&gt;&lt;img', 'done "&gt;&lt;img', '[review "&gt;&lt;img']) {
+      assert.ok(cards.includes(shown), `${shown} must appear as text`)
+    }
+    assert.ok(cards.includes('reviewer tier "&gt;&lt;img'), "the review line in the detail text must appear as text")
+    assert.match(indicators, /title="alpha \/\/ REVIEW &quot;&gt;&lt;IMG/, "the display status in an attribute keeps its quotes escaped")
+  })
+
+  it("shows an active agent name as text", async (t) => {
+    const { agents } = await renderPage(t, {
+      prepare: async (root) => {
+        const repoPath = path.join(root, "repo")
+        await fs.mkdir(path.join(repoPath, ".btrain"), { recursive: true })
+        // The agent name is read from the repo's own project.toml, not from
+        // the `btrain` output, so it reaches the page by another path.
+        await fs.writeFile(
+          path.join(repoPath, ".btrain", "project.toml"),
+          `[agents]\nactive = ["claude ${INJECTION}"]\n`,
+          "utf8",
+        )
+        return {
+          status: [{ name: "alpha", path: repoPath, current: { status: "idle" }, lanes: [] }],
+          repos: [{ name: "alpha", path: repoPath, enabled: true }],
+        }
+      },
+    })
+    assert.doesNotMatch(agents, /<img/, "an agent name may not open a tag")
+    assert.ok(agents.includes("claude &gt;&lt;img src=x onerror=alert(1)&gt;"), "an agent name must appear as text")
   })
 
   it("keeps a lane id and status out of class names, ids and onclick text", async (t) => {
