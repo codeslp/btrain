@@ -57,13 +57,18 @@ async function readDashboardState(env) {
   return readJson(statePath(env))
 }
 
+// A name no other call can be using, beside the file it belongs to.
+function siblingName(file, suffix) {
+  return `${file}.${process.pid}.${randomUUID()}.${suffix}`
+}
+
 async function writeDashboardState(state, env) {
   const home = dashboardHome(env)
   const target = statePath(env)
   // The process id alone named one temporary file for every call in a
   // process, so two writes raced over it and the slower rename failed with
   // ENOENT. A random part gives each write its own name.
-  const temporary = `${target}.${process.pid}.${randomUUID()}.tmp`
+  const temporary = siblingName(target, "tmp")
   await fs.mkdir(home, { recursive: true })
   try {
     await fs.writeFile(temporary, `${JSON.stringify(state, null, 2)}\n`, "utf8")
@@ -146,10 +151,10 @@ async function probeRecordedDashboard(state, fetchImpl) {
 // Only one process may start the dashboard at a time, so several btrain
 // commands at once -- or one slow health answer -- never leave two servers
 // behind. The lock holds the holder's process id and a random value: the id
-// tells a later caller whether the holder still exists, the random value
-// proves ownership when the lock is released.
-async function readStartLock(file) {
-  const raw = await fs.readFile(file, "utf8").catch(() => null)
+// tells a later caller whether the holder still exists, the random value is
+// fresh for every lock and so proves who wrote this one.
+async function readStartLock(file, io) {
+  const raw = await io.readFile(file, "utf8").catch(() => null)
   if (raw === null) {
     return { raw: null, holder: null }
   }
@@ -160,70 +165,116 @@ async function readStartLock(file) {
   }
 }
 
-// A lock whose holder is gone is never deleted in place: it is renamed to a
-// unique name first, and only a renamed file whose content is still the one
-// judged dead counts as removed. A lock that a live process wrote in between
-// is put back, and this caller waits instead of starting.
-async function takeOverStartLock(file, raw) {
-  const aside = `${file}.${process.pid}.${randomUUID()}.stale`
+async function holdsStartLock(file, nonce, io) {
+  const { holder } = await readStartLock(file, io)
+  return holder?.nonce === nonce
+}
+
+async function sameFile(left, right, io) {
+  const [one, other] = await Promise.all([
+    io.stat(left).catch(() => null),
+    io.stat(right).catch(() => null),
+  ])
+  return Boolean(one && other) && one.dev === other.dev && one.ino === other.ino
+}
+
+// The lock appears with its holder in it, in one step: the content is written
+// to a unique file first and then hard-linked into place, which fails while
+// anyone else holds the lock. Creating the file and filling it afterwards
+// published an empty lock in between, and a second caller that read it then
+// saw a lock with no holder, took it for one left behind, and replaced it
+// while the first caller believed it held the lock.
+async function publishStartLock(file, content, io) {
+  const temporary = siblingName(file, "tmp")
+  await io.writeFile(temporary, content, { mode: 0o600 })
   try {
-    await fs.rename(file, aside)
+    await io.link(temporary, file)
+    return true
+  } catch (error) {
+    if (error.code === "EEXIST") {
+      return false
+    }
+    throw error
+  } finally {
+    await io.rm(temporary, { force: true })
+  }
+}
+
+const LOCK_TAKEN = "taken"
+const LOCK_GONE = "gone"
+const LOCK_HELD_BY_ANOTHER = "held"
+
+// A lock whose holder no longer exists is taken over, never deleted in place.
+// Its content is copied to a unique name -- by a hard link, so the lock keeps
+// its place -- and the copy must still hold exactly what was judged dead; a
+// live holder's lock can never match, because every lock carries its own
+// random value. Only then is the lock replaced, by one rename, so the lock
+// never leaves its place for another caller to slip into.
+async function takeOverStartLock(file, raw, content, io) {
+  const aside = siblingName(file, "stale")
+  try {
+    await io.link(file, aside)
   } catch (error) {
     if (error.code !== "ENOENT") {
       throw error
     }
-    return false
+    return LOCK_GONE
   }
-  const moved = await fs.readFile(aside, "utf8").catch(() => null)
-  await fs.rm(aside, { force: true })
-  if (moved === raw) {
-    return true
+  try {
+    const copied = await io.readFile(aside, "utf8").catch(() => null)
+    if (copied !== raw || !await sameFile(file, aside, io)) {
+      // Someone else wrote the lock after we judged it: leave it alone.
+      return LOCK_HELD_BY_ANOTHER
+    }
+    const temporary = siblingName(file, "tmp")
+    await io.writeFile(temporary, content, { mode: 0o600 })
+    try {
+      await io.rename(temporary, file)
+    } catch (error) {
+      await io.rm(temporary, { force: true })
+      throw error
+    }
+    return LOCK_TAKEN
+  } finally {
+    await io.rm(aside, { force: true })
   }
-  if (moved !== null) {
-    await fs.writeFile(file, moved, { flag: "wx", mode: 0o600 }).catch(() => {})
-  }
-  return false
 }
 
-async function acquireStartLock(file) {
-  await fs.mkdir(path.dirname(file), { recursive: true })
+async function acquireStartLock(file, { io = fs } = {}) {
+  await io.mkdir(path.dirname(file), { recursive: true })
   const nonce = randomUUID()
   const content = `${JSON.stringify({ pid: process.pid, nonce })}\n`
   for (let attempt = 0; attempt < 3; attempt += 1) {
-    let handle = null
-    try {
-      handle = await fs.open(file, "wx", 0o600)
-    } catch (error) {
-      if (error.code !== "EEXIST") {
-        throw error
+    if (!await publishStartLock(file, content, io)) {
+      const { raw, holder } = await readStartLock(file, io)
+      if (raw === null) {
+        // Released between our attempt and our read: try to take it.
+        continue
+      }
+      if (holder && isProcessAlive(holder.pid)) {
+        return null
+      }
+      const taken = await takeOverStartLock(file, raw, content, io)
+      if (taken === LOCK_GONE) {
+        continue
+      }
+      if (taken !== LOCK_TAKEN) {
+        return null
       }
     }
-    if (handle) {
-      try {
-        await handle.writeFile(content, "utf8")
-      } finally {
-        await handle.close()
-      }
-      return {
-        // Remove the lock only while it is still this holder's.
-        async release() {
-          const { holder } = await readStartLock(file)
-          if (holder?.nonce === nonce) {
-            await fs.rm(file, { force: true })
-          }
-        },
-      }
-    }
-    const { raw, holder } = await readStartLock(file)
-    if (raw === null) {
-      // Released between our create and our read: try to take it.
-      continue
-    }
-    if (holder && isProcessAlive(holder.pid)) {
+    // Two callers can still judge the same lock dead and replace it in the
+    // same instant. The lock file names only one of them, and that is the
+    // one that holds it; the other waits.
+    if (!await holdsStartLock(file, nonce, io)) {
       return null
     }
-    if (!await takeOverStartLock(file, raw)) {
-      return null
+    return {
+      // Remove the lock only while it is still this holder's.
+      async release() {
+        if (await holdsStartLock(file, nonce, io)) {
+          await io.rm(file, { force: true })
+        }
+      },
     }
   }
   return null
@@ -559,6 +610,7 @@ async function stopDashboard(repoRoot, { env = process.env, fetchImpl = fetch } 
 
 export {
   DEFAULT_DASHBOARD_PORT,
+  acquireStartLock,
   dashboardUrl,
   ensureDashboard,
   findAvailableDashboardPort,
