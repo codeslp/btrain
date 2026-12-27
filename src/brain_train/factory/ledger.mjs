@@ -201,6 +201,8 @@ const APPLY = {
         need(COMMIT.test(event.head), "The last commit is not valid.")
         feature.head = event.head
       }
+      // The checks changed during this review. The next one needs a pass of the new ones.
+      if (feature.state === "reviewing" && !feature.check?.passed) advance(feature, "checking")
     } else {
       need(event.outcome === "completed", `Unknown outcome "${event.outcome}".`)
       need(["build", "fix"].includes(job.kind), "Use check-recorded or verdict-recorded for this job.")

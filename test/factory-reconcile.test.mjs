@@ -259,6 +259,53 @@ describe("what reviewers broke", () => {
   })
 })
 
+describe("checks that change at any step", () => {
+  const amended = { type: "charter-amended", from: "d", digest: "e", rechecked: ["app"], permissions: ["allow.same_lab_review"], limits: { workers: 2, check_runs: 1, slices_per_feature: 3, fix_rounds: 2 }, features: [] }
+  // What goes wrong once, by the kind of job that it happens to.
+  const answers = {
+    "all is well": {},
+    "a review crashes": { review: failing("crashed") },
+    "a review is out of tokens": { review: failing("quota") },
+    "a check fails": { check: (event) => [{ ...succeed(event)[0], passed: false }] },
+    "a check crashes": { check: failing("crashed") },
+    "a reviewer finds a problem": { review: (event) => [{ ...succeed(event)[0], decision: "changes-requested" }] },
+    "a reviewer finds a problem and the fix changes nothing": {
+      review: (event) => [{ ...succeed(event)[0], decision: "changes-requested" }],
+      fix: (event) => [{ type: "job-ended", job: event.job, outcome: "completed", head: event.head, unchanged: true }],
+    },
+  }
+  for (const [name, odd] of Object.entries(answers)) it(`never skips the new checks and never gets stuck when ${name}`, () => {
+    let points = 0
+    // The change comes before or after the answer of step `at`, and the odd answer at step `wrong`.
+    for (let at = 1; at <= 9; at += 1) for (let wrong = 1; wrong <= 9; wrong += 1) for (const first of [true, false]) {
+      let step = 0
+      const played = play([start({ features: [feature("one")] })], {}, (event) => {
+        if (event.type !== "job-planned") return []
+        step += 1
+        const answer = (step >= wrong && step < wrong + 2 && odd[event.kind] ? odd[event.kind] : succeed)(event)
+        if (step !== at) return answer
+        points += 1
+        return first ? [amended, ...answer] : [...answer, amended]
+      })
+      const where = `change at ${at}${first ? " before" : " after"} the answer, odd answer from ${wrong}: ${plans(played).join(", ")}`
+      assert.equal(played.state.features.one.state, "ready", where)
+      const begin = played.history.indexOf(amended)
+      if (begin === -1) continue
+      const passed = new Set()
+      for (let i = begin + 1; i < played.history.length; i += 1) {
+        const event = played.history[i]
+        if (event.type === "check-recorded" && event.passed && played.history.findIndex(({ type, job }) => type === "job-planned" && job === event.job) > begin) passed.add(event.head)
+        // review.mjs refuses to start without this.
+        if (event.type === "job-planned" && event.kind === "review") assert.ok(passed.has(event.head), `a review without the new checks: ${where}`)
+        const [before, after] = [fold(played.history.slice(0, i)).features.one, fold(played.history.slice(0, i + 1)).features.one]
+        const approved = after.slice > before.slice || (after.state === "finishing" && before.state !== "finishing")
+        if (approved) assert.ok(passed.has(after.head), `approved without the new checks: ${where}`)
+      }
+    }
+    assert.ok(points > 50, `${points} points`)
+  })
+})
+
 describe("one open job", () => {
   const judge = (kind, seen, extra = {}) => judgeJob({ kind, plannedAt: new Date(now).toISOString() }, { progressAt: now, ...seen }, { now, limitMs: 80 * MINUTE, ...extra })
   it("is recorded, started, ended or left alone", () => {
