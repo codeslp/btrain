@@ -1,5 +1,6 @@
 // Spec 026 D. Internal API for trusted callers. Actor, claim and current
 // owner policy come from the caller, never from worker-provided note text.
+import { lessonPrompts } from "./lesson-prompts.mjs"
 import fs from "node:fs/promises"
 import path from "node:path"
 import { createHash, randomUUID } from "node:crypto"
@@ -19,7 +20,7 @@ function text(value, limit = 256) {
   return value
 }
 
-export function lessonStore({ root, actor, claim, policy, canCapture, canVerify, canPurge, canRecall } = {}) {
+export function lessonStore({ root, actor, claim, policy, canCapture, canPrompt, canVerify, canPurge, canRecall } = {}) {
   const eventKeyOf = n => digest(JSON.stringify([n.source, n.trigger, n.task, n.observation, n.check, n.recheck]))
   const tickets = new WeakMap()
   const references = new WeakMap()
@@ -77,7 +78,7 @@ export function lessonStore({ root, actor, claim, policy, canCapture, canVerify,
 
   // Explicit removal is authorized by the author or purge capability,
   // independently of opt-in. Disabled stores never accept new evidence.
-  async function write(update, operation = "review") {
+  async function write(update, operation = "review", guard) {
     const allowed = async () => {
       if (["withdraw", "reject", "suspend"].includes(operation)) return null
       if (operation === "purge") {
@@ -91,16 +92,20 @@ export function lessonStore({ root, actor, claim, policy, canCapture, canVerify,
         return text(p.version)
       }
       const version = captureVersion()
-      if (operation === "capture") {
+      if (operation === "capture" || operation === "prompt") {
+        guard?.()
         requireValid(await canCapture?.(actor, claim) === true && captureVersion() === version)
       }
+      guard?.()
       return version
     }
     const version = await allowed()
     const loc = await location()
+    guard?.()
     await fs.mkdir(loc.dir, { recursive: true, mode: 0o700 })
     requireValid((await fs.lstat(loc.dir)).isDirectory())
     return withFileLock(loc.file + ".lock", async () => {
+      if (guard) requireValid(await allowed() === version)
       const state = await read(loc, operation === "purge").catch(error => {
         if (error.code !== "ENOENT") throw error
         return { schema: 1, store: randomUUID(), notes: [] }
@@ -113,7 +118,7 @@ export function lessonStore({ root, actor, claim, policy, canCapture, canVerify,
       }
       // Withdrawal and purge must still work with an unborn HEAD.
       const head = version === null ? null : await currentHead()
-      const result = await update(state.notes, version, checkReviewer, head)
+      const result = await update(state.notes, version, checkReviewer, head, state)
       const tmp = loc.file + "." + randomUUID()
       const json = JSON.stringify(state)
       requireValid(Buffer.byteLength(json) <= 4 * 1024 * 1024)
@@ -134,7 +139,7 @@ export function lessonStore({ root, actor, claim, policy, canCapture, canVerify,
         await fs.rm(tmp, { force: true })
       }
       return result
-    }, { timeoutMs: 30_000 })
+    }, { timeoutMs: guard ? 500 : 30_000 })
   }
 
   function pointerLine(note) {
@@ -301,5 +306,6 @@ export function lessonStore({ root, actor, claim, policy, canCapture, canVerify,
       notes.push({ id: randomUUID(), version: 1, status: "purged", by: actor, updated: Date.now() })
     }, "purge")
   }
-  return { propose, change, lookup, expand, dispatch, withdraw, purge }
+  const withLessonPrompt = lessonPrompts({ root, actor, claim, policy, canPrompt, canCapture, location, write, text })
+  return { propose, change, lookup, expand, dispatch, withdraw, purge, withLessonPrompt }
 }
