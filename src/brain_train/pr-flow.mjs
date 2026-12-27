@@ -935,19 +935,25 @@ function candidateSummary(body) {
   return firstLine.slice(0, 240) || "Semantic classifier reported actionable feedback in a current-head bot comment."
 }
 
+// Spec 018 FR-4: this view shows a GitHub bot and the local agent who must
+// act on it, so each id says which kind it is — `bot gh-codex`, `agent
+// claude`. The labels are display only; reason tags, the review-request
+// marker and every JSON field keep the bare id (FR-5).
 function formatBotLine(bot) {
   const stale = bot.staleFeedbackCount ? `; ${bot.staleFeedbackCount} stale old-head finding${bot.staleFeedbackCount === 1 ? "" : "s"}` : ""
-  return `  - ${bot.id}: ${bot.state} — ${bot.summary}${stale}`
+  return `  - bot ${bot.id}: ${bot.state} — ${bot.summary}${stale}`
 }
 
-export function formatPrStatusSummary(status) {
+export function formatPrStatusSummary(status, { owner = "" } = {}) {
+  const laneOwner = String(owner || "").trim()
   const lines = [
     `btrain pr status: ${status.overall}`,
     `PR #${status.pr.number || "?"}: ${status.pr.title || "(untitled)"}`,
     status.pr.url ? `url: ${status.pr.url}` : "",
     `head: ${status.pr.headShort || "(unknown)"} | state: ${status.pr.state}`,
+    laneOwner ? `owner: agent ${laneOwner}` : "",
     status.outsideLab ? "review bots:" : "required bots:",
-    status.outsideLab && "outside-lab clearance: " + (status.outsideLab.clear || "pending"),
+    status.outsideLab && "outside-lab clearance: " + (status.outsideLab.clear ? `bot ${status.outsideLab.clear}` : "pending"),
     ...status.bots.map(formatBotLine),
   ].filter(Boolean)
 
@@ -959,7 +965,7 @@ export function formatPrStatusSummary(status) {
         ? `${decision.outcome} (${decision.reason})`
         : decision.prediction || decision.outcome || decision.reason || "unknown"
       const applied = decision.applied ? "; applied" : ""
-      lines.push(`  - ${decision.bot}: ${result}${decision.model ? ` via ${decision.model}` : ""}${applied}`)
+      lines.push(`  - bot ${decision.bot}: ${result}${decision.model ? ` via ${decision.model}` : ""}${applied}`)
     }
   }
 
@@ -968,7 +974,7 @@ export function formatPrStatusSummary(status) {
     lines.push("feedback:")
     for (const item of feedback.slice(0, 12)) {
       const location = item.file ? `${item.file}:${item.line ?? "?"}` : "(review)"
-      lines.push(`  - ${item.bot} ${location}: ${item.body || "(no summary)"}`)
+      lines.push(`  - bot ${item.bot} ${location}: ${item.body || "(no summary)"}`)
     }
   }
 
@@ -1187,11 +1193,22 @@ async function getPrFlowConfig(repoRoot, config, laneId, lane) {
 }
 
 export async function fetchPrReviewStatus(repoRoot, options = {}) {
+  return (await fetchLanePrReviewStatus(repoRoot, options)).status
+}
+
+// The lane is resolved here anyway, so its owner travels back for the FR-4
+// `owner:` line. It stays beside the status rather than inside it: the JSON
+// output of `pr status` is the status itself, and no consumer should gain a
+// field that only a rendered line needs.
+async function fetchLanePrReviewStatus(repoRoot, options) {
   const config = await readProjectConfig(repoRoot)
   const { laneId, lane, prNumber, prRepo } = await resolveLaneAndPr(repoRoot, options)
   const prFlowConfig = await getPrFlowConfig(repoRoot, config, laneId, lane)
 
-  return fetchResolvedPrReviewStatus(repoRoot, prFlowConfig, prNumber, prRepo)
+  return {
+    status: await fetchResolvedPrReviewStatus(repoRoot, prFlowConfig, prNumber, prRepo),
+    owner: lane.owner || "",
+  }
 }
 
 async function fetchResolvedPrReviewStatus(repoRoot, prFlowConfig, prNumber, prRepo) {
@@ -1242,11 +1259,11 @@ async function fetchResolvedPrReviewStatus(repoRoot, prFlowConfig, prNumber, prR
 }
 
 export async function runPrStatus(repoRoot, options = {}) {
-  const status = await fetchPrReviewStatus(repoRoot, options)
+  const { status, owner } = await fetchLanePrReviewStatus(repoRoot, options)
   if (options.format === "json") {
     console.log(JSON.stringify(status, null, 2))
   } else {
-    console.log(formatPrStatusSummary(status))
+    console.log(formatPrStatusSummary(status, { owner }))
   }
   return status
 }
@@ -1904,6 +1921,9 @@ export async function applyPrStatusToHandoff(repoRoot, options, status) {
 
   if (status.overall === "feedback") {
     const feedbackBots = status.bots.filter((bot) => bot.state === "feedback").map((bot) => bot.id)
+    // The next action names a bot to an agent, so each id is labeled (spec 018
+    // FR-4). The reason tags keep the bare ids: they are slugs, not prose.
+    const labeledBots = feedbackBots.map((id) => `bot ${id}`).join(", ")
     await patchHandoff(repoRoot, {
       lane: laneId,
       actor,
@@ -1912,7 +1932,7 @@ export async function applyPrStatusToHandoff(repoRoot, options, status) {
       "reason-code": "pr-review-feedback",
       "reason-tag": feedbackBots,
       transitionEvent: "pr-poll",
-      next: `Address ${feedbackBots.join(", ")} feedback on PR #${prNumber}. Commit and push the fix, then return the lane to needs-review. After local peer approval, relink the PR and request bot review.`,
+      next: `Address ${labeledBots} feedback on PR #${prNumber}. Commit and push the fix, then return the lane to needs-review. After local peer approval, relink the PR and request bot review.`,
     })
     return "changes-requested"
   }
@@ -2011,7 +2031,7 @@ export async function runPrPoll(repoRoot, options = {}) {
   if (options.format === "json") {
     console.log(JSON.stringify({ ...status, appendedToLog: appended.length }, null, 2))
   } else {
-    console.log(formatPrStatusSummary(status))
+    console.log(formatPrStatusSummary(status, { owner: lane.owner }))
     console.log(`comments logged: ${appended.length} new`)
   }
 

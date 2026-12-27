@@ -1,3 +1,7 @@
+// A dispatched session's BTRAIN_* variables reach a plain `node --test`, and
+// the lane-locked runner refuses a `--pr` the lane never linked before the
+// transition gate can refuse it, so the L5 case below fails on correct code.
+import "./helpers/session-env.mjs"
 import { describe, it } from "node:test"
 import assert from "node:assert/strict"
 import { execFile } from "node:child_process"
