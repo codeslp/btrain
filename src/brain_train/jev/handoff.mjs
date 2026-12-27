@@ -11,6 +11,20 @@ const checks = {
   "actionable-review": ["task", "changed", "asks"],
 }
 
+// Project only supplied evidence before the offline caller freezes the source.
+// This step grants no provenance. inspectHandoff still requires a separate proof.
+export function serializeHandoffEvidence(packet) {
+  const record = Object.create(null)
+  for (const key of new Set(Object.values(checks).flat())) {
+    const value = Object.getOwnPropertyDescriptor(packet, key)?.value
+    if (!boundedString(value, 3072)) throw new Error("Missing or invalid handoff field: " + key)
+    record[key] = value
+  }
+  const content = JSON.stringify(record)
+  if (!boundedString(content, 128 * 1024)) throw new Error("Handoff evidence exceeds the source limit")
+  return content
+}
+
 export const handoffFamily = createDecisionFamily({
   id: "handoff-evidence", questionVersion: "2", policyVersion: "2",
   policyConfig: { checks, frozenRecordRules },
