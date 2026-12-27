@@ -939,7 +939,9 @@ describe("cgraph_adapter", () => {
         { ok: false, code: "unknown-command" },
         { ok: false, error: "Unknown command: advise" },
         { ok: false, error: "unsupported" },
-        { ok: false, error: "advise is not implemented yet" },
+        { ok: false, error: "not implemented" },
+        // What kkg's own daemon answers: the reason is in `kind`.
+        { ok: false, kind: "unknown_command", detail: "Daemon does not handle command 'advise'." },
         { ok: false, code: "ERR_UNSUPPORTED_COMMAND", error: "this build is older than btrain" },
       ]
       for (const answer of answers) {
@@ -954,6 +956,33 @@ describe("cgraph_adapter", () => {
           assert.equal(result.payload.via, "cli")
         } finally { await daemon.close() }
       }
+    })
+
+    it("falls back as soon as a daemon that keeps the connection open rejects the command", async () => {
+      // kkg's daemon answers with one line and leaves the connection open for
+      // the next request. Waiting for the end of the stream spent the whole
+      // daemon share of the budget, once for every file of the index step.
+      const daemon = await startDaemon((socket) => {
+        const line = Buffer.from('{"detail": "Daemon does not handle command \'index\'.", "kind": "unknown_command", "ok": false}\n')
+        socket.write(line.subarray(0, 20))
+        setTimeout(() => socket.write(line.subarray(20)), 25)
+      })
+      try {
+        const started = Date.now()
+        const answer = await tryDaemon(daemon.socketPath, "index", ["src/a.py"], 20_000)
+        const elapsed = Date.now() - started
+
+        assert.equal(answer?.kind, "unknown_command")
+        assert.ok(elapsed < 5_000, `the rejection was on the wire, yet the wait took ${elapsed} ms`)
+      } finally { await daemon.close() }
+    })
+
+    it("reads an answer that spans several lines to its end", async () => {
+      const answer = { ok: false, kind: "audit", counts: { hard: 1 } }
+      const daemon = await startDaemon((socket) => socket.end(JSON.stringify(answer, null, 2)))
+      try {
+        assert.deepEqual(await tryDaemon(daemon.socketPath, "audit", [], 20_000), answer)
+      } finally { await daemon.close() }
     })
 
     it("keeps a real failed answer from the daemon and does not run it again", async () => {
@@ -1004,7 +1033,8 @@ describe("cgraph_adapter", () => {
         { ok: false, error: "No such command 'sync-check'." },
         { ok: false, error: "command not found" },
         { ok: false, error: "method not found" },
-        { ok: false, error: "unsupported operation for this daemon build" },
+        { ok: false, error: "Unsupported operation." },
+        { ok: false, kind: "unknown_command", detail: "Daemon does not handle command 'index'." },
         { ok: false, error: "unknown subcommand" },
       ]
       for (const answer of fallBack) {
@@ -1047,6 +1077,14 @@ describe("cgraph_adapter", () => {
         { ok: false, code: "UNKNOWN_STANDARD" },
         { ok: false, code: "UNSUPPORTED_PROFILE" },
         { ok: false, code: "NOT_FOUND", error: "lane c has no indexed files" },
+        { ok: false, error: "Unknown command line option: --scope" },
+        // Graph answers name methods, commands and standards of the user's
+        // code, so these phrases count only when they are the whole reason.
+        { ok: false, error: "Method not found: Parser.parse" },
+        { ok: false, error: "command not found: git" },
+        { ok: false, error: "standard C99 is not implemented" },
+        { ok: false, error: "unsupported operation in src/a.py line 4" },
+        { ok: false, kind: "internal_error", detail: "KeyError: 'unknown command'" },
       ]
       for (const answer of keep) {
         assert.equal(daemonAnswerNeedsSubprocess(answer), false, `${JSON.stringify(answer)} is a real result`)
@@ -1058,7 +1096,6 @@ describe("cgraph_adapter", () => {
         { ok: false, error: "Unknown command: audit" },
         { ok: false, error: "Error: unknown command 'audit'" },
         { ok: false, code: "ERR_UNKNOWN_COMMAND" },
-        { ok: false, error: "audit is not implemented in this daemon build" },
       ]
       for (const answer of fallBack) {
         assert.equal(daemonAnswerNeedsSubprocess(answer), true, `${JSON.stringify(answer)} must fall back`)

@@ -151,6 +151,18 @@ const DEFAULT_SOCKET = path.join(
   ".cache", "cgraph", "ipc.sock",
 )
 
+const NEWLINE = 0x0a
+
+/** The JSON object in `bytes`, or null when they hold anything else. */
+function parseDaemonAnswer(bytes) {
+  try {
+    const answer = JSON.parse(bytes.toString("utf8"))
+    return answer && typeof answer === "object" && !Array.isArray(answer) ? answer : null
+  } catch {
+    return null
+  }
+}
+
 /**
  * Try to send a command to the warm daemon via Unix socket.
  * Returns null if the daemon is unreachable or unusable (fail-open).
@@ -208,6 +220,7 @@ async function tryDaemon(socketPath, command, args, timeoutMs = DAEMON_CONNECT_T
     // payload.
     const chunks = []
     let size = 0
+    let firstLineSeen = false
 
     client.on("data", (chunk) => {
       size += chunk.length
@@ -216,82 +229,50 @@ async function tryDaemon(socketPath, command, args, timeoutMs = DAEMON_CONNECT_T
         return
       }
       chunks.push(chunk)
+
+      // kkg's daemon answers with one line and keeps the connection open, so
+      // its "I do not know that command" is acted on without waiting for an
+      // end that never comes. Other answers still need the end: such a daemon
+      // serves every repository from one socket and works in the folder it was
+      // started in, so its results may describe another repository.
+      if (firstLineSeen || !chunk.includes(NEWLINE)) return
+      firstLineSeen = true
+      const bytes = Buffer.concat(chunks)
+      const answer = parseDaemonAnswer(bytes.subarray(0, bytes.indexOf(NEWLINE)))
+      if (answer && daemonAnswerNeedsSubprocess(answer)) finish(answer)
     })
-    client.on("end", () => {
-      let parsed = null
-      try {
-        parsed = JSON.parse(Buffer.concat(chunks).toString("utf8"))
-      } catch {
-        parsed = null
-      }
-      finish(parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : null)
-    })
+    client.on("end", () => finish(parseDaemonAnswer(Buffer.concat(chunks))))
     client.on("close", () => finish(null))
     client.on("error", () => finish(null))
   })
 }
 
-// The ways a daemon says "I do not know that command". Compared after
-// normalizing: lowercased, every run of non-alphanumeric characters folded to
-// a single space, ends trimmed -- so `UNKNOWN_COMMAND`, `unknown-command` and
-// `Unknown command.` all arrive here as `unknown command`.
-const UNKNOWN_COMMAND_ANSWERS = [
+// Reasons that mean "I do not know that command" when they are the whole
+// reason. Inside a longer sentence they are not enough: "Method not found:
+// Parser.parse" and "standard C99 is not implemented" are real results about
+// the user's code.
+const UNKNOWN_COMMAND_REASONS = new Set([
   "unknown",
-  "unknown command",
-  "unknown subcommand",
   "unknown method",
   "unsupported",
-  "unsupported command",
   "unsupported operation",
   "command not found",
   "method not found",
-  "no such command",
   "not implemented",
   "unimplemented",
-]
+])
 
-// The multi-word forms also match inside a longer sentence ("Error: unknown
-// command 'advise'"). The bare words do not: "audit failed, unknown standard
-// id C99" is a real verdict, not a missing command.
-const UNKNOWN_COMMAND_PHRASES = UNKNOWN_COMMAND_ANSWERS
-  .filter((form) => form.includes(" "))
-  .map((form) => form.split(" "))
+// These name the command itself, so they also count inside a sentence or an
+// error code: "Error: unknown command 'advise'", `ERR_UNSUPPORTED_COMMAND`.
+// "Unknown command-line option" is a rejected flag, not a missing command.
+const UNKNOWN_COMMAND_PHRASE =
+  /(?<![a-z0-9])(?:unknown|unsupported|no such)[\s_-]+(?:sub)?command(?![a-z0-9_-]|\s+line(?![a-z0-9]))/
 
-function normalizeDaemonReason(value) {
-  if (typeof value !== "string") return ""
-  return value.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim()
-}
-
-/**
- * The words of a daemon reason, for whole-word phrase matching.
- *
- * A value with no whitespace is an error code, where `-` and `_` only join its
- * parts: `unknown-command` and `ERR_UNSUPPORTED_COMMAND` are word lists.
- *
- * A value with whitespace is a sentence, and there a hyphen binds a compound
- * into a single word. That distinction is the whole point of this function:
- * "Unknown command-line option: --require-hard-zero" names the word
- * `command-line`, not `command`. It is a rejected flag -- a real verdict --
- * and matching it as "unknown command" re-ran the command and replaced the
- * daemon's answer with the second run's.
- */
-function daemonReasonWords(value) {
-  if (typeof value !== "string") return []
-  const lowered = value.toLowerCase().trim()
-  if (!lowered) return []
-  const separator = /\s/.test(lowered) ? /[^a-z0-9-]+/ : /[^a-z0-9]+/
-  return lowered
-    .split(separator)
-    .map((word) => word.replace(/^-+|-+$/g, "")) // "--scope" and a lone dash
-    .filter(Boolean)
-}
-
-/** Does `words` hold `phrase`'s words next to each other, in order? */
-function containsPhrase(words, phrase) {
-  for (let i = 0; i + phrase.length <= words.length; i++) {
-    if (phrase.every((word, offset) => words[i + offset] === word)) return true
-  }
-  return false
+function saysUnknownCommand(reason) {
+  if (typeof reason !== "string") return false
+  const text = reason.toLowerCase()
+  return UNKNOWN_COMMAND_PHRASE.test(text)
+    || UNKNOWN_COMMAND_REASONS.has(text.replace(/[^a-z0-9]+/g, " ").trim())
 }
 
 /**
@@ -310,14 +291,9 @@ function daemonAnswerNeedsSubprocess(answer) {
   if (!answer || typeof answer !== "object" || Array.isArray(answer)) return true
   if (answer.ok !== false) return false
 
-  for (const field of ["code", "error"]) {
-    const reason = normalizeDaemonReason(answer[field])
-    if (!reason) continue
-    if (UNKNOWN_COMMAND_ANSWERS.includes(reason)) return true
-    const words = daemonReasonWords(answer[field])
-    if (UNKNOWN_COMMAND_PHRASES.some((phrase) => containsPhrase(words, phrase))) return true
-  }
-  return false
+  // kkg's own daemon gives the reason in `kind`; the other two are the usual
+  // places for it.
+  return [answer.kind, answer.code, answer.error].some(saysUnknownCommand)
 }
 
 // ---------------------------------------------------------------------------
