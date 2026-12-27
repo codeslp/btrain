@@ -100,6 +100,29 @@ export function emitLoopOutput(onEvent, label, text) {
   }
 }
 
+// The first readable text of an error value a runtime reports: a string, or an
+// object with a `message`. Anything else gives "".
+function errorText(...values) {
+  for (const value of values) {
+    const text = typeof value === "string" ? value : value?.message
+    if (typeof text === "string" && text.trim()) {
+      return text
+    }
+  }
+  return ""
+}
+
+// Why a Claude run failed, from its `result` event. A usage limit comes with
+// the subtype "success" and `is_error` set; a turn limit has only its subtype.
+function claudeFailureText(payload, subtype) {
+  if (typeof payload.result === "string" && payload.result.trim()) {
+    return payload.result
+  }
+  const reason = subtype.startsWith("error") ? subtype.replaceAll("_", " ") : ""
+  const detail = errorText(...(Array.isArray(payload.errors) ? payload.errors : [payload.errors]))
+  return [reason, detail].filter(Boolean).join(": ") || "the run failed"
+}
+
 export function createClaudeStreamObserver(onEvent) {
   let stdoutBuffer = ""
   let stderrBuffer = ""
@@ -129,6 +152,9 @@ export function createClaudeStreamObserver(onEvent) {
       rawStdoutLines.push(trimmed)
       return
     }
+    if (payload === null) {
+      return
+    }
 
     if (payload.type === "assistant") {
       for (const block of payload.message?.content || []) {
@@ -147,26 +173,21 @@ export function createClaudeStreamObserver(onEvent) {
       return
     }
 
-    if (
-      payload.type === "result" &&
-      payload.subtype === "success" &&
-      typeof payload.result === "string" &&
-      payload.result.trim()
-    ) {
+    if (payload.type !== "result") {
+      return
+    }
+
+    const subtype = typeof payload.subtype === "string" ? payload.subtype : ""
+    if (payload.is_error || subtype.startsWith("error")) {
+      emitProgressLine(`error: ${claudeFailureText(payload, subtype)}`)
+      return
+    }
+
+    if (subtype === "success" && typeof payload.result === "string" && payload.result.trim()) {
       const resultSummary = summarizeLoopProgressText(payload.result)
       if (resultSummary && resultSummary !== lastAssistantText) {
         emitProgressLine(`result: ${resultSummary}`)
       }
-      return
-    }
-
-    if (
-      payload.type === "result" &&
-      payload.is_error &&
-      typeof payload.result === "string" &&
-      payload.result.trim()
-    ) {
-      emitProgressLine(`error: ${payload.result}`)
     }
   }
 
@@ -213,6 +234,7 @@ export function createCodexStreamObserver(onEvent) {
   let stderrBuffer = ""
   const rawStdoutLines = []
   let streamedStdout = false
+  let lastErrorLine = ""
 
   function emitProgressLine(line) {
     const text = summarizeLoopProgressText(line)
@@ -221,6 +243,16 @@ export function createCodexStreamObserver(onEvent) {
     }
     streamedStdout = true
     emitLoopOutput(onEvent, "agent progress:", text)
+  }
+
+  // Codex reports one failure as an `error` event and again as `turn.failed`.
+  function emitError(text) {
+    const line = summarizeLoopProgressText(`error: ${text}`)
+    if (!text || line === lastErrorLine) {
+      return
+    }
+    lastErrorLine = line
+    emitProgressLine(line)
   }
 
   function handleStdoutLine(line) {
@@ -234,6 +266,9 @@ export function createCodexStreamObserver(onEvent) {
       payload = JSON.parse(trimmed)
     } catch {
       rawStdoutLines.push(trimmed)
+      return
+    }
+    if (payload === null) {
       return
     }
 
@@ -258,8 +293,17 @@ export function createCodexStreamObserver(onEvent) {
       return
     }
 
-    if (payload.type === "error" && payload.message) {
-      emitProgressLine(`error: ${payload.message}`)
+    if (payload.type === "turn.started") {
+      lastErrorLine = ""
+      return
+    }
+
+    if (payload.type === "error") {
+      emitError(errorText(payload.message))
+    } else if (payload.type === "turn.failed") {
+      emitError(errorText(payload.error) || "turn failed")
+    } else if (payload.type === "item.completed" && payload.item?.type === "error") {
+      emitError(errorText(payload.item.message, payload.item.text))
     }
   }
 

@@ -154,6 +154,54 @@ describe("claude-stream-observer PIN: result dispatch", () => {
   })
 })
 
+describe("claude-stream-observer PIN: failed endings", () => {
+  const lines = (...payloads) => {
+    const { events, onEvent } = captureEvents()
+    feed(createClaudeStreamObserver(onEvent), ...payloads.map((payload) => `${JSON.stringify(payload)}\n`))
+    return events
+  }
+
+  for (const [name, payload, expected] of [
+    ["a turn limit with its error text", { subtype: "error_max_turns", is_error: true, errors: ["Reached maximum number of turns (5)"] }, "error max turns: Reached maximum number of turns (5)"],
+    ["a turn limit without a text", { subtype: "error_max_turns", is_error: true }, "error max turns"],
+    ["a turn limit without is_error", { subtype: "error_max_turns" }, "error max turns"],
+    ["the first error text that is not empty", { subtype: "error_during_execution", is_error: true, errors: ["", null, 7, "first", "second"] }, "error during execution: first"],
+    ["the result text before the errors", { subtype: "error_during_execution", is_error: true, result: "the result", errors: ["other"] }, "the result"],
+    ["errors as one string", { subtype: "error_during_execution", errors: "only one" }, "error during execution: only one"],
+    ["errors as objects", { subtype: "error_during_execution", errors: [{ code: 1 }, { message: "from an object" }] }, "error during execution: from an object"],
+    ["errors as null", { subtype: "error_during_execution", errors: null }, "error during execution"],
+    ["a usage limit reported with the subtype success", { subtype: "success", is_error: true, result: "Usage limit reached" }, "Usage limit reached"],
+    ["is_error with no reason", { subtype: "success", is_error: true, result: "" }, "the run failed"],
+    ["is_error with a subtype that is not a string", { subtype: ["error_x"], is_error: true, errors: ["why"] }, "why"],
+  ]) {
+    it(`emits ${name}`, () => {
+      assert.deepEqual(lines({ type: "result", ...payload }), ["agent progress:", `  error: ${expected}`])
+    })
+  }
+
+  it("emits nothing new for a success", () => {
+    assert.deepEqual(lines({ type: "result", subtype: "success", is_error: false, errors: [] }), [])
+    assert.deepEqual(lines({ type: "result", subtype: "success", result: "Done." }), ["agent progress:", "  result: Done."])
+  })
+
+  it("cuts a long message with newlines to one short line", () => {
+    const events = lines({ type: "result", subtype: "error_during_execution", errors: ["word\n".repeat(1000)] })
+    assert.equal(events.length, 2)
+    assert.ok(events[1].length <= 242 && events[1].endsWith("..."), events[1])
+  })
+
+  it("ignores a null event", () => {
+    assert.deepEqual(lines(null), [])
+  })
+
+  it("handles a failed result split across chunks", () => {
+    const { events, onEvent } = captureEvents()
+    const line = JSON.stringify({ type: "result", subtype: "error_max_turns", is_error: true })
+    feed(createClaudeStreamObserver(onEvent), line.slice(0, 20), line.slice(20))
+    assert.deepEqual(events, ["agent progress:", "  error: error max turns"])
+  })
+})
+
 describe("claude-stream-observer PIN: streaming correctness", () => {
   it("handles lines split across chunks", () => {
     const { events, onEvent } = captureEvents()
