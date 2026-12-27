@@ -1,14 +1,16 @@
 import { randomBytes } from "node:crypto"
-import { closeSync, constants, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync,
-  realpathSync, renameSync, rmSync, writeFileSync } from "node:fs"
+import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readdirSync,
+  readFileSync, realpathSync, rmSync } from "node:fs"
 import { homedir } from "node:os"
 import { isAbsolute, join, dirname, basename, resolve, sep } from "node:path"
 import { ScoutError, schemaVersion } from "./contract.mjs"
 import { digest } from "./identity.mjs"
+import { sweepLock, tryLock } from "./lock.mjs"
 
 export const newId = () => randomBytes(16).toString("hex")
 const maxBytes = 1024 * 1024
 function deny() { throw new ScoutError("Private investigation unavailable or invalid.") }
+function busy(reason = "Reopen before retrying.") { return new ScoutError(`Investigation busy. ${reason}`, 1) }
 
 function check(stat, owner) {
   if (stat.uid !== owner || (stat.mode & 0o077)) deny()
@@ -63,40 +65,59 @@ export function store(context, id, create = false) {
     }
     finally { if (fd !== undefined) closeSync(fd) }
   }
+  const lockPath = path + ".lock"
+  // Owner, mode and type are checked as for the record, without following a link.
+  function verify(stat) {
+    check(stat, context.owner)
+    if (!stat.isFile() && !stat.isDirectory()) deny()
+  }
   function locked(action) {
-    const lock = path + ".lock"
-    let fd
-    try { fd = openSync(lock, "wx", 0o600) }
-    catch { throw new ScoutError("Investigation busy. Reopen before retrying.", 1) }
-    try { return action() }
-    finally { closeSync(fd); rmSync(lock, { force: true }) }
+    let lock
+    try { lock = tryLock(lockPath, { verify }) }
+    catch (error) {
+      if (error instanceof ScoutError) throw error
+      throw busy(error.code === "UNOWNED_LOCK" ? error.message : undefined)
+    }
+    if (!lock) throw busy()
+    try { return action(lock) }
+    finally { lock.release() }
   }
   function save(record, signal) {
     if (!privateDir()) deny()
     const text = JSON.stringify({ record, checksum: digest(JSON.stringify(record)) })
     if (Buffer.byteLength(text) > maxBytes) throw new ScoutError("Investigation size limit reached.", 1)
-    locked(() => {
+    locked(lock => {
       if ((load()?.revision ?? 0) !== record.revision - 1) throw new ScoutError("Revision changed. Reopen first.", 1)
-      const tmp = path + "." + newId()
-      const fd = openSync(tmp, "wx", 0o600)
-      try {
-        writeFileSync(fd, text)
-        fsyncSync(fd)
-        if (signal?.aborted) throw new ScoutError("Save cancelled.", 1)
-        renameSync(tmp, path)
-      } finally { closeSync(fd); rmSync(tmp, { force: true }) }
+      if (signal?.aborted) throw new ScoutError("Save cancelled.", 1)
+      if (!lock.publish(text, path)) throw busy()
     })
   }
   function forget() {
     if (!privateDir()) return
-    locked(() => {
+    locked(lock => {
       const stat = lstatSync(path, { throwIfNoEntry: false })
-      if (!stat) return
-      check(stat, context.owner)
-      if (!stat.isFile()) deny()
-      // An owner may also discard a corrupt record without rendering it.
-      load(true)
-      rmSync(path)
+      if (stat) {
+        check(stat, context.owner)
+        if (!stat.isFile()) deny()
+        // An owner may also discard a corrupt record without rendering it.
+        load(true)
+      }
+      // Earlier versions left temporary files, and killed callers their unused locks.
+      const prefix = basename(path) + "."
+      for (const entry of readdirSync(dir, { withFileTypes: true })) {
+        if (entry.isFile() && entry.name.startsWith(prefix) && /^[a-f0-9]{32}$/.test(entry.name.slice(prefix.length))) {
+          rmSync(join(dir, entry.name), { force: true })
+        }
+      }
+      sweepLock(lockPath)
+      // A removal cannot depend on the lock, but a publication does. So an empty
+      // record comes first: it fails for a replaced caller, and after it no save
+      // can succeed, because an empty record is invalid and a missing one has no
+      // revision to follow. The removal then never meets newer data.
+      if (stat) {
+        if (!lock.publish("", path)) throw busy()
+        rmSync(path, { force: true })
+      }
     })
   }
   return { load, save, forget }

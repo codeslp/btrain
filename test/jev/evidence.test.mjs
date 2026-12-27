@@ -144,6 +144,114 @@ describe("Jev source evidence", () => {
     }
   })
 
+  it("keeps capturing and reading evidence after a cut-off record line", async (t) => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), "btrain-jev-cutoff-"))
+    t.after(() => fs.rm(root, { recursive: true, force: true }))
+    const directory = path.join(root, ".btrain", "jev", "evidence")
+    await fs.mkdir(directory, { recursive: true })
+    const old = createSourceSnapshot({ repository: "o/r", prNumber: 7, laneId: "a", comment, capturedAt: "2026-09-01T10:05:00Z" })
+    old.schemaVersion = 1
+    old.id = "a".repeat(64)
+    // A crashed writer cut the last line short and left no closing newline.
+    const cutSnapshotLine = `{"schemaVersion":3,"id":"${"b".repeat(40)}`
+    const cutOutcomeLine = `{"schemaVersion":1,"sourceId":"${"c".repeat(64)}","outcome":"rep`
+    await fs.writeFile(path.join(directory, "source-snapshots.jsonl"), `${JSON.stringify(old)}\n${cutSnapshotLine}`)
+    await fs.writeFile(path.join(directory, "source-outcomes.jsonl"), `null\n${cutOutcomeLine}`)
+    const next = createSourceSnapshot({ repository: "o/r", prNumber: 8, laneId: "a", comment, capturedAt: "2026-09-01T10:06:00Z" })
+    assert.equal(await appendSourceSnapshots(root, [next]), 1)
+    await appendSourceOutcome(root, { sourceId: next.id, outcome: "repaired", observedAt: "2026-09-02T10:00:00Z", evidenceRef: "https://example.test/repair" })
+    const evidence = await readEvidence(root)
+    assert.deepEqual(new Set(evidence.snapshots.map((row) => row.id)), new Set([old.id, next.id]))
+    assert.deepEqual(evidence.damaged, { snapshots: 1, outcomes: 2 })
+    assert.deepEqual(evidence.outcomes.filter((row) => row.outcome === "repaired").map((row) => row.sourceId), [next.id])
+    const outcomes = await fs.readFile(path.join(directory, "source-outcomes.jsonl"), "utf8")
+    assert.ok(outcomes.startsWith(`null\n${cutOutcomeLine}\n`), outcomes)
+    const legacy = await fs.readFile(path.join(directory, "source-snapshots.jsonl"), "utf8")
+    assert.ok(legacy.endsWith(cutSnapshotLine), legacy)
+  })
+
+  it("leaves a damaged snapshot file in place and never counts it as evidence", async (t) => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), "btrain-jev-damaged-file-"))
+    t.after(() => fs.rm(root, { recursive: true, force: true }))
+    const directory = path.join(root, ".btrain", "jev", "evidence", "source-snapshots")
+    await fs.mkdir(directory, { recursive: true })
+    const row = createSourceSnapshot({ repository: "o/r", prNumber: 7, laneId: "a", comment, capturedAt: "2026-09-01T10:05:00Z" })
+    const unparsable = `{"schemaVersion":3,"id":"${"d".repeat(20)}`
+    const mismatched = `${JSON.stringify({ ...row, id: "f".repeat(64) })}\n`
+    await fs.writeFile(path.join(directory, `${"d".repeat(64)}.json`), unparsable)
+    await fs.writeFile(path.join(directory, `${"e".repeat(64)}.json`), mismatched)
+    t.mock.method(console, "error", () => {})
+    assert.equal(await appendSourceSnapshots(root, [row]), 1)
+    const evidence = await readEvidence(root)
+    assert.deepEqual(evidence.snapshots.map((source) => source.id), [row.id])
+    assert.equal(evidence.damaged.snapshots, 2)
+    assert.deepEqual((await fs.readdir(directory)).sort(), [`${"d".repeat(64)}.json`, `${"e".repeat(64)}.json`, `${row.id}.json`].sort())
+    assert.equal(await fs.readFile(path.join(directory, `${"d".repeat(64)}.json`), "utf8"), unparsable)
+    assert.equal(await fs.readFile(path.join(directory, `${"e".repeat(64)}.json`), "utf8"), mismatched)
+    const outcome = { outcome: "repaired", observedAt: "2026-09-02T10:00:00Z", evidenceRef: "https://example.test/repair" }
+    for (const sourceId of ["e".repeat(64), "f".repeat(64)]) {
+      await assert.rejects(() => appendSourceOutcome(root, { ...outcome, sourceId }), /unknown/)
+    }
+  })
+
+  it("reports damaged records by count and folder and never overwrites one", async (t) => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), "btrain-jev-damaged-report-"))
+    t.after(() => fs.rm(root, { recursive: true, force: true }))
+    const snapshot = (prNumber) => createSourceSnapshot({ repository: "o/r", prNumber, laneId: "a", comment, capturedAt: "2026-09-01T10:05:00Z" })
+    const [row, stored, later] = [snapshot(7), snapshot(8), snapshot(9)]
+    const errors = []
+    t.mock.method(console, "error", (...args) => errors.push(args.join(" ")))
+    assert.equal(await appendSourceSnapshots(root, [stored]), 1)
+    assert.deepEqual(errors, [])
+    // The damaged file holds the name of a snapshot that is captured again.
+    const directory = path.join(root, ".btrain", "jev", "evidence", "source-snapshots")
+    const damagedText = `{"id":"${row.id.slice(0, 20)}","body":"reviewer secret`
+    await fs.writeFile(path.join(directory, `${row.id}.json`), damagedText)
+    assert.equal(await appendSourceSnapshots(root, [row, later]), 1)
+    assert.equal(errors.length, 1, errors.join("\n"))
+    assert.match(errors[0], /\b1\b/)
+    assert.match(errors[0], /\.btrain[\\/]jev[\\/]evidence/)
+    for (const secret of ["reviewer secret", row.id, root]) assert.ok(!errors[0].includes(secret), errors[0])
+    assert.equal(await fs.readFile(path.join(directory, `${row.id}.json`), "utf8"), damagedText)
+    const evidence = await readEvidence(root)
+    assert.deepEqual(new Set(evidence.snapshots.map((source) => source.id)), new Set([stored.id, later.id]))
+    assert.equal(evidence.damaged.snapshots, 1)
+    assert.deepEqual((await fs.readdir(directory)).filter((name) => name.endsWith(".tmp")), [])
+  })
+
+  it("counts a record without a usable identity as damage and still captures the next one", async (t) => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), "btrain-jev-no-identity-"))
+    t.after(() => fs.rm(root, { recursive: true, force: true }))
+    const directory = path.join(root, ".btrain", "jev", "evidence")
+    await fs.mkdir(path.join(directory, "source-snapshots"), { recursive: true })
+    const next = createSourceSnapshot({ repository: "o/r", prNumber: 7, laneId: "a", comment, capturedAt: "2026-09-01T10:05:00Z" })
+    const legacy = [{}, { schemaVersion: 1, id: "a".repeat(64) }, { ...next, schemaVersion: 1, id: "x" }, { ...next, schemaVersion: 2, sourceRef: "no url" }]
+    await fs.writeFile(path.join(directory, "source-snapshots.jsonl"), legacy.map((row) => `${JSON.stringify(row)}\n`).join(""))
+    await fs.writeFile(path.join(directory, "source-snapshots", `${"b".repeat(64)}.json`), JSON.stringify({ schemaVersion: 1, id: "b".repeat(64) }))
+    t.mock.method(console, "error", () => {})
+    assert.equal(await appendSourceSnapshots(root, [next]), 1)
+    const evidence = await readEvidence(root)
+    assert.deepEqual(evidence.snapshots.map((row) => row.id), [next.id])
+    assert.equal(evidence.damaged.snapshots, 5)
+  })
+
+  it("still fails on a snapshot file it cannot read", async (t) => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), "btrain-jev-unreadable-"))
+    const directory = path.join(root, ".btrain", "jev", "evidence", "source-snapshots")
+    t.after(async () => {
+      await fs.chmod(path.join(directory, `${"b".repeat(64)}.json`), 0o600).catch(() => {})
+      await fs.rm(root, { recursive: true, force: true })
+    })
+    await fs.mkdir(path.join(directory, `${"a".repeat(64)}.json`), { recursive: true })
+    await assert.rejects(() => readEvidence(root), (error) => ["EISDIR", "EACCES", "EPERM"].includes(error.code))
+    await fs.rm(path.join(directory, `${"a".repeat(64)}.json`), { recursive: true })
+    if (process.getuid?.() !== 0) {
+      const unreadable = path.join(directory, `${"b".repeat(64)}.json`)
+      await fs.writeFile(unreadable, "{}")
+      await fs.chmod(unreadable, 0o000)
+      await assert.rejects(() => readEvidence(root), (error) => ["EACCES", "EPERM"].includes(error.code))
+    }
+  })
 
   it("removes credentials from outcome evidence references and rejects non-HTTP URLs", async () => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), "btrain-jev-outcome-ref-"))
