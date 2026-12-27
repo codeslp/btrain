@@ -18,6 +18,7 @@ import { clearPause } from "./deliver.mjs"
 import { listEntries, readDeliveryState } from "./outbox.mjs"
 import { deliverToTarget, deliveryTarget } from "./target.mjs"
 import { getListenerSettings } from "./config.mjs"
+import { installListener } from "./install.mjs"
 import { createListener } from "./listen.mjs"
 import { clearPaused, leasePath, readLeaseHolder, requestStop } from "./lease.mjs"
 import { LOCK_STALE_MS } from "./lock.mjs"
@@ -285,11 +286,13 @@ async function status(readers, io) {
 
 // Spec 025 WS3 (T017, T018): `btrain slack listen` runs the listener in the
 // foreground until the stop flag; `--stop` writes that flag and waits up to
-// two poll intervals for the lease to go; `--resume` removes the pause flag.
+// two poll intervals for the lease to go; `--resume` removes the pause flag;
+// `--install` makes the login service and starts nothing.
 // It refuses to start with no operator, no token, no served repository, or a
 // live lease, which it names. It prints one line for each action and never
 // message text or the token.
 async function listen(options, readers, io) {
+  if (options.install) return install(options, readers, io)
   const home = btrainHome(io.env)
   const slackDir = path.join(home, "slack")
   if (options.resume) {
@@ -362,6 +365,36 @@ async function listen(options, readers, io) {
     process.removeListener("SIGTERM", onSignal)
     await listener.stop()
   }
+}
+
+// Spec 025 T032. The login service of the listener (install.mjs). It needs a
+// btrain repository to start in, but no lane, and Slack can still be off.
+async function install(options, readers, io) {
+  const fail = (reason) => {
+    io.err(`btrain slack listen --install: ${reason}`)
+    return 1
+  }
+  // cli.mjs adds the lane of a runner to the options. All other options ask
+  // for something that an install does not do.
+  const { _: extra = [], install: flag, repo: _repo, lane: _lane, ...others } = options
+  const other = [...Object.keys(others).map((name) => `--${name}`), ...extra][0]
+  if (other) return fail(`cannot be used with ${other}`)
+  if (flag !== true) return fail("takes no value, and is given once")
+  if (!readers.config) return fail(`${readers.repoRoot} is not a btrain repository`)
+
+  const { code, lines } = await installListener({
+    platform: process.platform,
+    home: io.env.HOME,
+    path: io.env.PATH,
+    nodePath: process.execPath,
+    cliPath: readers.cliPath,
+    workingDirectory: readers.repoRoot,
+    brainHome: io.env.BRAIN_TRAIN_HOME?.trim() ? btrainHome(io.env) : "",
+    uid: process.getuid?.(),
+  })
+  if (code !== 0) return fail(lines.join("\n"))
+  for (const line of lines) io.out(line)
+  return 0
 }
 
 async function leaseIsLive(slackDir) {
