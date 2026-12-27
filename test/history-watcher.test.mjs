@@ -80,6 +80,7 @@ async function writeLane(repoRoot, filename, content) {
 
 function childEnv(space, watchPaths) {
   return {
+    ...space.env,
     PATH: process.env.PATH ?? "",
     HANDOFF_HISTORY_PATH: space.historyPath,
     HANDOFF_HISTORY_STATE_PATH: space.statePath,
@@ -780,6 +781,192 @@ describe("handoff history watcher, watch mode", () => {
       await fs.chmod(folder, 0o755)
       run.child.kill("SIGKILL")
     }
+  })
+
+  // Rescans make up for what no folder event reports: a folder or a watch list
+  // entry that appears later, and an event that was never delivered.
+  describe("rescan", () => {
+    const work = (name, extra = {}) => currentFormat({ task: `${name} work`, owner: "claude", reviewer: "codex-reviewer", ...extra })
+    const tasks = async space => (await historyEntries(space)).map(entry => entry.task).sort()
+    const recorded = (space, task, run) => waitFor(
+      async () => (await tasks(space)).includes(task) || null,
+      { label: `${task} to be recorded; output: ${run.output}` },
+    )
+
+    async function rescanSpace(t, ms = "100") {
+      const space = await workspace(t)
+      space.env = { HANDOFF_HISTORY_RESCAN_MS: ms }
+      const good = path.join(space.root, "repo-good")
+      await writeLane(good, "HANDOFF_A.md", work("A"))
+      return { space, good }
+    }
+
+    async function watching(space, watchPaths, nodeArgs, body) {
+      const run = await startWatching(space, watchPaths, nodeArgs)
+      try {
+        await body(run)
+      } finally {
+        run.child.kill("SIGKILL")
+        await run.exit
+      }
+    }
+
+    // Folder watches that never report an event.
+    async function deafArgs(space) {
+      const preload = path.join(space.root, "deaf.cjs")
+      await fs.writeFile(preload, `
+        require("node:fs/promises").watch = async function* () { await new Promise(() => {}) }
+        require("node:module").syncBuiltinESMExports()
+      `, "utf8")
+      return ["--require", preload]
+    }
+
+    it("records a folder that appears after the start, and then watches it", async t => {
+      const { space, good } = await rescanSpace(t)
+      const late = path.join(space.root, "repo-late")
+      await watching(space, [good, late], [], async run => {
+        await writeLane(late, "HANDOFF_B.md", work("B"))
+        await recorded(space, "B work", run)
+        await writeLane(late, "HANDOFF_B.md", work("B again"))
+        await recorded(space, "B again work", run)
+        assert.ok(!run.exited)
+        run.child.kill("SIGTERM")
+        assert.equal(await run.exit, 0, run.output)
+        assert.deepEqual(await tasks(space), ["A work", "B again work", "B work"])
+      })
+    })
+
+    it("records a repo added to the watch list later, and drops one removed from it", async t => {
+      const { space, good } = await rescanSpace(t)
+      const [added, removed] = ["repo-added", "repo-removed"].map(name => path.join(space.root, name))
+      await writeLane(added, "HANDOFF_B.md", work("B"))
+      await writeLane(removed, "HANDOFF_C.md", work("C"))
+      const list = path.join(space.root, "watch-paths.txt")
+      space.env.HANDOFF_WATCH_CONFIG_PATH = list
+      await fs.writeFile(list, `${removed}\n`)
+      await watching(space, [good], [], async run => {
+        await fs.writeFile(list, `# repos\n${added}\n`)
+        await recorded(space, "B work", run)
+        await writeLane(removed, "HANDOFF_C.md", work("C after the removal"))
+        await writeLane(added, "HANDOFF_B.md", work("B last"))
+        await recorded(space, "B last work", run)
+        run.child.kill("SIGTERM")
+        assert.equal(await run.exit, 0, run.output)
+        assert.deepEqual(await tasks(space), ["A work", "B last work", "B work", "C work"])
+      })
+    })
+
+    for (const [name, spoil] of [
+      ["cannot be read", async list => { await fs.rm(list); await fs.mkdir(list) }],
+      ["is missing for a while", list => fs.rm(list)],
+    ]) {
+      it(`keeps the present repos and warns once when the watch list ${name}`, async t => {
+        const { space, good } = await rescanSpace(t)
+        const listed = path.join(space.root, "repo-listed")
+        await writeLane(listed, "HANDOFF_B.md", work("B"))
+        const list = path.join(space.root, "watch-paths.txt")
+        space.env.HANDOFF_WATCH_CONFIG_PATH = list
+        await fs.writeFile(list, `${listed}\n`)
+        await watching(space, [good], await deafArgs(space), async run => {
+          await spoil(list)
+          await waitFor(() => run.output.includes("Keeping the present repos") || null, { label: "the warning" })
+          for (const step of ["one", "two", "three"]) {
+            await writeLane(listed, "HANDOFF_B.md", work(step))
+            await recorded(space, `${step} work`, run)
+          }
+          assert.equal(run.output.split("Keeping the present repos").length, 2, run.output)
+        })
+      })
+    }
+
+    it("records a change whose folder event was not delivered, and warns once about a missing folder", async t => {
+      const { space, good } = await rescanSpace(t)
+      const missing = path.join(space.root, "repo-missing")
+      await watching(space, [good, missing], await deafArgs(space), async run => {
+        // Each step is recorded by a rescan of its own.
+        for (const step of ["one", "two", "three"]) {
+          await writeLane(good, "HANDOFF_A.md", work(step))
+          await recorded(space, `${step} work`, run)
+        }
+        assert.equal(run.output.split("Skipping missing handoff folder").length, 2, run.output)
+        await writeLane(missing, "HANDOFF_B.md", work("B"))
+        await recorded(space, "B work", run)
+        await fs.rm(missing, { recursive: true })
+        await waitFor(() => run.output.split("Skipping missing handoff folder").length === 3 || null, { label: "a second warning" })
+      })
+    })
+
+    it("does not repeat an entry when a folder goes away and comes back", async t => {
+      const { space, good } = await rescanSpace(t)
+      const moving = path.join(space.root, "repo-moving")
+      const away = path.join(space.root, "repo-away")
+      await writeLane(moving, "HANDOFF_B.md", work("B"))
+      await watching(space, [good, moving], [], async run => {
+        for (let round = 1; round <= 2; round += 1) {
+          await fs.rename(moving, away)
+          await waitFor(() => run.output.split("Skipping missing handoff folder").length > round || null, { label: "the missing folder to be seen" })
+          await fs.rename(away, moving)
+          await writeLane(moving, "HANDOFF_C.md", work(`C${round}`))
+          await recorded(space, `C${round} work`, run)
+        }
+        assert.ok(!run.exited, run.output)
+        assert.deepEqual(await tasks(space), ["A work", "B work", "C1 work", "C2 work"])
+      })
+    })
+
+    it("reads the lanes of a folder that another folder replaced", async t => {
+      const { space, good } = await rescanSpace(t)
+      const collab = path.join(good, ".claude", "collab")
+      await watching(space, [good], [], async run => {
+        await fs.rename(collab, path.join(good, "old-collab"))
+        await writeLane(good, "HANDOFF_B.md", work("B"))
+        await recorded(space, "B work", run)
+        assert.ok(!run.exited, run.output)
+      })
+    })
+
+    it("adds an entry once, and reports once, while the state cannot be written", async t => {
+      const { space, good } = await rescanSpace(t)
+      const preload = path.join(space.root, "no-state.cjs")
+      await fs.writeFile(preload, `
+        const fs = require("node:fs/promises")
+        const rename = fs.rename
+        fs.rename = async (from, to) => {
+          if (to === ${JSON.stringify(space.statePath)}) throw new Error("no state write")
+          return rename(from, to)
+        }
+        require("node:module").syncBuiltinESMExports()
+      `, "utf8")
+      const late = path.join(space.root, "repo-late")
+      await watching(space, [good, late], ["--require", preload], async run => {
+        for (const step of ["one", "two", "three"]) {
+          await writeLane(late, "HANDOFF_B.md", work(step))
+          await recorded(space, `${step} work`, run)
+        }
+        assert.equal((await tasks(space)).filter(task => task === "A work").length, 1, run.output)
+        assert.equal(run.output.split("HANDOFF_A.md: Error: no state write").length, 2, run.output)
+      })
+    })
+
+    it("uses the default time for a value that is not a whole number from 50 up", async t => {
+      await Promise.all(["49", "100.5", "-100", "fast", "99999999999"].map(async value => {
+        const { space, good } = await rescanSpace(t, value)
+        await watching(space, [good], await deafArgs(space), async run => {
+          await writeLane(good, "HANDOFF_A.md", work("later"))
+          await delay(700)
+          assert.deepEqual(await tasks(space), ["A work"], value)
+          run.child.kill("SIGTERM")
+          assert.equal(await run.exit, 0, run.output)
+          assert.deepEqual(await tasks(space), ["A work", "later work"], value)
+        })
+      }))
+    })
+
+    it("--once starts no timer", async t => {
+      const { space, good } = await rescanSpace(t)
+      const { code, output } = await runOnce(space, [good])
+      assert.equal(code, 0, output)
+    })
   })
 
   it("exits 0 on SIGINT", async t => {
