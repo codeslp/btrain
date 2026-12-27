@@ -52,17 +52,59 @@ export function getCursorKey(laneId, prNumber) {
 
 export async function readCursors(repoRoot) {
   const p = getPrCommentsCursorsPath(repoRoot)
+  const parsed = await readCursorsDocument(p)
+  if (parsed) return parsed
+  // Reading the bytes and moving them aside are two steps, and a writer holding
+  // the lock can replace the file in between: renaming on the strength of the
+  // earlier read would carry off a valid file and every cursor just saved. So
+  // look again under the same lock the writers take, and move nothing aside
+  // unless the bytes there are still damaged.
+  let failedInside = null
+  try {
+    return await withCursorsLock(p, async () => {
+      try {
+        return await readCursorsUnderLock(p)
+      } catch (err) {
+        failedInside = err
+        throw err
+      }
+    })
+  } catch (err) {
+    if (failedInside) throw failedInside
+    // A damaged file counts as no cursors however the lock went: throwing here
+    // would stop every lane from reading its comments at all.
+    console.error(
+      `btrain: ${path.basename(p)} did not parse and the cursor lock could not be taken `
+      + `(${err.message}); the file was left where it is and every lane starts again from no cursor.`,
+    )
+    return {}
+  }
+}
+
+// Reads the cursors file for a caller that already holds the cursor lock, so
+// nothing nests a second lock around the same path and deadlocks.
+async function readCursorsUnderLock(cursorsPath) {
+  const parsed = await readCursorsDocument(cursorsPath)
+  if (parsed) return parsed
+  await quarantineCursors(cursorsPath)
+  return {}
+}
+
+// The parsed object, `{}` when there is no file yet, and null when the bytes
+// that are there do not parse as one.
+async function readCursorsDocument(cursorsPath) {
   let raw
   try {
-    raw = await fs.readFile(p, "utf8")
+    raw = await fs.readFile(cursorsPath, "utf8")
   } catch (err) {
     if (err.code === "ENOENT") return {}
     throw err
   }
-  const parsed = parseCursorsDocument(raw)
-  if (parsed) return parsed
-  await quarantineCursors(p)
-  return {}
+  return parseCursorsDocument(raw)
+}
+
+function withCursorsLock(cursorsPath, fn) {
+  return withFileLock(`${cursorsPath}.lock`, fn, { timeoutMs: CURSOR_LOCK_TIMEOUT_MS })
 }
 
 function parseCursorsDocument(raw) {
@@ -78,6 +120,8 @@ function parseCursorsDocument(raw) {
 // A cursors file that does not parse still is the only record of how far each
 // lane had read, so it is moved aside and kept, never deleted. Throwing instead
 // would stop every lane; deleting it would replay every comment as unread.
+// Callers hold the cursor lock: the bytes renamed here are the bytes the caller
+// read under that lock, never a valid file a writer put there since.
 async function quarantineCursors(cursorsPath) {
   const stamp = new Date().toISOString().replace(/[:.]/g, "-")
   const kept = `${cursorsPath}.damaged-${stamp}-${process.pid}`
@@ -120,14 +164,14 @@ export async function writeCursors(repoRoot, cursors) {
 export async function advanceStoredCursor(repoRoot, laneId, prNumber, comments) {
   const cursorsPath = getPrCommentsCursorsPath(repoRoot)
   await fs.mkdir(path.dirname(cursorsPath), { recursive: true })
-  return withFileLock(`${cursorsPath}.lock`, async () => {
-    const cursors = await readCursors(repoRoot)
+  return withCursorsLock(cursorsPath, async () => {
+    const cursors = await readCursorsUnderLock(cursorsPath)
     const key = getCursorKey(laneId, prNumber)
     const advanced = advanceCursor(cursors[key] || {}, comments || [])
     cursors[key] = advanced
     await writeCursors(repoRoot, cursors)
     return advanced
-  }, { timeoutMs: CURSOR_LOCK_TIMEOUT_MS })
+  })
 }
 
 // ---- JSONL log I/O ----

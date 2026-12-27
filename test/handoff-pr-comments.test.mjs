@@ -5,6 +5,7 @@ import os from "node:os"
 import fs from "node:fs/promises"
 import { execFile } from "node:child_process"
 import { createHash } from "node:crypto"
+import { setTimeout as delay } from "node:timers/promises"
 import { promisify } from "node:util"
 import {
   parseConcatenatedJsonArrays,
@@ -25,6 +26,7 @@ import {
   persistCapturedComments,
 } from "../src/brain_train/handoff/pr-comments.mjs"
 import { readEvidence } from "../src/brain_train/jev/evidence.mjs"
+import { withFileLock } from "../src/brain_train/core.mjs"
 
 const exec = promisify(execFile)
 const commentsModule = new URL("../src/brain_train/handoff/pr-comments.mjs", import.meta.url).href
@@ -881,6 +883,91 @@ describe("readCursors on a damaged cursors.json", () => {
       await captureErrors(() => readCursors(root))
       await writeCursors(root, { "lane-b-2": { issue: "2026-05-02T00:00:00Z" } })
       assert.deepEqual(await readCursors(root), { "lane-b-2": { issue: "2026-05-02T00:00:00Z" } })
+    })
+  })
+})
+
+// Reading the bytes and moving them aside are two steps. Between them a lane
+// that holds the cursor lock can replace the file with a valid one, so a
+// rename decided on the earlier read carries off cursors that were just
+// acknowledged. The decision belongs under the lock the writers take.
+describe("readCursors moves damaged bytes aside under the cursor lock", () => {
+  const damaged = '{"lane-a-1": {"issue": "2026-05-0'
+
+  async function withDamagedRepo(fn) {
+    const root = await makeTempRepo("btrain-pr-cursor-quarantine-")
+    const cursorsPath = getPrCommentsCursorsPath(root)
+    try {
+      await fs.mkdir(path.dirname(cursorsPath), { recursive: true })
+      await fs.writeFile(cursorsPath, damaged, "utf8")
+      return await fn(root, cursorsPath)
+    } finally {
+      await fs.chmod(path.dirname(cursorsPath), 0o700).catch(() => {})
+      await fs.rm(root, { recursive: true, force: true })
+    }
+  }
+
+  // Lock held by this test = the writer lane; the reader must wait for it and
+  // then look again, instead of renaming away what the writer left behind.
+  async function readWhileLocked(root, cursorsPath, insideLock) {
+    let pending
+    await withFileLock(`${cursorsPath}.lock`, async () => {
+      pending = captureErrors(() => readCursors(root))
+      pending.catch(() => {}) // the assertions below report the real failure
+      await delay(150)
+      await insideLock()
+    }, { timeoutMs: 10_000 })
+    return pending
+  }
+
+  it("returns the cursors a writer saved while it was waiting", async () => {
+    await withDamagedRepo(async (root, cursorsPath) => {
+      const saved = { "lane-b-7": { issue: "2026-05-02T00:00:00Z" } }
+      const { result, lines } = await readWhileLocked(root, cursorsPath, () => writeCursors(root, saved))
+      assert.deepEqual(result, saved, "the valid replacement must not be renamed away")
+      assert.deepEqual(lines, [], "nothing was damaged by the time it looked, so nothing is reported")
+      assert.deepEqual(await readCursors(root), saved)
+      const kept = (await fs.readdir(getPrCommentsDir(root))).filter((name) => name !== "cursors.json")
+      assert.deepEqual(kept, [], `nothing should have been moved aside: ${kept.join(", ")}`)
+    })
+  })
+
+  it("still keeps the bytes aside when they are damaged once the lock is free", async () => {
+    await withDamagedRepo(async (root, cursorsPath) => {
+      const { result, lines } = await readWhileLocked(root, cursorsPath, async () => {})
+      assert.deepEqual(result, {})
+      assert.equal(lines.length, 1, `expected one report, got ${JSON.stringify(lines)}`)
+      await assert.rejects(fs.stat(cursorsPath), { code: "ENOENT" })
+      const kept = (await fs.readdir(getPrCommentsDir(root))).filter((name) => name !== "cursors.json")
+      assert.equal(kept.length, 1, `expected one quarantined file, got ${kept.join(", ")}`)
+      assert.equal(await fs.readFile(path.join(getPrCommentsDir(root), kept[0]), "utf8"), damaged)
+    })
+  })
+
+  it("counts as no cursors, and keeps the bytes, when the lock cannot be taken", posix, async () => {
+    await withDamagedRepo(async (root, cursorsPath) => {
+      // No new entries in this directory: the lock cannot be created at all.
+      await fs.chmod(path.dirname(cursorsPath), 0o500)
+      const { result, lines } = await captureErrors(() => readCursors(root))
+      assert.deepEqual(result, {}, "a damaged file counts as no cursors, it never throws")
+      assert.equal(lines.length, 1, `expected one report, got ${JSON.stringify(lines)}`)
+      assert.match(lines[0], /cursors\.json/)
+      assert.equal(await fs.readFile(cursorsPath, "utf8"), damaged, "the bytes are kept")
+    })
+  })
+
+  it("keeps every lane's cursor when parallel lanes start from a damaged file", async () => {
+    await withDamagedRepo(async (root) => {
+      const lanes = ["a", "b", "c", "d", "e", "f"]
+      await Promise.all(lanes.map((lane) => exec(process.execPath, ["--input-type=module", "-e", `
+        const [root, lane] = process.argv.slice(1)
+        const { advanceStoredCursor } = await import(${JSON.stringify(commentsModule)})
+        await advanceStoredCursor(root, lane, "7", [{ surface: "issue", at: "2026-05-01T00:00:00Z" }])
+      `, root, lane])))
+      const { result } = await captureErrors(() => readCursors(root))
+      assert.deepEqual(Object.keys(result).sort(), lanes.map((lane) => `lane-${lane}-7`))
+      const kept = (await fs.readdir(getPrCommentsDir(root))).filter((name) => name !== "cursors.json")
+      assert.equal(kept.length, 1, `the damaged bytes are kept exactly once: ${kept.join(", ")}`)
     })
   })
 })
