@@ -189,7 +189,6 @@ export async function amendment(repoRoot, config, laneId, lane, actor, updates) 
 export async function checkFixDeadline(repoRoot, laneId = "", { waitFor = "" } = {}) {
   const config = await readProjectConfig(repoRoot)
   if (getLaneConfigs(config) && !laneId) return
-  const file = lanePath(repoRoot, config, laneId)
   const windowMs = getReviewPolicy(config).otherLabWindowMs
   const read = async () => {
     const events = await readWorkflowEvents(repoRoot, config, laneId)
@@ -212,6 +211,7 @@ export async function checkFixDeadline(repoRoot, laneId = "", { waitFor = "" } =
       await new Promise(resolve => setTimeout(resolve, Math.min(1000, pending.remaining)))
       continue
     }
+    const file = lanePath(repoRoot, config, laneId)
     return withFileLock(file + ".lock", async () => {
       const current = await read()
       if (!current || current.remaining > 0) return
