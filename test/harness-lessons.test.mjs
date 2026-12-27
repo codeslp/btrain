@@ -754,3 +754,29 @@ for (const phase of ["before", "after"]) {
     assert.equal((await rows()).prompts[0].response, undefined)
   })
 }
+
+test("timed out authorization releases the store lock before the callback settles", async t => {
+  const f = await fixture(t)
+  const { host, rows, offer } = promptFixture(f)
+  const lock = path.join(f.root, ".git/btrain-lessons/records.json.lock")
+  let release, blocked = false
+  const pending = new Promise(resolve => { release = resolve })
+  const store = lessonStore({ ...host, canCapture: async () => {
+    if (!await fs.stat(lock).catch(() => null)) return true
+    blocked = true
+    return pending
+  } })
+  try {
+    assert.equal(await store.withLessonPrompt(() => 2, { ...offer, render: () => {}, timeoutMs: 800 }), 2)
+    assert.equal(blocked, true)
+    for (let i = 0; i < 30 && await fs.stat(lock).catch(() => null); i++) {
+      await new Promise(resolve => setTimeout(resolve, 10))
+    }
+    await assert.rejects(fs.stat(lock), { code: "ENOENT" })
+    await assert.rejects(rows(), { code: "ENOENT" })
+    await f.author.propose(f.input)
+    assert.equal((await rows()).notes.length, 1)
+  } finally {
+    release(true)
+  }
+})

@@ -42,9 +42,12 @@ export function lessonPrompts({ root, actor, claim, policy, canPrompt, canCaptur
       requireAccess(authorized === true)
       check()
     }
+    // A prompt timeout must unwind authorization inside the store lock,
+    // even if the host never settles its capture permission check.
+    const stopped = new Promise(resolve => signal.addEventListener("abort", () => resolve(false), { once: true }))
     async function authorize() {
       guard()
-      requireAccess(await canCapture?.(actor, claim) === true)
+      requireAccess(await Promise.race([canCapture?.(actor, claim), stopped]) === true)
       guard()
     }
     await authorize()
@@ -67,7 +70,7 @@ export function lessonPrompts({ root, actor, claim, policy, canPrompt, canCaptur
       const row = rows[0] ?? { claim }
       if (!rows.length) state.prompts.push(row)
       return changeRow(row)
-    }, "prompt", guard)
+    }, "prompt", { guard, authorize })
 
     if (role === "reviewer") {
       if (options.flag === true) await update(row => {

@@ -78,7 +78,7 @@ export function lessonStore({ root, actor, claim, policy, canCapture, canPrompt,
 
   // Explicit removal is authorized by the author or purge capability,
   // independently of opt-in. Disabled stores never accept new evidence.
-  async function write(update, operation = "review", guard) {
+  async function write(update, operation = "review", prompt) {
     const allowed = async () => {
       if (["withdraw", "reject", "suspend"].includes(operation)) return null
       if (operation === "purge") {
@@ -92,20 +92,19 @@ export function lessonStore({ root, actor, claim, policy, canCapture, canPrompt,
         return text(p.version)
       }
       const version = captureVersion()
-      if (operation === "capture" || operation === "prompt") {
-        guard?.()
+      if (operation === "capture") {
         requireValid(await canCapture?.(actor, claim) === true && captureVersion() === version)
       }
-      guard?.()
+      if (operation === "prompt") await prompt.authorize()
       return version
     }
     const version = await allowed()
     const loc = await location()
-    guard?.()
+    prompt?.guard()
     await fs.mkdir(loc.dir, { recursive: true, mode: 0o700 })
     requireValid((await fs.lstat(loc.dir)).isDirectory())
     return withFileLock(loc.file + ".lock", async () => {
-      if (guard) requireValid(await allowed() === version)
+      if (prompt) requireValid(await allowed() === version)
       const state = await read(loc, operation === "purge").catch(error => {
         if (error.code !== "ENOENT") throw error
         return { schema: 1, store: randomUUID(), notes: [] }
@@ -139,7 +138,7 @@ export function lessonStore({ root, actor, claim, policy, canCapture, canPrompt,
         await fs.rm(tmp, { force: true })
       }
       return result
-    }, { timeoutMs: guard ? 500 : 30_000 })
+    }, { timeoutMs: prompt ? 500 : 30_000 })
   }
 
   function pointerLine(note) {
