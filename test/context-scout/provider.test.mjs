@@ -128,6 +128,14 @@ test("an answer is trimmed to its permitted fields, and an odd entry is dropped"
   assert.deepEqual([result.status, result.summary.length, result.sources.length, result.sources[0]], ["ok", 4000, 20, source])
 })
 
+test("a very large answer is returned once and charged once", async t => {
+  const x = await provider(t, { max_charge: "0.5", monthly_spend: "5" })
+  x.reply = () => ({ ...answer, charge: 0.2, sources: Array(20).fill({ title: "t".repeat(500_000), url: "https://example.invalid/a", sourceType: "doc" }) })
+  assert.equal((await x.ask("q")).status, "ok")
+  assert.deepEqual(x.store.read().entries.map(({ charge, state }) => [charge, state]), [[200_000, "settled"]])
+  assert.equal(x.calls.length, 1)
+})
+
 test("another project, investigation, policy or a later day does not inherit an answer", async t => {
   const x = await provider(t)
   await x.ask("q")

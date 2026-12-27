@@ -143,14 +143,76 @@ async function writeJsonAtomic(filePath, value) {
   await fs.rename(tmpPath, filePath)
 }
 
-async function readJsonIfExists(filePath) {
+// The fields that a listed run shows and sorts by. Each is text or absent.
+const LISTED_FIELDS = [
+  "runId", "scenarioId", "profileId", "kind", "outcome", "failureCategory", "startedAt", "endedAt", "summary",
+]
+
+function findNonTextField(record) {
+  return LISTED_FIELDS.find((field) => record[field] != null && typeof record[field] !== "string") || ""
+}
+
+// summary.json is the primary source for a run, so every reader goes through
+// one state machine: missing, damaged (unreadable as a JSON object) or ok.
+// Anything else — a permission error, a directory in its place — still throws.
+// A damaged file is reported, never rewritten and never removed.
+//
+// A summary also names its own run. A record that names another run no longer
+// describes the folder the caller opened, so handing it back would answer with
+// a different run and finalizing it would overwrite one. Callers that know
+// which folder they opened pass expectedRunId and get the damaged verdict.
+async function readSummaryFile(filePath, { expectedRunId = "" } = {}) {
+  let raw
   try {
-    const raw = await fs.readFile(filePath, "utf8")
-    return JSON.parse(raw)
+    raw = await fs.readFile(filePath, "utf8")
   } catch (err) {
-    if (err.code === "ENOENT") return null
+    if (err.code === "ENOENT") return { status: "missing", value: null, reason: "" }
     throw err
   }
+  let parsed
+  try {
+    parsed = JSON.parse(raw)
+  } catch {
+    return {
+      status: "damaged",
+      value: null,
+      reason: "A trace bundle summary must be a JSON object, and this file is not valid JSON.",
+    }
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    return {
+      status: "damaged",
+      value: null,
+      reason: "A trace bundle summary must be a JSON object, and this file holds something else.",
+    }
+  }
+  const wrongField = findNonTextField(parsed)
+  if (wrongField) {
+    return {
+      status: "damaged",
+      value: null,
+      reason: `A trace bundle summary must hold text in "${wrongField}", and this file holds something else there.`,
+    }
+  }
+  if (expectedRunId && parsed.runId !== expectedRunId) {
+    return {
+      status: "damaged",
+      value: null,
+      reason: `A trace bundle summary must name the run id of its own folder ("${expectedRunId}"), and this one names a different run.`,
+    }
+  }
+  return { status: "ok", value: parsed, reason: "" }
+}
+
+// Reasons and fixes name the path and the folder's own run id only. Quoting a
+// damaged file — including the run id it claims — would spill whatever ended
+// up inside it into logs and terminals.
+function damagedSummaryError(summaryPath, reason) {
+  return new BtrainError({
+    message: `Damaged trace bundle summary at ${summaryPath}.`,
+    reason,
+    fix: `Move it aside with \`mv "${summaryPath}" "${summaryPath}.damaged"\` and rerun the scenario, or restore the file from a backup. btrain never rewrites a damaged summary.`,
+  })
 }
 
 export function normalizeAgentCardRef(value) {
@@ -226,10 +288,13 @@ export async function createTraceBundle({
 
   const bundleDir = getTraceBundleDir(repoRoot, resolvedRunId)
   const existingMarker = path.join(bundleDir, "summary.json")
-  if (await readJsonIfExists(existingMarker)) {
+  const existing = await readSummaryFile(existingMarker)
+  if (existing.status !== "missing") {
     throw new BtrainError({
       message: `Trace bundle "${resolvedRunId}" already exists.`,
-      reason: `A summary.json already lives under ${bundleDir}.`,
+      reason: existing.status === "damaged"
+        ? `A summary.json already lives under ${bundleDir} and cannot be read as a JSON object.`
+        : `A summary.json already lives under ${bundleDir}.`,
       fix: "Generate a new run id or remove the existing bundle directory.",
     })
   }
@@ -353,10 +418,33 @@ function buildIndexLine(summary) {
   }
 }
 
+// A write that was cut off leaves index.jsonl without its closing newline.
+// Appending straight onto that tail would fuse the next record into the broken
+// one and lose both runs, so start a fresh line first.
+async function indexEndsMidLine(indexPath) {
+  let handle
+  try {
+    handle = await fs.open(indexPath, "r")
+  } catch (err) {
+    if (err.code === "ENOENT") return false
+    throw err
+  }
+  try {
+    const { size } = await handle.stat()
+    if (size === 0) return false
+    const tail = Buffer.alloc(1)
+    await handle.read(tail, 0, 1, size - 1)
+    return tail[0] !== 0x0a
+  } finally {
+    await handle.close()
+  }
+}
+
 async function appendIndexLine(repoRoot, summary) {
   const indexPath = getIndexPath(repoRoot)
   await ensureDir(path.dirname(indexPath))
-  const line = `${JSON.stringify(buildIndexLine(summary))}\n`
+  const prefix = (await indexEndsMidLine(indexPath)) ? "\n" : ""
+  const line = `${prefix}${JSON.stringify(buildIndexLine(summary))}\n`
   await fs.appendFile(indexPath, line, "utf8")
   return indexPath
 }
@@ -379,14 +467,23 @@ export async function finalizeTraceBundle(bundleDir, {
   }
 
   const summaryPath = path.join(bundleDir, "summary.json")
-  const current = await readJsonIfExists(summaryPath)
-  if (!current) {
+  // The folder name is the only run id a caller can hand to `trace show`. A
+  // summary that names another run is therefore not this bundle's record, and
+  // closing it would write this run's result — and a matching index line — onto
+  // the other run's id.
+  const folderRunId = path.basename(bundleDir)
+  const state = await readSummaryFile(summaryPath, {
+    expectedRunId: isValidTraceRunId(folderRunId) ? folderRunId : "",
+  })
+  if (state.status === "damaged") throw damagedSummaryError(summaryPath, state.reason)
+  if (state.status === "missing") {
     throw new BtrainError({
       message: `No trace bundle summary at ${summaryPath}.`,
       reason: "finalizeTraceBundle can only close a bundle that was created by createTraceBundle.",
       fix: "Call createTraceBundle() before finalizing.",
     })
   }
+  const current = state.value
 
   const resolvedOutcome = normalizeHarnessTraceOutcome(outcome, current.outcome || "fail")
   const isFailure = resolvedOutcome === "fail" || resolvedOutcome === "error"
@@ -438,7 +535,7 @@ function parseIndexLines(raw) {
   for (const line of lines) {
     try {
       const parsed = JSON.parse(line)
-      if (parsed && typeof parsed === "object" && typeof parsed.runId === "string") {
+      if (parsed && typeof parsed === "object" && typeof parsed.runId === "string" && !findNonTextField(parsed)) {
         // Repeated finalize calls append duplicate lines; the last write wins.
         byRunId.set(parsed.runId, parsed)
       }
@@ -449,19 +546,44 @@ function parseIndexLines(raw) {
   return [...byRunId.values()]
 }
 
+// Recovers the instant a run id was minted from, so a bundle with no readable
+// summary still sorts next to the runs it ran beside.
+function startedAtFromRunId(runId) {
+  const match = /^run_(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})Z_/.exec(runId)
+  if (!match) return ""
+  const [, year, month, day, hour, minute, second] = match
+  return `${year}-${month}-${day}T${hour}:${minute}:${second}Z`
+}
+
+// One damaged bundle gets one listed entry — never an exception that hides
+// every other run, and never a silent disappearance.
+function buildDamagedIndexLine(runId) {
+  return {
+    version: TRACE_BUNDLE_VERSION,
+    runId,
+    scenarioId: "",
+    profileId: "",
+    kind: "harness-run",
+    outcome: "error",
+    failureCategory: "artifact-missing",
+    startedAt: startedAtFromRunId(runId),
+    endedAt: "",
+    summary: "Damaged summary.json",
+  }
+}
+
 export async function listTraceBundles({ repoRoot, limit } = {}) {
   const indexPath = getIndexPath(repoRoot)
   const runsDir = getRunsDir(repoRoot)
 
-  let entries = []
+  const byRunId = new Map()
   try {
     const raw = await fs.readFile(indexPath, "utf8")
-    entries = parseIndexLines(raw)
+    for (const entry of parseIndexLines(raw)) byRunId.set(entry.runId, entry)
   } catch (err) {
     if (err.code !== "ENOENT") throw err
   }
 
-  const seen = new Set(entries.map((entry) => entry.runId))
   let discoveredRuns = []
   try {
     discoveredRuns = (await fs.readdir(runsDir, { withFileTypes: true }))
@@ -472,12 +594,23 @@ export async function listTraceBundles({ repoRoot, limit } = {}) {
   }
 
   for (const runId of discoveredRuns) {
-    if (seen.has(runId)) continue
-    const summary = await readJsonIfExists(path.join(runsDir, runId, "summary.json"))
-    if (!summary) continue
-    entries.push(buildIndexLine(summary))
-    seen.add(runId)
+    // Folders this module never wrote are not runs; the index keeps its own.
+    if (!isValidTraceRunId(runId)) continue
+    const summaryPath = path.join(runsDir, runId, "summary.json")
+    // A record that names a different run id no longer describes this folder,
+    // so the folder — the only id a reader can open — stands on its own.
+    const state = await readSummaryFile(summaryPath, { expectedRunId: runId })
+    if (state.status === "missing") continue
+    if (state.status === "damaged") {
+      byRunId.set(runId, buildDamagedIndexLine(runId))
+      continue
+    }
+    // summary.json is the primary source: it carries the result even when the
+    // index line for this run was written before the run closed.
+    byRunId.set(runId, buildIndexLine(state.value))
   }
+
+  const entries = [...byRunId.values()]
 
   entries.sort((left, right) => {
     const leftStamp = left.startedAt || left.runId
@@ -506,14 +639,19 @@ export async function readTraceBundleSummary({ repoRoot, runId } = {}) {
     })
   }
   const bundleDir = getTraceBundleDir(repoRoot, runId)
-  const rawSummary = await readJsonIfExists(path.join(bundleDir, "summary.json"))
-  if (!rawSummary) {
+  const summaryPath = path.join(bundleDir, "summary.json")
+  // The caller asked for one run id; a record that names another describes a
+  // bundle this reader was not asked about, so it is reported, never returned.
+  const state = await readSummaryFile(summaryPath, { expectedRunId: runId })
+  if (state.status === "damaged") throw damagedSummaryError(summaryPath, state.reason)
+  if (state.status === "missing") {
     throw new BtrainError({
       message: `No trace bundle for run id "${runId}".`,
       reason: `Expected summary.json under ${bundleDir}.`,
       fix: "Run `btrain harness trace list` to see known runs.",
     })
   }
+  const rawSummary = state.value
 
   const summary = {
     ...rawSummary,

@@ -93,22 +93,84 @@ export function reviewPilot(logs, start, now = Date.now()) {
   }
 }
 
+const maxPlaces = 20
+
+function parseStart(text) {
+  const start = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z$/.test(text ?? "") ? Date.parse(text) : NaN
+  // A day such as February 30 parses as another day.
+  if (Number.isNaN(start) || new Date(start).toISOString() !== text.replace(/(\d\d:\d\d:\d\d)Z$/, "$1.000Z")) {
+    throw Error(`Invalid pilot start ${JSON.stringify(text ?? "")}. Provide a UTC timestamp ending in Z.`)
+  }
+  if (start > Date.now()) throw Error(`The pilot start ${text} is in the future.`)
+  return start
+}
+
+function parseLine(line) {
+  try {
+    const event = JSON.parse(line)
+    return event && typeof event === "object" && !Array.isArray(event) ? event : null
+  } catch {
+    return null
+  }
+}
+
+// One lane's log. A line that holds no event, such as one cut off by a crash,
+// is left out and its number kept. Its content is never shown.
+async function readLog(eventsDir, entry) {
+  if (!entry.isFile()) throw Error(`The event log ${entry.name} is not a regular file.`)
+  const text = await readFile(path.join(eventsDir, entry.name), "utf8").catch(error => {
+    throw Error(`Cannot read the event log ${entry.name} (${error.code}).`)
+  })
+  const events = [], damaged = []
+  for (const [i, line] of text.split("\n").entries()) {
+    if (!line.trim()) continue
+    const event = parseLine(line)
+    if (event) events.push(event)
+    else damaged.push({ file: entry.name, line: i + 1 })
+  }
+  return { file: entry.name, events, damaged }
+}
+
+async function readLogs(eventsDir) {
+  const entries = await readdir(eventsDir, { withFileTypes: true }).catch(error => {
+    throw Error(`Cannot read the event folder of this repository (${error.code}).`)
+  })
+  const logs = []
+  for (const entry of entries.sort((a, b) => a.name < b.name ? -1 : 1)) {
+    if (entry.name === "repo.jsonl" || /^lane-.+\.jsonl$/.test(entry.name)) logs.push(await readLog(eventsDir, entry))
+  }
+  return logs
+}
+
+function isRejected(events, start, now) {
+  try {
+    reviewPilot([events], start, now)
+    return false
+  } catch {
+    return true
+  }
+}
+
+function reportOn(logs, start, now = Date.now()) {
+  try {
+    return reviewPilot(logs.map(log => log.events), start, now)
+  } catch {
+    const files = logs.filter(log => isRejected(log.events, start, now)).map(log => log.file)
+    throw Error(`An event has an invalid shape in ${files.join(", ")}.`)
+  }
+}
+
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {
-    const start = process.argv[2]
-    if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z$/.test(start) ||
-        new Date(start).toISOString() !== start.replace(/(\d\d:\d\d:\d\d)Z$/, "$1.000Z")) throw Error("UTC required")
-    const { eventsDir } = getRepoPaths(process.cwd())
-    const logs = []
-    for (const entry of await readdir(eventsDir, { withFileTypes: true })) {
-      if (entry.name !== "repo.jsonl" && !/^lane-.+\.jsonl$/.test(entry.name)) continue
-      if (!entry.isFile()) throw Error("Expected regular file")
-      const text = await readFile(path.join(eventsDir, entry.name), "utf8")
-      logs.push(text.split("\n").filter(line => line.trim()).map(line => JSON.parse(line)))
-    }
-    console.log(JSON.stringify(reviewPilot(logs, Date.parse(start)), null, 2))
-  } catch {
-    console.error("Cannot read review events or invalid pilot start. Provide a UTC timestamp ending in Z.")
+    const start = parseStart(process.argv[2])
+    const logs = await readLogs(getRepoPaths(process.cwd()).eventsDir)
+    const report = reportOn(logs, start)
+    const damaged = logs.flatMap(log => log.damaged)
+    // An event that was left out can change the result of its claim.
+    if (damaged.length) Object.assign(report, { damagedLines: { count: damaged.length, where: damaged.slice(0, maxPlaces) }, partial: true })
+    console.log(JSON.stringify(report, null, 2))
+  } catch (error) {
+    console.error(error.message)
     process.exitCode = 1
   }
 }

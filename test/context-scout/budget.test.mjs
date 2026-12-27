@@ -1,9 +1,9 @@
 import "../helpers/session-env.mjs"
 import test from "node:test"
 import assert from "node:assert/strict"
-import { readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import { readFileSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
-import { ledger, providerPolicy } from "../../src/brain_train/context/budget.mjs"
+import { ledger, ledgerBytes, providerPolicy } from "../../src/brain_train/context/budget.mjs"
 import { dispatch } from "../../src/brain_train/context/dispatch.mjs"
 import { answer, day, minute, provider, table } from "./provider.mjs"
 
@@ -116,4 +116,93 @@ test("a lost, damaged or linked store closes access and is never rebuilt", async
   await assert.rejects(x.store.create(), /accounting is unavailable/, "an existing store is never reset")
   await assert.rejects(ledger(join(x.dir, "none")).transact(() => {}), /accounting is unavailable/)
   assert.deepEqual(readdirSync(x.dir), ["store"])
+})
+
+// --- the ledger's own size ---------------------------------------------------
+
+const sizeOf = x => statSync(join(x.dir, "store/ledger.json")).size
+const large = (length, text = "x") => () => ({ ...answer, charge: 0.01, sources: [{ title: text.repeat(length), url: "https://example.invalid/1", sourceType: "doc" }] })
+const month = at => new Date(at).toISOString().slice(0, 7)
+// Entries without a result, as reserve() makes them.
+const plain = (count, at, extra = {}) => Array.from({ length: count }, (_, i) => ({ id: `${month(at)}-${i}`, key: `k${i}`, project: "one", investigation: `old${i}`, round: 1, batch: `b${i}`,
+  month: month(at), at, deadline: at + minute, waitMs: 10, charge: 10_000, state: "settled", outcome: "answered", ...extra }))
+
+test("large results never make the ledger too large to read, and no charge is lost", async t => {
+  const x = await provider(t, { monthly_calls: "100", max_charge: "0.5", monthly_spend: "50" })
+  x.reply = large(400_000)
+  const ask = n => x.ask("q", { scope: x.scope({ investigation: "i" + n }) })
+  for (let n = 0; n < 30; n += 1) {
+    x.at += minute
+    assert.equal((await ask(n)).status, "ok")
+    assert.ok(sizeOf(x) <= ledgerBytes, `${sizeOf(x)} bytes after ${n + 1} results`)
+  }
+  const { entries } = x.store.read()
+  assert.deepEqual([entries.length, entries.reduce((total, entry) => total + entry.charge, 0)], [30, 300_000])
+  const kept = entries.map(entry => Boolean(entry.result))
+  assert.ok(kept.filter(Boolean).length > 10, "only as many as needed are dropped")
+  assert.deepEqual(kept, [...kept].sort(), "the oldest go first")
+  assert.equal((await ask(29)).shared, true)
+  assert.equal((await ask(0)).shared, false, "a dropped result is a miss")
+  assert.equal(x.store.read().entries.length, 31, "and its new call is charged too")
+})
+
+test("space is measured in bytes, and a result too large to keep still leaves its charge", async t => {
+  const x = await provider(t, { max_charge: "0.5" }), maxBytes = 20_000
+  const store = ledger(join(x.dir, "store"), { maxBytes })
+  const ask = (query, extra) => x.ask(query, { store, scope: x.scope({ investigation: query }), ...extra })
+  x.reply = large(5000, "\u00e9")
+  await ask("a")
+  await ask("b")
+  assert.deepEqual(store.read().entries.map(entry => Boolean(entry.result)), [false, true], "two of these fit in characters, not in bytes")
+  x.reply = large(30_000)
+  assert.equal((await ask("c")).status, "ok", "the caller still gets the answer")
+  assert.deepEqual(store.read().entries.map(({ result, charge, state }) => [Boolean(result), charge, state]), Array(3).fill([false, 10_000, "settled"]))
+  assert.ok(sizeOf(x) <= maxBytes)
+})
+
+test("results go before any record, and old records still count for their investigation", async t => {
+  const x = await provider(t), maxBytes = 30_000, store = ledger(join(x.dir, "store"), { maxBytes })
+  const lastMonth = x.at - 31 * day
+  await store.transact(state => {
+    state.entries.push(...plain(10, lastMonth), ...plain(1, lastMonth, { id: "open", state: "reserved", deadline: x.at + day }), ...plain(1, lastMonth, { id: "unknown", state: "uncertain" }),
+      ...plain(1, x.at - 2 * minute, { id: "older", result: { summary: "x".repeat(9000), sources: [] } }), ...plain(1, x.at - minute, { id: "newer", result: { summary: "x".repeat(9000), sources: [] } }))
+  })
+  x.reply = large(9000)
+  await x.ask("q", { store })
+  const { entries } = store.read()
+  assert.equal(entries.length, 15, "no record is dropped")
+  assert.deepEqual(entries.filter(entry => entry.result).map(entry => entry.id), ["newer", entries.at(-1).id])
+  assert.equal(entries.find(entry => entry.id === "open").state, "reserved")
+})
+
+test("a ledger full of records refuses a new call before it is sent, and settles an open one", async t => {
+  const x = await provider(t, { monthly_calls: "1000" }), maxBytes = 40_000, store = ledger(join(x.dir, "store"), { maxBytes })
+  let finish
+  const running = x.ask("open", { store, send: () => new Promise(done => { finish = () => done({ ...answer, charge: 0.02 }) }) })
+  while (!finish) await new Promise(setImmediate)
+  await store.transact(state => { state.entries.unshift(...plain(100, x.at)) })
+  const file = join(x.dir, "store/ledger.json")
+  let full, sent, refused
+  for (let n = 0; n < 200 && !refused; n += 1) {
+    full = readFileSync(file)
+    sent = x.calls.length
+    await x.ask("q", { store, scope: x.scope({ investigation: "i" + n }) }).catch(error => { refused = error })
+  }
+  assert.match(String(refused), /accounting is unavailable/)
+  assert.ok(sent > 10, "calls went on until the ledger was full")
+  assert.equal(x.calls.length, sent, "the refused request was not sent")
+  assert.deepEqual(readFileSync(file), full, "and it changed nothing")
+  finish()
+  assert.equal((await running).status, "ok")
+  const open = store.read().entries.find(entry => entry.investigation === "task")
+  assert.deepEqual([open.state, open.charge], ["settled", 20_000])
+  assert.ok(sizeOf(x) <= maxBytes)
+})
+
+test("a ledger that is already too large stays closed and is not changed", async t => {
+  const x = await provider(t)
+  await x.store.transact(state => { state.entries.push(...plain(100, x.at)) })
+  const file = join(x.dir, "store/ledger.json"), before = readFileSync(file)
+  await assert.rejects(ledger(join(x.dir, "store"), { maxBytes: before.length - 1 }).transact(() => {}), /accounting is unavailable/)
+  assert.deepEqual(readFileSync(file), before)
 })

@@ -6,12 +6,17 @@
 // Each map is written whole to a temporary file and renamed. Only the delivery
 // lock holder writes the thread map; the board map is shared by every
 // repository of one developer, so a writer reads it again just before it
-// writes. Imports nothing from core.mjs.
+// writes.
+//
+// A map that exists but cannot be read is never taken for an empty one: a
+// writer throws and writes nothing, and a reader throws rather than say that
+// there is no thread or board. A writer moves a damaged map aside first
+// (readStateForUpdate). Imports nothing from core.mjs.
 
 import { randomUUID } from "node:crypto"
 import fs from "node:fs/promises"
 import path from "node:path"
-import { readJsonOr, writeJsonAtomic } from "./outbox.mjs"
+import { logStateProblem, readStateForUpdate, readStateOrDamaged, writeJsonAtomic } from "./outbox.mjs"
 
 export const THREADS_FILENAME = "threads.json"
 export const BOARDS_RELATIVE = path.join("slack", "boards.json")
@@ -25,8 +30,12 @@ function objectOr(value) {
   return value && typeof value === "object" && !Array.isArray(value) ? value : {}
 }
 
+function threadsPath(slackDir) {
+  return path.join(slackDir, THREADS_FILENAME)
+}
+
 export async function readThreads(slackDir) {
-  return objectOr(await readJsonOr(path.join(slackDir, THREADS_FILENAME), {}))
+  return readStateOrDamaged(threadsPath(slackDir), {})
 }
 
 /** The thread of one lane task, or null. */
@@ -36,17 +45,17 @@ export async function getThread(slackDir, laneId, claimKey) {
 }
 
 export async function setThread(slackDir, laneId, claimKey, { channel, cardTs }) {
-  const threads = await readThreads(slackDir)
+  const { value: threads } = await readStateForUpdate(threadsPath(slackDir))
   threads[threadKey(laneId, claimKey)] = { channel: String(channel), cardTs: String(cardTs) }
-  await writeJsonAtomic(path.join(slackDir, THREADS_FILENAME), threads)
+  await writeJsonAtomic(threadsPath(slackDir), threads)
 }
 
 /** Forget a lane task's thread, after its card was deleted in Slack. */
 export async function deleteThread(slackDir, laneId, claimKey) {
-  const threads = await readThreads(slackDir)
+  const { value: threads } = await readStateForUpdate(threadsPath(slackDir))
   if (!Object.hasOwn(threads, threadKey(laneId, claimKey))) return
   delete threads[threadKey(laneId, claimKey)]
-  await writeJsonAtomic(path.join(slackDir, THREADS_FILENAME), threads)
+  await writeJsonAtomic(threadsPath(slackDir), threads)
 }
 
 export function boardsPath(homeDir) {
@@ -54,7 +63,7 @@ export function boardsPath(homeDir) {
 }
 
 export async function readBoards(homeDir) {
-  return objectOr(await readJsonOr(boardsPath(homeDir), {}))
+  return readStateOrDamaged(boardsPath(homeDir), {})
 }
 
 export async function getBoard(homeDir, channel) {
@@ -196,7 +205,7 @@ async function withHomeLock(homeDir, { waitMs = HOME_LOCK_WAIT_MS } = {}, fn) {
  */
 export async function updateBoard(homeDir, channel, update, { waitMs } = {}) {
   return withHomeLock(homeDir, waitMs === undefined ? {} : { waitMs }, async () => {
-    const boards = await readBoards(homeDir)
+    const { value: boards } = await readStateForUpdate(boardsPath(homeDir))
     const current = objectOr(boards[String(channel)])
     boards[String(channel)] = { ...current, ...update, repos: { ...objectOr(current.repos), ...objectOr(update.repos) } }
     await writeJsonAtomic(boardsPath(homeDir), boards)
@@ -212,7 +221,7 @@ export async function updateBoard(homeDir, channel, update, { waitMs } = {}) {
  */
 export async function placeBoardEntry(homeDir, channel, key, entry, { waitMs } = {}) {
   return withHomeLock(homeDir, waitMs === undefined ? {} : { waitMs }, async () => {
-    const boards = await readBoards(homeDir)
+    const { value: boards } = await readStateForUpdate(boardsPath(homeDir))
     for (const [other, record] of Object.entries(boards)) {
       if (other === String(channel)) continue
       const repos = objectOr(record?.repos)
@@ -234,7 +243,7 @@ function channelsPath(homeDir) {
 
 /** The channel's shared send state: `{ lastSentAt, retryUntil }` (ms since the epoch). */
 export async function readChannelState(homeDir, channel) {
-  const all = objectOr(await readJsonOr(channelsPath(homeDir), {}))
+  const all = await readStateOrDamaged(channelsPath(homeDir), {})
   const entry = objectOr(all[String(channel)])
   return { lastSentAt: Number(entry.lastSentAt) || 0, retryUntil: Number(entry.retryUntil) || 0 }
 }
@@ -252,7 +261,7 @@ export async function readChannelState(homeDir, channel) {
  */
 export async function reserveChannelSend(homeDir, channel, { now, intervalMs, notAfter = Infinity, waitMs }) {
   return withHomeLock(homeDir, { waitMs }, async () => {
-    const all = objectOr(await readJsonOr(channelsPath(homeDir), {}))
+    const { value: all } = await readStateForUpdate(channelsPath(homeDir))
     const entry = objectOr(all[String(channel)])
     const retryUntil = Number(entry.retryUntil) || 0
     if (retryUntil > now) return { blockedUntil: retryUntil }
@@ -289,7 +298,7 @@ export async function sendOnChannel(homeDir, channel, { now, intervalMs, waitMs 
   if (!lock) return { busy: true }
   try {
     const at = clock()
-    const all = objectOr(await readJsonOr(channelsPath(homeDir), {}))
+    const all = await readChannelsToSend(homeDir)
     const entry = objectOr(all[String(channel)])
     const retryUntil = Number(entry.retryUntil) || 0
     if (retryUntil > at) return { blockedUntil: retryUntil }
@@ -310,17 +319,32 @@ export async function sendOnChannel(homeDir, channel, { now, intervalMs, waitMs 
     // it is now, under a lock that is ours. A holder that lost the lock takes
     // it again for the merge; if it cannot, the record is lost, never the new
     // holder's.
-    if (await lock.stillMine()) await mergeChannelRecord(homeDir, channel, record)
-    else await withHomeLock(homeDir, { waitMs }, () => mergeChannelRecord(homeDir, channel, record)).catch(() => {})
+    // A record that cannot be written is lost too: the message is posted,
+    // and an error here would make the caller send it again.
+    const merge = () => mergeChannelRecord(homeDir, channel, record)
+    const recorded = (await lock.stillMine()) ? merge() : withHomeLock(homeDir, { waitMs }, merge)
+    await recorded.catch(() => {})
     return { result }
   } finally {
     await lock.release()
   }
 }
 
+// The channel map before a send. One that cannot be read stops the send, whose
+// record could not be kept, and is logged here: the caller only sees that the
+// channel was not free.
+async function readChannelsToSend(homeDir) {
+  try {
+    return (await readStateForUpdate(channelsPath(homeDir))).value
+  } catch (error) {
+    await logStateProblem(channelsPath(homeDir), `${path.basename(channelsPath(homeDir))} cannot be read (${error.code || "unknown error"})`)
+    throw error
+  }
+}
+
 // Fold one send's record into a channel's entry: times only move forward.
 async function mergeChannelRecord(homeDir, channel, record) {
-  const all = objectOr(await readJsonOr(channelsPath(homeDir), {}))
+  const { value: all } = await readStateForUpdate(channelsPath(homeDir))
   const entry = objectOr(all[String(channel)])
   const merged = { ...entry, lastSentAt: Math.max(Number(entry.lastSentAt) || 0, record.lastSentAt) }
   if (record.retryUntil) merged.retryUntil = Math.max(Number(entry.retryUntil) || 0, record.retryUntil)
@@ -331,7 +355,7 @@ async function mergeChannelRecord(homeDir, channel, record) {
 /** Hold a channel until `retryUntil` after a 429, for every repository. */
 export async function holdChannel(homeDir, channel, retryUntil, { waitMs } = {}) {
   return withHomeLock(homeDir, { waitMs }, async () => {
-    const all = objectOr(await readJsonOr(channelsPath(homeDir), {}))
+    const { value: all } = await readStateForUpdate(channelsPath(homeDir))
     const entry = objectOr(all[String(channel)])
     all[String(channel)] = { ...entry, retryUntil: Math.max(Number(entry.retryUntil) || 0, retryUntil) }
     await writeJsonAtomic(channelsPath(homeDir), all)

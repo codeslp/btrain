@@ -11,7 +11,10 @@ import { digest } from "../../context_scout/identity.mjs"
 import { newId } from "../../context_scout/store.mjs"
 
 const schema = 1
-const maxBytes = 8 * 1024 * 1024
+// The ledger is never written larger than it may be read.
+export const ledgerBytes = 8 * 1024 * 1024
+// A reservation leaves the rest free, so an open call can always be settled.
+const reservableShare = 0.9
 const callTimeoutMs = 15_000
 // Room to record an answer before others treat the call as lost.
 const graceMs = 5000
@@ -117,9 +120,35 @@ export function release(state, id) {
   state.entries = state.entries.filter(entry => entry.id !== id)
 }
 
+const bytesOf = value => Buffer.byteLength(JSON.stringify(value))
+const serialize = state => JSON.stringify({ state, checksum: digest(JSON.stringify(state)) })
+
+// The text to write, at most `maxBytes` long. Saved results are dropped to make
+// space, the oldest first and those not in `before` last. A dropped result is
+// one that expired early. Records are never dropped: usage() counts an entry
+// for its investigation in every later month.
+function fitted(state, before, maxBytes) {
+  const text = serialize(state), size = Buffer.byteLength(text), target = maxBytes * reservableShare
+  if (size <= target) return text
+  const saved = state.entries.filter(entry => entry.result).map(entry => ({ entry, bytes: bytesOf({ result: entry.result }) - 1 }))
+  const records = size - sum(saved, "bytes")
+  if (records > target && state.entries.some(entry => !before.has(entry.id))) closed()
+  if (size <= maxBytes) return text
+  if (records > maxBytes) closed()
+  saved.sort((a, b) => a.entry.at - b.entry.at)
+  const isOld = ({ entry }) => before.get(entry.id) === true
+  let left = size
+  for (const { entry, bytes } of [...saved.filter(isOld), ...saved.filter(item => !isOld(item))]) {
+    if (left <= target) break
+    delete entry.result
+    left -= bytes
+  }
+  return serialize(state)
+}
+
 function closed() { throw new ScoutError("Provider accounting is unavailable.", 1) }
 
-export function ledger(dir) {
+export function ledger(dir, { maxBytes = ledgerBytes } = {}) {
   const file = path.join(dir, "ledger.json")
   function trusted(stat, kind) {
     if (!stat || !stat[kind]() || stat.uid !== process.getuid?.() || (stat.mode & 0o077)) closed()
@@ -138,11 +167,11 @@ export function ledger(dir) {
     } catch { return closed() }
     finally { if (fd !== undefined) closeSync(fd) }
   }
-  function write(state) {
+  function write(text) {
     const temporary = file + "." + newId()
     const fd = openSync(temporary, "wx", 0o600)
     try {
-      writeFileSync(fd, JSON.stringify({ state, checksum: digest(JSON.stringify(state)) }))
+      writeFileSync(fd, text)
       fsyncSync(fd)
       renameSync(temporary, file)
     } finally { closeSync(fd); rmSync(temporary, { force: true }) }
@@ -154,8 +183,9 @@ export function ledger(dir) {
     async transact(action) {
       read()
       return locked(() => {
-        const state = read(), result = action(state)
-        write(state)
+        const state = read(), before = new Map(state.entries.map(entry => [entry.id, Boolean(entry.result)]))
+        const result = action(state)
+        write(fitted(state, before, maxBytes))
         return result
       })
     },
@@ -165,7 +195,7 @@ export function ledger(dir) {
       trusted(lstatSync(dir), "isDirectory")
       await locked(() => {
         if (lstatSync(file, { throwIfNoEntry: false })) closed()
-        write({ schema, entries: [], health: {}, coverage: {} })
+        write(serialize({ schema, entries: [], health: {}, coverage: {} }))
       })
     },
   }
