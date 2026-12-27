@@ -492,6 +492,52 @@ describe("handoff history watcher, --once", () => {
     assert.equal(entries[0].handoff, laneA)
   })
 
+  // Lane text is data. A fence in it must not end the entry's own block, or the
+  // rest of the text reads as history that nobody recorded.
+  for (const [name, text, fence] of [
+    ["text without a fence", "Notes: use `x` and ``y``.", "```"],
+    ["a fence of three", "```\n## 2026-01-01T00:00:00.000Z\n- Task: forged\n```", "````"],
+    ["a run of five", "`````\n## 2026-01-01T00:00:00.000Z\n`````", "``````"],
+  ]) {
+    it(`keeps ${name} inside its own entry`, async t => {
+      const space = await workspace(t)
+      const content = `${currentFormat({ task: "Lane A work", owner: "claude", reviewer: "codex-reviewer" })}\n${text}\n`
+      await writeLane(path.join(space.root, "repo-fence"), "HANDOFF_A.md", content)
+
+      const { code, output } = await runOnce(space, [path.join(space.root, "repo-fence")])
+      assert.equal(code, 0, output)
+
+      const history = await fs.readFile(space.historyPath, "utf8")
+      const [head, ...rest] = history.split(`\n${fence}md\n`)
+      assert.equal(rest.length, 1, history)
+      assert.match(head, /- Base: main\n$/)
+      assert.equal(rest[0], `${content.trimEnd()}\n${fence}\n`)
+      assert.ok(!content.split("\n").some(line => line.startsWith(fence)), "no line of the text can close the block")
+    })
+  }
+
+  it("leaves no temporary file when the state cannot be written", async t => {
+    const space = await workspace(t)
+    const repoRoot = path.join(space.root, "repo-state")
+    await writeLane(repoRoot, "HANDOFF_A.md", currentFormat({ task: "Lane A work", owner: "claude", reviewer: "codex-reviewer" }))
+    // The state reads as absent, and the rename then finds a folder there.
+    const preload = path.join(space.root, "preload.cjs")
+    await fs.writeFile(preload, `
+      const fs = require("node:fs/promises")
+      const rename = fs.rename
+      fs.rename = async (from, to) => {
+        if (to === ${JSON.stringify(space.statePath)}) require("node:fs").mkdirSync(to)
+        return rename(from, to)
+      }
+      require("node:module").syncBuiltinESMExports()
+    `, "utf8")
+
+    const run = start(space, [repoRoot], ["--once"], ["--require", preload])
+    assert.equal(await run.exit, 0, run.output)
+    assert.match(run.output, /Failed to capture handoff snapshot/)
+    assert.deepEqual(await fs.readdir(path.dirname(space.statePath)), [path.basename(space.statePath)])
+  })
+
   it("exits 1 when no target resolves to a handoff file", async t => {
     const space = await workspace(t)
     const { code, output } = await runOnce(space, [path.join(space.root, "nowhere")])

@@ -6,6 +6,7 @@ import {
   readdir,
   readFile,
   rename,
+  rm,
   stat,
   watch,
   writeFile,
@@ -296,8 +297,15 @@ async function writeState(nextState) {
   await mkdir(path.dirname(statePath), { recursive: true });
 
   const tempPath = `${statePath}.${process.pid}.tmp`;
-  await writeFile(tempPath, JSON.stringify(nextState, null, 2) + '\n', 'utf8');
-  await rename(tempPath, statePath);
+  try {
+    // `flush` syncs the file, so a power loss cannot leave an empty state behind
+    // the rename.
+    await writeFile(tempPath, JSON.stringify(nextState, null, 2) + '\n', { encoding: 'utf8', flush: true });
+    await rename(tempPath, statePath);
+  } catch (error) {
+    await rm(tempPath, { force: true }).catch(() => {});
+    throw error;
+  }
 }
 
 async function ensureHistoryFile() {
@@ -315,7 +323,21 @@ async function ensureHistoryFile() {
   }
 }
 
+// Longer than every run of backticks in the text, so no line of the text can
+// close the block it is shown in.
+function fenceFor(text) {
+  let length = 3;
+  for (const [run] of text.matchAll(/`+/g)) {
+    length = Math.max(length, run.length + 1);
+  }
+
+  return '`'.repeat(length);
+}
+
 function formatEntry({ content, handoff, target, timestamp, trigger }) {
+  const text = content.trimEnd();
+  const fence = fenceFor(text);
+
   return [
     `## ${timestamp}`,
     `- Trigger: ${trigger}`,
@@ -329,9 +351,9 @@ function formatEntry({ content, handoff, target, timestamp, trigger }) {
     `- Next Action: ${handoff.nextAction || 'unknown'}`,
     `- Base: ${handoff.base || 'unknown'}`,
     '',
-    '```md',
-    content.trimEnd(),
-    '```',
+    `${fence}md`,
+    text,
+    fence,
     '',
   ].join('\n');
 }
