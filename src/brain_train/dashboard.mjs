@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process"
+import { createHash, randomUUID } from "node:crypto"
 import fs from "node:fs/promises"
 import net from "node:net"
 import os from "node:os"
@@ -10,6 +11,7 @@ import { fileURLToPath } from "node:url"
 const DEFAULT_DASHBOARD_PORT = 3333
 const DASHBOARD_HOST = "127.0.0.1"
 const DASHBOARD_STATE_FILENAME = "dashboard.json"
+const DASHBOARD_LOCK_FILENAME = "dashboard.lock"
 const DASHBOARD_LOG_FILENAME = "dashboard.log"
 const TRUE_VALUES = new Set(["1", "true", "yes"])
 const FALSE_VALUES = new Set(["0", "false", "no"])
@@ -21,6 +23,10 @@ function dashboardHome(env = process.env) {
 
 function statePath(env) {
   return path.join(dashboardHome(env), DASHBOARD_STATE_FILENAME)
+}
+
+function lockPath(env) {
+  return path.join(dashboardHome(env), DASHBOARD_LOCK_FILENAME)
 }
 
 function legacyStatePath(repoRoot) {
@@ -51,16 +57,37 @@ async function readDashboardState(env) {
   return readJson(statePath(env))
 }
 
+// A name no other call can be using, beside the file it belongs to.
+function siblingName(file, suffix) {
+  return `${file}.${process.pid}.${randomUUID()}.${suffix}`
+}
+
 async function writeDashboardState(state, env) {
   const home = dashboardHome(env)
   const target = statePath(env)
-  const temporary = `${target}.${process.pid}.tmp`
+  // The process id alone named one temporary file for every call in a
+  // process, so two writes raced over it and the slower rename failed with
+  // ENOENT. A random part gives each write its own name.
+  const temporary = siblingName(target, "tmp")
   await fs.mkdir(home, { recursive: true })
-  await fs.writeFile(temporary, `${JSON.stringify(state, null, 2)}\n`, "utf8")
-  await fs.rename(temporary, target)
+  try {
+    await fs.writeFile(temporary, `${JSON.stringify(state, null, 2)}\n`, "utf8")
+    await fs.rename(temporary, target)
+  } catch (error) {
+    await fs.rm(temporary, { force: true })
+    throw error
+  }
 }
 
-async function removeDashboardState(env) {
+// With `pid`, the record is removed only while it still names that process:
+// a failed start must not delete the record another process just wrote.
+async function removeDashboardState(env, pid) {
+  if (pid !== undefined) {
+    const recorded = await readDashboardState(env)
+    if (recorded && recorded.pid !== pid) {
+      return
+    }
+  }
   await fs.rm(statePath(env), { force: true })
 }
 
@@ -119,6 +146,166 @@ async function probeRecordedDashboard(state, fetchImpl) {
     }
     await delay(100)
   }
+}
+
+// Only one process may start the dashboard at a time, so several btrain
+// commands at once -- or one slow health answer -- never leave two servers
+// behind. The lock holds the holder's process id and a random value: the id
+// tells a later caller whether the holder still exists, the random value is
+// fresh for every lock and so proves who wrote this one.
+async function readStartLock(file, io) {
+  const raw = await io.readFile(file, "utf8").catch(() => null)
+  if (raw === null) {
+    return { raw: null, holder: null }
+  }
+  try {
+    return { raw, holder: JSON.parse(raw) }
+  } catch {
+    return { raw, holder: null }
+  }
+}
+
+// Removes a file while it still holds exactly the record that was judged,
+// and never destroys another one: the file is moved aside in one step, read
+// where no other caller can reach it, and put back when it turns out to hold
+// something else. Every record carries a random value of its own, so a record
+// that reads back unchanged is the very one that was judged.
+async function discardRecord(file, record, io) {
+  const aside = siblingName(file, "stale")
+  try {
+    await io.rename(file, aside)
+  } catch (error) {
+    if (error.code !== "ENOENT") {
+      throw error
+    }
+    return false
+  }
+  try {
+    if (await io.readFile(aside, "utf8").catch(() => null) === record) {
+      return true
+    }
+    // Not the record we judged: put it back and leave it to its holder.
+    await io.link(aside, file).catch((error) => {
+      if (error.code !== "EEXIST") {
+        throw error
+      }
+    })
+    return false
+  } finally {
+    await io.rm(aside, { force: true })
+  }
+}
+
+// The lock appears with its holder in it, in one step: the content is written
+// to a unique file first and then hard-linked into place, which fails while
+// anyone else holds the lock. Creating the file and filling it afterwards
+// published an empty lock in between, and a second caller that read it then
+// saw a lock with no holder, took it for one left behind, and replaced it
+// while the first caller believed it held the lock.
+async function publishStartLock(file, content, io) {
+  const temporary = siblingName(file, "tmp")
+  await io.writeFile(temporary, content, { mode: 0o600 })
+  try {
+    await io.link(temporary, file)
+    return true
+  } catch (error) {
+    if (error.code === "EEXIST") {
+      return false
+    }
+    throw error
+  } finally {
+    await io.rm(temporary, { force: true })
+  }
+}
+
+const LOCK_TAKEN = "taken"
+const LOCK_GONE = "gone"
+const LOCK_HELD_BY_ANOTHER = "held"
+
+// The one name under which a given lock may be taken over. It is derived from
+// the lock's own content, which carries a random value, so every caller that
+// judged the same lock dead competes for the same name and the atomic create
+// picks exactly one of them.
+function claimName(file, raw) {
+  return `${file}.${createHash("sha256").update(raw).digest("hex").slice(0, 16)}.claim`
+}
+
+// A lock whose holder no longer exists is taken over under a claim of its
+// own. Judging the lock dead and replacing it are two steps, and a caller can
+// be held up for any length of time between them; the claim is what keeps a
+// second caller from judging and replacing the same lock in that gap, which
+// would leave both of them believing they hold it. Comparing the lock's
+// content again under the claim covers the caller that was held up before it
+// claimed. The lock is then replaced by one rename, so it never leaves its
+// place for another caller to slip into.
+async function takeOverStartLock(file, raw, content, io) {
+  const claim = claimName(file, raw)
+  const mine = `${JSON.stringify({ pid: process.pid, nonce: randomUUID() })}\n`
+  if (!await publishStartLock(claim, mine, io)) {
+    const { raw: claimed, holder } = await readStartLock(claim, io)
+    // A claim of a caller that is gone -- killed in the middle of its
+    // take-over -- is cleared, so it blocks no later start; a claim of a
+    // caller that is still running is simply waited for.
+    if (claimed !== null && !isProcessAlive(holder?.pid)) {
+      await discardRecord(claim, claimed, io)
+    }
+    return LOCK_HELD_BY_ANOTHER
+  }
+  try {
+    const current = await readStartLock(file, io)
+    if (current.raw === null) {
+      return LOCK_GONE
+    }
+    if (current.raw !== raw) {
+      // Someone else took the lock over after we judged it: leave it alone.
+      return LOCK_HELD_BY_ANOTHER
+    }
+    const temporary = siblingName(file, "tmp")
+    await io.writeFile(temporary, content, { mode: 0o600 })
+    try {
+      await io.rename(temporary, file)
+    } catch (error) {
+      await io.rm(temporary, { force: true })
+      throw error
+    }
+    return LOCK_TAKEN
+  } finally {
+    await discardRecord(claim, mine, io)
+  }
+}
+
+async function acquireStartLock(file, { io = fs } = {}) {
+  await io.mkdir(path.dirname(file), { recursive: true })
+  const content = `${JSON.stringify({ pid: process.pid, nonce: randomUUID() })}\n`
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    if (!await publishStartLock(file, content, io)) {
+      const { raw, holder } = await readStartLock(file, io)
+      if (raw === null) {
+        // Released between our attempt and our read: try to take it.
+        continue
+      }
+      if (isProcessAlive(holder?.pid)) {
+        return null
+      }
+      const taken = await takeOverStartLock(file, raw, content, io)
+      if (taken === LOCK_GONE) {
+        continue
+      }
+      if (taken !== LOCK_TAKEN) {
+        return null
+      }
+    }
+    // The lock was either created where there was none, which only one caller
+    // can do, or taken over under the claim, which only one caller holds. No
+    // second caller is left believing it holds the lock.
+    return {
+      // Remove the lock only while it still holds this caller's record.
+      async release() {
+        await discardRecord(file, content, io)
+      },
+    }
+  }
+  return null
 }
 
 function terminateProcess(pid) {
@@ -243,6 +430,11 @@ function configuredPort(value, env) {
 // slow start on a loaded machine is not a failure.
 const DASHBOARD_START_TIMEOUT_MS = 15_000
 
+// A caller that finds the start lock held waits for the dashboard the holder
+// is starting. The holder may first wait for a legacy port to free, and only
+// then spend its own start budget, so allow for both.
+const DASHBOARD_START_WAIT_TIMEOUT_MS = DASHBOARD_START_TIMEOUT_MS + LEGACY_PORT_RELEASE_TIMEOUT_MS
+
 async function waitForDashboard(port, fetchImpl, child) {
   // The child can exit while ensureDashboard is still writing its state, and
   // then its exit event has already been emitted. Read the recorded exit
@@ -297,7 +489,65 @@ async function resolveDashboardScript(repoRoot) {
   }
 }
 
-async function ensureDashboard(repoRoot, {
+function reusedDashboard(state) {
+  return {
+    running: true,
+    started: false,
+    browserOpened: false,
+    pid: state.pid,
+    port: state.port,
+    url: dashboardUrl(state.port),
+    state,
+  }
+}
+
+async function ensureDashboard(repoRoot, options = {}) {
+  const { env = process.env, fetchImpl = fetch } = options
+  if (dashboardDisabled(env)) {
+    return { running: false, disabled: true }
+  }
+
+  // The quick check comes first and takes no lock: a dashboard that answers
+  // is used at once, which is what almost every btrain command does.
+  const existing = await getDashboardStatus(repoRoot, { env, fetchImpl })
+  if (existing.running) {
+    return { ...existing, started: false, browserOpened: false }
+  }
+
+  const file = lockPath(env)
+  const deadline = Date.now() + DASHBOARD_START_WAIT_TIMEOUT_MS
+  while (true) {
+    const lock = await acquireStartLock(file)
+    if (lock) {
+      try {
+        // Another process may have finished its start between the check above
+        // and the lock. Ask again, and patiently: a recorded dashboard whose
+        // process is alive gets the whole probe budget to answer. A recorded
+        // process that is gone costs nothing, and one that is alive but never
+        // answers may belong to another program, so it is left running.
+        const recorded = await readDashboardState(env)
+        if (recorded?.port && await probeRecordedDashboard(recorded, fetchImpl)) {
+          return reusedDashboard(recorded)
+        }
+        return await startDashboard(repoRoot, options)
+      } finally {
+        await lock.release()
+      }
+    }
+    // Another process is starting: use its dashboard as soon as it answers.
+    const starting = await getDashboardStatus(repoRoot, { env, fetchImpl })
+    if (starting.running) {
+      return { ...starting, started: false, browserOpened: false }
+    }
+    if (Date.now() >= deadline) {
+      const seconds = Math.round(DASHBOARD_START_WAIT_TIMEOUT_MS / 1000)
+      throw new Error(`Another process has been starting the dashboard for more than ${seconds}s. See ${file}.`)
+    }
+    await delay(100)
+  }
+}
+
+async function startDashboard(repoRoot, {
   env = process.env,
   fetchImpl = fetch,
   openBrowser = true,
@@ -305,15 +555,6 @@ async function ensureDashboard(repoRoot, {
   port,
   spawnImpl = spawn,
 } = {}) {
-  if (dashboardDisabled(env)) {
-    return { running: false, disabled: true }
-  }
-
-  const existing = await getDashboardStatus(repoRoot, { env, fetchImpl })
-  if (existing.running) {
-    return { ...existing, started: false, browserOpened: false }
-  }
-
   const preferredPort = configuredPort(port, env)
   const migratedLegacy = await migrateLegacyDashboard(repoRoot, fetchImpl)
   const selectedPort = migratedLegacy
@@ -348,7 +589,7 @@ async function ensureDashboard(repoRoot, {
   const startup = await waitForDashboard(selectedPort, fetchImpl, child)
   if (!startup.healthy) {
     if (!startup.exit) terminateProcess(child.pid)
-    await removeDashboardState(env)
+    await removeDashboardState(env, child.pid)
     let reason = "did not become healthy"
     if (startup.exit) {
       const how = startup.exit.signal ? `signal ${startup.exit.signal}` : `code ${startup.exit.code}`
@@ -397,6 +638,7 @@ async function stopDashboard(repoRoot, { env = process.env, fetchImpl = fetch } 
 
 export {
   DEFAULT_DASHBOARD_PORT,
+  acquireStartLock,
   dashboardUrl,
   ensureDashboard,
   findAvailableDashboardPort,
