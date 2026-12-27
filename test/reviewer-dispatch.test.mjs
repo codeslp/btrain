@@ -119,7 +119,11 @@ if (process.env.REVIEWER_SPAWN_MARK) {
   fs.appendFileSync(process.env.REVIEWER_SPAWN_MARK, "spawned\\n")
 }
 if (process.env.REVIEWER_ENV_PATH) {
-  fs.writeFileSync(process.env.REVIEWER_ENV_PATH, JSON.stringify(process.env), "utf8")
+  // Readers treat file existence as the worker-ready signal.
+  const target = process.env.REVIEWER_ENV_PATH
+  const staged = target + "." + process.pid
+  fs.writeFileSync(staged, JSON.stringify(process.env), { mode: 0o600 })
+  fs.renameSync(staged, target)
 }
 if (process.env.REVIEWER_WAIT_FOR) {
   const wait = new Int32Array(new SharedArrayBuffer(4))
@@ -1844,6 +1848,26 @@ describe("lane-scope stripping keeps pace with the runner env", () => {
       })
   }
 
+  it("refuses stale quota output when the foreground worker actually times out",
+    { skip: process.platform === "win32", timeout: 45000 }, async () => {
+      const { tmpDir, baseSha, codexBin } = await setupTwoReviewerRepo({ healthyBackup: true })
+      try {
+        const events = await fs.readFile(path.join(SIGNAL_SAMPLES, "codex-usage-limit.txt"), "utf8")
+        await writeExecutable(codexBin, fakeFailingRunnerSource({ events })
+          .replace("process.exit(1)", 'require("node:fs").writeFileSync("quota-written", "yes"); setInterval(() => {}, 1000)'))
+        const args = needsReviewArgs(tmpDir, { base: baseSha })
+        args[args.indexOf("--timeout") + 1] = "3"
+        const result = await runBtrain(args, tmpDir)
+        assert.equal(await fs.readFile(path.join(tmpDir, "quota-written"), "utf8"), "yes")
+        assert.match(result.stderr, /Reviewer dispatch timed-out/)
+        const trail = await readLaneEvents(tmpDir, "a")
+        assert.deepEqual(trail.filter(e => e.type === "review-attempt").map(e => e.details.reviewer), ["reviewer"])
+        assert.ok(!trail.some(e => ["reviewer-unavailable", "local-review-fallback", "resolve"].includes(e.type)))
+      } finally {
+        await rmDir(tmpDir)
+      }
+    })
+
   it("keeps a real provider quota exit eligible for the healthy foreground backup",
     { skip: process.platform === "win32", timeout: 45000 }, async () => {
       const { tmpDir, baseSha } = await setupTwoReviewerRepo({ healthyBackup: true })
@@ -1951,8 +1975,18 @@ const { spawnSync }`)
         await exec("git", ["-C", tmpDir, "add", "src"])
         await exec("git", ["-C", tmpDir, "commit", "-qm", "base"])
         await fs.appendFile(path.join(tmpDir, ".btrain", "project.toml"), '\n[agents.labs]\nowner = "anthropic"\n')
-        await writeExecutable(claudeBin, '#!/usr/bin/env node\nconsole.log("claude 1.0")\n')
-        const result = await runBtrain(needsReviewArgs(tmpDir, { base: "HEAD" }), tmpDir)
+        await writeExecutable(claudeBin, `#!/usr/bin/env node
+if (process.argv.includes("--version")) { console.log("claude 1.0"); process.exit(0) }
+require("node:fs").writeFileSync("session-check", JSON.stringify({
+  fresh: process.argv.includes("--no-session-persistence"),
+  inherited: "WRITER_SESSION_MARKER" in process.env,
+  reviewer: process.env.BTRAIN_AGENT,
+}))
+`)
+        const result = await runBtrain(needsReviewArgs(tmpDir, { base: "HEAD" }), tmpDir,
+          { WRITER_SESSION_MARKER: "writer-only" })
+        assert.deepEqual(JSON.parse(await fs.readFile(path.join(tmpDir, "session-check"), "utf8")),
+          { fresh: true, inherited: false, reviewer: "claude" })
         assert.equal(result.code, 0, result.stderr)
         assert.match(result.stdout, /same-lab review ended without a verdict/)
         const events = await readLaneEvents(tmpDir, "a")
