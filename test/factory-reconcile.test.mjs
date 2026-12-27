@@ -129,11 +129,33 @@ describe("the next step", () => {
     assert.deepEqual(plans(next), ["build one"])
   })
 
-  it("parks after the last fix round", () => {
-    const refuse = (event) => (event.kind === "review" ? [{ ...succeed(event)[0], decision: "changes-requested" }] : succeed(event))
-    const played = play([start({ features: [feature("one")] })], {}, refuse)
-    assert.equal(played.steps.filter((event) => event.kind === "fix").length, 2)
-    assert.match(played.state.features.one.parked.question, /codex-reviewer still asks/)
+  it("fixes as long as a reviewer finds problems", () => {
+    let reviews = 0
+    const refuse = (event) => (event.kind === "review" && (reviews += 1) < 9 ? [{ ...succeed(event)[0], decision: "changes-requested" }] : succeed(event))
+    const played = play([start({ features: [feature("one", { slices: 1 })] })], {}, refuse)
+    assert.equal(played.steps.filter((event) => event.kind === "fix").length, 8)
+    assert.equal(played.state.features.one.state, "ready")
+  })
+
+  it("parks when the checks keep failing or the builder twice finds nothing to change", () => {
+    const one = start({ features: [feature("one")] })
+    const red = play([one], {}, (event) => (event.kind === "check" ? [{ ...succeed(event)[0], passed: false }] : succeed(event)))
+    assert.equal(red.steps.filter((event) => event.kind === "fix").length, 2)
+    assert.match(red.state.features.one.parked.question, /checks still fail\. The checks failed 3 times/)
+    const refuse = (event) => (event.kind === "review" ? [{ ...succeed(event)[0], decision: "changes-requested" }]
+      : event.kind === "fix" ? [{ type: "job-ended", job: event.job, outcome: "completed", head: event.head, unchanged: true }] : succeed(event))
+    const idle = play([one], {}, refuse)
+    assert.equal(idle.steps.filter((event) => event.kind === "fix").length, 2)
+    assert.match(idle.state.features.one.parked.question, /codex-reviewer still asks for changes\. The builder found nothing to change 2 times/)
+  })
+
+  it("lets other work go first after many rounds on one slice", () => {
+    let rounds = 0
+    const refuse = (event) => (event.feature === "one" && event.kind === "review" && (rounds += 1) < 5 ? [{ ...succeed(event)[0], decision: "changes-requested" }] : succeed(event))
+    const played = play([start({ features: [feature("one", { slices: 1 }), feature("two", { slices: 1 })], limits: { workers: 1, check_runs: 1, slices_per_feature: 3, fix_rounds: 2 } })], {}, refuse)
+    const order = plans(played)
+    assert.ok(order.indexOf("feature-ready two") < order.indexOf("feature-ready one"))
+    assert.ok(order.indexOf("build two") > order.indexOf("fix one"), "it does not wait before that")
   })
 
   it("runs hidden scenarios only after the last slice, and allows one fix", () => {
@@ -203,7 +225,7 @@ describe("what reviewers broke", () => {
     assert.deepEqual(plans(next).slice(0, 2), ["fix one", "check one"])
 
     const refuse = (event) => (event.kind === "review" ? [{ ...succeed(event)[0], decision: "changes-requested" }] : succeed(event))
-    const refused = play([one], {}, refuse)
+    const refused = play([one], {}, (event) => (event.kind === "fix" ? [{ type: "job-ended", job: event.job, outcome: "completed", head: event.head, unchanged: true }] : refuse(event)))
     const answered = play([...refused.history, { type: "owner-decision", feature: "one", decision: "continue", note: "Do it so" }], {}, succeed)
     assert.equal(plans(answered)[0], "fix one")
     // A failed check can be the computer's fault, so the same commit is checked again.
@@ -230,12 +252,57 @@ describe("what reviewers broke", () => {
   it("waits for another lab after the same lab refused twice", () => {
     const limit = new Proxy({}, { get: () => ({ question: { otherLab: true, question: "Continue?", tried: "Two rounds.", suggestedDefault: "Wait." } }) })
     const world = { record: out("codex"), results: limit }
-    const parked = play([start({ features: [feature("one")] })], world, (event) => (event.kind === "review" ? failing("question")(event) : succeed(event)))
-    assert.equal(parked.state.features.one.parked.reason, "other-lab")
-    const history = [...parked.history, { type: "owner-decision", feature: "one", decision: "continue" }]
-    const waiting = play(history, world, succeed)
-    assert.deepEqual([waiting.steps, waiting.waits.one], [[], "waits for a reviewer from another lab"])
-    assert.equal(play(history, {}, succeed).steps[0].tier, "other-lab")
+    const waiting = play([start({ features: [feature("one")] })], world, (event) => (event.kind === "review" ? failing("question")(event) : succeed(event)))
+    assert.equal(plans(waiting).at(-1), "other-lab-needed one")
+    assert.equal(waiting.waits.one, "waits for a reviewer from another lab")
+    assert.equal(play(waiting.history, {}, succeed).steps[0].tier, "other-lab")
+  })
+})
+
+describe("checks that change at any step", () => {
+  const amended = { type: "charter-amended", from: "d", digest: "e", rechecked: ["app"], permissions: ["allow.same_lab_review"], limits: { workers: 2, check_runs: 1, slices_per_feature: 3, fix_rounds: 2 }, features: [] }
+  // What goes wrong once, by the kind of job that it happens to.
+  const answers = {
+    "all is well": {},
+    "a review crashes": { review: failing("crashed") },
+    "a review is out of tokens": { review: failing("quota") },
+    "a check fails": { check: (event) => [{ ...succeed(event)[0], passed: false }] },
+    "a check crashes": { check: failing("crashed") },
+    "a reviewer finds a problem": { review: (event) => [{ ...succeed(event)[0], decision: "changes-requested" }] },
+    "a reviewer finds a problem and the fix changes nothing": {
+      review: (event) => [{ ...succeed(event)[0], decision: "changes-requested" }],
+      fix: (event) => [{ type: "job-ended", job: event.job, outcome: "completed", head: event.head, unchanged: true }],
+    },
+  }
+  for (const [name, odd] of Object.entries(answers)) it(`never skips the new checks and never gets stuck when ${name}`, () => {
+    let points = 0
+    // The change comes before or after the answer of step `at`, and the odd answer at step `wrong`.
+    for (let at = 1; at <= 9; at += 1) for (let wrong = 1; wrong <= 9; wrong += 1) for (const first of [true, false]) {
+      let step = 0
+      const played = play([start({ features: [feature("one")] })], {}, (event) => {
+        if (event.type !== "job-planned") return []
+        step += 1
+        const answer = (step >= wrong && step < wrong + 2 && odd[event.kind] ? odd[event.kind] : succeed)(event)
+        if (step !== at) return answer
+        points += 1
+        return first ? [amended, ...answer] : [...answer, amended]
+      })
+      const where = `change at ${at}${first ? " before" : " after"} the answer, odd answer from ${wrong}: ${plans(played).join(", ")}`
+      assert.equal(played.state.features.one.state, "ready", where)
+      const begin = played.history.indexOf(amended)
+      if (begin === -1) continue
+      const passed = new Set()
+      for (let i = begin + 1; i < played.history.length; i += 1) {
+        const event = played.history[i]
+        if (event.type === "check-recorded" && event.passed && played.history.findIndex(({ type, job }) => type === "job-planned" && job === event.job) > begin) passed.add(event.head)
+        // review.mjs refuses to start without this.
+        if (event.type === "job-planned" && event.kind === "review") assert.ok(passed.has(event.head), `a review without the new checks: ${where}`)
+        const [before, after] = [fold(played.history.slice(0, i)).features.one, fold(played.history.slice(0, i + 1)).features.one]
+        const approved = after.slice > before.slice || (after.state === "finishing" && before.state !== "finishing")
+        if (approved) assert.ok(passed.has(after.head), `approved without the new checks: ${where}`)
+      }
+    }
+    assert.ok(points > 50, `${points} points`)
   })
 })
 

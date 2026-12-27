@@ -24,7 +24,7 @@ const slice = (n, head, extra = {}) => [
   plan("check", `c${n}`, { slice: n, head: HEAD(head) }), check(`c${n}`, true, { head: HEAD(head) }),
   plan("review", `r${n}`, { slice: n, head: HEAD(head), tier: extra.tier ?? "other-lab" }), verdict(`r${n}`, "approved", { head: HEAD(head), ...extra }),
 ]
-const fold = (...events) => foldEvents(events.flat().map((event, i) => ({ seq: i + 1, at: new Date(1e12 + i).toISOString(), ...event })))
+const fold = (...events) => foldEvents(events.flat(Infinity).map((event, i) => ({ seq: i + 1, at: new Date(1e12 + i).toISOString(), ...event })))
 const one = (...events) => fold(start(), ...events).features.one
 
 const temp = async (t) => {
@@ -132,13 +132,16 @@ describe("feature states", () => {
       { type: "owner-decision", feature: "one", decision: "continue" }), /no slice/)
   })
 
-  it("counts fix rounds for a failed check or a change request, and refuses one too many", () => {
+  it("stops fixes when the checks keep failing, and never because a reviewer keeps finding problems", () => {
     const failed = (n, head) => [plan("check", `c${n}`, { head: HEAD(head) }), check(`c${n}`, false, { head: HEAD(head) })]
     const fix = (n, head) => [plan("fix", `f${n}`, { head: HEAD(head) }), ended(`f${n}`, { outcome: "completed", head: HEAD(head + 1) })]
     assert.equal(one(built(), failed(1, 2)).state, "fixing")
     const twice = [built(), failed(1, 2), fix(1, 2), failed(2, 3), fix(2, 3)]
     assert.equal(one(...twice).fixRounds, 2)
-    assert.throws(() => one(...twice, failed(3, 4), plan("fix", "f3", { head: HEAD(4) })), /fix rounds/)
+    assert.throws(() => one(...twice, failed(3, 4), plan("fix", "f3", { head: HEAD(4) })), /checks failed 3 times/)
+    const refused = (n) => [plan("check", `c${n}`, { head: HEAD(n + 1) }), check(`c${n}`, true, { head: HEAD(n + 1) }), plan("review", `r${n}`, { head: HEAD(n + 1) }), verdict(`r${n}`, "changes-requested", { head: HEAD(n + 1) }), fix(n, n + 1)]
+    const long = one(built(), ...[1, 2, 3, 4, 5, 6].map(refused))
+    assert.deepEqual([long.fixRounds, long.state], [6, "checking"])
     const reviewed = [built(), plan("check", "c1", { head: HEAD(2) }), check("c1", true), plan("review", "r1", { head: HEAD(2) }), verdict("r1", "changes-requested")]
     assert.equal(one(...reviewed).state, "fixing")
   })
@@ -247,6 +250,68 @@ describe("feature states", () => {
     assert.ok(state.permissionsUsed[0].at)
     assert.throws(() => fold(start(), { ...use, charterKey: "repos.example.push" }), /charter/)
     assert.throws(() => fold(start(), { ...use, digest: "e".repeat(64) }), /charter/)
+  })
+})
+
+describe("a fix that changes nothing", () => {
+  const nothing = (n) => [plan("fix", `f${n}`, { head: HEAD(2) }), ended(`f${n}`, { outcome: "completed", head: HEAD(2), unchanged: true })]
+  const red = (n) => [plan("check", `c${n}`, { head: HEAD(2) }), check(`c${n}`, false)]
+  const refused = (n) => [plan("review", `r${n}`, { head: HEAD(2) }), verdict(`r${n}`, "changes-requested")]
+  const green = [built(), plan("check", "c0", { head: HEAD(2) }), check("c0", true)]
+
+  it("runs the failed checks again, and goes on when they pass", () => {
+    assert.equal(one(built(), red(1), nothing(1)).state, "checking")
+    assert.equal(one(built(), red(1), nothing(1), plan("check", "c2", { head: HEAD(2) }), check("c2", true)).state, "reviewing")
+  })
+
+  it("goes back to the reviewer who asked, and stops after two in a row", () => {
+    assert.equal(one(green, refused(1), nothing(1)).state, "reviewing")
+    const twice = [green, refused(1), nothing(1), refused(2), nothing(2), refused(3)]
+    assert.throws(() => one(...twice, plan("fix", "f3", { head: HEAD(2) })), /nothing to change 2 times/)
+    const moved = [green, refused(1), nothing(1), refused(2), plan("fix", "f2", { head: HEAD(2) }), ended("f2", { outcome: "completed", head: HEAD(3) })]
+    assert.equal(one(...moved).unchanged, 0)
+  })
+
+  it("is accepted only from a fix, on the same commit", () => {
+    assert.throws(() => one(plan("build", "b1"), ended("b1", { outcome: "completed", head: HEAD(1), unchanged: true })), /Only a fix/)
+    assert.throws(() => one(green, refused(1), plan("fix", "f1", { head: HEAD(2) }), ended("f1", { outcome: "completed", head: HEAD(3), unchanged: true })), /Only a fix/)
+    assert.throws(() => one(green, refused(1), plan("fix", "f1", { head: HEAD(2) }), ended("f1", { outcome: "completed", head: HEAD(2) })), /new commit/)
+  })
+})
+
+describe("checks that the owner changes during the run", () => {
+  const amended = { type: "charter-amended", from: "d".repeat(64), digest: "e".repeat(64), rechecked: ["example"], permissions: [], limits: { workers: 2, check_runs: 1, slices_per_feature: 3, fix_rounds: 2 }, features: [] }
+  const checks = (n) => plan("check", `c${n}`, { head: HEAD(2) })
+  const review = plan("review", "r1", { head: HEAD(2) })
+  const passed = [built(), checks(1), check("c1", true)]
+
+  it("must pass before a review or the next slice", () => {
+    assert.equal(one(...passed, amended).state, "checking")
+    assert.equal(one(...passed, { ...amended, rechecked: ["other"] }).state, "reviewing")
+    // A check of the old list ends: its result does not count, good or bad.
+    for (const result of [true, false]) {
+      const old = one(built(), checks(1), amended, check("c1", result))
+      assert.deepEqual([old.state, old.check, old.failedChecks], ["checking", undefined, 0])
+    }
+  })
+
+  it("holds an approval of a running review until they pass", () => {
+    const approved = [...passed, review, amended, verdict("r1", "approved")]
+    assert.deepEqual([one(...approved).state, one(...approved).slice], ["checking", 1])
+    assert.deepEqual([one(...approved, checks(2), check("c2", true)).state, one(...approved, checks(2), check("c2", true)).slice], ["building", 2])
+    const red = one(...approved, checks(2), check("c2", false))
+    assert.deepEqual([red.state, red.slice, red.approval], ["fixing", 1, null])
+    // A fix that changes nothing cannot bring the old approval back.
+    const later = one(...approved, checks(2), check("c2", false), plan("fix", "f1", { head: HEAD(2) }), ended("f1", { outcome: "completed", head: HEAD(2), unchanged: true }), checks(3), check("c3", true))
+    assert.deepEqual([later.state, later.slice], ["reviewing", 1])
+  })
+
+  it("run again after a refusal or a pause, and leave approved work alone", () => {
+    const refused = one(...passed, review, amended, verdict("r1", "changes-requested"), plan("fix", "f1", { head: HEAD(2) }), ended("f1", { outcome: "completed", head: HEAD(2), unchanged: true }))
+    assert.equal(refused.state, "checking")
+    const park = { type: "feature-parked", feature: "one", reason: "crashed", question: "Again?", tried: "Three times", suggestedDefault: "Yes" }
+    assert.equal(one(...passed, park, amended, { type: "owner-decision", feature: "one", decision: "continue" }).state, "checking")
+    assert.equal(one(slice(1, 2), amended).state, "building")
   })
 })
 

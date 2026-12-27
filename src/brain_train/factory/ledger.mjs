@@ -22,6 +22,7 @@ const DECISIONS = ["approved", "changes-requested"]
 const TIERS = ["other-lab", "same-lab"]
 const SAME_LAB_GRANT = "allow.same_lab_review"
 const DECIDED = ["accepted", "rejected"]
+const MAX_UNCHANGED = 2
 const COMMIT = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/
 
 /** FR-033: true when one more job of `kind` may run on this computer. */
@@ -33,21 +34,50 @@ export function hasPlace(state, kind) {
 const need = (condition, message) => { if (!condition) throw new Error(message) }
 const sameName = (left, right) => String(left).trim().toLowerCase() === String(right).trim().toLowerCase()
 
+const planned = (charter, features) => features.map((feature) => ({
+  id: feature.id, repo: feature.repo, files: feature.files, slices: feature.slices.length,
+  builder: charter.repos[feature.repo].builder, dependsOn: feature.depends_on, hasHidden: Boolean(feature.hidden),
+}))
+
 /** The first event of a run, taken from its confirmed charter. */
 export function runStarted(charter, { digest, startedAt }) {
   return {
     type: "run-started", digest, startedAt: new Date(startedAt).toISOString(),
-    permissions: grantedPermissions(charter), limits: charter.limits,
-    features: charter.features.map((feature) => ({
-      id: feature.id, repo: feature.repo, files: feature.files, slices: feature.slices.length,
-      builder: charter.repos[feature.repo].builder, dependsOn: feature.depends_on, hasHidden: Boolean(feature.hidden),
-    })),
+    permissions: grantedPermissions(charter), limits: charter.limits, features: planned(charter, charter.features),
   }
+}
+
+/** FR-060: the owner confirmed another charter. `added` holds its new features, and `rechecked` the projects whose checks changed. */
+export const charterAmended = (charter, { digest, from, added, rechecked }) => ({
+  type: "charter-amended", digest, from, rechecked, permissions: grantedPermissions(charter), limits: charter.limits, features: planned(charter, added),
+})
+
+/** FR-061: why another fix would not help, or "". Findings alone are never a reason. */
+export function stuck(feature, limits) {
+  if (feature.unchanged >= MAX_UNCHANGED) return `The builder found nothing to change ${feature.unchanged} times.`
+  return feature.failedChecks > limits.fix_rounds ? `The checks failed ${feature.failedChecks} times in a row.` : ""
 }
 
 /** Start a new stage. `base` is the commit that this stage must improve on. */
 function advance(feature, state) {
   Object.assign(feature, { state, base: feature.head, retries: 0, interrupted: 0, recheck: false, lastFailure: null })
+}
+
+/** FR-060: a pass of the old checks proves nothing under new ones. A slice that is approved already stays approved. */
+function forgetChecks(state, feature) {
+  if (feature.check?.passed) feature.check = null
+  if (feature.job && state.jobs[feature.job].kind === "check") state.jobs[feature.job].oldChecks = true
+  if (feature.state === "reviewing" && !feature.job) advance(feature, "checking")
+  if (feature.parked?.from === "reviewing") feature.parked.from = "checking"
+}
+
+/** The slice is approved, and its checks passed. */
+function finishSlice(state, feature) {
+  Object.assign(feature, { repair: "", otherLab: false, fixRounds: 0, unchanged: 0, approval: null })
+  feature.approvedInBatch += 1
+  const last = feature.slice >= feature.slices
+  if (last || feature.approvedInBatch >= state.limits.slices_per_feature) advance(feature, "finishing")
+  else { feature.slice += 1; advance(feature, "building") }
 }
 
 /** The running job of `kind`, which the event must end for the current commit. */
@@ -76,7 +106,7 @@ function planDebt(state, event, feature) {
 }
 
 const newFeature = (feature) => ({
-  ...feature, state: "queued", slice: 1, approvedInBatch: 0, fixRounds: 0, retries: 0, head: null, base: null, job: null, recheck: false, lastFailure: null, hidden: null, hiddenFails: 0, repair: "", otherLab: false, interrupted: 0, parked: null, answer: "", asked: 0,
+  ...feature, state: "queued", slice: 1, approvedInBatch: 0, fixRounds: 0, retries: 0, head: null, base: null, job: null, recheck: false, unchanged: 0, failedChecks: 0, lastFailure: null, hidden: null, hiddenFails: 0, repair: "", otherLab: false, interrupted: 0, parked: null, answer: "", asked: 0, approval: null,
 })
 
 const APPLY = {
@@ -84,6 +114,16 @@ const APPLY = {
     need(state.status === "new", "The run already started.")
     const { digest, startedAt, permissions, limits } = event
     Object.assign(state, { status: "running", digest, startedAt, permissions, limits })
+    for (const feature of event.features) state.features[feature.id] = newFeature(feature)
+  },
+  // Work that is done or waits keeps its state. Only what may happen next changes.
+  "charter-amended"(state, event) {
+    need(["running", "paused"].includes(state.status), `The run is ${state.status}.`)
+    need(event.from === state.digest, "Another charter was confirmed in the meantime.")
+    for (const { id } of event.features) need(!Object.hasOwn(state.features, id), `Feature ${id} already exists.`)
+    const { digest, permissions, limits } = event
+    Object.assign(state, { digest, permissions, limits })
+    for (const feature of Object.values(state.features)) if (event.rechecked.includes(feature.repo)) forgetChecks(state, feature)
     for (const feature of event.features) state.features[feature.id] = newFeature(feature)
   },
   "run-paused"(state, event) {
@@ -112,9 +152,8 @@ const APPLY = {
     for (const id of feature.dependsOn) need(state.features[id].state === "accepted", `${feature.id} waits for the owner to accept ${id}.`)
     const [limit, label] = BUSY[event.kind]
     need(hasPlace(state, event.kind), `The charter allows ${state.limits[limit]} ${label}${state.limits[limit] === 1 ? "" : "s"} at once.`)
-    if (event.kind === "fix") {
-      need(feature.fixRounds < state.limits.fix_rounds, `${feature.id} has no fix rounds left.`)
-    }
+    // FR-061: a reviewer's findings never run out of rounds. Checks that fail again and again do.
+    if (event.kind === "fix") need(!stuck(feature, state.limits), `${feature.id} cannot get another fix. ${stuck(feature, state.limits)}`)
     const { reviewer, tier, unavailable } = event
     if (event.kind === "review") {
       need(TIERS.includes(tier), "A review must name the reviewer's lab tier.")
@@ -162,14 +201,21 @@ const APPLY = {
         need(COMMIT.test(event.head), "The last commit is not valid.")
         feature.head = event.head
       }
+      // The checks changed during this review. The next one needs a pass of the new ones.
+      if (feature.state === "reviewing" && !feature.check?.passed) advance(feature, "checking")
     } else {
       need(event.outcome === "completed", `Unknown outcome "${event.outcome}".`)
       need(["build", "fix"].includes(job.kind), "Use check-recorded or verdict-recorded for this job.")
       need(COMMIT.test(event.head ?? ""), "A finished build needs its commit.")
-      need(event.head !== feature.base, "A finished build needs a new commit.")
+      const same = event.unchanged === true
+      need(!same || (job.kind === "fix" && event.head === feature.head), "Only a fix can end without a change.")
+      need(same || event.head !== feature.base, "A finished build needs a new commit.")
       if (job.kind === "fix") feature.fixRounds += 1
+      feature.unchanged = same ? feature.unchanged + 1 : 0
       feature.head = event.head
-      advance(feature, "checking")
+      // Nothing changed, so ask whoever wanted the change once more: the checks or the reviewer.
+      const asked = feature.verdict?.head === feature.head || feature.repair
+      advance(feature, same && asked && feature.check?.passed && feature.check.head === feature.head ? "reviewing" : "checking")
     }
     Object.assign(job, { endedAt: event.at, outcome: event.outcome, failure: event.failure ?? null, evidence: event.evidence ?? null })
     feature.job = null
@@ -177,7 +223,11 @@ const APPLY = {
   "check-recorded"(state, event) {
     need(typeof event.passed === "boolean", "A check result must say whether it passed.")
     const feature = finishJob(state, event, "check")
+    if (state.jobs[event.job].oldChecks) { advance(feature, "checking"); return }
     feature.check = { head: event.head, passed: event.passed, evidence: event.evidence ?? null }
+    feature.failedChecks = event.passed ? 0 : feature.failedChecks + 1
+    if (event.passed && feature.approval === event.head) { finishSlice(state, feature); return }
+    feature.approval = null
     advance(feature, event.passed ? "reviewing" : "fixing")
   },
   "hidden-recorded"(state, event) {
@@ -208,12 +258,9 @@ const APPLY = {
     if (decision === "changes-requested") { advance(feature, "fixing"); return }
     // FR-018. The approval and its debt are one event, so neither can be lost.
     if (sameLab) state.debt.push({ feature: feature.id, slice: feature.slice, head, reviewer, openedAt: event.at, job: null, tries: 0, paidBy: null })
-    Object.assign(feature, { repair: "", otherLab: false })
-    feature.approvedInBatch += 1
-    feature.fixRounds = 0
-    const last = feature.slice >= feature.slices
-    if (last || feature.approvedInBatch >= state.limits.slices_per_feature) advance(feature, "finishing")
-    else { feature.slice += 1; advance(feature, "building") }
+    // The checks changed during this review, so the approval counts when the new ones pass.
+    if (!feature.check?.passed) { feature.approval = head; advance(feature, "checking"); return }
+    finishSlice(state, feature)
   },
   "debt-paid"(state, event) {
     const job = state.jobs[event.job]
@@ -235,6 +282,12 @@ const APPLY = {
     for (const entry of found) entry.handled = true
     feature.repair = found.map((entry) => entry.finding).join("\n\n")
     advance(feature, "fixing")
+  },
+
+  // FR-061: the builder's own lab asked for changes twice, so only another lab may decide.
+  "other-lab-needed"(state, event, feature) {
+    need(feature.state === "reviewing" && !feature.job, `${feature.id} is ${feature.state}, so no review is due.`)
+    Object.assign(feature, { otherLab: true, lastFailure: null })
   },
 
   "feature-ready"(state, event, feature) {
@@ -273,7 +326,7 @@ const APPLY = {
       feature.recheck = feature.state === "fixing" && !feature.repair && feature.check?.head === feature.head && !feature.check.passed
       feature.parked = null
     }
-    Object.assign(feature, { approvedInBatch: 0, fixRounds: 0 })
+    Object.assign(feature, { approvedInBatch: 0, fixRounds: 0, unchanged: 0, failedChecks: 0 })
   },
 
   // FR-043: direction for work that goes on. The next builder reads it.

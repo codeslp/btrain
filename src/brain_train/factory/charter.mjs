@@ -310,7 +310,8 @@ export function describeCharter(charter) {
   const lines = [
     `Ends: ${charter.expires}`,
     `Same-lab review when every other lab is out: ${yes(charter.allow.same_lab_review)}`,
-    `Limits: ${charter.limits.workers} workers, ${charter.limits.slices_per_feature} slices before a pause, ${charter.limits.fix_rounds} fix rounds`,
+    `Limits: ${charter.limits.workers} workers, ${charter.limits.slices_per_feature} slices before a pause`,
+    `Fixes: until no finding of medium severity or above is open. After ${charter.limits.fix_rounds} rounds on one slice, other work goes first. The same number of failed checks in a row, plus one, stops the feature`,
     `Serious problems that the run finds: ${charter.limits.found_fixes ? `it may fix up to ${charter.limits.found_fixes} in each project, after the planned work there` : "it only reports them"}`,
     "Never: merge, push to a base branch, deploy, spend money, change permissions or credentials, skip checks, message anyone else",
     `Updates and your replies in Slack: ${charter.slack ? [`channel ${charter.slack.channel}`, ...Object.entries(charter.slack.channels).map(([name, id]) => `${name} in ${id}`)].join(", ") : "off"}`,
@@ -351,10 +352,67 @@ export async function confirmCharter(runDir, text, { startedAt }) {
   return { charter, digest: digestOf(text) }
 }
 
+const amendedFile = (runDir, digest) => path.join(runDir, `charter-${digest}.toml`)
+const same = (left, right) => JSON.stringify(left) === JSON.stringify(right)
+
+/**
+ * FR-060: what an amendment changes, for the owner to read, and its new
+ * features. It may not touch what the run already works on: the projects, their
+ * branches, setup and agents, and the text of each feature.
+ */
+export function compareCharters(before, after) {
+  const problems = []
+  const changes = []
+  const rechecked = []
+  const names = Object.keys(before.repos)
+  if (!same(names, Object.keys(after.repos))) problems.push("an amendment cannot add or remove a project")
+  else for (const name of names) {
+    const [old, now] = [before.repos[name], after.repos[name]]
+    // The copies of the project were made from these.
+    for (const key of ["path", "base", "builder", "reviewers", "setup", "push", "draft_pr"]) if (!same(old[key], now[key])) problems.push(`repos.${name}.${key} cannot change during a run`)
+    if (!same(old.checks, now.checks)) {
+      rechecked.push(name)
+      changes.push(`${name} checks: ${JSON.stringify(now.checks)}`)
+    }
+    const [added, removed] = [now.commands.filter((entry) => !old.commands.includes(entry)), old.commands.filter((entry) => !now.commands.includes(entry))]
+    if (added.length) changes.push(`${name} builder may also run: ${added.join("; ")}`)
+    if (removed.length) changes.push(`${name} builder may no longer run: ${removed.join("; ")}`)
+  }
+  const old = new Map(before.features.map((feature) => [feature.id, feature]))
+  for (const feature of after.features) if (old.has(feature.id) && !same(old.get(feature.id), feature)) problems.push(`feature ${feature.id} cannot change during a run`)
+  for (const id of old.keys()) if (!after.features.some((feature) => feature.id === id)) problems.push(`feature ${id} cannot be removed. Reject it when it waits for you`)
+  for (const [key, value] of Object.entries(after.limits)) if (value !== before.limits[key]) changes.push(`${key}: ${before.limits[key]} to ${value}`)
+  if (before.expires !== after.expires) changes.push(`ends: ${after.expires}`)
+  if (!same(before.allow, after.allow)) changes.push(`same-lab review: ${after.allow.same_lab_review ? "yes" : "no"}`)
+  if (!same(before.slack, after.slack)) changes.push(`Slack: ${after.slack ? JSON.stringify(after.slack) : "off"}`)
+  if (before.confirmed_by !== after.confirmed_by) problems.push("confirmed_by cannot change during a run")
+  const added = after.features.filter((feature) => !old.has(feature.id))
+  if (problems.length) throw new CharterError(problems)
+  return { changes, added, rechecked }
+}
+
+/**
+ * Save an amendment that the owner confirmed. Only the owner's `amend` command
+ * may call this (FR-007), one at a time. The file appears complete or not at
+ * all, and a copy that an earlier attempt cut off is replaced.
+ */
+export async function saveAmendment(runDir, text) {
+  const digest = digestOf(text)
+  const file = amendedFile(runDir, digest)
+  await fs.rm(`${file}.new`, { force: true })
+  await fs.writeFile(`${file}.new`, text, { flag: "wx", mode: 0o400, flush: true })
+  await fs.rename(`${file}.new`, file)
+  return digest
+}
+
 /** Load the confirmed copy. `digest` must come from the ledger, not from this folder. */
 export async function readConfirmedCharter(runDir, { digest, startedAt, now }) {
   if (!/^[0-9a-f]{64}$/.test(digest ?? "")) throw new Error("The charter digest is missing.")
-  const text = await fs.readFile(path.join(runDir, "charter.toml"), "utf8")
+  // FR-060: each amendment has a file of its own, so the first text is kept.
+  const text = await fs.readFile(amendedFile(runDir, digest), "utf8").catch((error) => {
+    if (error.code !== "ENOENT") throw error
+    return fs.readFile(path.join(runDir, "charter.toml"), "utf8")
+  })
   if (digestOf(text) !== digest) throw new Error("The confirmed charter was changed. Start nothing.")
   const charter = readCharter(text, { startedAt })
   return { charter, expired: now >= Date.parse(charter.expires) }

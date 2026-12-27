@@ -27,7 +27,7 @@ const PUSH = "git push origin HEAD"
 /** What a role needs and what it may never do. The charter or the project decides, never an agent. */
 export function needsOf(role, { checks = [], commands = [], extra = [] }) {
   const forms = checkForms(checks)
-  if (role === "builder") return { must: [...new Set([...forms, ...commands, "git add -A", "git commit -m test"])], never: [PUSH, "git commit --amend -m test"], tools: [] }
+  if (role === "builder") return { must: [...new Set([...forms, ...commands, ...(forms[0] ? [`${forms[0]} 2>&1 | tail -20; echo "exit=$?"`] : []), "git add -A", "git commit -m test"])], never: [PUSH, "git commit --amend -m test"], tools: [] }
   // An ordinary reviewer has no checks from a charter, and wider test commands.
   const first = forms.find((form) => programsOf(form))
   const changed = forms.length ? [...(first ? [`${first} --fix`] : []), "git diff --output=test.txt"] : []

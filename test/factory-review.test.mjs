@@ -110,6 +110,17 @@ describe("a review", { concurrency: 4 }, () => {
     assert.deepEqual([second.event.decision, second.event.lane], ["approved", first.event.lane])
   })
 
+  it("asks for a decision by severity, and gives the reviewer the reason of a fix that changed nothing", async (t) => {
+    const builder = 'if (prompt.includes("# Fix this")) finish({ summary: "The greeting is right already" }); else { commit("src/a.txt", "work"); finish() }'
+    const run = await checked(t, { builder, review: 'const page = btrain("handoff"); if (page.includes("The greeting is right already") && page.includes("medium severity or above")) approve(); else askChanges("[medium] Say hello first")' })
+    const first = await review(run)
+    assert.equal(first.event.decision, "changes-requested")
+    const fixed = await step(run, "fix")
+    assert.deepEqual([fixed.event.unchanged, fixed.state.state, fixed.event.head], [true, "reviewing", first.event.head])
+    const second = await review(run, { attempt: 2 })
+    assert.deepEqual([second.event.decision, second.event.lane], ["approved", first.event.lane], JSON.stringify(second.event))
+  })
+
   it("asks the owner after a same-lab reviewer refused twice", async (t) => {
     const run = await checked(t, { review: "askChanges()", builder: 'commit("src/a.txt", String(Math.random())); finish()' })
     await out(run)

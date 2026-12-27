@@ -16,7 +16,7 @@ import { checkProvider } from "./probe.mjs"
 import { defaultFactoryRoot } from "./providers.mjs"
 import { charterDigest, readinessPath, renderReadiness, runReadiness, saveReadiness, startProblem } from "./readiness.mjs"
 import { readStatus, renderReport } from "./report.mjs"
-import { createRun, currentRun, decideFeature, pauseRun, recoverRun, resumeRun, scheduleRun, stopRun } from "./run.mjs"
+import { amendRun, createRun, currentRun, decideFeature, pauseRun, readAmendment, recoverRun, resumeRun, scheduleRun, stopRun } from "./run.mjs"
 import { runSlackLink } from "./slack.mjs"
 import { runTick, runnerFor } from "./tick.mjs"
 import { runJob } from "./worker.mjs"
@@ -37,6 +37,8 @@ export const HELP = `btrain factory: unattended work under a charter that you co
                              Start or stop an update every 5 minutes.
   check --charter <file>     Test everything the run needs. Changes nothing in your projects.
   start --charter <file>     Show the charter, ask you to confirm it, and start.
+  amend --charter <file>     Show what changes in the current run, ask you to confirm it,
+                             and go on with it and with this version of btrain.
   status [--json]            Show what is ready, what waits for you and what runs.
   pause, resume              Stop or allow new work. Running work continues.
   stop                       End the run and its programs. Work is kept.
@@ -110,19 +112,43 @@ async function checkHere(root, options, env) {
   }
 }
 
-async function start(root, options, env) {
-  ownerOnly("start a run", env)
+/** The charter's text, and the fixed copy of btrain that its readiness check used. */
+async function readyCharter(root, options) {
   const { file, body } = await readCharterFile(options)
   const charter = readCharter(body, { startedAt: Date.now() })
   const cli = await pinRuntime(root)
   const last = await fs.readFile(readinessPath(root), "utf8").then(JSON.parse).catch(() => null)
   const problem = startProblem(last, { digest: charterDigest(body), commit: commitOf(cli), now: Date.now() })
   if (problem) throw new Error(`${problem} Run: btrain factory check --charter ${file}`)
+  return { file, body, charter, cli, last }
+}
+
+/** Ask for the run's name, which nobody types by accident. */
+async function confirmed(question, run) {
+  const prompt = readline.createInterface({ input: process.stdin, output: process.stdout })
+  const answer = await prompt.question(`${question}, type its name (${run}): `).finally(() => prompt.close())
+  return answer.trim() === run
+}
+
+async function amend(root, options, env) {
+  ownerOnly("amend a run", env)
+  const { file, body, cli, last } = await readyCharter(root, options)
+  const { runDir, state, changes, added } = await readAmendment(root, body)
+  const run = path.basename(runDir)
+  const lines = [...changes, ...added.map(({ id, repo, goal, files }) => `new feature ${id} in ${repo}: ${goal} Files: ${files.join(", ")}`), `btrain ${commitOf(cli).slice(0, 10)} runs the factory from now on`]
+  console.log(`Changes in ${run}:\n${lines.map((line) => `- ${line}`).join("\n")}\n\n${renderReadiness(last)}\n`)
+  if (!await confirmed("To change this run", run)) { console.log("Nothing was changed."); return 1 }
+  await amendRun(root, { text: body, shown: { run, digest: state.digest }, schedule: () => scheduleRun(root, { cli, env }), folder: path.dirname(file) })
+  console.log(`${run} goes on with the new charter. Work that runs now finishes first.`)
+  return 0
+}
+
+async function start(root, options, env) {
+  ownerOnly("start a run", env)
+  const { file, body, charter, cli, last } = await readyCharter(root, options)
   const run = `run-${new Date().toISOString().slice(0, 10)}-${randomUUID().slice(0, 4)}`
   console.log(`${describeCharter(charter)}\n\n${renderReadiness(last)}\n`)
-  const prompt = readline.createInterface({ input: process.stdin, output: process.stdout })
-  const answer = await prompt.question(`To start this run, type its name (${run}): `).finally(() => prompt.close())
-  if (answer.trim() !== run) { console.log("Nothing was started."); return 1 }
+  if (!await confirmed("To start this run", run)) { console.log("Nothing was started."); return 1 }
   await createRun(root, { run, text: body, folder: path.dirname(file) })
   await scheduleRun(root, { cli, env })
   console.log(`Started ${run}. The page is ${path.join(root, "report.md")}.`)
@@ -150,6 +176,7 @@ export async function runFactoryCommand(command, options, { env = process.env } 
       return result.ready ? 0 : 1
     }
     case "start": return start(root, options, env)
+    case "amend": return amend(root, options, env)
     case "status": {
       const runDir = await currentRun(root)
       const status = await readStatus(root, runDir, { now: Date.now() })

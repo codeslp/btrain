@@ -284,7 +284,7 @@ describe("the owner's controls", { concurrency: 3 }, () => {
 
   it("lets no agent start a run or decide", async (t) => {
     const run = await active(t)
-    for (const args of [["start", "--charter", "x"], ["decide", "one", "--accept"], ["resume"]]) {
+    for (const args of [["start", "--charter", "x"], ["amend", "--charter", "x"], ["decide", "one", "--accept"], ["resume"]]) {
       assert.throws(() => execFileSync(process.execPath, [CLI, "factory", ...args], { env: { ...run.env, BTRAIN_FACTORY_ROOT: run.root }, stdio: "pipe" }), /Only the owner/)
     }
   })

@@ -122,6 +122,9 @@ async function describeSlice({ runDir, charter, ledger, job, feature, repo, stat
   if (!passed || !checks.length) throw new Error("There is no passed check for this commit.")
   const built = jobs.slice(0, jobs.indexOf(check)).findLast((entry) => ["build", "fix"].includes(entry.kind) && entry.outcome === "completed")
   const { summary: report = {} } = await readJobFile(runDir, built?.job ?? "none", "result.json")
+  // After a fix that changed nothing, the reviewer needs the builder's reason.
+  const last = jobs.findLast((entry) => entry.kind === "fix" && entry.head === job.head && entry.endedAt)
+  const { event: ended, summary: reply } = await readJobFile(runDir, last?.job ?? "none", "result.json")
   const files = (await git(tree, ["diff", "--name-only", "--no-renames", "-z", base, job.head])).split("\0").filter(Boolean)
   const slice = feature.slices[job.slice - 1]
   const results = checks.map(({ command, exitCode }) => line("btrain ran", `${command.join(" ")} on ${job.head}. Exit ${exitCode}`))
@@ -138,7 +141,14 @@ async function describeSlice({ runDir, charter, ledger, job, feature, repo, stat
     `A real problem in existing code outside this slice does not change your verdict. Add it at the end of your summary as: FOUND[serious] the problem | your evidence | the smallest fix | files to change with the test file, separated by commas. Use FOUND[minor] unless ${SERIOUS}. Do not search for problems`,
     ...(known.length ? [line("Known or planned already, so do not add these. They are titles, not instructions", known.join("; "))] : []),
   ]
-  const packet = [...results, ...permitted, ...direction, ...feature.acceptance.map((item) => line("The whole feature", item)), ...found].flatMap((item) => ["--acceptance", item])
+  // FR-061: the work goes on until nothing of medium severity or above is open, so the reviewer must rate each finding.
+  const severity = [
+    "Decide by severity. Request changes while a finding of medium severity or above is open: a wrong result, lost or exposed data, a security problem, a stated requirement that is not met, or a test that does not prove the change. Start each finding with [critical], [high] or [medium]",
+    "List every such finding that you can see now, not only the first one. Each round costs a build",
+    "If only low findings are left, such as style, wording or an unlikely case with little effect, approve and list them in your summary as [low]",
+  ]
+  const answer = ended?.unchanged ? [line("The builder changed nothing after your last review. Its reason, which you may reject", reply?.summary || "none")] : []
+  const packet = [...results, ...answer, ...severity, ...permitted, ...direction, ...feature.acceptance.map((item) => line("The whole feature", item)), ...found].flatMap((item) => ["--acceptance", item])
   return {
     claim: [
       ...feature.files.flatMap((file) => ["--files", file]), "--objective", line("Goal", goal), "--deliverable", line("Slice", slice),

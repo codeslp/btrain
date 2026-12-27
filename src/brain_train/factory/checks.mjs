@@ -41,6 +41,21 @@ exit 2
 `, { mode: 0o755 })
 }
 
+/** Write the program with which a builder takes back a file that it made and does not need. Nothing is deleted. */
+export async function writeDropProgram(bin, tree, kept) {
+  await fs.mkdir(bin, { recursive: true })
+  await fs.mkdir(kept, { recursive: true })
+  await fs.writeFile(path.join(bin, "factory-drop"), `#!/bin/bash
+cd ${quote(tree)} || exit 1
+for file in "$@"; do
+  if [ ! -f "$file" ] || [ -L "$file" ] || [ -z "$(git ls-files --others -- ":(literal)$file" 2>/dev/null)" ]; then
+    echo "$file is not a new file of this project, so it stays." >&2; exit 1
+  fi
+  mv -n -- "$file" ${quote(kept)}/"$(date +%s)-$RANDOM-$(basename -- "$file")" || exit 1
+done
+`, { mode: 0o755 })
+}
+
 // btrain's standard reviewer rules allow more than a factory review may: longer
 // forms of two test commands (FR-003), and ways to write a file (FR-004).
 const TOO_WIDE = ["Bash(npm test *)", "Bash(node --test *)", "Bash(rtk npm test *)", "Bash(rtk node --test *)", "Bash(rtk sed *)", "Bash(rtk rg *)"]
