@@ -119,7 +119,11 @@ if (process.env.REVIEWER_SPAWN_MARK) {
   fs.appendFileSync(process.env.REVIEWER_SPAWN_MARK, "spawned\\n")
 }
 if (process.env.REVIEWER_ENV_PATH) {
-  fs.writeFileSync(process.env.REVIEWER_ENV_PATH, JSON.stringify(process.env), "utf8")
+  // Readers treat file existence as the worker-ready signal.
+  const target = process.env.REVIEWER_ENV_PATH
+  const staged = target + "." + process.pid
+  fs.writeFileSync(staged, JSON.stringify(process.env), { mode: 0o600 })
+  fs.renameSync(staged, target)
 }
 if (process.env.REVIEWER_WAIT_FOR) {
   const wait = new Int32Array(new SharedArrayBuffer(4))
