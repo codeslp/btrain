@@ -147,7 +147,12 @@ async function writeJsonAtomic(filePath, value) {
 // one state machine: missing, damaged (unreadable as a JSON object) or ok.
 // Anything else — a permission error, a directory in its place — still throws.
 // A damaged file is reported, never rewritten and never removed.
-async function readSummaryFile(filePath) {
+//
+// A summary also names its own run. A record that names another run no longer
+// describes the folder the caller opened, so handing it back would answer with
+// a different run and finalizing it would overwrite one. Callers that know
+// which folder they opened pass expectedRunId and get the damaged verdict.
+async function readSummaryFile(filePath, { expectedRunId = "" } = {}) {
   let raw
   try {
     raw = await fs.readFile(filePath, "utf8")
@@ -159,20 +164,36 @@ async function readSummaryFile(filePath) {
   try {
     parsed = JSON.parse(raw)
   } catch {
-    return { status: "damaged", value: null, reason: "the file is not valid JSON" }
+    return {
+      status: "damaged",
+      value: null,
+      reason: "A trace bundle summary must be a JSON object, and this file is not valid JSON.",
+    }
   }
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-    return { status: "damaged", value: null, reason: "the file does not hold a JSON object" }
+    return {
+      status: "damaged",
+      value: null,
+      reason: "A trace bundle summary must be a JSON object, and this file holds something else.",
+    }
+  }
+  if (expectedRunId && parsed.runId !== expectedRunId) {
+    return {
+      status: "damaged",
+      value: null,
+      reason: `A trace bundle summary must name the run id of its own folder ("${expectedRunId}"), and this one names a different run.`,
+    }
   }
   return { status: "ok", value: parsed, reason: "" }
 }
 
-// Reasons and fixes name the path only. Quoting a damaged file would spill
-// whatever ended up inside it into logs and terminals.
+// Reasons and fixes name the path and the folder's own run id only. Quoting a
+// damaged file — including the run id it claims — would spill whatever ended
+// up inside it into logs and terminals.
 function damagedSummaryError(summaryPath, reason) {
   return new BtrainError({
     message: `Damaged trace bundle summary at ${summaryPath}.`,
-    reason: `A trace bundle summary must be a JSON object and ${reason}.`,
+    reason,
     fix: `Move it aside with \`mv "${summaryPath}" "${summaryPath}.damaged"\` and rerun the scenario, or restore the file from a backup. btrain never rewrites a damaged summary.`,
   })
 }
@@ -429,7 +450,14 @@ export async function finalizeTraceBundle(bundleDir, {
   }
 
   const summaryPath = path.join(bundleDir, "summary.json")
-  const state = await readSummaryFile(summaryPath)
+  // The folder name is the only run id a caller can hand to `trace show`. A
+  // summary that names another run is therefore not this bundle's record, and
+  // closing it would write this run's result — and a matching index line — onto
+  // the other run's id.
+  const folderRunId = path.basename(bundleDir)
+  const state = await readSummaryFile(summaryPath, {
+    expectedRunId: isValidTraceRunId(folderRunId) ? folderRunId : "",
+  })
   if (state.status === "damaged") throw damagedSummaryError(summaryPath, state.reason)
   if (state.status === "missing") {
     throw new BtrainError({
@@ -552,11 +580,11 @@ export async function listTraceBundles({ repoRoot, limit } = {}) {
     // Folders this module never wrote are not runs; the index keeps its own.
     if (!isValidTraceRunId(runId)) continue
     const summaryPath = path.join(runsDir, runId, "summary.json")
-    const state = await readSummaryFile(summaryPath)
-    if (state.status === "missing") continue
     // A record that names a different run id no longer describes this folder,
     // so the folder — the only id a reader can open — stands on its own.
-    if (state.status === "damaged" || state.value.runId !== runId) {
+    const state = await readSummaryFile(summaryPath, { expectedRunId: runId })
+    if (state.status === "missing") continue
+    if (state.status === "damaged") {
       byRunId.set(runId, buildDamagedIndexLine(runId))
       continue
     }
@@ -595,7 +623,9 @@ export async function readTraceBundleSummary({ repoRoot, runId } = {}) {
   }
   const bundleDir = getTraceBundleDir(repoRoot, runId)
   const summaryPath = path.join(bundleDir, "summary.json")
-  const state = await readSummaryFile(summaryPath)
+  // The caller asked for one run id; a record that names another describes a
+  // bundle this reader was not asked about, so it is reported, never returned.
+  const state = await readSummaryFile(summaryPath, { expectedRunId: runId })
   if (state.status === "damaged") throw damagedSummaryError(summaryPath, state.reason)
   if (state.status === "missing") {
     throw new BtrainError({

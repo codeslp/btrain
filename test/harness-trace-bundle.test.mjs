@@ -743,6 +743,92 @@ describe("damaged summary.json on read and finalize", () => {
   })
 })
 
+describe("summary.json that names another run on read and finalize", () => {
+  let repoRoot = ""
+  const folderRunId = "run_20260419T190000Z_mix002"
+  const foreignRunId = "run_20260101T000000Z_other2"
+  let summaryPath = ""
+  let indexPath = ""
+  let damagedBody = ""
+
+  before(async () => {
+    repoRoot = await makeTmpRepo()
+    const bundleDir = getTraceBundleDir(repoRoot, folderRunId)
+    await fs.mkdir(path.join(bundleDir, "events"), { recursive: true })
+    summaryPath = path.join(bundleDir, "summary.json")
+    indexPath = path.join(repoRoot, ".btrain", "harness", "index.jsonl")
+    damagedBody = `${JSON.stringify({
+      version: TRACE_BUNDLE_VERSION,
+      runId: foreignRunId,
+      scenarioId: "belongs-to-another-run",
+      profileId: "default",
+      kind: "harness-run",
+      startedAt: "2026-01-01T00:00:00Z",
+      endedAt: "2026-01-01T00:10:00Z",
+      outcome: "pass",
+      failureCategory: "",
+      summary: "secret-other-run-contents",
+      metrics: {},
+      artifactRefs: [],
+      context: {},
+    }, null, 2)}\n`
+    await fs.writeFile(summaryPath, damagedBody, "utf8")
+  })
+  after(async () => {
+    await rmDir(repoRoot)
+  })
+
+  function assertMismatchError(err) {
+    assert.equal(err.name, "BtrainError", "callers get this module's error, not the other run's data")
+    assert.ok(err.message.includes(summaryPath), "the error names the damaged path")
+    assert.ok(/Fix:/.test(err.message), "the error offers a way to correct it")
+    assert.ok(!err.message.includes(foreignRunId), "the error never quotes the recorded run id")
+    assert.ok(
+      !err.message.includes("secret-other-run-contents"),
+      "the error never quotes the file contents",
+    )
+    return true
+  }
+
+  it("readTraceBundleSummary refuses to hand back the other run's data", async () => {
+    await assert.rejects(
+      () => readTraceBundleSummary({ repoRoot, runId: folderRunId }),
+      assertMismatchError,
+    )
+    assert.equal(await fs.readFile(summaryPath, "utf8"), damagedBody, "the damaged file is untouched")
+  })
+
+  it("finalizeTraceBundle refuses to overwrite the mismatched summary", async () => {
+    await assert.rejects(
+      () => finalizeTraceBundle(getTraceBundleDir(repoRoot, folderRunId), {
+        repoRoot,
+        outcome: "fail",
+        summary: "overwrite attempt",
+        failureCategory: "timeout",
+      }),
+      assertMismatchError,
+    )
+    assert.equal(await fs.readFile(summaryPath, "utf8"), damagedBody, "the damaged file is untouched")
+    await assert.rejects(
+      () => fs.readFile(indexPath, "utf8"),
+      (err) => err.code === "ENOENT",
+      "no index line is written for a run that was never finalized",
+    )
+  })
+
+  it("still lists the folder as one damaged entry after both refusals", async () => {
+    const result = await listTraceBundles({ repoRoot })
+    assert.equal(result.total, 1)
+    assert.equal(result.runs[0].runId, folderRunId)
+    assert.equal(result.runs[0].outcome, "error")
+    assert.equal(result.runs[0].failureCategory, "artifact-missing")
+    assert.ok(
+      !JSON.stringify(result).includes("secret-other-run-contents"),
+      "the list never carries the contents of the damaged file",
+    )
+  })
+})
+
 // The list entry for a damaged bundle has to survive the readers that consume
 // it, so these drive the real `btrain harness trace` commands end to end.
 describe("btrain harness trace with a damaged bundle", () => {
