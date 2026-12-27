@@ -1,5 +1,5 @@
 const http = require('http');
-const { execFileSync } = require('child_process');
+const { execFile } = require('child_process');
 const fs = require('fs');
 const path = require('path');
 
@@ -36,10 +36,14 @@ function refuse(req, res, statusCode, error) {
   res.end(JSON.stringify({ ok: false, error }));
 }
 
+// Every status in which an agent owes the lane an action, and who that agent
+// is. `fix-confirmation` (spec 023 FR-10) is the owner's turn: a reviewer
+// applied a fix and the owner confirms or amends it.
 const HOT_SEAT_RESOLVERS = {
   'in-progress': ({ writer }) => writer,
   'needs-review': ({ reviewer }) => reviewer,
   'changes-requested': ({ writer }) => writer,
+  'fix-confirmation': ({ writer }) => writer,
   'repair-needed': ({ repairOwner, writer }) => repairOwner || writer,
   'ready-for-pr': ({ writer }) => writer,
   'pr-review': ({ writer }) => writer,
@@ -51,6 +55,7 @@ const STATUS_CLASS_NAMES = {
   'in-progress': 'status-in-progress',
   'needs-review': 'status-needs-review',
   'changes-requested': 'status-changes-requested',
+  'fix-confirmation': 'status-fix-confirmation',
   'repair-needed': 'status-repair-needed',
   'ready-for-pr': 'status-ready-for-pr',
   'pr-review': 'status-pr-review',
@@ -58,16 +63,122 @@ const STATUS_CLASS_NAMES = {
   resolved: 'status-resolved'
 };
 
+// --- Reading one key out of a repo's project.toml -------------------------
+// This script cannot import the project's own TOML reader from src/, so it
+// carries a small one for the single key it needs: the `active` list of the
+// `[agents]` table. It covers what a hand-written list holds — several lines,
+// a trailing comma, single or double quotes, and `#` comments outside quotes.
+
+// Drop every `#` comment that is not inside a string. A newline closes an
+// unterminated string, so a stray quote cannot swallow the rest of the file.
+function stripTomlComments(text) {
+  let out = '';
+  let quote = '';
+  for (let i = 0; i < text.length; i += 1) {
+    const char = text[i];
+    if (quote) {
+      out += char;
+      if (char === '\\' && quote === '"' && i + 1 < text.length) {
+        out += text[i + 1];
+        i += 1;
+      } else if (char === quote || char === '\n') {
+        quote = '';
+      }
+      continue;
+    }
+    if (char === '"' || char === "'") {
+      quote = char;
+      out += char;
+      continue;
+    }
+    if (char === '#') {
+      while (i < text.length && text[i] !== '\n') {
+        i += 1;
+      }
+      out += '\n';
+      continue;
+    }
+    out += char;
+  }
+  return out;
+}
+
+// The lines that belong to one table, so an `active` key of another table —
+// `[tools]` before it, or the subtable `[agents.runners]` after it — is never
+// read as this table's own.
+function tomlTableLines(content, table) {
+  const lines = [];
+  let inside = false;
+  for (const line of stripTomlComments(content).split('\n')) {
+    const header = /^\s*\[([^[\]]+)\]\s*$/.exec(line);
+    if (header) {
+      inside = header[1].trim() === table;
+    } else if (inside) {
+      lines.push(line);
+    }
+  }
+  return lines.join('\n');
+}
+
+// The strings of an inline array that starts at the first character of `text`.
+function parseTomlStringList(text) {
+  const items = [];
+  let item = '';
+  let quote = '';
+  let depth = 0;
+  for (let i = 0; i < text.length; i += 1) {
+    const char = text[i];
+    if (quote) {
+      if (char === '\\' && quote === '"' && i + 1 < text.length) {
+        item += text[i + 1];
+        i += 1;
+      } else if (char === quote) {
+        quote = '';
+      } else {
+        item += char;
+      }
+      continue;
+    }
+    if (char === '"' || char === "'") {
+      quote = char;
+      continue;
+    }
+    if (char === '[') {
+      depth += 1;
+      if (depth > 1) {
+        item += char;
+      }
+      continue;
+    }
+    if (char === ']') {
+      depth -= 1;
+      if (depth === 0) {
+        items.push(item);
+        break;
+      }
+      item += char;
+      continue;
+    }
+    if (char === ',' && depth === 1) {
+      items.push(item);
+      item = '';
+      continue;
+    }
+    item += char;
+  }
+  return items.map((value) => value.trim()).filter(Boolean);
+}
+
 function getActiveAgents(repoRoot) {
   try {
     const tomlPath = path.join(repoRoot, '.btrain', 'project.toml');
     if (!fs.existsSync(tomlPath)) {
       return ['(Not found)'];
     }
-    const content = fs.readFileSync(tomlPath, 'utf8');
-    const match = content.match(/active\s*=\s*\[(.*?)\]/);
+    const agentsTable = tomlTableLines(fs.readFileSync(tomlPath, 'utf8'), 'agents');
+    const match = /^[ \t]*active[ \t]*=[ \t]*\[/m.exec(agentsTable);
     if (match) {
-      return match[1].split(',').map(s => s.replace(/['"]/g, '').trim());
+      return parseTomlStringList(agentsTable.slice(match.index + match[0].length - 1));
     }
   } catch(e) {
     console.error(e);
@@ -261,29 +372,40 @@ function getRepoLanes(repo) {
   return [];
 }
 
-function getRegisteredRepos() {
+// `btrain` can take seconds, and this server has one thread: a synchronous
+// call would hold every other request, the health route among them. So every
+// call is asynchronous and bounded in time.
+const BTRAIN_TIMEOUT_MS = 30_000;
+
+function runBtrain(args, maxBuffer) {
+  return new Promise((resolve, reject) => {
+    execFile('btrain', args, { encoding: 'utf8', maxBuffer, timeout: BTRAIN_TIMEOUT_MS }, (error, stdout) => {
+      if (error) {
+        reject(error);
+      } else {
+        resolve(stdout);
+      }
+    });
+  });
+}
+
+async function getRegisteredRepos() {
   try {
-    return JSON.parse(execFileSync('btrain', ['repos', '--json'], {
-      encoding: 'utf8',
-      maxBuffer: 20 * 1024 * 1024,
-    }));
+    return JSON.parse(await runBtrain(['repos', '--json'], 20 * 1024 * 1024));
   } catch (error) {
     console.error('Error fetching registered repos:', error);
     return [];
   }
 }
 
-function updateRegisteredRepo(action, repoPath) {
+async function updateRegisteredRepo(action, repoPath) {
   if (!['enable', 'disable', 'remove'].includes(action)) {
     throw new Error(`Unsupported repo action: ${action}`);
   }
   if (!repoPath || typeof repoPath !== 'string') {
     throw new Error('A repo path is required.');
   }
-  execFileSync('btrain', ['repos', action, repoPath], {
-    encoding: 'utf8',
-    maxBuffer: 1024 * 1024,
-  });
+  await runBtrain(['repos', action, repoPath], 1024 * 1024);
 }
 
 function readJsonBody(req) {
@@ -308,13 +430,21 @@ function readJsonBody(req) {
   });
 }
 
-function getBtrainStatus() {
+// One fixed sentence, with no path and nothing of the failure's own text, so
+// the page can tell the operator that the read failed instead of showing an
+// empty network.
+const STATUS_ERROR = 'btrain status could not be read. Check that the btrain command works, then try again.';
+
+function emptyStatus(extra) {
+  return { scope: 'global', repositories: [], lanes: [], activeAgents: [], unavailableRepos: [], repoControls: [], ...extra };
+}
+
+async function getBtrainStatus() {
   try {
-    const registeredRepos = getRegisteredRepos();
-    const raw = execFileSync('btrain', ['status', '--json'], {
-      encoding: 'utf8',
-      maxBuffer: 20 * 1024 * 1024,
-    });
+    const [registeredRepos, raw] = await Promise.all([
+      getRegisteredRepos(),
+      runBtrain(['status', '--json'], 20 * 1024 * 1024),
+    ]);
     const statuses = JSON.parse(raw);
     const repositories = [];
     const unavailableRepos = [];
@@ -351,16 +481,38 @@ function getBtrainStatus() {
     };
   } catch (error) {
     console.error('Error fetching btrain status:', error);
-    return { scope: 'global', repositories: [], lanes: [], activeAgents: [], unavailableRepos: [], repoControls: [] };
+    return emptyStatus({ error: STATUS_ERROR });
   }
+}
+
+// Status requests arrive every three seconds from every open page. While one
+// read is running, every other request joins it instead of starting a second
+// `btrain status`.
+let pendingStatus = null;
+
+function getSharedBtrainStatus() {
+  if (!pendingStatus) {
+    const running = getBtrainStatus().catch((error) => {
+      console.error('Error fetching btrain status:', error);
+      return emptyStatus({ error: STATUS_ERROR });
+    });
+    pendingStatus = running;
+    running.then(() => {
+      if (pendingStatus === running) {
+        pendingStatus = null;
+      }
+    });
+  }
+  return pendingStatus;
 }
 
 const server = http.createServer(async (req, res) => {
   if (!isAllowedHost(req.headers.host)) {
     refuse(req, res, 403, 'This dashboard answers only on its own host and port.');
   } else if (req.url === '/api/status' && req.method === 'GET') {
+    const status = await getSharedBtrainStatus();
     res.writeHead(200, { 'Content-Type': 'application/json' });
-    res.end(JSON.stringify(getBtrainStatus()));
+    res.end(JSON.stringify(status));
   } else if (req.url === '/api/health' && req.method === 'GET') {
     res.writeHead(200, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify({ ok: true, scope: 'global', port: PORT }));
@@ -375,7 +527,7 @@ const server = http.createServer(async (req, res) => {
     }
     try {
       const body = await readJsonBody(req);
-      updateRegisteredRepo(body.action, body.path);
+      await updateRegisteredRepo(body.action, body.path);
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ ok: true }));
     } catch (error) {
@@ -411,6 +563,8 @@ const server = http.createServer(async (req, res) => {
       --needs-review-glow: rgba(170, 0, 0, 0.2);
       --changes-requested: #ff00ff;
       --changes-requested-glow: rgba(255, 0, 255, 0.2);
+      --fix-confirmation: #b8ff39;
+      --fix-confirmation-glow: rgba(184, 255, 57, 0.22);
       --repair-needed: #ffd000;
       --repair-needed-glow: rgba(255, 208, 0, 0.22);
       --repair-needed-stripe-dark: #111;
@@ -692,6 +846,9 @@ const server = http.createServer(async (req, res) => {
     .indicator-pill.status-changes-requested {
       animation: hop 2.0s cubic-bezier(0.28, 0.84, 0.42, 1) infinite;
     }
+    .indicator-pill.status-fix-confirmation {
+      animation: hop 1.7s cubic-bezier(0.28, 0.84, 0.42, 1) infinite;
+    }
     .indicator-pill.status-repair-needed {
       animation: hop 1.8s cubic-bezier(0.28, 0.84, 0.42, 1) infinite;
       border-color: rgba(255, 208, 0, 0.55);
@@ -758,6 +915,7 @@ const server = http.createServer(async (req, res) => {
     .lane-box.in-progress { background-color: var(--in-progress); box-shadow: 0 0 12px var(--in-progress-glow); }
     .lane-box.needs-review { background-color: var(--needs-review); box-shadow: 0 0 12px var(--needs-review-glow); }
     .lane-box.changes-requested { background-color: var(--changes-requested); box-shadow: 0 0 12px var(--changes-requested-glow); }
+    .lane-box.fix-confirmation { background-color: var(--fix-confirmation); box-shadow: 0 0 12px var(--fix-confirmation-glow); color: #10160a; }
     .lane-box.repair-needed {
       background: var(--repair-needed-tape);
       box-shadow: 0 0 12px var(--repair-needed-glow);
@@ -815,6 +973,7 @@ const server = http.createServer(async (req, res) => {
     .lane-card[data-status="in-progress"] { border-top-color: var(--in-progress); }
     .lane-card[data-status="needs-review"] { border-top-color: var(--needs-review); }
     .lane-card[data-status="changes-requested"] { border-top-color: var(--changes-requested); }
+    .lane-card[data-status="fix-confirmation"] { border-top-color: var(--fix-confirmation); }
     .lane-card[data-status="repair-needed"] {
       border-top-color: var(--repair-needed);
       overflow: hidden;
@@ -879,6 +1038,7 @@ const server = http.createServer(async (req, res) => {
     .status-in-progress { color: var(--in-progress); }
     .status-needs-review { color: var(--needs-review); }
     .status-changes-requested { color: var(--changes-requested); }
+    .status-fix-confirmation { color: var(--fix-confirmation); }
     .status-repair-needed { color: var(--repair-needed); }
     .status-ready-for-pr { color: var(--ready-for-pr); }
     .status-pr-review { color: var(--pr-review); }
@@ -1130,7 +1290,11 @@ const server = http.createServer(async (req, res) => {
 
         const repoCount = data.repositories?.length || 0;
         const laneCount = data.lanes?.length || 0;
-        updateDOMIfChanged('network-summary', \`REGISTERED NETWORK // \${repoCount} healthy repos // \${laneCount} lanes\`);
+        // A failed read is not an empty network: say so instead of reporting
+        // zero repos and zero lanes.
+        updateDOMIfChanged('network-summary', data.error
+          ? escapeHtml(data.error)
+          : \`REGISTERED NETWORK // \${repoCount} healthy repos // \${laneCount} lanes\`);
         const unavailableUi = (data.unavailableRepos || []).length > 0
           ? \`UNAVAILABLE REGISTRY ENTRIES // \${data.unavailableRepos.map(repo => escapeHtml(repo.name)).join(' // ')}\`
           : '';

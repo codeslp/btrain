@@ -12,6 +12,7 @@ import os from "node:os"
 import path from "node:path"
 import vm from "node:vm"
 import { describe, it } from "node:test"
+import { setTimeout as delay } from "node:timers/promises"
 
 const DASHBOARD_PATH = path.resolve("scripts/serve-dashboard.js")
 
@@ -35,15 +36,21 @@ function freePort() {
 }
 
 // A fake `btrain` that appends every invocation to one log and prints the
-// prepared JSON for `repos --json` and `status --json`.
-async function writeFakeBtrain(bin, { reposPath, statusPath, argsLog }) {
+// prepared JSON for `repos --json` and `status --json`. `readDelaySeconds`
+// makes both reads slow, so a test can see what the server does while one is
+// still running; `failStatus` makes `status --json` fail.
+async function writeFakeBtrain(bin, { reposPath, statusPath, argsLog, readDelaySeconds = 0, failStatus = false }) {
   await fs.mkdir(bin, { recursive: true })
+  const wait = readDelaySeconds > 0 ? `sleep ${readDelaySeconds}; ` : ""
+  const status = failStatus
+    ? 'echo "btrain status failed" >&2; exit 1'
+    : `cat ${JSON.stringify(statusPath)}`
   await fs.writeFile(path.join(bin, "btrain"), [
     "#!/bin/sh",
     `printf '%s\\n' "$*" >> ${JSON.stringify(argsLog)}`,
     'case "$1 $2" in',
-    `  "repos --json") cat ${JSON.stringify(reposPath)} ;;`,
-    `  "status --json") cat ${JSON.stringify(statusPath)} ;;`,
+    `  "repos --json") ${wait}cat ${JSON.stringify(reposPath)} ;;`,
+    `  "status --json") ${wait}${status} ;;`,
     "esac",
     "exit 0",
     "",
@@ -53,7 +60,7 @@ async function writeFakeBtrain(bin, { reposPath, statusPath, argsLog }) {
 // `prepare` can lay out files under the temporary root — a repo with its own
 // `.btrain/project.toml`, say — and return the status and repos JSON that name
 // them, for the values the server reads from disk rather than from `btrain`.
-async function startDashboard(t, { status = STATUS, repos = REPOS, prepare } = {}) {
+async function startDashboard(t, { status = STATUS, repos = REPOS, prepare, readDelaySeconds = 0, failStatus = false } = {}) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "btrain-dashboard-server-"))
   t.after(() => fs.rm(root, { recursive: true, force: true }))
   const prepared = prepare ? await prepare(root) : {}
@@ -63,7 +70,7 @@ async function startDashboard(t, { status = STATUS, repos = REPOS, prepare } = {
   await fs.writeFile(reposPath, JSON.stringify(prepared.repos || repos), "utf8")
   await fs.writeFile(statusPath, JSON.stringify(prepared.status || status), "utf8")
   const bin = path.join(root, "bin")
-  await writeFakeBtrain(bin, { reposPath, statusPath, argsLog })
+  await writeFakeBtrain(bin, { reposPath, statusPath, argsLog, readDelaySeconds, failStatus })
 
   const port = await freePort()
   const child = spawn(process.execPath, [DASHBOARD_PATH], {
@@ -237,6 +244,8 @@ async function renderPage(t, options = {}) {
     repoControls: element("repo-controls").innerHTML,
     agents: element("agents-container").innerHTML,
     unavailable: element("unavailable-repos").innerHTML,
+    summary: element("network-summary").innerHTML,
+    page: page.body,
   }
 }
 
@@ -301,10 +310,12 @@ describe("dashboard page rendering", () => {
         const repoPath = path.join(root, "repo")
         await fs.mkdir(path.join(repoPath, ".btrain"), { recursive: true })
         // The agent name is read from the repo's own project.toml, not from
-        // the `btrain` output, so it reaches the page by another path.
+        // the `btrain` output, so it reaches the page by another path. The
+        // quote inside the name is escaped the way TOML escapes it, so the
+        // name is a string the file really holds.
         await fs.writeFile(
           path.join(repoPath, ".btrain", "project.toml"),
-          `[agents]\nactive = ["claude ${INJECTION}"]\n`,
+          `[agents]\nactive = [\n  ${JSON.stringify(`claude ${INJECTION}`)},\n]\n`,
           "utf8",
         )
         return {
@@ -314,7 +325,7 @@ describe("dashboard page rendering", () => {
       },
     })
     assert.doesNotMatch(agents, /<img/, "an agent name may not open a tag")
-    assert.ok(agents.includes("claude &gt;&lt;img src=x onerror=alert(1)&gt;"), "an agent name must appear as text")
+    assert.ok(agents.includes('claude "&gt;&lt;img src=x onerror=alert(1)&gt;'), "an agent name must appear as text")
   })
 
   it("keeps a lane id and status out of class names, ids and onclick text", async (t) => {
@@ -362,5 +373,196 @@ describe("dashboard page rendering", () => {
     assert.match(cards, /src\/core\.mjs/)
     assert.match(indicators, /class="indicator-pill status-needs-review/)
     assert.match(indicators, /onclick="scrollToCard\('[A-Za-z0-9_-]+-a', event\)"/)
+  })
+})
+
+// The agents the header shows come from each repo's own `.btrain/project.toml`,
+// which the script reads itself.
+describe("dashboard active agents", () => {
+  const withProjectToml = (toml) => ({
+    prepare: async (root) => {
+      const repoPath = path.join(root, "repo")
+      await fs.mkdir(path.join(repoPath, ".btrain"), { recursive: true })
+      await fs.writeFile(path.join(repoPath, ".btrain", "project.toml"), toml, "utf8")
+      return {
+        status: [{ name: "alpha", path: repoPath, current: { status: "idle" }, lanes: [] }],
+        repos: [{ name: "alpha", path: repoPath, enabled: true }],
+      }
+    },
+  })
+
+  const activeAgentsOf = async (t, toml) => {
+    const { request } = await startDashboard(t, withProjectToml(toml))
+    return JSON.parse((await request("/api/status")).body).activeAgents
+  }
+
+  it("reads a multi-line active list with comments, quotes and a trailing comma", async (t) => {
+    const agents = await activeAgentsOf(t, [
+      "# the project's own comment",
+      "[lanes]",
+      "per_agent = 3",
+      "",
+      "[agents]",
+      "active = [",
+      '  "codex",        # the writer',
+      "  'claude-reviewer',",
+      '  "cursor # reviewer",',
+      "]",
+      "",
+    ].join("\n"))
+    assert.deepEqual(agents, ["claude-reviewer", "codex", "cursor # reviewer"])
+  })
+
+  it("reads the active list of the agents table only", async (t) => {
+    const agents = await activeAgentsOf(t, [
+      "[tools]",
+      'active = ["ghost"]',
+      "",
+      "[agents]",
+      'active = ["codex", "claude"]',
+      "",
+      "[agents.runners]",
+      'active = ["runner-only"]',
+      "",
+    ].join("\n"))
+    assert.deepEqual(agents, ["claude", "codex"], "only the [agents] table names an active agent")
+  })
+
+  it("reads the agents of this repository's own project.toml", async (t) => {
+    const own = await fs.readFile(path.resolve(".btrain/project.toml"), "utf8")
+    const agents = await activeAgentsOf(t, own)
+    assert.ok(agents.includes("claude"), `the real file names claude, read: ${JSON.stringify(agents)}`)
+    assert.ok(agents.includes("cursor-reviewer"), "the real file names cursor-reviewer")
+    // `[agents.runners]` below the list maps an agent to a command line; none
+    // of those commands is an active agent.
+    for (const agent of agents) {
+      assert.doesNotMatch(agent, /\s-m\s|codex -m/, `${agent} is a runner command, not an agent`)
+    }
+  })
+
+  it("returns no empty agent name and no agents without an agents table", async (t) => {
+    assert.deepEqual(await activeAgentsOf(t, '[agents]\nactive = ["codex", "", \'  \',]\n'), ["codex"])
+    assert.deepEqual(await activeAgentsOf(t, '[lanes]\nper_agent = 3\nactive = ["ghost"]\n'), [])
+  })
+})
+
+// `ACTIVE_STATUSES` at the top of src/brain_train/transitions.mjs is the
+// workflow's own list of statuses in which some agent owes the lane an action.
+// It is not exported, so this reads it from the source text; the dashboard must
+// name every one of them, so that a new status cannot be forgotten here.
+function activeStatusesFromSource(source) {
+  const list = /const ACTIVE_STATUSES = \[([\s\S]*?)\]/.exec(source)
+  assert.ok(list, "ACTIVE_STATUSES must still be declared in src/brain_train/transitions.mjs")
+  const statuses = [...list[1].matchAll(/"([^"]+)"/g)].map((match) => match[1])
+  assert.ok(statuses.includes("needs-review"), "ACTIVE_STATUSES must still be a list of status names")
+  return statuses
+}
+
+describe("dashboard lane statuses", () => {
+  it("names every active status in its hot seat and its status classes", async (t) => {
+    const transitions = await fs.readFile(path.resolve("src/brain_train/transitions.mjs"), "utf8")
+    // `fix-confirmation` (spec 023 FR-10) is an active status the workflow's
+    // own list has not caught up with; the dashboard must cover it too.
+    const statuses = [...new Set([...activeStatusesFromSource(transitions), "fix-confirmation"])]
+    const lanes = statuses.map((status, index) => ({
+      _laneId: `l${index}`,
+      status,
+      task: `a ${status} task`,
+      owner: "claude",
+      reviewer: "cursor-reviewer",
+      repairOwner: "codex",
+      lockPaths: [],
+    }))
+
+    const { request } = await startDashboard(t, {
+      status: [{ name: "alpha", path: "/tmp/alpha", current: { status: "idle" }, lanes }],
+    })
+    const payload = JSON.parse((await request("/api/status")).body)
+    for (const status of statuses) {
+      const lane = payload.lanes.find((candidate) => candidate.status === status)
+      assert.ok(lane, `a ${status} lane must be reported`)
+      assert.notEqual(lane.hotSeat, "Unassigned", `a ${status} lane must name the agent whose turn it is`)
+    }
+
+    const page = (await request("/")).body
+    const classNames = JSON.parse(/const statusClassNames = (\{[\s\S]*?\});/.exec(page)[1])
+    for (const status of statuses) {
+      assert.equal(classNames[status], `status-${status}`, `${status} must have a status class`)
+      assert.ok(page.includes(`.status-${status} {`), `${status} must have a style of its own`)
+    }
+  })
+
+  it("puts the owner of a fix-confirmation lane in the hot seat", async (t) => {
+    const { cards, indicators, page } = await renderPage(t, {
+      status: [{
+        name: "alpha",
+        path: "/tmp/alpha",
+        current: { status: "idle" },
+        lanes: [{
+          _laneId: "a",
+          status: "fix-confirmation",
+          task: "confirm the reviewer's fix",
+          owner: "claude",
+          reviewer: "cursor-reviewer",
+          lockPaths: [],
+        }],
+      }],
+    })
+    assert.match(cards, /data-status="fix-confirmation"/)
+    assert.match(cards, /class="lane-status status-fix-confirmation"/)
+    assert.match(cards, /HOTSEAT \/\/ claude/, "the owner acts next in fix-confirmation")
+    assert.match(indicators, /class="indicator-pill status-fix-confirmation active"/)
+    assert.match(page, /--fix-confirmation:/, "the status needs a colour of its own")
+    assert.match(page, /\.lane-box\.fix-confirmation \{/)
+    assert.match(page, /\.lane-card\[data-status="fix-confirmation"\]/)
+  })
+})
+
+// `btrain status` can take seconds. The status route must not hold the server
+// while it runs, and two requests that arrive together must share one call.
+describe("dashboard status route", () => {
+  it("answers health while a status call runs and shares one status command", async (t) => {
+    const { request, ranCommands } = await startDashboard(t, { readDelaySeconds: 2 })
+    const first = request("/api/status")
+    const second = request("/api/status")
+    await delay(250)
+
+    const startedAt = Date.now()
+    const health = await request("/api/health")
+    const healthMs = Date.now() - startedAt
+    assert.equal(health.status, 200)
+    assert.ok(healthMs < 1000, `health answered in ${healthMs}ms while a status call was running`)
+
+    const answers = await Promise.all([first, second])
+    for (const answer of answers) {
+      assert.equal(answer.status, 200)
+      assert.equal(JSON.parse(answer.body).repositories.length, 1)
+    }
+    assert.deepEqual(JSON.parse(answers[0].body), JSON.parse(answers[1].body))
+    const commands = await ranCommands()
+    assert.equal(commands.filter((command) => command === "status --json").length, 1,
+      `two status requests must start one status command, ran: ${JSON.stringify(commands)}`)
+    assert.equal(commands.filter((command) => command === "repos --json").length, 1)
+  })
+
+  it("reports a failed status read as a fixed message with no path", async (t) => {
+    const { request } = await startDashboard(t, { failStatus: true })
+    const answer = await request("/api/status")
+    assert.equal(answer.status, 200)
+    const payload = JSON.parse(answer.body)
+    assert.deepEqual(
+      { ...payload, error: undefined },
+      { scope: "global", repositories: [], lanes: [], activeAgents: [], unavailableRepos: [], repoControls: [], error: undefined },
+      "a failed read keeps the empty answer",
+    )
+    assert.ok(payload.error, "a failed read is reported")
+    assert.doesNotMatch(payload.error, /\//, "the message names no path")
+    assert.doesNotMatch(payload.error, /tmp|node|Error:/, "the message is fixed text, not the command's own")
+  })
+
+  it("shows the failure on the page instead of an empty network", async (t) => {
+    const { summary } = await renderPage(t, { failStatus: true })
+    assert.doesNotMatch(summary, /0 healthy repos/, "a failed read is not an empty network")
+    assert.match(summary, /btrain/i)
   })
 })
