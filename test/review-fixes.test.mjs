@@ -148,6 +148,7 @@ test("manual fix pins the range, blocks reviewer commits, rejects stale confirma
   await btrain(reviewArgs)
   const log = await events()
   const request = log.findLast(event => event.type === "review-request")
+  assert.ok(log.findLastIndex(e => e.type === "fix-confirmed") < log.findLastIndex(e => e.type === "update"))
   assert.equal(request.details.base, proof.fixHead)
   assert.equal(request.details.head, (await git(["rev-parse", "HEAD"])).stdout.trim())
   assert.equal(log.findLast(event => event.type === "fix-confirmed").details.how, "amend")
@@ -209,3 +210,23 @@ test("a lost confirmation cannot let a reviewer approve their own retained commi
   await btrain(confirm)
   await rejectOwnUnconfirmedFix(cwd, await events(), tip, "claude")
 })
+
+for (const how of ["confirm-fix", "amend"]) {
+  test("interrupted owner publication retries exactly once for " + how, async t => {
+    const { btrain, cwd, events, edit, commit, git } = await reviewed(t, false)
+    await btrain(submit, "claude")
+    const { attemptId, fixHead, commits } = (await events()).findLast(e => e.type === "fix-applied").details
+    const details = { attemptId, fixHead, confirmedCommits: commits, how }
+    if (how === "amend") {
+      await edit("four\n")
+      await commit("codex", "Amend")
+      details.amendHead = (await git(["rev-parse", "HEAD"])).stdout.trim()
+    }
+    const receipt = { type: "fix-confirmed", actor: "codex", laneId: "a", details }
+    await fs.appendFile(path.join(cwd, ".btrain/events/lane-a.jsonl"), JSON.stringify(receipt) + "\n")
+    await btrain(how === "amend" ? reviewArgs : confirm)
+    const log = await events()
+    assert.equal(log.filter(e => e.type === "fix-confirmed").length, 1)
+    assert.equal(log.findLast(e => e.after?.status).after.status, how === "amend" ? "needs-review" : "resolved")
+  })
+}

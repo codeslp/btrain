@@ -6543,6 +6543,9 @@ async function updateHandoff(repoRoot, updates, options = {}) {
     const amendment = options.eventType === "update" && existingCurrent.status === "fix-confirmation" && nextCurrent.status === "needs-review"
       ? await (await import("./review/fixes.mjs")).amendment(repoRoot, config, options.laneId || "", existingCurrent, options.actorLabel, updates)
       : null
+    if (amendment && !amendment.recorded) await appendWorkflowEvent(repoRoot, config, {
+      laneId: options.laneId || "", type: "fix-confirmed", actor: options.actorLabel, details: amendment.details,
+    })
     if (options.restoreArchive) await moveOverflow(source, handoffPath)
     try {
       await writeText(handoffPath, nextContent)
@@ -6582,9 +6585,6 @@ async function updateHandoff(repoRoot, updates, options = {}) {
           // dispatch. A same-status edit or empty comparison has no receipt.
           if (repin && options.publication) options.publication.requestId = request.details.requestId
         }
-        if (amendment) await appendWorkflowEvent(repoRoot, config, {
-          laneId, type: "fix-confirmed", actor: workflowActor, details: amendment,
-        })
       }
     }
 

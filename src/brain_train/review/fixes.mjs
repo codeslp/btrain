@@ -95,6 +95,26 @@ export async function fixHandoff(repoRoot, options) {
   return current
 }
 
+// A process can stop after the owner receipt but before publishing the
+// lane. Recheck the entire approval, excluding only that exact receipt.
+function publicationProof(events, lane, laneId, how, amendHead) {
+  const receipt = events.findLast(e => e.type === "fix-confirmed")
+  if (!receipt || events.indexOf(receipt) < events.findLastIndex(e => e.type === "fix-applied")) {
+    return pendingFix(events, lane, laneId)
+  }
+  const proof = pendingFix(events.filter(e => e !== receipt), lane, laneId)
+  const { fix } = proof
+  const details = receipt.details
+  if (receipt.after?.status || receipt.actor !== lane.owner || receipt.laneId !== laneId ||
+      details?.how !== how || details.amendHead !== amendHead ||
+      details.attemptId !== fix.attemptId || details.fixHead !== fix.head ||
+      JSON.stringify(details.confirmedCommits) !== JSON.stringify(fix.commits) ||
+      events.slice(events.indexOf(receipt) + 1).some(e => e.after?.status && e.after.status !== "fix-confirmation")) {
+    throw new Error("The previous owner decision does not match this publication.")
+  }
+  return { ...proof, recorded: true }
+}
+
 export async function confirmFixHandoff(repoRoot, options) {
   const config = await readProjectConfig(repoRoot)
   if (typeof options.summary !== "string" || !options.summary.trim()) throw new Error("Provide --summary for the fix decision.")
@@ -102,8 +122,9 @@ export async function confirmFixHandoff(repoRoot, options) {
   const laneId = options.lane || ""
   const overrideHandoffPath = lanePath(repoRoot, config, laneId)
   const initial = foldReviewRecord(await readWorkflowEvents(repoRoot, config, laneId)).fix
-  if (!initial || initial.confirmed) throw new Error("There is no outstanding reviewer fix.")
+  if (!initial) throw new Error("There is no outstanding reviewer fix.")
   const prFlowEnabled = getPrFlowConfig(config).enabled
+  let recorded = false
   const to = prFlowEnabled ? "ready-for-pr" : "resolved"
   const eventDetails = { summary: options.summary, how: "confirm-fix" }
   const verify = async lane => {
@@ -112,7 +133,9 @@ export async function confirmFixHandoff(repoRoot, options) {
       throw new Error("Only the current owner can confirm a reviewer fix under the current PR policy.")
     }
     const events = await readWorkflowEvents(repoRoot, live, laneId)
-    const { fix, actorNotFixAuthor } = pendingFix(events, lane, laneId)
+    const proof = prFlowEnabled ? pendingFix(events, lane, laneId) : publicationProof(events, lane, laneId, "confirm-fix")
+    const { fix, actorNotFixAuthor } = proof
+    recorded = proof.recorded
     if (initial.attemptId !== fix.attemptId || initial.head !== fix.head || lanePath(repoRoot, live, laneId) !== overrideHandoffPath) {
       throw new Error("The pending fix changed during confirmation.")
     }
@@ -128,7 +151,7 @@ export async function confirmFixHandoff(repoRoot, options) {
       fixConfirmation: {
         [terminalConfirmation]: true,
         checkCoverage: lane => requireCoverage(repoRoot, laneId, lane), verify,
-        record: () => appendWorkflowEvent(repoRoot, config, { type: "fix-confirmed", laneId, actor, details: eventDetails }),
+        record: () => !recorded && appendWorkflowEvent(repoRoot, config, { type: "fix-confirmed", laneId, actor, details: eventDetails }),
       },
     })
   }
@@ -151,14 +174,14 @@ export async function amendment(repoRoot, config, laneId, lane, actor, updates) 
     throw new Error("Only the lane owner may hand off a fix amendment.")
   }
   const events = await readWorkflowEvents(repoRoot, config, laneId)
-  const { fix } = pendingFix(events, lane, laneId)
+  const { fix, recorded } = publicationProof(events, lane, laneId, "amend", updates.reviewHead)
   const tip = await branchTip(repoRoot, { branch: lane.headBranch })
   if (tip !== updates.reviewHead || (updates.headBranch && updates.headBranch !== lane.headBranch) ||
       !await descends(repoRoot, fix.head, tip)) {
     throw new Error("Commit an amendment after fixHead on the lane branch before requesting review.")
   }
   await requireCoverage(repoRoot, laneId, lane)
-  return { attemptId: fix.attemptId, fixHead: fix.head, confirmedCommits: fix.commits, how: "amend" }
+  return { recorded, fixHead: fix.head, details: { attemptId: fix.attemptId, fixHead: fix.head, confirmedCommits: fix.commits, how: "amend", amendHead: tip } }
 }
 
 // Serialize the final deadline check with owner pickup. Never authorize
