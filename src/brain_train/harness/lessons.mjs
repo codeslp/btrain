@@ -1,6 +1,7 @@
 // Spec 026 D. Internal API for trusted callers. Actor, claim and current
 // owner policy come from the caller, never from worker-provided note text.
-import { lessonPrompts } from "./lesson-prompts.mjs"
+import { independent, nominationRow, outcomeId } from "./lesson-outcomes.mjs"
+import { lessonPrompts, promptGuard } from "./lesson-prompts.mjs"
 import fs from "node:fs/promises"
 import path from "node:path"
 import { createHash, randomUUID } from "node:crypto"
@@ -20,7 +21,7 @@ function text(value, limit = 256) {
   return value
 }
 
-export function lessonStore({ root, actor, claim, policy, canCapture, canPrompt, canVerify, canPurge, canRecall } = {}) {
+export function lessonStore({ root, actor, claim, policy, canCapture, canPrompt, canVerify, canPurge, canRecall, workOutcome } = {}) {
   const eventKeyOf = n => digest(JSON.stringify([n.source, n.trigger, n.task, n.observation, n.check, n.recheck]))
   const tickets = new WeakMap()
   const references = new WeakMap()
@@ -93,9 +94,10 @@ export function lessonStore({ root, actor, claim, policy, canCapture, canPrompt,
       }
       const version = captureVersion()
       if (operation === "capture") {
+        prompt?.guard()
         requireValid(await canCapture?.(actor, claim) === true && captureVersion() === version)
       }
-      if (operation === "prompt") await prompt.authorize()
+      if (prompt) await prompt.authorize()
       return version
     }
     const version = await allowed()
@@ -117,7 +119,8 @@ export function lessonStore({ root, actor, claim, policy, canCapture, canPrompt,
       }
       // Withdrawal and purge must still work with an unborn HEAD.
       const head = version === null ? null : await currentHead()
-      const result = await update(state.notes, version, checkReviewer, head, state)
+      let validate
+      const result = await update(state.notes, version, checkReviewer, head, state, fn => { validate = fn })
       const tmp = loc.file + "." + randomUUID()
       const json = JSON.stringify(state)
       requireValid(Buffer.byteLength(json) <= 4 * 1024 * 1024)
@@ -133,6 +136,7 @@ export function lessonStore({ root, actor, claim, policy, canCapture, canPrompt,
         if (reviewClaim) await checkReviewer(reviewClaim)
         if (head) requireValid(await currentHead() === head)
         requireValid(await allowed() === version)
+        validate?.()
         await fs.rename(tmp, loc.file)
       } finally {
         await fs.rm(tmp, { force: true })
@@ -145,10 +149,42 @@ export function lessonStore({ root, actor, claim, policy, canCapture, canPrompt,
     return note.trigger + ": " + note.check + " (" + note.source.file + "@" + note.source.revision.slice(0, 12) + ")"
   }
 
-  async function propose(input) {
+  const prove = (origin, source) => outcomeId(workOutcome, root, origin, source, text, requireValid)
+  function recheck(note) {
+    if (Object.hasOwn(note, "outcomeId")) {
+      requireValid(prove(note.claim, note.source) === note.outcomeId && note.expires > Date.now())
+    }
+  }
+
+  const propose = input => capture(input, null)
+  async function nominateVerified(input, role) {
+    requireValid(["writer", "reviewer"].includes(role) && text(actor) && text(claim))
+    return capture(input, role)
+  }
+
+  async function capture(input, role) {
     const { source, trigger, task, check, observation, recheck, expires } = structuredClone(input)
     const evidence = { file: text(source.file), revision: text(source.revision), fingerprint: text(source.fingerprint) }
-    return write(async (notes, version, _checkReviewer, head) => {
+    let receipt
+    const guard = role && promptGuard({ root, actor, claim, policy, canPrompt, role,
+      version: text(policy?.()?.version) }, () => receipt)
+    return write(async (notes, version, _checkReviewer, head, state, beforePublish) => {
+      let row, proof
+      if (role) {
+        requireValid(head === evidence.revision)
+        const binding = nominationRow(state, claim, role, actor, evidence, requireValid)
+        row = binding.row
+        receipt = binding.source
+        guard()
+        proof = prove(claim, evidence)
+        beforePublish(() => {
+          requireValid(prove(claim, evidence) === proof && expires > Date.now())
+          guard()
+        })
+      } else {
+        // Direct FR-8 callers cannot downgrade a prompt receipt.
+        requireValid(!state.prompts?.some(entry => entry.claim === claim))
+      }
       requireValid(Number.isSafeInteger(expires) && expires > Date.now() && await compatible(evidence, head))
       requireValid(Buffer.byteLength(pointerLine({ trigger: text(trigger), check: text(check), source: evidence })) <= 150)
       const eventKey = eventKeyOf({ source: evidence, trigger, task: text(task), observation: text(observation, 1024),
@@ -156,7 +192,14 @@ export function lessonStore({ root, actor, claim, policy, canCapture, canPrompt,
       const key = digest(JSON.stringify([eventKey, claim]))
       const index = notes.findIndex(n => n.key === key)
       const duplicate = notes[index]
+      if (row?.nomination) {
+        requireValid(duplicate?.id === row.nomination && duplicate.outcomeId === proof &&
+          duplicate.policy === version && ["draft", "verified"].includes(duplicate.status) &&
+          duplicate.expires > Date.now())
+        return token(duplicate)
+      }
       if (duplicate) {
+        requireValid(!role && !Object.hasOwn(duplicate, "outcomeId"))
         requireValid(duplicate.status !== "rejected" && (duplicate.actor === actor || duplicate.status === "verified"))
         if (duplicate.expires > Date.now()) return token(duplicate)
         requireValid(duplicate.actor === actor)
@@ -165,15 +208,19 @@ export function lessonStore({ root, actor, claim, policy, canCapture, canPrompt,
       const note = { id: duplicate?.id ?? randomUUID(), version: (duplicate?.version ?? 0) + 1,
         status: "draft", actor, claim, policy: version,
         key, source: evidence, trigger, task, check, observation, recheck, expires, created: Date.now() }
+      if (row) {
+        note.outcomeId = proof
+        row.nomination = note.id
+      }
       if (duplicate) notes[index] = note
       else notes.push(note)
       return token(note)
-    }, "capture")
+    }, "capture", role ? { guard, authorize: guard } : undefined)
   }
 
   async function change(ref, action, successor) {
     requireValid(["verify", "reject", "replace", "suspend", "withdraw"].includes(action))
-    return write(async (notes, version, checkReviewer, head) => {
+    return write(async (notes, version, checkReviewer, head, state, beforePublish) => {
       const idx = notes.findIndex(n => n.id === ref.id && n.version === ref.version)
       const note = notes[idx]
       const recalled = note?.status === "verified" && action === "withdraw"
@@ -190,6 +237,7 @@ export function lessonStore({ root, actor, claim, policy, canCapture, canPrompt,
         requireValid(replacement?.status === "verified" &&
           replacement.id !== note.id && replacement.policy === version && replacement.expires > Date.now() &&
           await compatible(replacement.source, head))
+        beforePublish(() => recheck(replacement))
         // A duplicate approval is scoped to this claim and exact canonical version.
         requireValid(replacement.claim === claim || notes.some(n =>
           n.approvedClaim === claim && n.successor === replacement.id &&
@@ -200,12 +248,19 @@ export function lessonStore({ root, actor, claim, policy, canCapture, canPrompt,
       } else {
         requireValid(action === "verify" && ["draft", "suspended"].includes(note.status) &&
           note.expires > Date.now() && await compatible(note.source, head))
+        if (Object.hasOwn(note, "outcomeId")) {
+          requireValid(independent(state.prompts?.find(r => r.claim === claim && r.nomination === note.id), actor))
+          recheck(note)
+          beforePublish(() => recheck(note))
+        }
         // Drafts are private to a claim. Deduplicate only at publication and
         // keep contrary advice distinct so conflicting observations abstain.
         const eventKey = eventKeyOf(note)
         const existing = notes.find(n => n.status === "verified" && n.policy === version &&
           n.eventKey === eventKey && n.expires > Date.now())
         if (existing) {
+          requireValid(existing.outcomeId === note.outcomeId)
+          recheck(existing)
           notes[idx] = { ...next, status: "superseded", successor: existing.id,
             successorVersion: existing.version, approvedClaim: claim, expires: note.expires }
           return token(existing)
@@ -273,6 +328,7 @@ export function lessonStore({ root, actor, claim, policy, canCapture, canPrompt,
         destination: text(destination), budget })
       if (expanding) requireValid(saved && saved.destination === destination)
       const note = await select(query)
+      recheck(note)
       requireValid(authorize(query) === note.policy && note.expires > Date.now())
       if (expanding) {
         requireValid(note.id === saved.id && note.version === saved.version && Buffer.byteLength(note.observation) <= budget)
@@ -306,5 +362,5 @@ export function lessonStore({ root, actor, claim, policy, canCapture, canPrompt,
     }, "purge")
   }
   const withLessonPrompt = lessonPrompts({ root, actor, claim, policy, canPrompt, canCapture, location, write, text })
-  return { propose, change, lookup, expand, dispatch, withdraw, purge, withLessonPrompt }
+  return { propose, nominateVerified, change, lookup, expand, dispatch, withdraw, purge, withLessonPrompt }
 }
