@@ -26,7 +26,6 @@ slugify_repo_name() {
 # substitution in a saved path is data here, not shell text. The format stays
 # NAME=value so files written by earlier versions are still read.
 SETTINGS_HISTORY_PATH="${HANDOFF_HISTORY_PATH:-}"
-SETTINGS_WATCH_CONFIG_PATH=""
 read_agent_settings() {
   local settings_path="$1"
   local line=""
@@ -49,10 +48,11 @@ read_agent_settings() {
         value="${value%\'}"
         ;;
     esac
-    case "$name" in
-      HANDOFF_HISTORY_PATH) SETTINGS_HISTORY_PATH="$value" ;;
-      HANDOFF_WATCH_CONFIG_PATH) SETTINGS_WATCH_CONFIG_PATH="$value" ;;
-    esac
+    # The other saved name, HANDOFF_WATCH_CONFIG_PATH, is worked out anew on
+    # every install.
+    if [ "$name" = "HANDOFF_HISTORY_PATH" ]; then
+      SETTINGS_HISTORY_PATH="$value"
+    fi
   done <"$settings_path"
 }
 

@@ -320,8 +320,7 @@ async function execCommand(binPath, args, kind, opts = {}) {
 
   // Try daemon first unless skipped. The daemon is an optimization, so it gets
   // at most half the command's budget -- and never more than the fixed connect
-  // ceiling. Without that share, `advise`, whose whole budget is 200 ms, spent
-  // a full second on a socket that accepted the connection and never answered.
+  // ceiling.
   if (!opts.skipDaemon) {
     const daemonBudget = Math.max(1, Math.min(DAEMON_CONNECT_TIMEOUT, Math.floor(timeout / 2)))
     const daemonResult = await tryDaemon(opts.socketPath, args[0], args.slice(1), daemonBudget)
@@ -503,11 +502,8 @@ class CgraphAdapter {
   /**
    * Index files one at a time under a single shared budget.
    *
-   * Fanning these out with Promise.all started one cgraph process per in-scope
-   * file at the same moment, all writing the same graph store, and each one
-   * carrying the full `index` budget -- so a 40-file lane could hold 40
-   * processes for 30 s apiece. One at a time, inside one budget, keeps the
-   * whole step bounded by `index` no matter how many files are in scope.
+   * Every call writes the same graph store, so they never run in parallel, and
+   * the whole step stays bounded by `index` no matter how many files there are.
    *
    * @param {string[]} files - Already de-duplicated, non-empty file names
    * @returns {{indexed: number, failed: number, skipped: number}}
@@ -872,12 +868,9 @@ class CgraphAdapter {
   /**
    * Write one artifact and return how an event should name it.
    *
-   * The name used to be the millisecond alone, so two artifacts of one lane
-   * inside one millisecond shared a file: the second overwrote the first while
-   * the first lane event still pointed at it, and the reviewer opened evidence
-   * that was no longer theirs. A random part makes the names distinct, and the
-   * exclusive create makes "distinct" a fact rather than a hope -- whoever
-   * loses the race is told so and draws again.
+   * An event keeps pointing at its artifact, so no later artifact may take the
+   * same name. A random part makes the names distinct, and publishing never
+   * replaces an existing name: whoever loses a race draws again.
    *
    * @returns {Promise<string|null>} The path for the event, or null on any
    *   failure (this is fail-open: a missing artifact degrades messaging, it
@@ -1040,10 +1033,7 @@ function isUsableLaneSegment(laneId) {
  */
 function artifactPathForEvent(repoRoot, filePath) {
   const relative = path.relative(path.resolve(repoRoot), filePath)
-  const escapes = !relative
-    || relative === ".."
-    || relative.startsWith(`..${path.sep}`)
-    || path.isAbsolute(relative)
+  const escapes = relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)
   return escapes ? filePath : relative
 }
 
