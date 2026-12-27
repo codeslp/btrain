@@ -395,6 +395,334 @@ describe("listTraceBundles", () => {
   })
 })
 
+describe("listTraceBundles with a damaged bundle", () => {
+  let repoRoot = ""
+  let healthy = null
+  const damagedRunId = "run_20260419T110000Z_dmg001"
+
+  // The damaged file carries a marker so the tests can prove no error or list
+  // entry ever quotes the contents of an unreadable summary.json.
+  const DAMAGED_MARKER = "do-not-quote-this-content"
+
+  async function writeRawSummary(runId, body) {
+    const bundleDir = getTraceBundleDir(repoRoot, runId)
+    await fs.mkdir(bundleDir, { recursive: true })
+    await fs.writeFile(path.join(bundleDir, "summary.json"), body, "utf8")
+    return path.join(bundleDir, "summary.json")
+  }
+
+  before(async () => {
+    repoRoot = await makeTmpRepo()
+    healthy = await createTraceBundle({
+      repoRoot,
+      scenarioId: "healthy",
+      profileId: "default",
+      startedAt: "2026-04-19T10:00:00Z",
+    })
+    await finalizeTraceBundle(healthy.bundleDir, {
+      repoRoot,
+      outcome: "pass",
+      summary: "healthy run",
+      endedAt: "2026-04-19T10:05:00Z",
+    })
+    await writeRawSummary(damagedRunId, `{"runId": "${DAMAGED_MARKER}", "outcome": `)
+  })
+  after(async () => {
+    await rmDir(repoRoot)
+  })
+
+  it("lists every other run plus one error entry for the damaged run", async () => {
+    const result = await listTraceBundles({ repoRoot })
+    assert.equal(result.total, 2)
+
+    const damaged = result.runs.find((run) => run.runId === damagedRunId)
+    assert.ok(damaged, "the damaged run appears in the list")
+    assert.equal(damaged.outcome, "error")
+    assert.equal(damaged.failureCategory, "artifact-missing")
+    assert.equal(damaged.summary, "Damaged summary.json")
+    assert.equal(damaged.startedAt, "2026-04-19T11:00:00Z", "start time comes from the run id")
+
+    const ok = result.runs.find((run) => run.runId === healthy.runId)
+    assert.ok(ok, "a damaged neighbour never hides a healthy run")
+    assert.equal(ok.outcome, "pass")
+    assert.equal(ok.summary, "healthy run")
+
+    assert.ok(
+      !JSON.stringify(result).includes(DAMAGED_MARKER),
+      "list entries never carry the contents of the damaged file",
+    )
+  })
+
+  it("keeps the damaged entry in start-time order", async () => {
+    const result = await listTraceBundles({ repoRoot })
+    assert.deepEqual(
+      result.runs.map((run) => run.runId),
+      [damagedRunId, healthy.runId],
+      "11:00 damaged run sorts above the 10:00 healthy run",
+    )
+  })
+
+  it("treats a summary.json that parses but is not an object as damaged", async () => {
+    const fresh = await makeTmpRepo()
+    try {
+      const arrayRunId = "run_20260419T120000Z_arr001"
+      const scalarRunId = "run_20260419T130000Z_str001"
+      for (const [runId, body] of [[arrayRunId, "[1, 2, 3]\n"], [scalarRunId, '"not-an-object"\n']]) {
+        const bundleDir = getTraceBundleDir(fresh, runId)
+        await fs.mkdir(bundleDir, { recursive: true })
+        await fs.writeFile(path.join(bundleDir, "summary.json"), body, "utf8")
+      }
+
+      const result = await listTraceBundles({ repoRoot: fresh })
+      assert.equal(result.total, 2)
+      for (const run of result.runs) {
+        assert.equal(run.outcome, "error")
+        assert.equal(run.failureCategory, "artifact-missing")
+        assert.equal(run.summary, "Damaged summary.json")
+      }
+      assert.equal(result.runs[0].runId, scalarRunId)
+      assert.equal(result.runs[1].runId, arrayRunId)
+    } finally {
+      await rmDir(fresh)
+    }
+  })
+
+  it("treats a summary.json whose runId does not match its folder as damaged", async () => {
+    const fresh = await makeTmpRepo()
+    try {
+      const folderRunId = "run_20260419T140000Z_mix001"
+      const bundleDir = getTraceBundleDir(fresh, folderRunId)
+      await fs.mkdir(bundleDir, { recursive: true })
+      await fs.writeFile(
+        path.join(bundleDir, "summary.json"),
+        `${JSON.stringify({
+          version: TRACE_BUNDLE_VERSION,
+          runId: "run_20260101T000000Z_other1",
+          outcome: "pass",
+          summary: "claims to be another run",
+          startedAt: "2026-01-01T00:00:00Z",
+        }, null, 2)}\n`,
+        "utf8",
+      )
+
+      const result = await listTraceBundles({ repoRoot: fresh })
+      assert.equal(result.total, 1)
+      assert.equal(result.runs[0].runId, folderRunId, "the folder name wins over the recorded run id")
+      assert.equal(result.runs[0].outcome, "error")
+      assert.equal(result.runs[0].failureCategory, "artifact-missing")
+      assert.equal(result.runs[0].startedAt, "2026-04-19T14:00:00Z")
+    } finally {
+      await rmDir(fresh)
+    }
+  })
+
+  it("skips folders whose name is not a valid run id", async () => {
+    const fresh = await makeTmpRepo()
+    try {
+      const strayDir = getTraceBundleDir(fresh, "not-a-run-id")
+      await fs.mkdir(strayDir, { recursive: true })
+      await fs.writeFile(path.join(strayDir, "summary.json"), "{ broken", "utf8")
+
+      const result = await listTraceBundles({ repoRoot: fresh })
+      assert.equal(result.total, 0)
+      assert.deepEqual(result.runs, [])
+    } finally {
+      await rmDir(fresh)
+    }
+  })
+
+  it("still throws when reading a summary fails for another reason", async () => {
+    const fresh = await makeTmpRepo()
+    try {
+      // A directory where summary.json belongs reads as EISDIR, not ENOENT:
+      // an unreadable bundle is not a damaged one and must surface.
+      const runId = "run_20260419T150000Z_eis001"
+      await fs.mkdir(path.join(getTraceBundleDir(fresh, runId), "summary.json"), { recursive: true })
+      await assert.rejects(() => listTraceBundles({ repoRoot: fresh }), (err) => err.code === "EISDIR")
+    } finally {
+      await rmDir(fresh)
+    }
+  })
+
+  it("still throws when the bundle directory cannot be read", async (t) => {
+    if (typeof process.getuid === "function" && process.getuid() === 0) {
+      t.skip("root bypasses directory permissions")
+      return
+    }
+    const fresh = await makeTmpRepo()
+    const runId = "run_20260419T160000Z_perm01"
+    const bundleDir = getTraceBundleDir(fresh, runId)
+    try {
+      await fs.mkdir(bundleDir, { recursive: true })
+      await fs.writeFile(path.join(bundleDir, "summary.json"), "{}", "utf8")
+      await fs.chmod(bundleDir, 0o000)
+      await assert.rejects(() => listTraceBundles({ repoRoot: fresh }), (err) => err.code === "EACCES")
+    } finally {
+      await fs.chmod(bundleDir, 0o755).catch(() => {})
+      await rmDir(fresh)
+    }
+  })
+
+  it("never rewrites or removes the damaged file", async () => {
+    const summaryPath = path.join(getTraceBundleDir(repoRoot, damagedRunId), "summary.json")
+    const onDisk = await fs.readFile(summaryPath, "utf8")
+    assert.equal(onDisk, `{"runId": "${DAMAGED_MARKER}", "outcome": `)
+  })
+})
+
+describe("index.jsonl recovery", () => {
+  let repoRoot = ""
+  before(async () => {
+    repoRoot = await makeTmpRepo()
+  })
+  after(async () => {
+    await rmDir(repoRoot)
+  })
+
+  it("starts a new line when index.jsonl was cut off mid-line", async () => {
+    const indexPath = path.join(repoRoot, ".btrain", "harness", "index.jsonl")
+    const cutOff = await createTraceBundle({
+      repoRoot,
+      scenarioId: "cut-off",
+      profileId: "default",
+      startedAt: "2026-04-19T09:00:00Z",
+    })
+    await finalizeTraceBundle(cutOff.bundleDir, {
+      repoRoot,
+      outcome: "fail",
+      summary: "cut off run",
+      failureCategory: "timeout",
+    })
+    // Simulate a write that stopped before its newline landed.
+    const intact = await fs.readFile(indexPath, "utf8")
+    await fs.writeFile(indexPath, intact.replace(/\n$/, ""), "utf8")
+
+    const later = await createTraceBundle({
+      repoRoot,
+      scenarioId: "after-cut-off",
+      profileId: "default",
+      startedAt: "2026-04-19T09:30:00Z",
+    })
+    await finalizeTraceBundle(later.bundleDir, {
+      repoRoot,
+      outcome: "pass",
+      summary: "finished after the cut-off line",
+    })
+
+    const raw = await fs.readFile(indexPath, "utf8")
+    const lines = raw.split("\n").filter(Boolean)
+    assert.equal(lines.length, 2, "the new record lands on its own line")
+    for (const line of lines) {
+      assert.doesNotThrow(() => JSON.parse(line), "neither line is fused with the other")
+    }
+
+    const result = await listTraceBundles({ repoRoot })
+    const listed = result.runs.find((run) => run.runId === later.runId)
+    assert.ok(listed, "a run finished after a cut-off index line is listed")
+    assert.equal(listed.outcome, "pass")
+    assert.equal(listed.summary, "finished after the cut-off line")
+    const earlier = result.runs.find((run) => run.runId === cutOff.runId)
+    assert.equal(earlier.outcome, "fail")
+    assert.equal(earlier.failureCategory, "timeout")
+  })
+
+  it("prefers summary.json when an index line carries no outcome", async () => {
+    const fresh = await makeTmpRepo()
+    try {
+      const bundle = await createTraceBundle({
+        repoRoot: fresh,
+        scenarioId: "index-pending",
+        profileId: "default",
+        startedAt: "2026-04-19T08:00:00Z",
+      })
+      await finalizeTraceBundle(bundle.bundleDir, {
+        repoRoot: fresh,
+        outcome: "fail",
+        summary: "the real result",
+        failureCategory: "review-miss",
+        endedAt: "2026-04-19T08:10:00Z",
+      })
+
+      // An index line that was written before the run closed names no outcome.
+      const indexPath = path.join(fresh, ".btrain", "harness", "index.jsonl")
+      await fs.writeFile(
+        indexPath,
+        `${JSON.stringify({
+          version: TRACE_BUNDLE_VERSION,
+          runId: bundle.runId,
+          scenarioId: "index-pending",
+          profileId: "default",
+          kind: "harness-run",
+          outcome: "",
+          failureCategory: "",
+          startedAt: "2026-04-19T08:00:00Z",
+          endedAt: "",
+          summary: "",
+        })}\n`,
+        "utf8",
+      )
+
+      const result = await listTraceBundles({ repoRoot: fresh })
+      assert.equal(result.total, 1)
+      assert.equal(result.runs[0].outcome, "fail", "summary.json is the primary source")
+      assert.equal(result.runs[0].failureCategory, "review-miss")
+      assert.equal(result.runs[0].summary, "the real result")
+      assert.equal(result.runs[0].endedAt, "2026-04-19T08:10:00Z")
+    } finally {
+      await rmDir(fresh)
+    }
+  })
+})
+
+describe("damaged summary.json on read and finalize", () => {
+  let repoRoot = ""
+  const runId = "run_20260419T170000Z_dmg002"
+  const DAMAGED_BODY = '{"runId": "secret-run-contents", "outcome": "pa'
+  let summaryPath = ""
+
+  before(async () => {
+    repoRoot = await makeTmpRepo()
+    const bundleDir = getTraceBundleDir(repoRoot, runId)
+    await fs.mkdir(bundleDir, { recursive: true })
+    summaryPath = path.join(bundleDir, "summary.json")
+    await fs.writeFile(summaryPath, DAMAGED_BODY, "utf8")
+  })
+  after(async () => {
+    await rmDir(repoRoot)
+  })
+
+  function assertDamagedError(err) {
+    assert.equal(err.name, "BtrainError", "callers get this module's error, not a JSON parser message")
+    assert.ok(err.message.includes(summaryPath), "the error names the damaged path")
+    assert.ok(/Fix:/.test(err.message), "the error offers a way to correct it")
+    assert.ok(!/JSON\.parse|Unexpected (token|end of JSON)/.test(err.message), "no parser message leaks")
+    assert.ok(!err.message.includes("secret-run-contents"), "the error never quotes the file contents")
+    return true
+  }
+
+  it("readTraceBundleSummary throws a btrain error with the path and a fix", async () => {
+    await assert.rejects(() => readTraceBundleSummary({ repoRoot, runId }), assertDamagedError)
+    assert.equal(await fs.readFile(summaryPath, "utf8"), DAMAGED_BODY, "the damaged file is untouched")
+  })
+
+  it("finalizeTraceBundle throws a btrain error and leaves the file alone", async () => {
+    const bundleDir = getTraceBundleDir(repoRoot, runId)
+    await assert.rejects(
+      () => finalizeTraceBundle(bundleDir, { repoRoot, outcome: "pass", summary: "overwrite attempt" }),
+      assertDamagedError,
+    )
+    assert.equal(await fs.readFile(summaryPath, "utf8"), DAMAGED_BODY, "the damaged file is untouched")
+  })
+
+  it("createTraceBundle refuses to overwrite a damaged summary.json", async () => {
+    await assert.rejects(
+      () => createTraceBundle({ repoRoot, runId, scenarioId: "overwrite" }),
+      /already exists/,
+    )
+    assert.equal(await fs.readFile(summaryPath, "utf8"), DAMAGED_BODY, "the damaged file is untouched")
+  })
+})
+
 describe("readTraceBundleSummary", () => {
   let repoRoot = ""
   let runId = ""
