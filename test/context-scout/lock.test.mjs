@@ -1,13 +1,14 @@
 import test from "node:test"
 import assert from "node:assert/strict"
-import fs, { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, existsSync, utimesSync,
+import fs, { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, existsSync, utimesSync,
   writeFileSync } from "node:fs"
+import { spawnSync } from "node:child_process"
 import { syncBuiltinESMExports } from "node:module"
 import os, { tmpdir } from "node:os"
 import { basename, join } from "node:path"
 import { sweepLock, tryLock } from "../../src/context_scout/lock.mjs"
 import { store } from "../../src/context_scout/store.mjs"
-import { checkout } from "../../src/context_scout/identity.mjs"
+import { checkout, digest } from "../../src/context_scout/identity.mjs"
 import { budget } from "../../src/context_scout/limits.mjs"
 import { setup } from "./continuity.mjs"
 import { callers, HOLDS, IDLE, STEP } from "./lock-callers.mjs"
@@ -107,13 +108,11 @@ test("random orders with killed callers keep one holder and always free the lock
 test("a held lock is refused, and a release frees only its own", t => {
   const { dir, path } = home(t)
   const lock = tryLock(path)
-  assert.ok(lock.held())
   assert.equal(tryLock(path), null)
   lock.release()
-  assert.equal(lock.held(), false)
   const later = tryLock(path)
   lock.release()
-  assert.ok(later.held(), "a second release removed the lock of a later holder")
+  assert.equal(tryLock(path), null, "a second release removed the lock of a later holder")
   later.release()
   assert.deepEqual(readdirSync(dir), [])
 })
@@ -136,7 +135,7 @@ test("a publication replaces the target once, frees the lock and needs the holde
   assert.deepEqual(readdirSync(dir), ["record"])
 })
 
-test("a holder on another host and an old lock file are judged by age", t => {
+test("only a holder on another host is judged by age, and a lock without an owner never", t => {
   const { dir, path } = home(t)
   const past = new Date(Date.now() - 11 * 60 * 1000)
   const elsewhere = join(path, `${process.pid}-${"0".repeat(16)}-${"a".repeat(32)}`)
@@ -145,10 +144,25 @@ test("a holder on another host and an old lock file are judged by age", t => {
   assert.equal(tryLock(path), null)
   utimesSync(elsewhere, past, past)
   tryLock(path).release()
+  // On one computer, a changed host name must not make a running holder old.
+  mkdirSync(path)
+  writeFileSync(elsewhere, "")
+  utimesSync(elsewhere, past, past)
+  assert.equal(tryLock(path, { sameHost: true }), null)
+  assert.ok(existsSync(elsewhere))
+  rmSync(path, { recursive: true })
   writeFileSync(path, "")
-  assert.equal(tryLock(path), null)
   utimesSync(path, past, past)
-  tryLock(path).release()
+  for (const options of [{}, { sameHost: true }]) {
+    assert.throws(() => tryLock(path, options), error => error.code === "UNOWNED_LOCK" && error.message.includes(path))
+  }
+  assert.deepEqual(readdirSync(dir), ["work.lock"])
+  // With the same host rule, a dead process number is enough.
+  rmSync(path)
+  const gone = spawnSync(process.execPath, ["-e", ""]).pid
+  mkdirSync(path)
+  writeFileSync(join(path, `${gone}-${"0".repeat(16)}-${"a".repeat(32)}`), "")
+  tryLock(path, { sameHost: true }).release()
   assert.deepEqual(readdirSync(dir), [])
 })
 
@@ -173,7 +187,8 @@ test("a sweep keeps the folder of a running caller and other files", t => {
   mkdirSync(path + ".other")
   sweepLock(path)
   assert.deepEqual(readdirSync(dir).sort(), ["work.lock", "work.lock." + "b".repeat(32), "work.lock.other"])
-  assert.ok(lock.held())
+  assert.deepEqual(readdirSync(path), [name])
+  lock.release()
   assert.ok(existsSync(join(running, name)))
 })
 
@@ -243,25 +258,65 @@ test("a holder that was replaced just before publication cannot overwrite its su
   assert.equal(existsSync(c.file + ".lock"), false)
 })
 
-test("a late forget removes only its own investigation and does not claim success", async t => {
+test("a forget that was replaced deletes no newer data and does not claim success", async t => {
+  for (const step of ["renameSync", "rmSync"]) {
+    const c = await records(t)
+    const kept = readFileSync(c.other)
+    let saves = 0
+    // Before its one deciding step the forget can lose, after it nobody can save.
+    c.suspendBefore(step, () => {
+      if (step === "renameSync") c.onAnotherHostLater(() => c.revise(7)())
+      else assert.throws(() => c.revise(7)(), /unavailable or invalid/)
+      saves++
+    })
+    if (step === "renameSync") {
+      assert.throws(() => c.storage.forget(), /busy/)
+      assert.deepEqual([saved(c.file).revision, saved(c.file).spend.searches], [2, 7])
+    } else c.storage.forget()
+    assert.equal(saves, 1)
+    assert.deepEqual(readFileSync(c.other), kept)
+    c.storage.forget()
+    assert.deepEqual(readdirSync(c.home), [basename(c.other)])
+  }
+})
+
+test("a save that read the record before a forget cannot bring it back", async t => {
   const c = await records(t)
-  const kept = readFileSync(c.other)
-  c.suspendBefore("rmSync", () => c.onAnotherHostLater(() => c.revise(7)()))
-  assert.throws(() => c.storage.forget(), /busy/)
-  assert.equal(existsSync(c.file), false)
-  assert.deepEqual(readFileSync(c.other), kept)
+  const late = c.revise(7)
+  // The forget is stopped after its deciding step, as if it was killed there.
+  c.suspendBefore("rmSync", () => { throw new Error("killed") })
+  assert.throws(() => c.storage.forget(), /killed/)
+  assert.throws(late, /unavailable or invalid/)
   c.storage.forget()
+  assert.throws(late, /Revision changed/)
   assert.deepEqual(readdirSync(c.home), [basename(c.other)])
 })
 
-test("a forget never reports success when a successor writes the record back", async t => {
+test("a paused save of the previous version cannot overwrite a newer record", async t => {
   const c = await records(t)
-  c.suspendBefore("rmSync", remove => c.onAnotherHostLater(() => {
-    // The late removal lands after the successor read the record and before it publishes.
-    c.suspendBefore("renameSync", remove)
-    c.revise(7)()
-    return "done"
-  }))
-  assert.throws(() => c.storage.forget(), /busy/)
-  assert.equal(saved(c.file).revision, 2)
+  const lock = realpathSync(c.home) + "/" + basename(c.file) + ".lock"
+  // The previous version makes an empty lock file, writes a temporary file and
+  // renames it without a last check. It stops before that rename.
+  const previous = JSON.parse(readFileSync(c.file, "utf8")).record
+  previous.revision++
+  previous.spend.searches = 5
+  const text = JSON.stringify({ record: previous, checksum: digest(JSON.stringify(previous)) })
+  const temporary = c.file + "." + "a".repeat(32)
+  writeFileSync(lock, "", { flag: "wx", mode: 0o600 })
+  writeFileSync(temporary, text, { mode: 0o600 })
+  const past = new Date(Date.now() - 24 * 60 * 60 * 1000)
+  utimesSync(lock, past, past)
+  for (const change of [c.revise(7), () => c.storage.forget()]) {
+    assert.throws(change, error => error.status === 1 && /^Investigation busy\b/.test(error.message) &&
+      error.message.includes(lock) && /delete/i.test(error.message))
+  }
+  fs.renameSync(temporary, c.file)
+  rmSync(lock)
+  assert.deepEqual([saved(c.file).revision, saved(c.file).spend.searches], [2, 5])
+  // The person can also remove the lock of a stopped writer, as the message says.
+  writeFileSync(lock, "", { mode: 0o600 })
+  assert.throws(c.revise(8), /busy/)
+  rmSync(lock)
+  c.revise(8)()
+  assert.equal(saved(c.file).revision, 3)
 })

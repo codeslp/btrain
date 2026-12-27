@@ -137,21 +137,24 @@ test("a killed lock holder is recovered with its leftovers while a live one stay
   assert.deepEqual(leftovers(home, id), [])
 })
 
-test("an old lock is taken over, a running or linked one is not", t => {
+test("a lock of an earlier version, a running holder and a link are never taken over", t => {
   const { f, home, id, lock, file } = privately(t)
-  // Earlier versions made an empty lock file.
+  // Earlier versions made an empty lock file. It names nobody, so its age proves nothing.
   writeFileSync(lock, "", { mode: 0o600 })
-  assert.match(f.run(["ask", id, "uniqueBeta"], 1).error, /busy/)
   utimesSync(lock, stale(), stale())
+  const { error } = f.run(["ask", id, "uniqueBeta"], 1)
+  assert.match(error, /busy.*delete/i)
+  assert.ok(error.includes(id + ".json.lock"))
+  assert.match(f.run(["forget", id], 1).error, /busy/)
+  rmSync(lock)
   assert.equal(f.run(["ask", id, "uniqueBeta"]).revision, 2)
-  assert.equal(existsSync(lock), false)
   // A living process on this host keeps its lock however old it is. The new
   // question matters: a repeated one is answered without a save.
   const mine = tryLock(lock)
   const name = join(lock, readdirSync(lock)[0])
   utimesSync(name, stale(), stale())
   assert.match(f.run(["ask", id, "uniqueGamma"], 1).error, /busy/)
-  assert.ok(mine.held())
+  assert.ok(existsSync(name))
   // A lock that other users can reach is refused, as an unsafe record is.
   chmodSync(lock, 0o755)
   assert.match(f.run(["ask", id, "uniqueGamma"], 2).error, /unavailable or invalid/)
@@ -161,8 +164,6 @@ test("an old lock is taken over, a running or linked one is not", t => {
   assert.match(f.run(["forget", id], 2).error, /unavailable or invalid/)
   assert.ok(existsSync(file))
   rmSync(lock)
-  writeFileSync(lock, "", { mode: 0o600 })
-  utimesSync(lock, stale(), stale())
   assert.equal(f.run(["forget", id]).forgotten, true)
   assert.equal(existsSync(file), false)
   assert.equal(existsSync(lock), false)

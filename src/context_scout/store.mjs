@@ -10,7 +10,7 @@ import { sweepLock, tryLock } from "./lock.mjs"
 export const newId = () => randomBytes(16).toString("hex")
 const maxBytes = 1024 * 1024
 function deny() { throw new ScoutError("Private investigation unavailable or invalid.") }
-function busy() { return new ScoutError("Investigation busy. Reopen before retrying.", 1) }
+function busy(reason = "Reopen before retrying.") { return new ScoutError(`Investigation busy. ${reason}`, 1) }
 
 function check(stat, owner) {
   if (stat.uid !== owner || (stat.mode & 0o077)) deny()
@@ -74,7 +74,10 @@ export function store(context, id, create = false) {
   function locked(action) {
     let lock
     try { lock = tryLock(lockPath, { verify }) }
-    catch (error) { throw error instanceof ScoutError ? error : busy() }
+    catch (error) {
+      if (error instanceof ScoutError) throw error
+      throw busy(error.code === "UNOWNED_LOCK" ? error.message : undefined)
+    }
     if (!lock) throw busy()
     try { return action(lock) }
     finally { lock.release() }
@@ -99,10 +102,6 @@ export function store(context, id, create = false) {
         // An owner may also discard a corrupt record without rendering it.
         load(true)
       }
-      // A removal cannot depend on the lock as a publication does. If another
-      // host replaced this caller, the removal can come after a newer save. That
-      // is still what the user asked for, and the path holds only this ID.
-      rmSync(path, { force: true })
       // Earlier versions left temporary files, and killed callers their unused locks.
       const prefix = basename(path) + "."
       for (const entry of readdirSync(dir, { withFileTypes: true })) {
@@ -111,10 +110,14 @@ export function store(context, id, create = false) {
         }
       }
       sweepLock(lockPath)
-      // A replacement can have read the record before the removal and can write it
-      // back. While this caller still holds the lock, there is no replacement yet,
-      // and a later holder finds no record. Only then is the record forgotten.
-      if (!lock.held()) throw busy()
+      // A removal cannot depend on the lock, but a publication does. So an empty
+      // record comes first: it fails for a replaced caller, and after it no save
+      // can succeed, because an empty record is invalid and a missing one has no
+      // revision to follow. The removal then never meets newer data.
+      if (stat) {
+        if (!lock.publish("", path)) throw busy()
+        rmSync(path, { force: true })
+      }
     })
   }
   return { load, save, forget }

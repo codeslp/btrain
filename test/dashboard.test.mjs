@@ -630,6 +630,11 @@ describe("dashboard single start", () => {
     const server = await healthServer(port)
     await fs.mkdir(env.BRAIN_TRAIN_HOME, { recursive: true })
     const lock = tryLock(dashboardLockFile(env))
+    // The holder is slow and the host name changed. Its process still decides.
+    const [name] = await fs.readdir(dashboardLockFile(env))
+    const renamed = path.join(dashboardLockFile(env), name.replace(/-[a-f0-9]{16}-/, `-${"0".repeat(16)}-`))
+    await fs.rename(path.join(dashboardLockFile(env), name), renamed)
+    await fs.utimes(renamed, new Date(0), new Date(0))
     try {
       let spawns = 0
       const waiting = settled(ensureDashboard(repoRoot, {

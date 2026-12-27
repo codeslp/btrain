@@ -37,6 +37,10 @@ function parseRecord(text) {
   }
 }
 
+// A snapshot is found by its ID and compared by its source. A record without
+// both is damage too: it proves nothing, and must not stop the next capture.
+const isSnapshot = (row) => /^[a-f0-9]{64}$/.test(row?.id || "") && URL.canParse(row.sourceRef)
+
 function reviewedCommitFor(comment) {
   if (comment.surface !== "issue") return SHA.test(comment.reviewedCommit || "") ? comment.reviewedCommit : null
   if (!comment.updatedAt || Date.parse(comment.updatedAt) !== Date.parse(comment.at)) return null
@@ -99,15 +103,15 @@ async function readSourceSnapshots(root) {
     if (error.code !== "ENOENT") throw error
     names = []
   }
-  const snapshots = [...legacy.rows]
-  const seen = new Set(legacy.rows.map((row) => row.id))
-  let damaged = legacy.damaged
+  const snapshots = legacy.rows.filter(isSnapshot)
+  const seen = new Set(snapshots.map((row) => row.id))
+  let damaged = legacy.damaged + legacy.rows.length - snapshots.length
   for (const name of names.filter((name) => /^[a-f0-9]{64}\.json$/.test(name)).sort()) {
     const snapshot = parseRecord(await fs.readFile(path.join(snapshotFilesDir(root), name), "utf8"))
     // A file that cannot be parsed, or that carries another record's ID, stays
     // on disk untouched: it can be needed to find the cause. A read that fails
     // for any other reason, a missing permission among them, is not damage.
-    if (!snapshot || snapshot.id !== name.slice(0, -5)) {
+    if (!isSnapshot(snapshot) || snapshot.id !== name.slice(0, -5)) {
       damaged += 1
       continue
     }

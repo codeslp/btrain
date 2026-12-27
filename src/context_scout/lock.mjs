@@ -27,7 +27,8 @@ import { basename, dirname, join } from "node:path"
 const holderName = /^([1-9]\d*)-([a-f0-9]{16})-[a-f0-9]{32}$/
 const attempts = 5
 
-// Age only decides about a holder that this host cannot check.
+// Age only decides about a holder on another host, which nothing here can check.
+// It can be wrong, so a caller must publish through its lock and never beside it.
 const abandonMs = 10 * 60 * 1000
 
 const host = () => createHash("sha256").update(hostname()).digest("hex").slice(0, 16)
@@ -49,9 +50,9 @@ function old(path) {
   return Boolean(stat) && Date.now() - stat.mtimeMs > abandonMs
 }
 
-function abandoned(folder, name) {
+function abandoned(folder, name, sameHost) {
   const holder = holderName.exec(name)
-  if (holder?.[2] !== host()) return old(join(folder, name))
+  if (!holder || (!sameHost && holder[2] !== host())) return old(join(folder, name))
   // Only ESRCH proves that the process is gone. EPERM means that it still runs.
   try { process.kill(Number(holder[1]), 0) } catch (error) { return error.code === "ESRCH" }
   return false
@@ -59,7 +60,7 @@ function abandoned(folder, name) {
 
 // Removes the names of holders that are gone. True means that the folder has
 // no holder left that this call saw.
-function clear(folder) {
+function clear(folder, sameHost) {
   let names
   try { names = readdirSync(folder) }
   catch (error) {
@@ -67,15 +68,28 @@ function clear(folder) {
     throw error
   }
   for (const name of names) {
-    if (!abandoned(folder, name)) return false
+    if (!abandoned(folder, name, sameHost)) return false
     removeName(join(folder, name))
   }
   return true
 }
 
-// Takes the lock or returns null at once when another caller holds it.
+// Earlier versions made an empty lock file. It names no holder, so nothing can
+// prove that its writer stopped, and that writer publishes without a last check.
+// Only a person can decide, and needs the path for that.
+function unowned(path) {
+  const error = new Error(`${path} is a lock without an owner. Delete this file only when no command of an ` +
+    "earlier version is still running, also on other computers that share this folder.")
+  error.code = "UNOWNED_LOCK"
+  return error
+}
+
+// Takes the lock or returns null at once when another caller holds it. Throws
+// UNOWNED_LOCK for a lock file of an earlier version.
 // `verify` receives the lstat of an existing lock and throws to refuse it.
-export function tryLock(path, { verify = () => {} } = {}) {
+// `sameHost` says that every caller runs on this computer. Then the process
+// number decides alone, also after the host name changed.
+export function tryLock(path, { verify = () => {}, sameHost = false } = {}) {
   const pending = `${path}.${randomBytes(16).toString("hex")}`
   const name = `${process.pid}-${host()}-${randomBytes(16).toString("hex")}`
   let taken = false
@@ -89,14 +103,10 @@ export function tryLock(path, { verify = () => {} } = {}) {
       const found = lstatSync(path, { throwIfNoEntry: false })
       if (!found) continue
       verify(found)
-      if (found.isFile()) {
-        // Earlier versions made an empty lock file that names nobody. Removing
-        // a file cannot remove a lock folder that took its place meanwhile.
-        if (!old(path)) return null
-        removeName(path)
-      } else if (!found.isDirectory() || !clear(path)) return null
+      if (found.isFile()) throw unowned(path)
+      if (!found.isDirectory() || !clear(path, sameHost)) return null
       // Windows does not rename onto an empty folder, other systems do.
-      else removeIfEmpty(path)
+      removeIfEmpty(path)
     }
     if (!taken || !lstatSync(join(path, name), { throwIfNoEntry: false })) return null
   } finally {
@@ -107,9 +117,6 @@ export function tryLock(path, { verify = () => {} } = {}) {
   }
   const mine = join(path, name)
   return {
-    // False after a publication, or when another host judged this holder by age.
-    // True says nothing about the next step. Use `publish` where that matters.
-    held: () => Boolean(lstatSync(mine, { throwIfNoEntry: false })),
     // Replaces `target` with `text` in one step, and only as the holder. False
     // means that this caller lost the lock and that nothing was changed.
     publish(text, target) {
@@ -132,12 +139,12 @@ export function tryLock(path, { verify = () => {} } = {}) {
 
 // Removes the private folders that killed callers left beside this lock. The
 // folder of a caller that still runs keeps its name in it and stays.
-export function sweepLock(path) {
+export function sweepLock(path, { sameHost = false } = {}) {
   const prefix = basename(path) + "."
   for (const entry of readdirSync(dirname(path), { withFileTypes: true })) {
     if (!entry.isDirectory() || !entry.name.startsWith(prefix) ||
         !/^[a-f0-9]{32}$/.test(entry.name.slice(prefix.length))) continue
     const folder = join(dirname(path), entry.name)
-    if (clear(folder)) removeIfEmpty(folder)
+    if (clear(folder, sameHost)) removeIfEmpty(folder)
   }
 }
