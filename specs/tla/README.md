@@ -57,7 +57,21 @@ implementation mode, trace validation) are not all passes means the file must
 not be reused; re-run TLC and `npm run test:formal`. The verifier is the only sanctioned way to consume
 this file. Consumer wiring lands in its own lanes because those files are
 outside this lane's locks: `tla-run-tlc` (PR #40), `tla-trace-explain`, the
-`formal-advisory` CI workflow, and `pre-handoff`. TLC baseline (2026-09-09, spec 016 WS4, with symmetry): 143,465,581 states
+`formal-advisory` CI workflow, and `pre-handoff`. Spec 023 T031 measured LaneLock with Java 21, 3 GiB heap, automatic workers,
+symmetry and the same bounds before and after the change.
+
+| Model | Generated | Distinct | Depth | Elapsed |
+| --- | ---: | ---: | ---: | ---: |
+| Before | 235,096,301 | 17,981,953 | 31 | 5m 59s |
+| Pending fix author | 262,113,517 | 20,614,081 | 32 | 8m 29s |
+
+The full author set exceeded the 20-minute CI budget. WS7 therefore bounds
+`fixAuthors` to the outstanding range and clears it on amendment or confirmation.
+TLC assumes the git and eligibility checks passed. The JavaScript mirror checks
+the full task history across amendments and reassignment. These model results
+do not validate runtime support or replace the historical validation mismatch.
+
+TLC baseline (2026-09-09, spec 016 WS4, with symmetry): 143,465,581 states
 generated, 10,832,481 distinct, depth 31 (32 on an earlier run: with symmetry the reported depth depends on exploration order), 5 min 05 s with 10 workers (the
 model carries 16 invariants and 5 action properties). Earlier baselines:
 2026-09-08 (WS3, no symmetry) 159,482,257 generated, 14,990,809 distinct,
@@ -159,7 +173,9 @@ Q2 Option B, with the `Doctor` guardian admitted only in `in-progress`,
 | `RepairResolveNeedsDecision` (action property) | spec 006 FR-29 (spec 015 row 15, Q3 Option A): the step repair-needed → resolved requires `decision # "none"` before it, and a `disposed` decision additionally requires `repairCount >= MaxRepair`; this is what makes the `RepairResolve` guard checkable rather than structural |
 | `RepairClearByResponsibleActor` (action property) | spec 006 FR-15: the actor who clears repair-needed is the recorded repair owner |
 | `RepairEnterAssignsLastActor` (action property) | spec 006 FR-7: entering repair assigns the most recent canonical actor |
-| `PrFlowEntryIsAuthorized` (action property, named `PrFlowEntryByReviewer` before 2026-12-02) | spec 002 v1.1.2 with "The evidenced reviewer-outage fallback": entry to `ready-for-pr` happens only from `needs-review`, and only by the assigned reviewer (distinct from the owner) or by the owner while `outage[l]` stands, which records no `approver`; `PrFlowNeedsPeerApproval` reads the `approver` for the peer case and `fallbackAdmitted` for the other |
+| `PrFlowEntryByReviewer` (action property) | spec 002 v1.1.2 with "The evidenced reviewer-outage fallback": entry to `ready-for-pr` from `fix-confirmation` preserves the reviewer’s approval. From `needs-review` entry is by the assigned reviewer (distinct from the owner) or by the owner while `outage[l]` stands, which records no `approver`; `PrFlowNeedsPeerApproval` reads the `approver` for the peer case and `fallbackAdmitted` for the other |
+| `FixSeparation` | Only a pending range has a recorded fixer, the reviewer distinct from the owner. |
+| `ConfirmationByOwner` (action property) | The owner confirms the pending range and cannot be its author. |
 | `LinkNeedsLiveAuthorization` (action property) | spec 002 "The evidenced reviewer-outage fallback": the step `ready-for-pr` → `pr-review` reads the authorization again, so an expired fallback links no PR |
 | `OutageOnlyWhileAuthorized` | spec 002 fallback withdrawal: an observed outage exists only on a lane in `needs-review` or the PR flow, and the admission record only in the PR flow; every other step clears both |
 | `FallbackIsNotPeerApproval` | spec 002 fallback: a lane never carries both a peer approval and a fallback admission, because the fallback exists only where no reviewer could run |
@@ -176,7 +192,7 @@ the budget guard moved from `RepairResolve` to `RepairDispose`, and deleting
 `repairCount[l] >= MaxRepair` there violates the state invariant
 `DispositionAfterEscalation` (by construction; shortest violating trace
 Claim, RepairEnter, RepairDispose at count 1); changing `PeerResolve`'s guard to `IsOwner`
-violates `PrFlowNeedsPeerApproval` and `PrFlowEntryIsAuthorized`; changing
+violates `PrFlowNeedsPeerApproval` and `PrFlowEntryByReviewer`; changing
 `RepairClear`'s guard to `IsLaneAgent` violates
 `RepairClearByResponsibleActor`; assigning `owner[l]` instead of
 `lastActor[l]` in `RepairEnter` violates `RepairEnterAssignsLastActor`; dropping

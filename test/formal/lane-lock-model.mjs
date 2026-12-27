@@ -6,6 +6,8 @@
 //     Force-release override, CLI Commands.
 //   - spec 005 v0.1.0: Proposed Status Model, FR-1..FR-8, FR-10, FR-11
 //     (FR-9 excluded as conflicting prose; spec 002 supersedes it).
+//   - spec 023 FR-10..FR-13: fix-confirmation, ReviewerFix, ConfirmFix,
+//     AmendFix, fixAuthors, FixSeparation (LaneLock mirror).
 //   - spec 006 v0.1.0: FR-2c, FR-2d, FR-4, FR-5, FR-7, FR-15, FR-18, FR-20,
 //     and FR-29 (repair-needed entry authority and the two terminal exits;
 //     spec 016 WS3).
@@ -28,6 +30,7 @@ const ACTIVE_STATUSES = new Set([
   "in-progress",
   "needs-review",
   "changes-requested",
+  "fix-confirmation",
   "ready-for-pr",
   "pr-review",
   "ready-to-merge",
@@ -98,6 +101,9 @@ function emptyLane() {
     // request, a repair, any non-PR status, a PR-feedback entry, a terminal
     // resolve) clears it.
     localApproved: false,
+    // spec 023 FR-13: reviewers who applied a fix on this task (not author history).
+    fixAuthors: [],
+    fixApprover: "",
   }
 }
 
@@ -182,7 +188,10 @@ export class LaneLockModel {
     s.fallbackAdmitted = false
     // A status snapshot outside the PR flow withdraws an approval in the
     // implementation's decision fold; a move inside it does not.
-    if (!PR_FLOW_STATUSES.has(status)) s.localApproved = false
+    if (!PR_FLOW_STATUSES.has(status)) {
+      s.localApproved = false
+      s.fixApprover = ""
+    }
     s.lastActor = actor
   }
 
@@ -245,6 +254,8 @@ export class LaneLockModel {
       uncovered: false,
       fallbackAdmitted: false,
       localApproved: false,
+      fixAuthors: [],
+      fixApprover: "",
     })
     this.#setRegistry(lane, normalized)
     return this.#accept()
@@ -357,6 +368,8 @@ export class LaneLockModel {
   doctorRepair() {
     for (const [lane, s] of this.lanes) {
       if (!ACTIVE_STATUSES.has(s.status)) continue
+      // spec 006 FR-29 / spec 023: fix-confirmation does not enter repair-needed.
+      if (s.status === "fix-confirmation") continue
       const resyncPermitted = ["in-progress", "changes-requested", "repair-needed"].includes(s.status)
       if (
         this.#coverageMismatch(lane)
@@ -407,7 +420,7 @@ export class LaneLockModel {
   }
 
   // spec 002 PR-flow states and actors + spec 005 FR-7 / FR-11.
-  update({ lane, actor, status, pr, reason, repeatRoles }) {
+  update({ lane, actor, status, pr, reason, repeatRoles, commitAfterFixHead }) {
     const s = this.lane(lane)
     // Linked re-review witness only. A genuine reassignment is forbidden.
     if (repeatRoles) {
@@ -424,6 +437,16 @@ export class LaneLockModel {
       }
     }
     if (status === "resolved") return this.#reject("resolved-via-update-forbidden")
+    if (status === "fix-confirmation") return this.#reject("use-reviewer-fix")
+    if (s.status === "fix-confirmation") {
+      if (status !== "needs-review" || pr) return this.#reject("fix-confirmation-transition-forbidden")
+      if (commitAfterFixHead !== true) return this.#reject("amend-fix-requires-commit-after-fix-head")
+      const rejection = this.#confirmationError(lane, actor)
+      if (rejection) return rejection
+      s.status = status
+      this.#applyUpdateEffects(s, status, actor, reason)
+      return this.#accept()
+    }
     // spec 002 "Local peer review before a PR": a hand-run `--pr` is a PR
     // acquisition, so it needs the lane's own recorded authorization — a peer
     // approval of this claim or a current evidenced fallback. It is a
@@ -504,8 +527,8 @@ export class LaneLockModel {
     }
 
     if (status === "needs-review") {
-      // Writer hands off: from in-progress (spec 005 status model) or from
-      // changes-requested (FR-7 clean re-handoff). Owner acts.
+      // Writer hands off: from in-progress (spec 005 status model), from
+      // changes-requested (FR-7).
       if (!["in-progress", "changes-requested"].includes(s.status)) {
         return this.#reject("needs-review-from-invalid-status")
       }
@@ -574,8 +597,66 @@ export class LaneLockModel {
     s.prFeedbackEntered = false
     s.fallbackAdmitted = false
     s.localApproved = false
+    s.fixApprover = ""
     s.lastActor = actor
     return this.#accept()
+  }
+
+  // spec 023 ReviewerFix (LaneLock ReviewerFix): reviewer applies a bounded
+  // fix, records peer approval at fixBase, and moves to fix-confirmation.
+  reviewerFix({ lane, actor, fixAllowed }) {
+    // The caller supplies the result of the FR-11 checks.
+    if (fixAllowed !== true) return this.#reject("reviewer-fix-not-allowed")
+    const s = this.lane(lane)
+    if (s.status !== "needs-review") return this.#reject("reviewer-fix-requires-needs-review")
+    if (actor !== s.reviewer) return this.#reject("reviewer-fix-requires-reviewer")
+    if (actor === s.owner) return this.#reject("reviewer-fix-requires-distinct-reviewer")
+    if (s.uncovered || this.#coverageMismatch(lane)) return this.#reject("reviewer-fix-uncovered-lane")
+    s.status = "fix-confirmation"
+    s.fixApprover = actor
+    s.localApproved = true
+    s.fallbackAdmitted = false
+    if (!s.fixAuthors.includes(actor)) s.fixAuthors = [...s.fixAuthors, actor]
+    s.lastActor = actor
+    return this.#accept()
+  }
+
+  #confirmationError(lane, actor) {
+    const s = this.lane(lane)
+    if (s.status !== "fix-confirmation") return this.#reject("confirm-fix-requires-fix-confirmation")
+    if (actor !== s.owner) return this.#reject("confirm-fix-requires-owner")
+    if (s.fixAuthors.includes(actor)) return this.#reject("confirm-fix-refuses-fix-author")
+    if (!s.localApproved || s.fixApprover !== s.reviewer || !s.fixAuthors.includes(s.reviewer)) {
+      return this.#reject("confirm-fix-needs-recorded-approval")
+    }
+    if (s.uncovered || this.#coverageMismatch(lane)) return this.#reject("confirm-fix-uncovered-lane")
+    return null
+  }
+
+  // spec 023 ConfirmFix: owner confirms the fix range, peer approval stands.
+  confirmFix({ lane, actor }) {
+    const rejection = this.#confirmationError(lane, actor)
+    if (rejection) return rejection
+    const s = this.lane(lane)
+    if (this.prFlowEnabled) {
+      s.status = "ready-for-pr"
+      s.lastActor = actor
+      return this.#accept()
+    }
+    s.status = "resolved"
+    s.lockedFiles = []
+    s.localApproved = false
+    s.fixApprover = ""
+    s.fixAuthors = []
+    s.lastActor = actor
+    this.#releaseRegistry(lane)
+    return this.#accept()
+  }
+
+  // spec 023 AmendFix: owner re-handoffs after a commit past fixHead.
+  amendFix({ lane, actor, commitAfterFixHead }) {
+    if (this.lane(lane).status !== "fix-confirmation") return this.#reject("no-pending-fix")
+    return this.update({ lane, actor, status: "needs-review", commitAfterFixHead })
   }
 
   // spec 002 v1.1.2: with PR flow enabled, peer resolve at needs-review is
@@ -583,6 +664,7 @@ export class LaneLockModel {
   // ready-for-pr and locks are retained. Terminal resolved releases locks.
   resolve({ lane, actor, final }) {
     const s = this.lane(lane)
+    if (s.status === "fix-confirmation") return this.#reject("fix-confirmation-required")
     // spec 002 CLI Commands resolve authority: resolving an idle lane is
     // rejected. The implementation enforced it on 2026-10-13 (spec 015 L2
     // retired; the transition gate rejects it), so both modes reject it. The
@@ -665,6 +747,8 @@ export class LaneLockModel {
     s.prFeedbackEntered = false
     s.fallbackAdmitted = false
     s.localApproved = false
+    s.fixApprover = ""
+    s.fixAuthors = []
     s.reasonCode = ""
     s.repairOwner = ""
     s.lastActor = actor
@@ -705,6 +789,7 @@ export class LaneLockModel {
   // spec 002 PR-flow states and actors: outcomes applied from GitHub state.
   prOutcome({ lane, outcome, pr }) {
     const s = this.lane(lane)
+    if (s.status === "fix-confirmation") return this.#reject("fix-confirmation-required")
     // An explicitly supplied PR (`--pr`) satisfies the linked precondition —
     // the real entry point accepts it. Only the outcomes that route through
     // patchHandoff carrying the PR (feedback, clear, waiting) persist the
@@ -753,6 +838,8 @@ export class LaneLockModel {
       s.prFeedbackEntered = false
       s.fallbackAdmitted = false
       s.localApproved = false
+      s.fixApprover = ""
+      s.fixAuthors = []
       s.lastActor = s.owner || s.lastActor
       this.#releaseRegistry(lane)
       return this.#accept()
@@ -779,6 +866,7 @@ export class LaneLockModel {
       // so the implementation's fold reads no approval after it.
       s.fallbackAdmitted = false
       s.localApproved = false
+      s.fixApprover = ""
       s.reasonCode = "pr-review-feedback"
       s.lastActor = s.owner || s.lastActor
       if (suppliedPr && !s.prNumber) s.prNumber = suppliedPr
@@ -899,8 +987,11 @@ export class LaneLockModel {
       if (["idle", "resolved"].includes(s.status) && registryPaths.length > 0) {
         violations.push(`terminal-clean: lane ${id} ${s.status} still holds registry locks`)
       }
-      if (s.status === "needs-review" && (!s.reviewer || s.reviewer === s.owner)) {
+      if (ACTIVE_STATUSES.has(s.status) && (!s.reviewer || s.reviewer === s.owner)) {
         violations.push(`reviewer-separation: lane ${id} reviewer invalid`)
+      }
+      if (s.status === "fix-confirmation" && (!s.localApproved || s.fixApprover !== s.reviewer || !s.fixAuthors.includes(s.reviewer))) {
+        violations.push(`fix-separation: lane ${id} missing reviewer approval`)
       }
     }
     return violations

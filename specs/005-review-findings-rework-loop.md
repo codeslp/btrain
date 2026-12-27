@@ -76,6 +76,7 @@ The lane lifecycle becomes:
 - `in-progress`
 - `needs-review`
 - `changes-requested`
+- `fix-confirmation` (spec 023 FR-10; owner acts next after a reviewer-applied fix)
 - `resolved`
 
 Status semantics:
@@ -84,6 +85,7 @@ Status semantics:
 - `in-progress`: writer acts next
 - `needs-review`: reviewer acts next
 - `changes-requested`: writer acts next because the reviewer found blocking issues
+- `fix-confirmation`: owner acts next to confirm or amend a reviewer-applied fix before review continues or the lane advances to `ready-for-pr`
 - `resolved`: lane is complete
 
 ## Workflow Diagram
@@ -126,6 +128,8 @@ The lane must keep the same reviewer identity after `changes-requested` unless t
 Reassignment (spec 015 open question Q8, Option C with swap policy A-i, decided 2026-09-08; designated 2026-09-09): only the current owner may reassign `--owner`; either lane agent may reassign `--reviewer`. The new owner and reviewer must differ. Reassignment is available while the lane is `in-progress`, `needs-review`, or `changes-requested`, in each case only while no PR is linked; during the PR flow and `repair-needed` the roles are fixed, because the recorded PR approver (spec 002) and the repair owner (spec 006 FR-7) are identities the lane depends on. When the reviewer replaces itself, the owner becomes the responsible actor. The lane keeps the set of agents that have owned the current task (its author history); an update that would make one of those agents the reviewer is rejected, whether in one step or through a sequence of individually valid assignments. When ownership transfers, the new owner becomes the responsible actor. A fresh claim starts a new history.
 
 The review coordinator has one system action under [023 FR-7](023-cross-lab-review-and-reviewer-fixes.md#fr-7-fallback-is-a-system-reassignment). It may replace only the reviewer, during `needs-review` with no linked PR, when the review policy authorizes a distinct configured replacement outside the current task’s author history. The owner remains the responsible actor. The system records the previous reviewer, replacement, reason and supporting attempts. The action cannot transfer ownership, change locks, approve work or bypass same-lab eligibility. An agent cannot invoke this action by naming itself as the system.
+
+Reviewer-applied fixes (spec 023 FR-13) record fix-range commits and the fixing reviewer in the lane’s `fixAuthors`, not in author history. Reassignment still must not make any lane author the reviewer; a reviewer who fixed remains eligible to review the owner’s later changes on the same lane. Only the owner may confirm a fix, and the confirming agent must be absent from `fixAuthors`. This check applies to confirmation and re-handoff after amendment.
 
 ### FR-6: Same-lane rework loop
 
