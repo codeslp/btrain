@@ -362,6 +362,8 @@ async function ensureDashboard(repoRoot, options = {}) {
   while (true) {
     // Only one process may start the dashboard at a time, so several btrain
     // commands at once, or one slow health answer, never leave two servers.
+    // The exception is a start that sleeps for ten minutes while the host name
+    // changes: a process start cannot be made to fail for a replaced holder.
     const lock = tryLock(file)
     if (lock) {
       try {

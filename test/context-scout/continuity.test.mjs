@@ -99,10 +99,9 @@ async function abandon(t, f, id, home) {
   const holder = child(f, holds(id))
   t.after(() => holder.kill("SIGKILL"))
   const stopped = exited(holder)
-  await until(() => leftovers(home, id).length === 1)
+  await until(() => existsSync(join(home, id + ".json.lock")))
   holder.kill("SIGKILL")
   await stopped
-  for (const name of leftovers(home, id)) rmSync(join(home, name))
 }
 const leftovers = (home, id) =>
   readdirSync(home).filter(name => new RegExp(`^${id}\\.json(?:\\.lock)?\\.[a-f0-9]{32}$`).test(name))
@@ -120,7 +119,7 @@ test("a killed lock holder is recovered with its leftovers while a live one stay
   const holder = child(f, holds(id))
   t.after(() => holder.kill("SIGKILL"))
   const stopped = exited(holder)
-  await until(() => leftovers(home, id).length === 1)
+  await until(() => existsSync(lock))
   const held = readdirSync(lock)
   assert.equal(held.length, 1)
   assert.ok(held[0].startsWith(holder.pid + "-"))
@@ -131,7 +130,7 @@ test("a killed lock holder is recovered with its leftovers while a live one stay
   assert.ok(existsSync(lock))
   assert.equal(f.run(["ask", id, "uniqueBeta"]).revision, 2)
   assert.equal(f.run(["refresh", id]).revision, 2)
-  assert.equal(leftovers(home, id).length, 1)
+  assert.deepEqual(leftovers(home, id), [])
   assert.equal(f.run(["forget", id]).forgotten, true)
   assert.equal(existsSync(file), false)
   assert.equal(existsSync(lock), false)
@@ -241,7 +240,7 @@ test("forget clears this investigation's leftovers, keeps other records and repe
   assert.equal(existsSync(file), false)
   assert.ok(existsSync(join(home, other + ".json")))
   assert.deepEqual(leftovers(home, other), [kept])
-  // A killed save can leave a temporary file behind with no record at all.
+  // A killed save of an earlier version can leave a temporary file behind with no record at all.
   writeFileSync(join(home, id + ".json." + "f".repeat(32)), "leftover", { mode: 0o600 })
   assert.equal(f.run(["forget", id]).forgotten, true)
   assert.deepEqual(leftovers(home, id), [])

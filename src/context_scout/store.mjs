@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto"
-import { closeSync, constants, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync,
-  readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs"
+import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readdirSync,
+  readFileSync, realpathSync, rmSync } from "node:fs"
 import { homedir } from "node:os"
 import { isAbsolute, join, dirname, basename, resolve, sep } from "node:path"
 import { ScoutError, schemaVersion } from "./contract.mjs"
@@ -76,31 +76,22 @@ export function store(context, id, create = false) {
     try { lock = tryLock(lockPath, { verify }) }
     catch (error) { throw error instanceof ScoutError ? error : busy() }
     if (!lock) throw busy()
-    // Another host can only judge this lock by its age, so confirm it before a change.
-    const confirm = () => { if (!lock.held()) throw busy() }
-    try { return action(confirm) }
+    try { return action(lock) }
     finally { lock.release() }
   }
   function save(record, signal) {
     if (!privateDir()) deny()
     const text = JSON.stringify({ record, checksum: digest(JSON.stringify(record)) })
     if (Buffer.byteLength(text) > maxBytes) throw new ScoutError("Investigation size limit reached.", 1)
-    locked(confirm => {
+    locked(lock => {
       if ((load()?.revision ?? 0) !== record.revision - 1) throw new ScoutError("Revision changed. Reopen first.", 1)
-      const tmp = path + "." + newId()
-      const fd = openSync(tmp, "wx", 0o600)
-      try {
-        writeFileSync(fd, text)
-        fsyncSync(fd)
-        if (signal?.aborted) throw new ScoutError("Save cancelled.", 1)
-        confirm()
-        renameSync(tmp, path)
-      } finally { closeSync(fd); rmSync(tmp, { force: true }) }
+      if (signal?.aborted) throw new ScoutError("Save cancelled.", 1)
+      if (!lock.publish(text, path)) throw busy()
     })
   }
   function forget() {
     if (!privateDir()) return
-    locked(confirm => {
+    locked(lock => {
       const stat = lstatSync(path, { throwIfNoEntry: false })
       if (stat) {
         check(stat, context.owner)
@@ -108,9 +99,11 @@ export function store(context, id, create = false) {
         // An owner may also discard a corrupt record without rendering it.
         load(true)
       }
-      confirm()
-      if (stat) rmSync(path)
-      // A killed save leaves its temporary file, and a killed caller its unused lock.
+      // A removal cannot depend on the lock as a publication does. If another
+      // host replaced this caller, the removal can come after a newer save. That
+      // is still what the user asked for, and the path holds only this ID.
+      rmSync(path, { force: true })
+      // Earlier versions left temporary files, and killed callers their unused locks.
       const prefix = basename(path) + "."
       for (const entry of readdirSync(dir, { withFileTypes: true })) {
         if (entry.isFile() && entry.name.startsWith(prefix) && /^[a-f0-9]{32}$/.test(entry.name.slice(prefix.length))) {
@@ -118,6 +111,10 @@ export function store(context, id, create = false) {
         }
       }
       sweepLock(lockPath)
+      // A replacement can have read the record before the removal and can write it
+      // back. While this caller still holds the lock, there is no replacement yet,
+      // and a later holder finds no record. Only then is the record forgotten.
+      if (!lock.held()) throw busy()
     })
   }
   return { load, save, forget }

@@ -1,9 +1,15 @@
 import test from "node:test"
 import assert from "node:assert/strict"
-import { mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, existsSync, utimesSync, writeFileSync } from "node:fs"
-import { tmpdir } from "node:os"
-import { join } from "node:path"
+import fs, { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, existsSync, utimesSync,
+  writeFileSync } from "node:fs"
+import { syncBuiltinESMExports } from "node:module"
+import os, { tmpdir } from "node:os"
+import { basename, join } from "node:path"
 import { sweepLock, tryLock } from "../../src/context_scout/lock.mjs"
+import { store } from "../../src/context_scout/store.mjs"
+import { checkout } from "../../src/context_scout/identity.mjs"
+import { budget } from "../../src/context_scout/limits.mjs"
+import { setup } from "./continuity.mjs"
 import { callers, HOLDS, IDLE, STEP } from "./lock-callers.mjs"
 
 const module = new URL("../../src/context_scout/lock.mjs", import.meta.url).href
@@ -112,6 +118,24 @@ test("a held lock is refused, and a release frees only its own", t => {
   assert.deepEqual(readdirSync(dir), [])
 })
 
+test("a publication replaces the target once, frees the lock and needs the holder", t => {
+  const { dir, path } = home(t)
+  const target = join(dir, "record")
+  writeFileSync(target, "before")
+  const lock = tryLock(path)
+  assert.equal(lock.publish("after", target), true)
+  assert.equal(readFileSync(target, "utf8"), "after")
+  const next = tryLock(path)
+  assert.ok(next, "a publication left the lock taken")
+  assert.equal(lock.publish("late", target), false)
+  assert.equal(readFileSync(target, "utf8"), "after")
+  // A failure before the final step publishes nothing.
+  assert.throws(() => next.publish("lost", join(target, "no-folder")), { code: "ENOTDIR" })
+  next.release()
+  assert.equal(readFileSync(target, "utf8"), "after")
+  assert.deepEqual(readdirSync(dir), ["record"])
+})
+
 test("a holder on another host and an old lock file are judged by age", t => {
   const { dir, path } = home(t)
   const past = new Date(Date.now() - 11 * 60 * 1000)
@@ -151,4 +175,93 @@ test("a sweep keeps the folder of a running caller and other files", t => {
   assert.deepEqual(readdirSync(dir).sort(), ["work.lock", "work.lock." + "b".repeat(32), "work.lock.other"])
   assert.ok(lock.held())
   assert.ok(existsSync(join(running, name)))
+})
+
+// Two saved investigations, and a way to stop a caller just before one file
+// call on the first record. Everything else runs for real.
+async function records(t) {
+  const f = setup(t)
+  const home = join(f.base, ".context-scout")
+  const before = process.env.CONTEXT_SCOUT_HOME
+  process.env.CONTEXT_SCOUT_HOME = f.env.CONTEXT_SCOUT_HOME = home
+  const real = { renameSync: fs.renameSync, rmSync: fs.rmSync, hostname: os.hostname }
+  t.after(() => {
+    fs.renameSync = real.renameSync
+    fs.rmSync = real.rmSync
+    os.hostname = real.hostname
+    syncBuiltinESMExports()
+    if (before === undefined) delete process.env.CONTEXT_SCOUT_HOME
+    else process.env.CONTEXT_SCOUT_HOME = before
+  })
+  const { id } = f.save()
+  const other = f.save().id
+  const context = await checkout(f.repo, budget(5000))
+  const file = join(home, id + ".json")
+  // Publication is the rename onto the record, deletion is its removal.
+  function suspendBefore(name, during) {
+    const isRecord = args => String(args[name === "renameSync" ? 1 : 0]).endsWith(id + ".json")
+    fs[name] = (...args) => {
+      if (isRecord(args)) {
+        fs[name] = real[name]
+        syncBuiltinESMExports()
+        // The other caller can let the stopped call happen at a moment of its own.
+        if (during(() => real[name](...args)) === "done") return
+      }
+      return real[name](...args)
+    }
+    syncBuiltinESMExports()
+  }
+  // Eleven minutes pass, and the next caller runs on another host.
+  function onAnotherHostLater(action) {
+    const lock = file + ".lock"
+    const past = new Date(Date.now() - 11 * 60 * 1000)
+    utimesSync(join(lock, readdirSync(lock)[0]), past, past)
+    os.hostname = () => "another-host"
+    syncBuiltinESMExports()
+    try { return action() }
+    finally {
+      os.hostname = real.hostname
+      syncBuiltinESMExports()
+    }
+  }
+  function revise(searches) {
+    const record = store(context, id).load()
+    record.revision++
+    record.spend.searches = searches
+    return () => store(context, id).save(record)
+  }
+  return { file, home, other: join(home, other + ".json"), storage: store(context, id), suspendBefore, onAnotherHostLater, revise }
+}
+const saved = file => JSON.parse(readFileSync(file, "utf8")).record
+
+test("a holder that was replaced just before publication cannot overwrite its successor", async t => {
+  const c = await records(t)
+  const late = c.revise(5)
+  c.suspendBefore("renameSync", () => c.onAnotherHostLater(() => c.revise(7)()))
+  assert.throws(late, /busy/)
+  assert.deepEqual([saved(c.file).revision, saved(c.file).spend.searches], [2, 7])
+  assert.equal(existsSync(c.file + ".lock"), false)
+})
+
+test("a late forget removes only its own investigation and does not claim success", async t => {
+  const c = await records(t)
+  const kept = readFileSync(c.other)
+  c.suspendBefore("rmSync", () => c.onAnotherHostLater(() => c.revise(7)()))
+  assert.throws(() => c.storage.forget(), /busy/)
+  assert.equal(existsSync(c.file), false)
+  assert.deepEqual(readFileSync(c.other), kept)
+  c.storage.forget()
+  assert.deepEqual(readdirSync(c.home), [basename(c.other)])
+})
+
+test("a forget never reports success when a successor writes the record back", async t => {
+  const c = await records(t)
+  c.suspendBefore("rmSync", remove => c.onAnotherHostLater(() => {
+    // The late removal lands after the successor read the record and before it publishes.
+    c.suspendBefore("renameSync", remove)
+    c.revise(7)()
+    return "done"
+  }))
+  assert.throws(() => c.storage.forget(), /busy/)
+  assert.equal(saved(c.file).revision, 2)
 })

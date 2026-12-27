@@ -1,5 +1,6 @@
 import { createHash, randomBytes } from "node:crypto"
-import { lstatSync, mkdirSync, readdirSync, renameSync, rmdirSync, unlinkSync, writeFileSync } from "node:fs"
+import { closeSync, constants, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, renameSync, rmdirSync,
+  unlinkSync, writeFileSync } from "node:fs"
 import { hostname } from "node:os"
 import { basename, dirname, join } from "node:path"
 
@@ -16,6 +17,10 @@ import { basename, dirname, join } from "node:path"
 //   dead name, never the lock of a later holder.
 // - The folder itself is only removed when it is empty. An empty folder is a
 //   free lock, so a caller that is killed between two steps blocks nobody.
+// - A holder publishes by moving its own file out of the folder and onto the
+//   target. That one step fails when the holder was removed before, and frees
+//   the lock when it succeeds. So a replaced holder cannot publish late, and
+//   the next holder starts after the publication.
 //
 // Never remove the lock folder recursively, and never move it aside: both
 // would touch a holder that was not judged.
@@ -102,8 +107,22 @@ export function tryLock(path, { verify = () => {} } = {}) {
   }
   const mine = join(path, name)
   return {
-    // False only when this holder was judged by age from another host.
+    // False after a publication, or when another host judged this holder by age.
+    // True says nothing about the next step. Use `publish` where that matters.
     held: () => Boolean(lstatSync(mine, { throwIfNoEntry: false })),
+    // Replaces `target` with `text` in one step, and only as the holder. False
+    // means that this caller lost the lock and that nothing was changed.
+    publish(text, target) {
+      return step(() => {
+        // Without O_CREAT, a holder that was removed cannot bring its name back.
+        const fd = openSync(mine, constants.O_WRONLY | constants.O_NOFOLLOW)
+        try {
+          writeFileSync(fd, text)
+          fsyncSync(fd)
+        } finally { closeSync(fd) }
+        renameSync(mine, target)
+      }, "ENOENT")
+    },
     release() {
       removeName(mine)
       removeIfEmpty(path)
