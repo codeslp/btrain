@@ -1,6 +1,9 @@
 #!/bin/bash
 
 set -euo pipefail
+# `cd` searches CDPATH for a relative path and prints what it finds, which would
+# end up in the paths below.
+unset CDPATH
 
 ROOT_DIR="$(cd -- "$(dirname -- "$0")/.." && pwd)"
 CODEX_BASE="${CODEX_HOME:-$HOME/.codex}"
@@ -66,6 +69,9 @@ require_single_line() {
   esac
 }
 
+# From bash 5.2 on, an unquoted & in a replacement stands for the matched text.
+# Older versions do not know the option and need nothing.
+shopt -u patsub_replacement 2>/dev/null || true
 xml_escape() {
   local value="$1"
   value="${value//&/&amp;}"
@@ -155,6 +161,7 @@ fi
 
 require_single_line "HANDOFF_HISTORY_PATH" "$HISTORY_PATH"
 require_single_line "The watch list path" "$WATCH_LIST_PATH"
+require_single_line "The repo path" "$WATCH_REPO_PATH"
 
 mkdir -p -- "$LOG_DIR"
 mkdir -p -- "$(dirname -- "$PLIST_PATH")"

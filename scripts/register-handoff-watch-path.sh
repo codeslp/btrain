@@ -1,6 +1,9 @@
 #!/bin/bash
 
 set -euo pipefail
+# `cd` searches CDPATH for a relative path and prints what it finds, which would
+# end up in the paths below.
+unset CDPATH
 
 ROOT_DIR="$(cd -- "$(dirname -- "$0")/.." && pwd)"
 CODEX_BASE="${CODEX_HOME:-$HOME/.codex}"
@@ -56,6 +59,13 @@ LEGACY_WATCH_LIST_PATH=""
 if [ -n "$LEGACY_REPO_SLUG" ]; then
   LEGACY_CONFIG_DIR="$CODEX_BASE/collab/$LEGACY_REPO_SLUG"
   LEGACY_WATCH_LIST_PATH="$LEGACY_CONFIG_DIR/handoff-watch-paths.txt"
+fi
+
+# Checked before $(...) below removes a line break from the end of the name.
+require_single_line "The repo path" "$TARGET_INPUT"
+# A folder named "-" is not the previous folder that `cd -` goes to.
+if [ "$TARGET_INPUT" = "-" ]; then
+  TARGET_INPUT="./-"
 fi
 
 # `--` everywhere a path becomes an argument: a folder whose name starts with a

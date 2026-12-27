@@ -438,6 +438,26 @@ describe("handoff history launch agent, install", () => {
     assert.equal(await fs.readFile(space.settingsPath, "utf8"), before.settings)
     assert.equal(await fs.readFile(space.plistPath, "utf8"), before.plist)
     assert.deepEqual(await launchctlCalls(space), before.calls)
+
+    // The folder to watch goes into a line-based list too.
+    const watched = await workspace(t)
+    const refused = await runInstall(watched, {
+      HANDOFF_HISTORY_PATH_OVERRIDE: watched.historyPath,
+      WATCH_REPO_PATH_OVERRIDE: `${watched.root}/two\nlines`,
+    })
+    assert.notEqual(refused.code, 0, refused.stdout)
+    assert.match(refused.stderr, /line break/)
+    assert.equal(await exists(watched.configDir), false, "a refused run created the settings folder")
+  })
+
+  it("finds its own repo from a relative path when CDPATH is set", async t => {
+    const space = await workspace(t)
+    const result = await run("/bin/bash", [path.join("scripts", INSTALL_SCRIPT)], {
+      cwd: space.repoDir,
+      env: scriptEnv(space, { HANDOFF_HISTORY_PATH_OVERRIDE: space.historyPath, CDPATH: space.repoDir }),
+    })
+    assert.equal(result.code, 0, `${result.stdout}${result.stderr}`)
+    assert.deepEqual(await readPlist(space), expectedPlist(space, space.historyPath))
   })
 
   it("keeps the installed plist when the new one cannot be written", async t => {
@@ -536,6 +556,37 @@ describe("handoff history launch agent, register", () => {
       ["print", `gui/${process.getuid()}/${space.label}`],
       ["kickstart", "-k", `gui/${process.getuid()}/${space.label}`],
     ])
+  })
+
+  it("registers the folder it was given, not one that cd reads out of the environment", async t => {
+    const space = await workspace(t)
+    const elsewhere = path.join(space.root, "elsewhere")
+    // `cd -- -` means the previous folder, and CDPATH is searched before the
+    // current folder for a plain relative name.
+    for (const folder of ["-", "plain"]) {
+      await fs.mkdir(path.join(space.root, folder), { recursive: true })
+      await fs.mkdir(path.join(elsewhere, folder), { recursive: true })
+      const result = await runScript(space, REGISTER_SCRIPT, {
+        args: [folder],
+        cwd: space.root,
+        env: { OLDPWD: elsewhere, CDPATH: elsewhere },
+      })
+      assert.equal(result.code, 0, `${result.stdout}${result.stderr}`)
+    }
+    assert.deepEqual(await watchList(space.watchListPath), [
+      path.join(space.root, "-"),
+      path.join(space.root, "plain"),
+    ])
+  })
+
+  it("refuses a folder name that ends with a line break instead of watching its neighbour", async t => {
+    const space = await workspace(t)
+    await fs.mkdir(path.join(space.root, "repo"))
+    await fs.mkdir(path.join(space.root, "repo\n"))
+    const result = await runScript(space, REGISTER_SCRIPT, { args: [path.join(space.root, "repo\n")] })
+    assert.notEqual(result.code, 0, result.stdout)
+    assert.match(result.stderr, /line break/)
+    assert.equal(await exists(space.watchListPath), false)
   })
 
   it("refuses a repo path with a line break", async t => {
