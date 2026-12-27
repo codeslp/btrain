@@ -23,6 +23,7 @@ The numbered workstreams in the [implementation plan](021-jev-decision-plane-imp
 - [ ] T008 [US1] Assemble at least 200 independently labeled provenance-complete PR cases and freeze train/calibration/test groups in `experiments/jev-btrain/`.
 - [x] Offline G4 handoff family · Source-bound review of scope, verification, failure disclosure and review asks using the common gateway. Tested with synthetic fixtures only. Live integration and measured release remain pending.
 - [ ] T009 [US2] Add a bounded, nonblocking handoff evidence warning after hard preflight checks in `src/brain_train/core.mjs` with composition tests.
+  - [x] Offline composition projects seven bounded fields before freezing, verifies each question’s inputs and checks persisted traces against the source proof with synthetic packets. Core integration remains open.
 - [ ] T010 [US4] Freeze the G4 handoff benchmark and compare warning quality and reviewer time in `experiments/jev-btrain/`.
   - [x] Offline G4 accounting compares placeholder outcomes, exact defects, control misses and paired reviewer minutes in `paired-evidence.mjs`. Real packets and independent judgments remain pending.
 
