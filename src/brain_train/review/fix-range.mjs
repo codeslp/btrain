@@ -61,9 +61,21 @@ export async function verifyFixRange(repoRoot, { attempt, fixHead, lockedFiles, 
   const commits = await rangeCommits(repoRoot, fixBase, fixHead)
   const changes = await measureChanges(repoRoot, commits)
   if (!changes.files.length) throw new Error("A reviewer fix must change a locked file.")
-  const { violations } = await reviewCode(repoRoot, { base: fixBase, head: fixHead })
-  const weakenedTestFindings = violations.filter(v => v.severity === "hard"
-    && !["hardcoded-secret", "cors-wildcard"].includes(v.rule)).length
+  // Every commit is pushed. Check each parent edge and keep the net
+  // comparison for findings that depend on the combined change.
+  let weakenedTestFindings = 0
+  const comparisons = commits.map(({ id }, i) => ({ base: commits[i - 1]?.id ?? fixBase, head: id }))
+  if (commits.length > 1) comparisons.push({ base: fixBase, head: fixHead })
+  for (const comparison of comparisons) {
+    const { violations } = await reviewCode(repoRoot, comparison)
+    for (const finding of violations) {
+      if (finding.severity !== "hard") continue
+      if (["hardcoded-secret", "cors-wildcard"].includes(finding.rule)) {
+        throw new Error("Reviewer fix rejected by " + finding.rule + " at " + comparison.head + ". Use request-changes.")
+      }
+      weakenedTestFindings++
+    }
+  }
   const result = evaluateFixRules({
     attempt, tier: attempt.tier, fixesEnabled: limits.enabled, fixBase, fixHeadDescendsFromBase: true,
     commits, ...changes, lockedFiles, limits, round, weakenedTestFindings,

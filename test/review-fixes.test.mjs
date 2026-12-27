@@ -244,3 +244,17 @@ for (const how of ["confirm-fix", "amend"]) {
     assert.equal(log.findLast(e => e.after?.status).after.status, how === "amend" ? "needs-review" : "resolved")
   })
 }
+
+test("reviewer safety checks cover intermediate commits without printing matched values", async t => {
+  const { commit, verify } = await rangeFixture(t)
+  const synthetic = "AKIA" + "0".repeat(16)
+  const first = await commit("src/config.mjs", 'export const id = "' + synthetic + '"\n')
+  const last = await commit("src/config.mjs", "export const id = process.env.ID\n")
+  for (const tip of [last, first]) {
+    await assert.rejects(verify(tip), error => {
+      assert.match(error.message, /hardcoded-secret/)
+      assert.ok(!error.message.includes(synthetic))
+      return true
+    })
+  }
+})
