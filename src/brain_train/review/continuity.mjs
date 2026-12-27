@@ -14,7 +14,7 @@ import { authorLabs, checkReviewerLab, listConfiguredAgents, orderCandidates, re
 import { assertReviewerPublication, writeReviewDispatchAttempt } from "./dispatch-attempt.mjs"
 import {
   lateDecision, lateRecoveryCancelRequestEvent, lateRecoveryVerdictMatches,
-  restoredVerdictMatches,
+  replacementStoppedFor, restoredVerdictMatches,
 } from "./late.mjs"
 import { freshReviewParentEnv } from "./fresh-session.mjs"
 import { classifyProviderQuota, getRunnerEntry } from "./runner-table.mjs"
@@ -410,6 +410,8 @@ export async function restoreLateRecoveredReviewer(options) {
     })
     if (!live || !holdsDispatchLease(lock, file) ||
         verdictCommand(resolveWorker, source.reviewer, live.config) !== runner) return null
+    if (options.replacementAttemptId &&
+        !replacementStoppedFor(history, options.replacementAttemptId, round.id, verdict)) return null
     const start = eventsSinceLastClaim(history).find(e =>
       e.type === "review-attempt" && e.details?.attemptId === round.id)
     if (!isDeepStrictEqual(start?.details, source)) return null
@@ -1141,6 +1143,7 @@ export async function runCoordinatorReviewRound({
     }, attempt))
   })
   let retained
+  let replacementStopped = false
   let assignedFailure = false
   const writeEvent = event => underLock(async () => {
     const latest = await current()
@@ -1188,6 +1191,8 @@ export async function runCoordinatorReviewRound({
     }
     if (!await lock.stillHeld() || lock.nonce !== nonce) throw changed
     await append({ ...event, laneId })
+    if (event.type === "review-attempt-ended" && event.details.outcome === "superseded" &&
+        event.details.detail === FALLBACK_REASONS.OTHER_LAB_RECOVERED) replacementStopped = true
     if (event.details.unchecked?.length) {
       onEvent?.("could not check reviewer availability: " + event.details.unchecked.join(", ") + ". " +
         "btrain neither selects an unchecked reviewer nor counts it as unavailable, so a fallback that needs that proof stays closed. " +
@@ -1297,6 +1302,7 @@ export async function runCoordinatorReviewRound({
   })
   if (outcome.outcome === "verdict") await handle?.finishVerdict?.()
   if (launchError) throw launchError
+  if (replacementStopped && outcome.outcome === "same-lab-ended") return { ...outcome, replacementStopped }
   if (retrySafe && outcome.outcome === "escalation") return { ...outcome, exhaustedRetries: true }
   if (assignedFailure && !retained && ["attempts-done", "same-lab-ended"].includes(outcome.outcome)) {
     return { ...outcome, assignedFailure }

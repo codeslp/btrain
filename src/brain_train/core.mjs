@@ -92,6 +92,7 @@ import { assertReviewerPublication, checkReviewerWrite, isReviewerChange, writeR
 import { getRunnerEntry } from "./review/runner-table.mjs"
 import { reviewerResolveCommand } from "./review/verdict-intent.mjs"
 import { VERDICT_DONE_FILE_ENV, VERDICT_RETURN_GRACE_MS } from "./review/verdict-return.mjs"
+import { readCancellationSignal } from "./review/late.mjs"
 import { launchCoordinatorWorker, reviewIsIdle, runAssignedReview, runCoordinatorReviewRound, transitionReviewRequest, verdictAttempt, verifyAttempt, verifyManualVerdict } from "./review/continuity.mjs"
 import { getReviewPolicy } from "./review/review-config.mjs"
 import { collectReviewDoctorFindings } from "./review/doctor.mjs"
@@ -11267,6 +11268,7 @@ async function runLoop({
           }
           const outcome = await runCoordinatorReviewRound({
             repoRoot, laneId, config, handoffPath, lock: reviewLock, onEvent, selectionDeadline: deadline, retryUnavailable: Boolean(dispatchedReview),
+            readCancellationSignal,
             readPolicy: () => readProjectConfig(repoRoot),
             readLane: async () => {
               const latest = await readLoopState()
@@ -11313,6 +11315,7 @@ async function runLoop({
           const status = outcome.outcome === "verdict" ? "completed"
             : expired || outcome.outcome === "timed-out" || workerExit?.status === "timed-out" ? "timed-out"
             : escalated && (!selected || workerExit?.status === "completed" || outcome.exhaustedRetries) ? "review-escalated"
+            : outcome.replacementStopped ? "same-lab-ended"
             : dispatchedReview && outcome.outcome === "same-lab-ended" && workerExit?.status === "completed" ? "same-lab-ended"
             : "failed"
           if (status === "review-escalated") onEvent("review escalation: " + outcome.reason)
