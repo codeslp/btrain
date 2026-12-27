@@ -381,8 +381,9 @@ test("an idle late verdict cannot take a live lease or approve a moved branch", 
   assert.equal(await doneFileExists(done), false)
 })
 
-for (const verdict of ["resolve", "request-changes"]) {
-  test("active fallback stops before late CLI " + verdict, { timeout: 30000 }, async t => {
+for (const [verdict, exitsEarly] of [["resolve", false], ["request-changes", false], ["resolve", true]]) {
+  const race = exitsEarly ? " after exit before poll" : ""
+  test("active fallback stops before late CLI " + verdict + race, { timeout: 30000 }, async t => {
     const { repo, root, core, options, lease, laneId, round, reviewHead, readEvents } =
       await idleUnresponsiveOtherLab(t, { fallback: true, activeFallback: true })
     await options.sleep(16 * 60_000)
@@ -407,6 +408,7 @@ for (const verdict of ["resolve", "request-changes"]) {
         assert.equal(await doneFileExists(done), false)
         if (!staged) return { exit: Promise.resolve({ exitCode: 1 }) }
         assert.equal(staged.replacementAttemptId, attemptId)
+        if (exitsEarly) return { exit: Promise.resolve({ exitCode: 0 }) }
         return { exit: new Promise(resolve => signal.addEventListener("abort", () => {
           aborted = true
           resolve({ exitCode: 1 })
@@ -416,7 +418,7 @@ for (const verdict of ["resolve", "request-changes"]) {
     const response = await submission
     assert.ok(staged, response?.stderr || "no cancellation staged")
     assert.equal(result.outcome, "same-lab-ended")
-    assert.equal(aborted, true)
+    assert.equal(aborted, !exitsEarly)
     assert.equal(await doneFileExists(done), true, response?.stderr)
     const history = await readEvents()
     const stop = history.findIndex(e => e.type === "review-attempt-ended" &&

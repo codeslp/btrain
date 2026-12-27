@@ -1183,6 +1183,21 @@ export async function runCoordinatorReviewRound({
           if (!failedLaunch) {
             event = { ...event, details: { ...event.details, requestId, outcome: "superseded", detail: "new-head" } }
           }
+        } else if (readCancellationSignal && active.tier === "same-lab" &&
+                   event.details.outcome !== "superseded" && !launchError &&
+                   !["launch-failed", "exit-unavailable"].includes(event.details.detail)) {
+          // A confirmed worker exit can beat the cancellation poll. Check the
+          // staged request one last time under the same lock as the end event.
+          const signal = await readCancellationSignal(history)
+          if (signal && holdsDispatchLease(lock, requestLockPath(join(resolveStateRoot(repoRoot), ".btrain", "reviews"), laneId))) {
+            const ctx = await lateCancellationContext({
+              repoRoot, laneId, readPolicy, readLane: async () => latest, readEvents: async () => history,
+            })
+            if (ctx && await confirmLateCancellation({ ...ctx, signal, replacement: active })) {
+              event = { ...event, details: { ...event.details, outcome: "superseded",
+                detail: FALLBACK_REASONS.OTHER_LAB_RECOVERED } }
+            }
+          }
         }
       }
     } else {
