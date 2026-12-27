@@ -4,7 +4,7 @@
 // can be tested without a process. The tick observes and acts.
 
 import { pathsOverlap } from "./charter.mjs"
-import { FAILURES, hasPlace } from "./ledger.mjs"
+import { FAILURES, hasPlace, stuck } from "./ledger.mjs"
 import { fixProblem } from "./problems.mjs"
 import { chooseReviewer, isAvailable, providerOfAgent } from "./providers.mjs"
 
@@ -52,12 +52,13 @@ export function judgeJob(job, seen, { now, limitMs, ended = false }) {
 const park = (feature, reason, question, tried, suggestedDefault) =>
   ({ type: "feature-parked", feature: feature.id, reason, question, tried, suggestedDefault })
 
-/** Why this feature needs the owner, as a `feature-parked` event, or null. */
+/** Why this feature needs the owner or another lab, as an event, or null. */
 function needsOwner(feature, { limits, results }) {
   const last = feature.lastFailure
   const result = results[last?.job] ?? {}
   if (last?.failure === "question") {
     const { otherLab, ...asked } = result.question ?? {}
+    if (otherLab && !feature.otherLab) return { type: "other-lab-needed", feature: feature.id }
     const text = (key, other) => String(asked[key] ?? "").trim() || other
     return park(feature, otherLab ? "other-lab" : "question", text("question", last.evidence.trim() || "The builder needs an answer."), text("tried", "Nothing was recorded."), text("suggestedDefault", "Reject the feature."))
   }
@@ -76,9 +77,10 @@ function needsOwner(feature, { limits, results }) {
   if (feature.state === "finishing" && feature.hidden?.head === feature.head && !feature.hidden.passed) {
     return park(feature, "hidden", `These behaviors still do not work: ${feature.hidden.behaviors.join("; ")}. Should the work continue?`, "One fix.", "Continue with an answer that explains the behavior, or reject.")
   }
-  if (feature.state === "fixing" && !feature.recheck && feature.fixRounds >= limits.fix_rounds) {
+  const why = feature.state === "fixing" && !feature.recheck ? stuck(feature, limits) : ""
+  if (why) {
     const asked = feature.verdict?.head === feature.head ? `${feature.verdict.reviewer} still asks for changes` : "The checks still fail"
-    return park(feature, "fix-rounds", `${asked} after ${feature.fixRounds} fix rounds. Should the work continue?`,
+    return park(feature, "no-progress", `${asked}. ${why} Should the work continue?`,
       `${feature.fixRounds} fix rounds.`, "Read the last review or check, then continue with an answer or reject.")
   }
   return null
@@ -134,7 +136,9 @@ export function nextStep({ state, configs, record, heads, ownerLocks, results, c
   const repair = Object.values(state.features).find((feature) => feature.state === "ready" && !skip.has(feature.id) && hasFinding(state, feature))
   if (repair) return { event: { type: "repair-started", feature: repair.id }, waits }
   const features = Object.values(state.features).filter((feature) => !feature.job && !skip.has(feature.id) && ORDER.includes(feature.state))
-  features.sort((left, right) => ORDER.indexOf(left.state) - ORDER.indexOf(right.state))
+  // Findings never end the work, so a feature with many rounds lets the others go first.
+  const isLong = ({ fixRounds }) => fixRounds >= state.limits.fix_rounds
+  features.sort((left, right) => isLong(left) - isLong(right) || ORDER.indexOf(left.state) - ORDER.indexOf(right.state))
   for (const feature of features) {
     const wait = (reason) => { waits[feature.id] = reason }
     const question = needsOwner(feature, { limits: state.limits, results })

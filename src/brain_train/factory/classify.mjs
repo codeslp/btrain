@@ -31,6 +31,19 @@ function parseEvent(line) {
   }
 }
 
+// The CLI writes these when a command in the background ends, also after the result.
+const NOTICES = new Set(["task_started", "task_progress", "task_updated", "task_notification", "background_tasks_changed"])
+
+/** The event that ended the Claude CLI's output, or null. Notices about background commands end nothing. */
+export function finalEvent(stdout) {
+  const lines = stdout.trimEnd().split("\n")
+  for (let index = lines.length - 1; index >= 0; index -= 1) {
+    const event = parseEvent(lines[index])
+    if (event?.type !== "system" || !NOTICES.has(event.subtype)) return event
+  }
+  return null
+}
+
 function fromStatus(status) {
   if (status === 404) return "model"
   if (status === 429) return "quota"
@@ -102,7 +115,7 @@ export function classifyRun({ executable, exitCode = null, spawnError = "", stdo
     return completed ? answer(null) : answer("crashed", { evidence: `exit ${exitCode} without a result` })
   }
 
-  const last = parseEvent(stdout.trimEnd().split("\n").at(-1))
+  const last = finalEvent(stdout)
   if (last?.type === "system" && last.subtype === "api_retry") {
     const failure = fromStatus(last.error_status ?? null)
     if (failure) return answer(failure, { evidence: `retrying after ${last.error_status ?? "no response"}` })

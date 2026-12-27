@@ -1,21 +1,30 @@
 import { describe, it, before, after } from "node:test"
 import assert from "node:assert/strict"
+import { execFile } from "node:child_process"
 import fs from "node:fs/promises"
+import net from "node:net"
 import os from "node:os"
 import path from "node:path"
+import { promisify } from "node:util"
+import { clearStateRootCache } from "../src/brain_train/worktree.mjs"
 import {
   createAdapter,
+  daemonAnswerNeedsSubprocess,
   execCommand,
   failOpen,
   hasCommand,
   resolveBinary,
   resolveTimeouts,
+  tryDaemon,
+  MAX_BUFFER,
   TIMEOUTS,
 } from "../src/brain_train/cgraph_adapter.mjs"
 
 // ──────────────────────────────────────────────
 // Helpers
 // ──────────────────────────────────────────────
+
+const exec = promisify(execFile)
 
 async function makeTmpDir() {
   return fs.mkdtemp(path.join(os.tmpdir(), "btrain-cgraph-test-"))
@@ -628,6 +637,884 @@ describe("cgraph_adapter", () => {
       const result = await adapter.blastRadius([], "a")
 
       assert.notEqual(result.blast_radius_inconclusive, true)
+    })
+  })
+
+  // Spec 005 / cgraph adapter limits. audit() used to fan its index step out
+  // with Promise.all, which starts one cgraph process per in-scope file at the
+  // same time against a single graph store, with no shared budget. These tests
+  // read a start/end log written by the fake binary itself, so they measure
+  // real process overlap rather than how the adapter was written.
+  describe("audit indexes files one at a time inside one budget", () => {
+    let tmpDir
+
+    before(async () => { tmpDir = await makeTmpDir() })
+    after(async () => { await rmDir(tmpDir) })
+
+    /**
+     * A fake kkg that brackets every non-manifest call with a "start" and an
+     * "end" line in a shared log. A call killed by its timeout never writes
+     * "end", which is how a skipped-vs-killed file is told apart.
+     */
+    async function writeIndexProbe(name, opts = {}) {
+      const dir = path.join(tmpDir, name)
+      await fs.mkdir(dir, { recursive: true })
+      const binPath = path.join(dir, "kkg")
+      const logPath = path.join(dir, "calls.jsonl")
+      const indexSleepMs = opts.indexSleepMs ?? 0
+      const failFiles = opts.failFiles ?? []
+
+      const script = [
+        "#!/usr/bin/env node",
+        `const fs = require("fs");`,
+        `const args = process.argv.slice(2);`,
+        `const cmd = args[0];`,
+        `const note = (phase) => fs.appendFileSync(${JSON.stringify(logPath)},`,
+        `  JSON.stringify({ phase, cmd, file: args[1] || "", argv: args, pid: process.pid, at: Date.now() }) + "\\n");`,
+        `(async () => {`,
+        `  if (cmd === "manifest") {`,
+        `    process.stdout.write(JSON.stringify(${JSON.stringify(fakeManifestWithCommands())}));`,
+        `    return;`,
+        `  }`,
+        `  note("start");`,
+        `  if (cmd === "index" && ${indexSleepMs} > 0) await new Promise(r => setTimeout(r, ${indexSleepMs}));`,
+        `  const failed = cmd === "index" && ${JSON.stringify(failFiles)}.includes(args[1]);`,
+        `  note("end");`,
+        `  process.stdout.write(JSON.stringify({ ok: !failed, kind: cmd }));`,
+        `  process.exit(failed ? 1 : 0);`,
+        `})();`,
+      ].join("\n")
+
+      await fs.writeFile(binPath, script)
+      await fs.chmod(binPath, 0o755)
+
+      const readLog = async () => {
+        let raw = ""
+        try { raw = await fs.readFile(logPath, "utf8") } catch { return [] }
+        return raw.trim().split("\n").filter(Boolean).map((line) => JSON.parse(line))
+      }
+      return { dir, binPath, readLog }
+    }
+
+    /** Highest number of index processes alive at the same moment, from the log. */
+    function peakIndexOverlap(entries) {
+      let live = 0
+      let peak = 0
+      for (const entry of entries) {
+        if (entry.cmd !== "index") continue
+        if (entry.phase === "start") { live += 1; peak = Math.max(peak, live) } else { live -= 1 }
+      }
+      return peak
+    }
+
+    it("never runs two index processes at the same time, and a failing file does not stop the rest", async () => {
+      const probe = await writeIndexProbe("serial", { indexSleepMs: 80, failFiles: ["src/bad.py"] })
+      const adapter = await createAdapter(probe.dir, {
+        cgraph: { timeouts: { ...GENEROUS_TIMEOUTS, index: "60000" }, bin_path: probe.binPath },
+      })
+
+      const files = ["src/a.py", "src/bad.py", "src/b.py", "src/c.py", "src/d.py"]
+      const result = await adapter.audit({ scope: "lane", files })
+
+      const entries = await probe.readLog()
+      assert.equal(peakIndexOverlap(entries), 1, "at most one index process may be alive at a time")
+
+      const indexStarts = entries.filter((e) => e.cmd === "index" && e.phase === "start")
+      assert.deepEqual(indexStarts.map((e) => e.file), files, "every file is indexed, in order")
+      const pids = new Set(indexStarts.map((e) => e.pid))
+      assert.equal(pids.size, files.length, "each file gets its own process, not a reused one")
+
+      // The failing file is reported, and the files after it still ran.
+      assert.deepEqual(result.index, { indexed: 4, failed: 1, skipped: 0 })
+      // Indexing is best effort: audit itself still runs, after the index step.
+      assert.equal(result.ok, true)
+      assert.equal(entries[entries.length - 1].cmd, "audit")
+    })
+
+    it("stops indexing when the shared index budget is used, and still audits", async () => {
+      // One index call sleeps far past the whole budget, so after it is killed
+      // the budget is certainly gone and every later file is skipped.
+      const probe = await writeIndexProbe("budget", { indexSleepMs: 5_000 })
+      const adapter = await createAdapter(probe.dir, {
+        cgraph: { timeouts: { ...GENEROUS_TIMEOUTS, index: "300" }, bin_path: probe.binPath },
+      })
+
+      const started = Date.now()
+      const result = await adapter.audit({ scope: "lane", files: ["src/a.py", "src/b.py", "src/c.py"] })
+      const elapsed = Date.now() - started
+
+      assert.deepEqual(result.index, { indexed: 0, failed: 1, skipped: 2 })
+      assert.ok(elapsed < 5_000, `the whole index step stays near its budget, took ${elapsed} ms`)
+
+      const entries = await probe.readLog()
+      const indexEntries = entries.filter((e) => e.cmd === "index")
+      assert.equal(indexEntries.filter((e) => e.phase === "start").length, 1, "only the first file is started")
+      assert.equal(indexEntries.filter((e) => e.phase === "end").length, 0, "that file was killed by the budget")
+      assert.equal(result.ok, true, "audit still runs after the index budget is used")
+    })
+
+    it("indexes a duplicate or empty file name only once", async () => {
+      const probe = await writeIndexProbe("dedupe")
+      const adapter = await createAdapter(probe.dir, {
+        cgraph: { timeouts: { ...GENEROUS_TIMEOUTS, index: "60000" }, bin_path: probe.binPath },
+      })
+
+      const result = await adapter.audit({
+        scope: "lane",
+        files: ["src/a.py", "src/a.py", "", "   ", "src/b.py", "src/a.py"],
+      })
+
+      const indexed = (await probe.readLog())
+        .filter((e) => e.cmd === "index" && e.phase === "start")
+        .map((e) => e.file)
+      assert.deepEqual(indexed, ["src/a.py", "src/b.py"])
+      assert.deepEqual(result.index, { indexed: 2, failed: 0, skipped: 0 })
+    })
+
+    it("reports no index work when every name is empty, and no index field without files", async () => {
+      const probe = await writeIndexProbe("nofiles")
+      const adapter = await createAdapter(probe.dir, {
+        cgraph: { timeouts: { ...GENEROUS_TIMEOUTS, index: "60000" }, bin_path: probe.binPath },
+      })
+
+      const blank = await adapter.audit({ scope: "lane", files: ["", "  "] })
+      assert.deepEqual(blank.index, { indexed: 0, failed: 0, skipped: 0 })
+
+      const none = await adapter.audit({ scope: "all" })
+      assert.equal("index" in none, false, "no files given means no index field")
+      assert.equal(none.ok, true)
+
+      const empty = await adapter.audit({ scope: "all", files: [] })
+      assert.equal("index" in empty, false)
+
+      const starts = (await probe.readLog()).filter((e) => e.cmd === "index")
+      assert.deepEqual(starts, [], "no index process runs without a usable file name")
+    })
+
+    it("_exec leaves the argument array its caller passed alone", async () => {
+      const probe = await writeIndexProbe("args")
+      const adapter = await createAdapter(probe.dir, {
+        cgraph: { timeouts: GENEROUS_TIMEOUTS, bin_path: probe.binPath, project: "btrain" },
+      })
+
+      const args = ["health"]
+      await adapter._exec(args, "health")
+      await adapter._exec(args, "health")
+
+      assert.deepEqual(args, ["health"], "the caller's array must not grow a --project flag")
+      const calls = (await probe.readLog()).filter((e) => e.cmd === "health" && e.phase === "start")
+      assert.equal(calls.length, 2)
+      for (const call of calls) {
+        assert.deepEqual(call.argv, ["health", "--project", "btrain"], "each call still carries --project once")
+      }
+    })
+  })
+
+  // Spec 005 / cgraph adapter limits. tryDaemon had one fixed 1 s limit for
+  // connecting AND answering, so every command with a smaller budget -- advise
+  // has 200 ms -- blew straight through it whenever a daemon accepted the
+  // connection and then went quiet. These tests run a real Unix socket server,
+  // so they measure what the adapter does on the wire rather than how it reads.
+  describe("daemon budget, fallback and framing", () => {
+    let dir
+    let okBin
+    let socketSeq = 0
+
+    before(async () => {
+      // A Unix socket address holds about 104 bytes on macOS, and the per-test
+      // os.tmpdir() is already most of that, so these sockets live under /tmp.
+      dir = await fs.mkdtemp("/tmp/btrain-cgd-")
+      okBin = await writeFakeBinaryIn("ok", { stdout: JSON.stringify({ ok: true, kind: "advise", via: "cli" }) })
+    })
+    after(async () => { await rmDir(dir) })
+
+    /** writeFakeBinary, but in its own subdirectory so several can coexist. */
+    async function writeFakeBinaryIn(name, opts) {
+      const binDir = path.join(dir, name)
+      await fs.mkdir(binDir, { recursive: true })
+      return writeFakeBinary(binDir, opts)
+    }
+
+    /**
+     * A one-connection-per-client daemon. `handler(socket, request)` runs once
+     * the newline-terminated request line has arrived and decides what, if
+     * anything, to answer.
+     */
+    async function startDaemon(handler) {
+      const socketPath = path.join(dir, `d${socketSeq++}.sock`)
+      const live = new Set()
+      const server = net.createServer((socket) => {
+        live.add(socket)
+        // The adapter drops the connection on its time limit and on an
+        // oversized answer; the write that was in flight then fails here.
+        socket.on("error", () => {})
+        socket.on("close", () => live.delete(socket))
+        let request = ""
+        socket.on("data", (chunk) => {
+          request += chunk.toString()
+          const newline = request.indexOf("\n")
+          if (newline === -1) return
+          const line = request.slice(0, newline)
+          request = ""
+          handler(socket, JSON.parse(line))
+        })
+      })
+      await new Promise((resolve, reject) => {
+        const onError = (err) => reject(err)
+        server.once("error", onError)
+        server.listen(socketPath, () => {
+          server.off("error", onError)
+          server.on("error", () => {})
+          resolve()
+        })
+      })
+      return {
+        socketPath,
+        async close() {
+          for (const socket of live) socket.destroy()
+          await new Promise((resolve) => server.close(resolve))
+        },
+      }
+    }
+
+    const answering = (payload) => (socket) => socket.end(JSON.stringify(payload))
+    const silent = () => {}
+
+    it("a silent daemon no longer costs advise a full second", async () => {
+      const daemon = await startDaemon(silent)
+      try {
+        const started = Date.now()
+        const result = await execCommand(okBin, ["advise", "lock_overlap"], "advise", {
+          socketPath: daemon.socketPath,
+          timeouts: { advise: 200 },
+        })
+        const elapsed = Date.now() - started
+
+        assert.equal(result.source, "subprocess", "a daemon that never answers must not swallow the command")
+        assert.ok(elapsed < 900, `advise on a 200 ms budget took ${elapsed} ms; the fixed 1 s daemon wait is gone`)
+      } finally { await daemon.close() }
+    })
+
+    it("keeps daemon and subprocess together near the command's own budget", async () => {
+      // Both ends hang. The daemon half is capped at half the budget and the
+      // subprocess gets the rest, so the pair lands near 600 ms rather than at
+      // a fixed second plus the full 600 ms.
+      const daemon = await startDaemon(silent)
+      const hungBin = await writeFakeBinaryIn("hung", { stdout: "{}", sleepMs: 30_000 })
+      try {
+        const started = Date.now()
+        const result = await execCommand(hungBin, ["advise", "lock_overlap"], "advise", {
+          socketPath: daemon.socketPath,
+          timeouts: { advise: 600 },
+        })
+        const elapsed = Date.now() - started
+
+        assert.equal(result.timed_out, true)
+        assert.ok(elapsed >= 400, `the subprocess kept a real slice of the budget; whole call took ${elapsed} ms`)
+        assert.ok(elapsed < 1_500, `whole call took ${elapsed} ms, near the 600 ms budget rather than 1 s on top of it`)
+      } finally { await daemon.close() }
+    })
+
+    it("uses the daemon's answer and never starts the subprocess", async () => {
+      const daemon = await startDaemon(answering({ ok: true, kind: "advise", suggestion: "warm" }))
+      try {
+        // A binary that cannot be spawned: `unavailable` would give the
+        // subprocess away.
+        const result = await execCommand("/nonexistent/kkg", ["advise", "lock_overlap"], "advise", {
+          socketPath: daemon.socketPath,
+          timeouts: { advise: 5_000 },
+        })
+
+        assert.equal(result.source, "daemon")
+        assert.equal(result.ok, true)
+        assert.equal(result.payload.suggestion, "warm")
+        assert.equal(result.unavailable, false, "the missing binary proves no subprocess ran")
+        assert.equal(result.timed_out, false)
+      } finally { await daemon.close() }
+    })
+
+    it("runs the subprocess when the daemon does not know the command", async () => {
+      const answers = [
+        { ok: false, code: "UNKNOWN_COMMAND" },
+        { ok: false, code: "unknown-command" },
+        { ok: false, error: "Unknown command: advise" },
+        { ok: false, error: "unsupported" },
+        { ok: false, error: "not implemented" },
+        // What kkg's own daemon answers: the reason is in `kind`.
+        { ok: false, kind: "unknown_command", detail: "Daemon does not handle command 'advise'." },
+        { ok: false, code: "ERR_UNSUPPORTED_COMMAND", error: "this build is older than btrain" },
+      ]
+      for (const answer of answers) {
+        const daemon = await startDaemon(answering(answer))
+        try {
+          const result = await execCommand(okBin, ["advise", "lock_overlap"], "advise", {
+            socketPath: daemon.socketPath,
+            timeouts: { advise: 10_000 },
+          })
+          assert.equal(result.source, "subprocess", `${JSON.stringify(answer)} must fall back`)
+          assert.equal(result.ok, true)
+          assert.equal(result.payload.via, "cli")
+        } finally { await daemon.close() }
+      }
+    })
+
+    it("falls back as soon as a daemon that keeps the connection open rejects the command", async () => {
+      // kkg's daemon answers with one line and leaves the connection open for
+      // the next request. Waiting for the end of the stream spent the whole
+      // daemon share of the budget, once for every file of the index step.
+      const daemon = await startDaemon((socket) => {
+        const line = Buffer.from('{"detail": "Daemon does not handle command \'index\'.", "kind": "unknown_command", "ok": false}\n')
+        socket.write(line.subarray(0, 20))
+        setTimeout(() => socket.write(line.subarray(20)), 25)
+      })
+      try {
+        const started = Date.now()
+        const answer = await tryDaemon(daemon.socketPath, "index", ["src/a.py"], 20_000)
+        const elapsed = Date.now() - started
+
+        assert.equal(answer?.kind, "unknown_command")
+        assert.ok(elapsed < 5_000, `the rejection was on the wire, yet the wait took ${elapsed} ms`)
+      } finally { await daemon.close() }
+    })
+
+    it("reads an answer that spans several lines to its end", async () => {
+      const answer = { ok: false, kind: "audit", counts: { hard: 1 } }
+      const daemon = await startDaemon((socket) => socket.end(JSON.stringify(answer, null, 2)))
+      try {
+        assert.deepEqual(await tryDaemon(daemon.socketPath, "audit", [], 20_000), answer)
+      } finally { await daemon.close() }
+    })
+
+    it("keeps a real failed answer from the daemon and does not run it again", async () => {
+      const answer = {
+        ok: false, kind: "audit", error: "hard violations found",
+        counts: { warn: 0, hard: 2 }, hard_zero: false,
+      }
+      const daemon = await startDaemon(answering(answer))
+      try {
+        const result = await execCommand("/nonexistent/kkg", ["audit", "--require-hard-zero"], "audit", {
+          socketPath: daemon.socketPath,
+        })
+
+        assert.equal(result.source, "daemon")
+        assert.equal(result.ok, false)
+        assert.deepEqual(result.payload, answer)
+        assert.equal(result.timed_out, false)
+        assert.equal(result.unavailable, false, "re-running the audit would have hit the missing binary")
+      } finally { await daemon.close() }
+    })
+
+    it("falls back when the answer is not a JSON object", async () => {
+      for (const raw of ["[1,2,3]", '"nope"', "17", "not json at all", ""]) {
+        const daemon = await startDaemon((socket) => socket.end(raw))
+        try {
+          const result = await execCommand(okBin, ["advise", "lock_overlap"], "advise", {
+            socketPath: daemon.socketPath,
+            timeouts: { advise: 10_000 },
+          })
+          assert.equal(result.source, "subprocess", `${JSON.stringify(raw)} is not an answer`)
+          assert.equal(result.ok, true)
+        } finally { await daemon.close() }
+      }
+    })
+
+    it("daemonAnswerNeedsSubprocess separates 'I do not know that' from a real verdict", () => {
+      const fallBack = [
+        null, undefined, 17, "ok", true, [], [{ ok: true }],
+        { ok: false, code: "UNKNOWN_COMMAND" },
+        { ok: false, code: "unknown_command" },
+        { ok: false, code: "Unknown-Command" },
+        { ok: false, code: "unknown" },
+        { ok: false, code: "UNSUPPORTED" },
+        { ok: false, code: "unsupported_command" },
+        { ok: false, code: "NOT_IMPLEMENTED" },
+        { ok: false, code: "unimplemented" },
+        { ok: false, error: "unknown command: review-packet" },
+        { ok: false, error: "No such command 'sync-check'." },
+        { ok: false, error: "command not found" },
+        { ok: false, error: "method not found" },
+        { ok: false, error: "Unsupported operation." },
+        { ok: false, kind: "unknown_command", detail: "Daemon does not handle command 'index'." },
+        { ok: false, error: "unknown subcommand" },
+      ]
+      for (const answer of fallBack) {
+        assert.equal(daemonAnswerNeedsSubprocess(answer), true, `${JSON.stringify(answer) ?? String(answer)} must fall back`)
+      }
+
+      const keep = [
+        { ok: true },
+        { ok: true, counts: { hard: 0 } },
+        {},
+        { ok: false },
+        { ok: false, error: "hard violations found" },
+        { ok: false, code: "HARD_VIOLATIONS" },
+        { ok: false, error: "audit failed" },
+        { ok: false, error: "unknown standard id C99" },
+        { ok: false, error: "the graph has unknown nodes" },
+        { ok: false, code: 1 },
+        { ok: false, code: null, error: null },
+        { ok: false, error: "KùzuDB store not found" },
+      ]
+      for (const answer of keep) {
+        assert.equal(daemonAnswerNeedsSubprocess(answer), false, `${JSON.stringify(answer)} is a real result`)
+      }
+    })
+
+    it("keeps a real verdict that happens to contain a fall-back word", () => {
+      // The forms are whole words, and inside a sentence a hyphen binds a
+      // compound into one of them: `command-line` is not `command`. A daemon
+      // that rejected a flag, or named an unknown standard, has produced a
+      // verdict; running the same command again would spend the work twice and
+      // replace that verdict with the second run's.
+      const keep = [
+        { ok: false, error: "Unknown command-line option: --require-hard-zero" },
+        { ok: false, error: "unknown command-line flag --scope" },
+        { ok: false, error: "unsupported-format value for --format" },
+        { ok: false, error: "audit found an unknown-standard id" },
+        { ok: false, error: "not-implemented checks were skipped" },
+        { ok: false, error: "unsupported characters in the project path" },
+        { ok: false, error: "the file was not found" },
+        { ok: false, code: "UNKNOWN_STANDARD" },
+        { ok: false, code: "UNSUPPORTED_PROFILE" },
+        { ok: false, code: "NOT_FOUND", error: "lane c has no indexed files" },
+        { ok: false, error: "Unknown command line option: --scope" },
+        // Graph answers name methods, commands and standards of the user's
+        // code, so these phrases count only when they are the whole reason.
+        { ok: false, error: "Method not found: Parser.parse" },
+        { ok: false, error: "command not found: git" },
+        { ok: false, error: "standard C99 is not implemented" },
+        { ok: false, error: "unsupported operation in src/a.py line 4" },
+        { ok: false, kind: "internal_error", detail: "KeyError: 'unknown command'" },
+      ]
+      for (const answer of keep) {
+        assert.equal(daemonAnswerNeedsSubprocess(answer), false, `${JSON.stringify(answer)} is a real result`)
+      }
+
+      // The same words, this time as the daemon's way of saying it does not
+      // know the command.
+      const fallBack = [
+        { ok: false, error: "Unknown command: audit" },
+        { ok: false, error: "Error: unknown command 'audit'" },
+        { ok: false, code: "ERR_UNKNOWN_COMMAND" },
+      ]
+      for (const answer of fallBack) {
+        assert.equal(daemonAnswerNeedsSubprocess(answer), true, `${JSON.stringify(answer)} must fall back`)
+      }
+    })
+
+    it("does not re-run a daemon failure that only names a command-line flag", async () => {
+      const answer = {
+        ok: false, kind: "audit",
+        error: "Unknown command-line option: --require-hard-zero",
+      }
+      const daemon = await startDaemon(answering(answer))
+      try {
+        const result = await execCommand("/nonexistent/kkg", ["audit", "--require-hard-zero"], "audit", {
+          socketPath: daemon.socketPath,
+        })
+
+        assert.equal(result.source, "daemon")
+        assert.equal(result.ok, false)
+        assert.deepEqual(result.payload, answer)
+        assert.equal(result.unavailable, false, "a second run would have hit the missing binary")
+      } finally { await daemon.close() }
+    })
+
+    it("decodes an answer split across packets, even inside one letter", async () => {
+      const answer = { ok: true, kind: "advise", note: "KùzuDB ✓ — re-index first" }
+      const body = Buffer.from(JSON.stringify(answer), "utf8")
+      const tick = body.indexOf(Buffer.from("✓", "utf8"))
+      assert.ok(tick > 0, "the fixture must contain a multi-byte character")
+
+      // Cut one byte into a three-byte character, which is exactly what a
+      // packet boundary does. Decoding each packet on its own turns both
+      // halves into replacement characters.
+      const daemon = await startDaemon((socket) => {
+        socket.write(body.subarray(0, tick + 1))
+        setTimeout(() => socket.end(body.subarray(tick + 1)), 25)
+      })
+      try {
+        const result = await execCommand("/nonexistent/kkg", ["advise", "lock_overlap"], "advise", {
+          socketPath: daemon.socketPath,
+          timeouts: { advise: 5_000 },
+        })
+        assert.equal(result.source, "daemon")
+        assert.deepEqual(result.payload, answer)
+      } finally { await daemon.close() }
+    })
+
+    it("drops an answer past MAX_BUFFER and falls back to the subprocess", async () => {
+      const junk = Buffer.alloc(1024 * 1024, 0x20)
+      const chunkLimit = Math.ceil(MAX_BUFFER / junk.length) + 2
+      const daemon = await startDaemon((socket) => {
+        socket.write('{"ok":true,"kind":"advise","pad":"')
+        let sent = 0
+        const pump = () => {
+          while (sent < chunkLimit && socket.writable) {
+            sent += 1
+            if (!socket.write(junk)) return
+          }
+        }
+        socket.on("drain", pump)
+        pump()
+      })
+      try {
+        const result = await execCommand(okBin, ["advise", "lock_overlap"], "advise", {
+          socketPath: daemon.socketPath,
+          timeouts: { advise: 20_000 },
+        })
+        assert.equal(result.source, "subprocess", "an unbounded answer must not be buffered into the heap")
+        assert.equal(result.ok, true)
+        assert.equal(result.payload.via, "cli")
+      } finally { await daemon.close() }
+    })
+
+    it("clears its timer and closes the socket, on an answer and on an error", async () => {
+      // A leaked 30 s timer would still be pending the moment tryDaemon
+      // resolves, and would hold the event loop open long after the caller
+      // has given up on the daemon.
+      const pendingTimers = () => process.getActiveResourcesInfo().filter((r) => r === "Timeout").length
+
+      const daemon = await startDaemon(answering({ ok: true, kind: "ping" }))
+      try {
+        let before = pendingTimers()
+        assert.deepEqual(await tryDaemon(daemon.socketPath, "ping", [], 30_000), { ok: true, kind: "ping" })
+        assert.ok(pendingTimers() <= before, "the timer must not outlive the answer")
+
+        before = pendingTimers()
+        const started = Date.now()
+        assert.equal(await tryDaemon(path.join(dir, "no-such.sock"), "ping", [], 30_000), null)
+        assert.ok(pendingTimers() <= before, "the timer must not outlive a connection error")
+        assert.ok(Date.now() - started < 1_000, "a missing socket fails at once, it does not wait out the limit")
+      } finally { await daemon.close() }
+    })
+
+    it("tryDaemon still honours the fixed ceiling when no limit is given", async () => {
+      const daemon = await startDaemon(silent)
+      try {
+        const started = Date.now()
+        assert.equal(await tryDaemon(daemon.socketPath, "ping", []), null)
+        const elapsed = Date.now() - started
+        assert.ok(elapsed >= 800, `a silent daemon waits out the default ceiling, took ${elapsed} ms`)
+        assert.ok(elapsed < 2_500, `and no longer, took ${elapsed} ms`)
+      } finally { await daemon.close() }
+    })
+
+    it("a subprocess stopped for writing too much is not reported as a timeout", async () => {
+      const binDir = path.join(dir, "flood")
+      await fs.mkdir(binDir, { recursive: true })
+      const floodBin = path.join(binDir, "kkg")
+      await fs.writeFile(floodBin, [
+        "#!/usr/bin/env node",
+        `const chunk = Buffer.alloc(1024 * 1024, 120);`,
+        `for (let i = 0; i < ${Math.ceil(MAX_BUFFER / (1024 * 1024)) + 2}; i++) process.stdout.write(chunk);`,
+      ].join("\n"))
+      await fs.chmod(floodBin, 0o755)
+
+      const result = await execCommand(floodBin, ["audit"], "audit", {
+        skipDaemon: true,
+        timeouts: { audit: 60_000 },
+      })
+
+      assert.equal(result.ok, false)
+      assert.equal(result.timed_out, false, "too much output is not a clock problem; raising the budget would not help")
+      assert.equal(result.unavailable, false)
+      assert.equal(result.payload, null)
+    })
+
+    it("reports timed_out as a boolean on every path", async () => {
+      const daemon = await startDaemon(answering({ ok: false, kind: "audit", counts: { hard: 1 } }))
+      const slowBin = await writeFakeBinaryIn("slow", { stdout: "{}", sleepMs: 5_000 })
+      try {
+        const results = [
+          await execCommand(okBin, ["advise", "x"], "advise", { skipDaemon: true, timeouts: { advise: 10_000 } }),
+          await execCommand("/nonexistent/kkg", ["audit"], "audit", { skipDaemon: true }),
+          await execCommand(slowBin, ["audit"], "audit", { skipDaemon: true, timeouts: { audit: 300 } }),
+          await execCommand("/nonexistent/kkg", ["audit"], "audit", { socketPath: daemon.socketPath }),
+        ]
+        for (const result of results) {
+          assert.equal(typeof result.timed_out, "boolean", JSON.stringify(result))
+        }
+        assert.equal(results[2].timed_out, true, "a killed-by-the-clock subprocess is a timeout")
+        assert.equal(results[3].source, "daemon")
+      } finally { await daemon.close() }
+    })
+  })
+
+  // Spec 005 / cgraph adapter limits. An artifact name was the millisecond
+  // alone, so two artifacts of one lane inside one millisecond shared a file
+  // name: the second overwrote the first while the first lane's event still
+  // pointed at it, and the reviewer opened the other lane's evidence.
+  describe("artifact names and paths", () => {
+    let tmpDir
+    let binPath
+
+    before(async () => {
+      // realpath: /var/folders on macOS is a symlink, and these tests compare
+      // the returned path against the directory they created.
+      tmpDir = await fs.realpath(await makeTmpDir())
+      binPath = await writeFakeBinary(tmpDir, { stdout: JSON.stringify(fakeManifestWithCommands()) })
+    })
+    after(async () => { await rmDir(tmpDir) })
+
+    const cgraphConfig = () => ({ cgraph: { timeouts: GENEROUS_TIMEOUTS, bin_path: binPath } })
+
+    /** An adapter over its own empty repo root, so each test owns its artifacts. */
+    async function adapterFor(name) {
+      const repoRoot = path.join(tmpDir, name)
+      await fs.mkdir(repoRoot, { recursive: true })
+      return { repoRoot, adapter: await createAdapter(repoRoot, cgraphConfig()) }
+    }
+
+    const laneDir = (repoRoot, category) =>
+      path.join(repoRoot, ".btrain", "artifacts", "cgraph", category, "lane-a")
+
+    async function exists(target) {
+      try { await fs.access(target); return true } catch { return false }
+    }
+
+    it("gives 20 artifacts of one lane in one millisecond 20 different files", async () => {
+      const { repoRoot, adapter } = await adapterFor("same-millisecond")
+      // The stamp is the part that used to be the whole name. Frozen here, the
+      // random part is the only thing keeping these 20 apart.
+      adapter._artifactTimestamp = () => "2026-12-27T12-00-00-000"
+
+      const payloads = Array.from({ length: 20 }, (_, seq) => ({ source: "diff", seq }))
+      const paths = await Promise.all(payloads.map((payload) => adapter.persistReviewPacket("a", payload)))
+
+      assert.equal(paths.filter((p) => p === null).length, 0, "every artifact is persisted")
+      assert.equal(new Set(paths).size, 20, "every artifact gets its own name")
+
+      for (const [seq, relative] of paths.entries()) {
+        assert.match(
+          relative,
+          /^\.btrain\/artifacts\/cgraph\/review-packets\/lane-a\/2026-12-27T12-00-00-000-[0-9a-f]+-needs-review\.json$/,
+          "the random part sits between the stamp and -needs-review.json",
+        )
+        const content = JSON.parse(await fs.readFile(path.resolve(repoRoot, relative), "utf8"))
+        assert.deepEqual(content, payloads[seq], "no artifact was overwritten by a later one")
+      }
+
+      const written = await fs.readdir(laneDir(repoRoot, "review-packets"))
+      assert.equal(written.length, 20, `no temporary file is left behind: ${written.join(", ")}`)
+    })
+
+    it("tries another random part when the name it drew is already there", async () => {
+      const { repoRoot, adapter } = await adapterFor("retry")
+      adapter._artifactTimestamp = () => "2026-12-27T12-00-00-000"
+      // The second artifact draws the first one's name, then a free one.
+      const parts = ["aaaa1111", "aaaa1111", "bbbb2222"]
+      let draw = 0
+      adapter._artifactSuffix = () => parts[Math.min(draw++, parts.length - 1)]
+
+      const first = await adapter.persistAuditSummary("a", { counts: { warn: 1, hard: 0 } })
+      const second = await adapter.persistAuditSummary("a", { counts: { warn: 7, hard: 0 } })
+
+      assert.match(first, /2026-12-27T12-00-00-000-aaaa1111-needs-review\.json$/)
+      assert.match(second, /2026-12-27T12-00-00-000-bbbb2222-needs-review\.json$/)
+      assert.deepEqual(
+        JSON.parse(await fs.readFile(path.resolve(repoRoot, first), "utf8")),
+        { counts: { warn: 1, hard: 0 } },
+        "the first artifact still holds its own evidence",
+      )
+      assert.deepEqual(
+        JSON.parse(await fs.readFile(path.resolve(repoRoot, second), "utf8")),
+        { counts: { warn: 7, hard: 0 } },
+      )
+    })
+
+    it("claims the name and renames onto it where hard links are refused", async () => {
+      const { repoRoot, adapter } = await adapterFor("no-hard-links")
+      adapter._artifactTimestamp = () => "2026-12-27T12-00-00-000"
+      const parts = ["dddd4444", "dddd4444", "eeee5555"]
+      let draw = 0
+      adapter._artifactSuffix = () => parts[Math.min(draw++, parts.length - 1)]
+      adapter._hardLink = async () => {
+        const error = new Error("hard links are not supported here")
+        error.code = "EPERM"
+        throw error
+      }
+
+      const first = await adapter.persistReviewPacket("a", { source: "diff", seq: 1 })
+      const second = await adapter.persistReviewPacket("a", { source: "diff", seq: 2 })
+
+      assert.match(first, /-dddd4444-needs-review\.json$/)
+      assert.match(second, /-eeee5555-needs-review\.json$/, "a claimed name is not handed out twice")
+      assert.deepEqual(
+        JSON.parse(await fs.readFile(path.resolve(repoRoot, first), "utf8")),
+        { source: "diff", seq: 1 },
+      )
+      assert.deepEqual(
+        JSON.parse(await fs.readFile(path.resolve(repoRoot, second), "utf8")),
+        { source: "diff", seq: 2 },
+      )
+      const written = await fs.readdir(laneDir(repoRoot, "review-packets"))
+      assert.equal(written.length, 2, `no temporary file is left behind: ${written.join(", ")}`)
+    })
+
+    // Where hard links are refused the name has to be claimed before the
+    // finished file is renamed onto it. Claiming it with an empty
+    // `-needs-review.json` would publish a name an event can already point at
+    // while the file behind it is not evidence yet.
+    it("never leaves an unfinished artifact under a name a reader follows", async () => {
+      const { repoRoot, adapter } = await adapterFor("no-placeholder")
+      adapter._artifactTimestamp = () => "2026-12-27T12-00-00-000"
+      adapter._hardLink = async () => {
+        const error = new Error("hard links are not supported here")
+        error.code = "ENOTSUP"
+        throw error
+      }
+      const dir = laneDir(repoRoot, "review-packets")
+      const seenBeforeRename = []
+      let renames = 0
+      let renamedFrom = null
+      adapter._rename = async (from, to) => {
+        renames += 1
+        renamedFrom = await fs.readFile(from, "utf8")
+        // Everything a reader could open by the artifact naming rule, at the
+        // one moment the destination is not yet in place.
+        for (const entry of await fs.readdir(dir)) {
+          if (!entry.endsWith("-needs-review.json")) continue
+          seenBeforeRename.push([entry, await fs.readFile(path.join(dir, entry), "utf8")])
+        }
+        return fs.rename(from, to)
+      }
+
+      const artifact = await adapter.persistReviewPacket("a", { source: "diff", seq: 1 })
+
+      assert.notEqual(artifact, null, "the fallback still publishes the artifact")
+      assert.equal(renames, 1, "the artifact is published by one rename, not written into place under its own name")
+      assert.deepEqual(
+        seenBeforeRename, [],
+        `no artifact name exists before the finished file is in place: ${JSON.stringify(seenBeforeRename)}`,
+      )
+      assert.deepEqual(
+        JSON.parse(renamedFrom), { source: "diff", seq: 1 },
+        "what is renamed into place is already the whole payload",
+      )
+      assert.deepEqual(
+        JSON.parse(await fs.readFile(path.resolve(repoRoot, artifact), "utf8")),
+        { source: "diff", seq: 1 },
+      )
+    })
+
+    it("leaves nothing behind when publishing is interrupted where hard links are refused", async () => {
+      const { repoRoot, adapter } = await adapterFor("interrupted")
+      adapter._artifactTimestamp = () => "2026-12-27T12-00-00-000"
+      adapter._hardLink = async () => {
+        const error = new Error("hard links are not supported here")
+        error.code = "ENOTSUP"
+        throw error
+      }
+      // The process stops between claiming the name and putting the file in place.
+      adapter._rename = async () => { throw Object.assign(new Error("interrupted"), { code: "EIO" }) }
+
+      assert.equal(await adapter.persistReviewPacket("a", { source: "diff", seq: 1 }), null)
+
+      const written = await fs.readdir(laneDir(repoRoot, "review-packets"))
+      assert.deepEqual(written, [], `an interrupted artifact leaves no evidence file: ${written.join(", ")}`)
+    })
+
+    it("reports nothing rather than overwriting when no free name is left", async () => {
+      const { repoRoot, adapter } = await adapterFor("exhausted")
+      adapter._artifactTimestamp = () => "2026-12-27T12-00-00-000"
+      adapter._artifactSuffix = () => "cccc3333"
+
+      const first = await adapter.persistReviewPacket("a", { source: "diff", seq: 1 })
+      assert.notEqual(first, null)
+      assert.equal(await adapter.persistReviewPacket("a", { source: "diff", seq: 2 }), null)
+
+      assert.deepEqual(
+        JSON.parse(await fs.readFile(path.resolve(repoRoot, first), "utf8")),
+        { source: "diff", seq: 1 },
+      )
+      const written = await fs.readdir(laneDir(repoRoot, "review-packets"))
+      assert.deepEqual(written, [path.basename(first)], "the failed attempt leaves nothing behind")
+    })
+
+    it("returns an absolute path when lane state lives in another checkout", async () => {
+      const root = path.join(tmpDir, "worktree-case")
+      const repo = path.join(root, "repo")
+      await fs.mkdir(repo, { recursive: true })
+      await exec("git", ["init", "-q", "-b", "main", repo])
+      await exec("git", ["-C", repo, "config", "user.email", "test@example.com"])
+      await exec("git", ["-C", repo, "config", "user.name", "Test Bot"])
+      await exec("git", ["-C", repo, "config", "commit.gpgsign", "false"])
+      await fs.writeFile(path.join(repo, "README.md"), "base\n")
+      await exec("git", ["-C", repo, "add", "-A"])
+      await exec("git", ["-C", repo, "commit", "-q", "-m", "base"])
+      const worktree = path.join(root, "lane-a")
+      await exec("git", ["-C", repo, "worktree", "add", "-q", "-b", "lane-a", worktree])
+      clearStateRootCache()
+
+      const adapter = await createAdapter(worktree, cgraphConfig())
+      const artifact = await adapter.persistAuditSummary("a", { counts: { warn: 0, hard: 0 } })
+
+      // path.relative would answer `../repo/.btrain/...`, which resolves from
+      // the wrong place and from nowhere at all once the worktree is gone.
+      assert.equal(path.isAbsolute(artifact), true, `artifact path must be absolute, got ${artifact}`)
+      assert.equal(artifact.startsWith(path.join(repo, ".btrain") + path.sep), true, artifact)
+      assert.deepEqual(JSON.parse(await fs.readFile(artifact, "utf8")), { counts: { warn: 0, hard: 0 } })
+
+      await exec("git", ["-C", repo, "worktree", "remove", "--force", worktree])
+      assert.equal(await exists(artifact), true, "the evidence outlives the worktree it was produced in")
+
+      // The main checkout keeps the relative form the handoff output prints.
+      clearStateRootCache()
+      const mainAdapter = await createAdapter(repo, cgraphConfig())
+      const relative = await mainAdapter.persistAuditSummary("a", { counts: { warn: 0, hard: 0 } })
+      assert.equal(path.isAbsolute(relative), false, relative)
+      assert.equal(await exists(path.resolve(repo, relative)), true)
+    })
+
+    it("refuses a lane id that is not a folder name of its own", async () => {
+      const { repoRoot, adapter } = await adapterFor("lane-ids")
+      for (const laneId of ["a/b", "../../etc", "..", ".", "a\\b", "", "  ", "a\0b", null, undefined, 7]) {
+        assert.equal(
+          await adapter.persistReviewPacket(laneId, { source: "diff" }),
+          null,
+          `lane id ${JSON.stringify(laneId)} must be refused`,
+        )
+      }
+      assert.equal(await exists(path.join(repoRoot, ".btrain")), false, "a refused lane id writes nothing")
+
+      // An ordinary lane id is unaffected.
+      assert.notEqual(await adapter.persistReviewPacket("a", { source: "diff" }), null)
+    })
+
+    it("reports nothing when the artifact folder cannot be written", {
+      skip: process.platform === "win32" || process.getuid?.() === 0 ? "needs a non-root POSIX user" : false,
+    }, async () => {
+      const { repoRoot, adapter } = await adapterFor("read-only")
+      const category = path.join(repoRoot, ".btrain", "artifacts", "cgraph", "review-packets")
+      await fs.mkdir(category, { recursive: true })
+      await fs.chmod(category, 0o500)
+      try {
+        // The lane folder cannot even be created.
+        assert.equal(await adapter.persistReviewPacket("a", { source: "diff" }), null)
+      } finally {
+        await fs.chmod(category, 0o700)
+      }
+
+      // And where the lane folder is already there but closed to writing, the
+      // temporary file is the step that fails. Same answer, nothing left.
+      const lane = laneDir(repoRoot, "review-packets")
+      await fs.mkdir(lane, { recursive: true })
+      await fs.chmod(lane, 0o500)
+      try {
+        assert.equal(await adapter.persistReviewPacket("a", { source: "diff" }), null)
+        assert.deepEqual(await fs.readdir(lane), [], "a refused write leaves no file behind")
+      } finally {
+        await fs.chmod(lane, 0o700)
+      }
+    })
+
+    it("reports nothing without a payload", async () => {
+      const { repoRoot, adapter } = await adapterFor("no-payload")
+      for (const payload of [null, undefined, 0, ""]) {
+        assert.equal(await adapter.persistReviewPacket("a", payload), null)
+      }
+      assert.equal(await exists(path.join(repoRoot, ".btrain")), false)
     })
   })
 

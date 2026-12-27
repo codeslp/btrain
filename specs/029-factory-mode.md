@@ -184,7 +184,7 @@ While they work, builders and reviewers notice problems in existing code that ar
 - **Another person or session has the files**: the factory tries a different feature and never takes over their claim.
 - **A claim on the files lapses while a feature waits**: the files stay reserved for that feature.
 - **A same-lab reviewer asks for changes twice on one feature**: same-lab review ends and the feature is parked.
-- **Another lab later finds a problem in approved work**: the finding is attached to the feature. It is fixed if the feature has a fix round left. Otherwise it appears first on the page.
+- **Another lab later finds a problem in approved work**: the finding is attached to the feature. It is fixed unless the feature waits for the owner. In that case it appears first on the page.
 - **The project's tests already fail before any change**: the readiness check rejects that project.
 - **Two finished features conflict**: each branch stays intact, and any conflict the factory finds is reported.
 - **Storage runs low**: no new work starts, and saved work is kept.
@@ -199,11 +199,13 @@ While they work, builders and reviewers notice problems in existing code that ar
 
 - **FR-001**: The system MUST start an unattended run only from a charter that the owner reviewed and confirmed.
 - **FR-002**: A charter MUST name its projects, permitted actions, limits, work queue and end date. The end date MUST be no more than 10 days after the start.
-- **FR-003**: The confirmed charter MUST NOT change during a run.
+- **FR-003**: The confirmed charter MUST NOT change during a run, except when the owner confirms an amendment under FR-060.
 - **FR-004**: The system MUST refuse any action, project or command the charter does not list.
 - **FR-005**: No charter may permit merging, pushing to a base or protected branch, force-pushing, deploying, spending money, changing permissions or credentials, bypassing repository checks, releasing another session's claim, or messaging anyone except the owner under FR-042.
 - **FR-006**: Each use of a charter permission MUST be recorded with the action, the time, the work it applied to and the charter it relied on.
 - **FR-007**: Workers MUST NOT be able to create, change or approve a charter through the commands available to them.
+
+- **FR-060**: The owner MUST be able to amend the charter of a run in their own terminal, after a readiness check of the new text and after seeing what changes. An amendment MAY change limits, permitted commands, checks, Slack channels and the end date, add features, and move the run to another version of btrain. It MUST NOT change the projects, their branches, setup, builders or reviewers, or a feature that the charter already has. Work that is running MUST finish under the old text, and every confirmed text MUST be kept. The confirmation MUST count only for the run and charter that the owner was shown. If the checks change, work that is not approved yet MUST pass the new ones before it goes on, and an approval that arrives meanwhile MUST wait for them. An agent MUST NOT be able to amend a charter, also not through Slack.
 
 #### Work and pausing
 
@@ -235,7 +237,12 @@ While they work, builders and reviewers notice problems in existing code that ar
 - **FR-024**: Waiting for a usage limit or a lost connection MUST NOT use up a feature's retries. All other retries MUST be limited.
 - **FR-025**: Progress MUST mean a new commit, a changed project file, a finished check or a change in btrain state. Terminal output or a live process alone MUST NOT count.
 - **FR-026**: Resuming MUST NOT discard uncommitted work or run the same step twice at once.
-- **FR-027**: A denied command MUST be reported to the worker once with the reason. If the work still needs it, the feature MUST be parked and the command listed for the owner.
+- **FR-027**: A denied command MUST be reported to the worker once with the reason. If the work still needs it, the feature MUST be parked and the command listed for the owner. A refused command MUST NOT be given as the reason when the work ended for another one, such as files that were left uncommitted.
+
+#### Fixing until it is right
+
+- **FR-061**: The number of reviews MUST NOT stop a feature. Fixes and reviews MUST go on until no finding of medium severity or above is open, or the run ends. Reviewers MUST be told to rate each finding, to list all that they can see, and to approve when only low ones are left. After a set number of rounds on one slice, other work MUST go first, so that one feature cannot hold up the run. When the builder's own lab has asked for changes twice, the work MUST wait for another lab, not for the owner.
+- **FR-062**: A feature MUST stop with a question when fixing makes no progress: the checks failed in a row more often than the set number of rounds, or the builder found nothing to change twice in a row. A fix that changes nothing is a valid result. The failed checks MUST then run again, or the reviewer who asked MUST decide again with the builder's reason.
 
 #### Isolation and cost
 
@@ -249,7 +256,7 @@ While they work, builders and reviewers notice problems in existing code that ar
 #### Readiness and visibility
 
 - **FR-034**: A readiness check MUST pass before a run starts. It MUST run under the same conditions as the unattended run.
-- **FR-035**: The version of btrain running the factory MUST stay fixed during a run.
+- **FR-035**: The version of btrain running the factory MUST stay fixed during a run, except when the owner confirms another one under FR-060.
 - **FR-036**: One page MUST show the time of the last activity, features waiting for the owner, parked questions, approvals awaiting another lab, providers that are out and denied commands.
 - **FR-037**: A separate check MUST detect that the factory has stopped and restart it. That check MUST have no other authority.
 - **FR-038**: The owner MUST be able to pause, resume or stop a run at any time.

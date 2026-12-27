@@ -175,6 +175,41 @@ else { commit("src/a.txt", "v" + n); finish({ summary: "Slice work " + n }) }` }
     assert.match(await fs.readFile(jobFile(run, event.job, "uncommitted.patch"), "utf8"), /draft/)
   })
 
+  it("names the files that were left, not a refused command, and lets the builder take one back", async (t) => {
+    const denials = '{ permission_denials: [{ tool_name: "Bash", tool_input: { command: "rm src/draft.txt" } }] }'
+    const run = await factoryRun(t, { builder: `if (prompt.includes("last attempt")) {
+  const drop = (file) => cp.spawnSync("factory-drop", [file], { encoding: "utf8" }).status
+  fs.writeFileSync(process.env.HOME + "/drops.json", JSON.stringify([drop("src/a.txt"), drop("../outside.txt"), drop("src/draft.txt"), fs.existsSync("src/a.txt")]))
+  commit("src/b.txt", "more"); finish()
+} else { commit("src/a.txt", "two"); fs.writeFileSync("src/draft.txt", "draft"); fs.writeFileSync("../outside.txt", "keep"); finish({}, ${denials}) }` })
+    run.env = { ...run.env, HOME: run.root }
+    const first = await work(run, "build")
+    assert.deepEqual([first.event.failure, first.event.evidence], ["crashed", "The builder left uncommitted work."])
+    assert.match(first.feedback, /src\/draft\.txt[\s\S]*factory-drop/)
+    const second = await work(run, "build", { attempt: 2 })
+    assert.equal(second.event.outcome, "completed", JSON.stringify(second.event))
+    assert.deepEqual(JSON.parse(await fs.readFile(path.join(run.root, "drops.json"), "utf8")), [1, 1, 0, true])
+    const dropped = await fs.readdir(jobFile(run, second.job, "dropped"))
+    assert.equal(await fs.readFile(jobFile(run, second.job, `dropped/${dropped[0]}`), "utf8"), "draft", "it is kept")
+  })
+
+  it("accepts a fix that changes nothing, whatever was refused, but not a build", async (t) => {
+    const denials = '{ permission_denials: [{ tool_name: "Bash", tool_input: { command: "node -e 1" } }] }'
+    const run = await factoryRun(t, { checks: [["node", "check.mjs"]], builder: `if (prompt.includes("# Fix this")) finish({ summary: "The test failed by chance" }, ${denials}); else if (prompt.includes("last attempt")) commit("src/a.txt", "bad"); else finish({}, ${denials}); if (prompt.includes("last attempt")) finish()` })
+    assert.equal((await work(run, "build")).event.failure, "denied")
+    await work(run, "build", { attempt: 2 })
+    await work(run, "check")
+    const { event, state } = await work(run, "fix")
+    assert.deepEqual([event.outcome, event.unchanged, state.state, state.unchanged], ["completed", true, "checking", 1])
+  })
+
+  it("sees that a builder finished although a background command ended later", async (t) => {
+    const run = await factoryRun(t, { builder: `commit("src/a.txt", "two"); finish({ summary: "All done" })
+for (const subtype of ["background_tasks_changed", "task_updated", "task_notification"]) console.log(JSON.stringify({ type: "system", subtype }))` })
+    const { event, summary } = await work(run, "build")
+    assert.deepEqual([event.outcome, summary.summary], ["completed", "All done"])
+  })
+
   it("saves what a dead attempt left before the next builder starts", async (t) => {
     const run = await factoryRun(t, { builder: 'const d = fs.existsSync("src/d.txt"); git("add", "-A"); commit("src/a.txt", String(d)); finish()' })
     await setMark(await openWorktree(run.runDir, "app", "one", run.base), "setup")
@@ -301,6 +336,8 @@ describe("the builder's permissions", { concurrency: 4 }, () => {
     assert.equal(after("--model"), "claude-opus-5-6")
     const allowed = args.slice(args.indexOf("--allowedTools") + 1, args.indexOf("--disallowedTools"))
     assert.ok(allowed.includes("Bash(npm test:*)") && allowed.includes("Bash(npm run lint:*)") && allowed.includes("Edit(//w/tree/**)"))
+    assert.ok(allowed.includes("Bash(echo:*)") && allowed.includes("Bash(factory-drop:*)"))
+    for (const reads of ["cat", "tail", "head", "cp", "rm"]) assert.ok(!allowed.includes(`Bash(${reads}:*)`), `${reads} would reach any file`)
     for (const bare of ["Read", "Edit", "Write", "Bash", "WebFetch", "Bash(git:*)", "Bash(git push:*)", "Bash(git log:*)", "Bash(git diff:*)", "Bash(git show:*)"]) assert.ok(!allowed.includes(bare), bare)
     const denied = args.slice(args.indexOf("--disallowedTools") + 1)
     for (const rule of ["Bash(git push:*)", "Bash(gh:*)", "Bash(btrain factory:*)", "Bash(btrain override:*)"]) assert.ok(denied.includes(rule), rule)

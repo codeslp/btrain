@@ -1,8 +1,11 @@
 #!/bin/bash
 
 set -euo pipefail
+# `cd` searches CDPATH for a relative path and prints what it finds, which would
+# end up in the paths below.
+unset CDPATH
 
-ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
+ROOT_DIR="$(cd -- "$(dirname -- "$0")/.." && pwd)"
 CODEX_BASE="${CODEX_HOME:-$HOME/.codex}"
 
 slugify_repo_name() {
@@ -19,7 +22,20 @@ slugify_repo_name() {
   printf '%s' "$value"
 }
 
-REPO_NAME="$(basename "$ROOT_DIR")"
+# The watch list holds one repo path per line, so a path with a line break in it
+# would come back as two broken paths.
+require_single_line() {
+  local label="$1"
+  local value="$2"
+  case "$value" in
+    *$'\n'*)
+      echo "$label must not contain a line break: $value" >&2
+      exit 1
+      ;;
+  esac
+}
+
+REPO_NAME="$(basename -- "$ROOT_DIR")"
 if [ -f "$ROOT_DIR/package.json" ] && grep -Eq '"name"[[:space:]]*:[[:space:]]*"btrain"' "$ROOT_DIR/package.json"; then
   REPO_NAME="btrain"
 fi
@@ -45,20 +61,36 @@ if [ -n "$LEGACY_REPO_SLUG" ]; then
   LEGACY_WATCH_LIST_PATH="$LEGACY_CONFIG_DIR/handoff-watch-paths.txt"
 fi
 
-if [ -d "$TARGET_INPUT" ]; then
-  TARGET_PATH="$(cd "$TARGET_INPUT" && pwd)"
-else
-  TARGET_PATH="$(cd "$(dirname "$TARGET_INPUT")" && pwd)/$(basename "$TARGET_INPUT")"
+# Checked before $(...) below removes a line break from the end of the name.
+require_single_line "The repo path" "$TARGET_INPUT"
+# A folder named "-" is not the previous folder that `cd -` goes to.
+if [ "$TARGET_INPUT" = "-" ]; then
+  TARGET_INPUT="./-"
 fi
+
+# `--` everywhere a path becomes an argument: a folder whose name starts with a
+# hyphen is a path, never an option.
+if [ -d "$TARGET_INPUT" ]; then
+  TARGET_PATH="$(cd -- "$TARGET_INPUT" && pwd)"
+else
+  TARGET_PATH="$(cd -- "$(dirname -- "$TARGET_INPUT")" && pwd)/$(basename -- "$TARGET_INPUT")"
+fi
+
+require_single_line "The repo path" "$TARGET_PATH"
 
 append_watch_path() {
   local watch_list_path="$1"
-  mkdir -p "$(dirname "$watch_list_path")"
-  touch "$watch_list_path"
+  mkdir -p -- "$(dirname -- "$watch_list_path")"
+  touch -- "$watch_list_path"
 
-  if ! grep -Fxq "$TARGET_PATH" "$watch_list_path"; then
-    printf '%s\n' "$TARGET_PATH" >>"$watch_list_path"
+  if grep -F -x -q -e "$TARGET_PATH" -- "$watch_list_path"; then
+    return 0
   fi
+  # A list that lost its last line break would otherwise join two paths.
+  if [ -s "$watch_list_path" ] && [ -n "$(tail -c 1 <"$watch_list_path")" ]; then
+    printf '\n' >>"$watch_list_path"
+  fi
+  printf '%s\n' "$TARGET_PATH" >>"$watch_list_path"
 }
 
 kickstart_if_running() {
@@ -74,6 +106,9 @@ kickstart_if_running() {
 
 is_launch_agent_running() {
   local label="$1"
+  if [ -z "$label" ]; then
+    return 1
+  fi
   launchctl print "gui/$(id -u)/$label" >/dev/null 2>&1
 }
 
