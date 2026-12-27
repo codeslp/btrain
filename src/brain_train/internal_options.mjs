@@ -7,6 +7,7 @@
 // test/cli-internal-options.test.mjs fails when an internal caller passes a
 // handoff function an option that is neither a documented flag nor listed here.
 export const INTERNAL_ONLY_OPTIONS = Object.freeze({
+  fixConfirmation: "is the internal owner confirmation proof for a local fix",
   transitionEvent:
     "is the transition label that `btrain pr poll --apply` (pr-poll) and `btrain pr create` (pr-create) pass to `handoff update`. A label from the caller would choose the row that gates the change, and system rows such as 10 (PrClear) accept any actor.",
   transitionCompatibility:

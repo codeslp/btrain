@@ -125,7 +125,8 @@ export async function confirmFixHandoff(repoRoot, options) {
   if (!prFlowEnabled) {
     return resolveHandoff(repoRoot, {
       actor, lane: laneId, summary: options.summary, transitionEvent: "handoff confirm-fix",
-      [terminalConfirmation]: {
+      fixConfirmation: {
+        [terminalConfirmation]: true,
         checkCoverage: lane => requireCoverage(repoRoot, laneId, lane), verify,
         record: () => appendWorkflowEvent(repoRoot, config, { type: "fix-confirmed", laneId, actor, details: eventDetails }),
       },

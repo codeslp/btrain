@@ -312,7 +312,7 @@ describe("btrain CLI rejects internal-only transition gate inputs", () => {
 describe("internal-only option registry", () => {
   it("matches each internal option in any spelling and leaves CLI flags alone", async () => {
     const { INTERNAL_ONLY_OPTIONS, findInternalOnlyOptions } = await import(INTERNAL_OPTIONS_MODULE)
-    assert.deepEqual(Object.keys(INTERNAL_ONLY_OPTIONS).sort(), ["onEvent", "transitionCompatibility", "transitionEvent", "viaPrOutcome"])
+    assert.deepEqual(Object.keys(INTERNAL_ONLY_OPTIONS).sort(), ["fixConfirmation", "onEvent", "transitionCompatibility", "transitionEvent", "viaPrOutcome"])
 
     const found = findInternalOnlyOptions({
       _: ["transitionEvent"],
@@ -325,6 +325,7 @@ describe("internal-only option registry", () => {
       TRANSITION_COMPATIBILITY: true,
       viaproutcome: true,
       onEvent: "x",
+      "fix-confirmation": true,
       "transitionEvent=pr-poll": true,
     })
     assert.deepEqual(found.map(({ flag, key }) => [flag, key]), [
@@ -332,6 +333,7 @@ describe("internal-only option registry", () => {
       ["TRANSITION_COMPATIBILITY", "transitionCompatibility"],
       ["viaproutcome", "viaPrOutcome"],
       ["onEvent", "onEvent"],
+      ["fix-confirmation", "fixConfirmation"],
       ["transitionEvent=pr-poll", "transitionEvent"],
     ])
     assert.deepEqual(findInternalOnlyOptions({ _: [], lane: "x", final: true, pr: "12", "repo=x": true }), [])

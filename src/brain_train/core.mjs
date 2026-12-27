@@ -1058,8 +1058,8 @@ function renderPreCommitHook(mode = STORAGE_TRACKED) {
     '      ROLE="Peer Reviewer"',
     '      if [ "$STATUS" = "fix-confirmation" ]; then ROLE="Active Agent"; fi',
     '      ALLOWED=$(grep -m1 "^$ROLE:" "$HANDOFF" | sed \'s/^[^:]*:[[:space:]]*//;s/[[:space:]]*$//\')',
-    '      ALLOWED_KEY=$(printf "%s" "$ALLOWED" | tr "[:upper:]" "[:lower:]")',
-    '      if [ -n "$CURRENT_AGENT_KEY" ] && [ "$CURRENT_AGENT_KEY" = "$ALLOWED_KEY" ]; then',
+    '      ALLOWED_AGENT=$(printf "%s" "$ALLOWED" | tr "[:upper:]" "[:lower:]")',
+    '      if [ -n "$CURRENT_AGENT_KEY" ] && [ "$CURRENT_AGENT_KEY" = "$ALLOWED_AGENT" ]; then',
     "        continue",
     "      fi",
     "",
@@ -8116,7 +8116,7 @@ async function resolveHandoff(repoRoot, options) {
         fix: `Re-read lane ${laneId || "(single)"}, verify its current state, then run the resolve command again.`,
       })
     }
-    const confirmation = options[terminalConfirmation]
+    const confirmation = options.fixConfirmation?.[terminalConfirmation] ? options.fixConfirmation : null
     const terminalEvent = confirmation ? options.transitionEvent : options.viaPrOutcome === true ? "pr-poll" : "handoff resolve"
     const terminalTransition = applyTransition(latestCurrent, terminalEvent, {
       ...(confirmation ? await confirmation.verify(latestCurrent) : {}),
@@ -8179,7 +8179,7 @@ async function resolveHandoff(repoRoot, options) {
 
   if (laneId) {
     await releaseLocks(repoRoot, laneId, {
-      auditInsideLock: options[terminalConfirmation] && (() => options[terminalConfirmation].checkCoverage(existingCurrent)),
+      auditInsideLock: options.fixConfirmation?.[terminalConfirmation] && (() => options.fixConfirmation.checkCoverage(existingCurrent)),
       publishInsideLock: publishTerminalResolve,
       isPublished: () => handoffPublished(overrideHandoffPath, terminalLastUpdated),
     })
