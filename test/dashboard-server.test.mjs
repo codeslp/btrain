@@ -38,8 +38,10 @@ function freePort() {
 // A fake `btrain` that appends every invocation to one log and prints the
 // prepared JSON for `repos --json` and `status --json`. `readDelaySeconds`
 // makes both reads slow, so a test can see what the server does while one is
-// still running; `failStatus` makes `status --json` fail.
-async function writeFakeBtrain(bin, { reposPath, statusPath, argsLog, readDelaySeconds = 0, failStatus = false }) {
+// still running; `failStatus` makes `status --json` fail. A change to a repo
+// logs a second line when it ends, takes half a second, and fails for a path
+// that ends in `broken`.
+async function writeFakeBtrain(bin, { reposPath, statusPath, argsLog, readDelaySeconds = 0, failStatus = false, slowChanges = false }) {
   await fs.mkdir(bin, { recursive: true })
   const wait = readDelaySeconds > 0 ? `sleep ${readDelaySeconds}; ` : ""
   const status = failStatus
@@ -51,6 +53,10 @@ async function writeFakeBtrain(bin, { reposPath, statusPath, argsLog, readDelayS
     'case "$1 $2" in',
     `  "repos --json") ${wait}cat ${JSON.stringify(reposPath)} ;;`,
     `  "status --json") ${wait}${status} ;;`,
+    ...(slowChanges ? [
+      `  repos*) sleep 0.5; printf 'end %s\\n' "$*" >> ${JSON.stringify(argsLog)}`,
+      '    case "$*" in *broken) exit 1 ;; esac ;;',
+    ] : []),
     "esac",
     "exit 0",
     "",
@@ -60,7 +66,7 @@ async function writeFakeBtrain(bin, { reposPath, statusPath, argsLog, readDelayS
 // `prepare` can lay out files under the temporary root — a repo with its own
 // `.btrain/project.toml`, say — and return the status and repos JSON that name
 // them, for the values the server reads from disk rather than from `btrain`.
-async function startDashboard(t, { status = STATUS, repos = REPOS, prepare, readDelaySeconds = 0, failStatus = false } = {}) {
+async function startDashboard(t, { status = STATUS, repos = REPOS, prepare, readDelaySeconds = 0, failStatus = false, slowChanges = false } = {}) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "btrain-dashboard-server-"))
   t.after(() => fs.rm(root, { recursive: true, force: true }))
   const prepared = prepare ? await prepare(root) : {}
@@ -70,7 +76,7 @@ async function startDashboard(t, { status = STATUS, repos = REPOS, prepare, read
   await fs.writeFile(reposPath, JSON.stringify(prepared.repos || repos), "utf8")
   await fs.writeFile(statusPath, JSON.stringify(prepared.status || status), "utf8")
   const bin = path.join(root, "bin")
-  await writeFakeBtrain(bin, { reposPath, statusPath, argsLog, readDelaySeconds, failStatus })
+  await writeFakeBtrain(bin, { reposPath, statusPath, argsLog, readDelaySeconds, failStatus, slowChanges })
 
   const port = await freePort()
   const child = spawn(process.execPath, [DASHBOARD_PATH], {
@@ -198,6 +204,17 @@ describe("dashboard server request handling", () => {
     const answer = await request("/api/repositories", jsonPost())
     assert.equal(answer.status, 200)
     assert.deepEqual(await ranCommands(), ["repos disable /tmp/alpha"])
+  })
+
+  it("runs repository changes one at a time, also after one fails", async (t) => {
+    const { request, ranCommands } = await startDashboard(t, { slowChanges: true })
+    const paths = ["/tmp/alpha", "/tmp/broken", "/tmp/gamma"]
+    const answers = await Promise.all(paths.map((target) => request("/api/repositories", jsonPost({ body: JSON.stringify({ action: "disable", path: target }) }))))
+    assert.deepEqual(answers.map((answer) => answer.status), [200, 400, 200])
+    // Every change ends before the next one starts, whatever order they came in.
+    const log = await ranCommands()
+    assert.equal(log.length, 6)
+    for (let i = 0; i < log.length; i += 2) assert.equal(log[i + 1], `end ${log[i]}`)
   })
 
   it("still rejects an unsupported action from its own page", async (t) => {

@@ -409,6 +409,17 @@ async function getRegisteredRepos() {
   }
 }
 
+// `btrain repos` reads the whole registry and writes it back, so two changes at
+// the same time could lose one. They run one after the other, in the order the
+// page sent them, and a failed one does not stop the next.
+let lastRepoChange = Promise.resolve();
+
+function changeRegistry(args) {
+  const change = lastRepoChange.then(() => runBtrain(args, 1024 * 1024));
+  lastRepoChange = change.catch(() => {});
+  return change;
+}
+
 async function updateRegisteredRepo(action, repoPath) {
   if (!['enable', 'disable', 'remove'].includes(action)) {
     throw new Error(`Unsupported repo action: ${action}`);
@@ -416,7 +427,7 @@ async function updateRegisteredRepo(action, repoPath) {
   if (!repoPath || typeof repoPath !== 'string') {
     throw new Error('A repo path is required.');
   }
-  await runBtrain(['repos', action, repoPath], 1024 * 1024);
+  await changeRegistry(['repos', action, repoPath]);
 }
 
 function readJsonBody(req) {
