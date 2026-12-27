@@ -1,3 +1,4 @@
+import { confirmedApproval } from "./review/fix-proof.mjs"
 import fs from "node:fs/promises"
 import { reviewedHeadFlag } from "./review/verdict-intent.mjs"
 import path from "node:path"
@@ -67,6 +68,10 @@ function localReviewDecision(events, lane, laneId) {
     if (event?.type === "override-consumed" && event.details?.action === "local-review"
       && (event.laneId || "") === (laneId || "")
       && event.details.scope === (laneId ? "lane" : "repo")) consumedOverride = true
+
+    if (event?.type === "fix-confirmed" && status === "ready-for-pr") {
+      return confirmedApproval(events, event, lane, laneId || "") ? "peer" : false
+    }
 
     if (event?.type === "resolve" && event.after?.status === "ready-for-pr") {
       const approved = Boolean(owner && reviewer && owner !== reviewer)
@@ -912,6 +917,9 @@ export async function assignBackupReviewer(repoRoot, { laneId = "", reviewer = "
  */
 export function dispatchPromptFor(loopPrompt, { laneId = "", status = "", reviewHead, reviewBase, formal = "" } = {}) {
   if (["in-progress", "changes-requested"].includes(status) && formal) return [loopPrompt, formal].join("\n")
+  if (status === "fix-confirmation") {
+    return [loopPrompt, "Review only git diff " + reviewBase + ".." + reviewHead + ". Confirm with btrain handoff confirm-fix or commit your amendment and hand off for review."].join("\n")
+  }
   if (status !== "needs-review") return loopPrompt
   const prompt = [buildReviewerDispatchPrompt(loopPrompt, { laneId, reviewHead }), formal].filter(Boolean).join("\n")
   if (!reviewHead || !reviewBase) return prompt

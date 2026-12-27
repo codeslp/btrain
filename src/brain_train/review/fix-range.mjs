@@ -74,3 +74,28 @@ export async function verifyFixRange(repoRoot, { attempt, fixHead, lockedFiles, 
     files: changes.files, changedLines: changes.changedLines,
   }
 }
+
+// A dropped confirmation write must never let the fixer approve the range.
+export async function rejectOwnUnconfirmedFix(repoRoot, events, head, actor) {
+  const pending = new Map()
+  for (const event of events) {
+    if (event.type === "claim") pending.clear()
+    if (event.type === "fix-applied" && event.actor === actor) {
+      for (const id of event.details?.commits || []) pending.set(id, event)
+    }
+    if (event.type === "fix-confirmed") {
+      for (const id of event.details?.confirmedCommits || []) {
+        const applied = pending.get(id)
+        if (applied && event.actor === applied.before?.owner && event.actor !== actor
+            && applied.details.attemptId === event.details.attemptId && applied.details.fixHead === event.details.fixHead) {
+          pending.delete(id)
+        }
+      }
+    }
+  }
+  for (const id of pending.keys()) {
+    if (!head || head === id || await descends(repoRoot, id, head)) {
+      throw new Error("The lane head contains your unconfirmed fix. Ask the owner to confirm or amend it.")
+    }
+  }
+}

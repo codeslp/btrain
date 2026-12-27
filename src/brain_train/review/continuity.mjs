@@ -91,7 +91,18 @@ async function checkHead(repoRoot, binding) {
 
 // Called inside the handoff write lock by both verdict paths, and before
 // publishing or reusing evidence. A previous runner may have the same name.
-export async function verifyAttempt({ repoRoot, config, lane, laneId, events, actor, verdict }) {
+// Only the fix publisher checks an advanced tip. All ordinary verdicts,
+// evidence reads and recovered verdicts stay bound to the original head.
+const fixTip = Symbol("reviewer fix tip")
+
+export async function verifyFixAttempt(options, head) {
+  const current = verdictAttempt(options.events, options.lane, options.actor)
+  if (!head || !current?.matches || recoveredVerdictScope.getStore()) throw new Error(attemptEnded)
+  const verify = current.pickup ? verifyManualVerdict : verifyAttempt
+  return verify({ ...options, verdict: "fix", [fixTip]: head })
+}
+
+export async function verifyAttempt({ repoRoot, config, lane, laneId, events, actor, verdict, [fixTip]: tip }) {
   assertReviewerPublication(lane, events, laneId)
   const scope = recoveredVerdictScope.getStore()
   if (scope) {
@@ -125,7 +136,7 @@ export async function verifyAttempt({ repoRoot, config, lane, laneId, events, ac
     || Object.entries(expected).some(([key, value]) => binding[key] !== value)) {
     throw new Error(attemptEnded)
   }
-  await checkHead(repoRoot, expected)
+  await checkHead(repoRoot, tip ? { ...expected, head: tip } : expected)
   if (scope) {
     await checkRecoveredScope(scope)
     if (scope.verified || !scope.open) throw new Error(attemptEnded)
@@ -532,7 +543,7 @@ export async function withRecoveredReviewVerdict(options, publish) {
   return refused
 }
 
-async function manualPickupEligibility({ repoRoot, config, lane, laneId, events, actor, record }) {
+async function manualPickupEligibility({ repoRoot, config, lane, laneId, events, actor, record, tip }) {
   if (!repoRoot || !config || lane?.status !== "needs-review" || !lane.owner ||
       !actor || identity(actor) !== identity(lane.reviewer) ||
       !listConfiguredAgents(config).some(name => identity(name) === identity(actor))) return null
@@ -546,7 +557,7 @@ async function manualPickupEligibility({ repoRoot, config, lane, laneId, events,
   }
   const { attemptMaxMs } = getReviewPolicy(config)
   if (!(attemptMaxMs > 0)) return null
-  await checkHead(repoRoot, request)
+  await checkHead(repoRoot, tip ? { ...request, head: tip } : request)
   return { request, tier, attemptMaxMs }
 }
 
@@ -604,7 +615,7 @@ export function verdictAttempt(events, lane, actor) {
 
 // Called inside the handoff write lock for resolve/request-changes on pickup
 // attempts. Only a non-dispatched reviewer may use this path.
-export async function verifyManualVerdict({ repoRoot, config, lane, laneId, events, actor, now = new Date() }) {
+export async function verifyManualVerdict({ repoRoot, config, lane, laneId, events, actor, now = new Date(), [fixTip]: tip }) {
   assertReviewerPublication(lane, events, laneId)
   const ended = new Error("This review attempt ended or its inputs changed. Recheck the lane before continuing.")
   if (process.env.BTRAIN_PEER_REVIEW === "1" || process.env.BTRAIN_PEER_REVIEW_ROUND) throw ended
@@ -636,7 +647,7 @@ export async function verifyManualVerdict({ repoRoot, config, lane, laneId, even
     throw ended
   }
 
-  const eligible = await manualPickupEligibility({ repoRoot, config, lane, laneId, events, actor, record })
+  const eligible = await manualPickupEligibility({ repoRoot, config, lane, laneId, events, actor, record, tip })
   if (!eligible || Date.parse(raw.deadline) !== startedAt + eligible.attemptMaxMs ||
       raw.lab !== resolveAgentLab(config, actor) || raw.tier !== eligible.tier || active.tier !== eligible.tier) throw ended
 

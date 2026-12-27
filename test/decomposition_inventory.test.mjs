@@ -106,7 +106,7 @@ describe("decomposition inventory, function spans", () => {
     // of `patchHandoff`'s paths. The property is the scanner's reading of two
     // large, stable functions, not that they never change.
     // WS5 threads a per-update publication receipt through both handoff paths.
-    assert.equal(spans.find((f) => f.name === "patchHandoff").lines, 706)
+    assert.equal(spans.find((f) => f.name === "patchHandoff").lines, 708)
     assert.equal(spans.find((f) => f.name === "runLoop").lines, 691)
     assert.ok(spans.length >= 352, `expected at least the 352 functions the plan measured, got ${spans.length}`)
     const inFunctions = spans.reduce((a, f) => a + f.lines, 0)
@@ -143,9 +143,9 @@ describe("decomposition inventory, export surface", () => {
     const { spans } = readFunctionSpans(core)
     const surface = await checkExportSurface(spans)
 
-    assert.equal(surface.exported.length, 73, "the public surface is 73 names")
+    assert.equal(surface.exported.length, 74, "the public surface is 74 names")
     assert.deepEqual(surface.unassigned, [], "every exported name must have a home")
-    assert.equal(surface.placed.length + surface.reexported.length, 73)
+    assert.equal(surface.placed.length + surface.reexported.length, 74)
   })
 
   it("sees the inline export the export block does not list", async () => {
@@ -157,9 +157,9 @@ describe("decomposition inventory, export surface", () => {
     const surface = await checkExportSurface(spans)
 
     assert.deepEqual(surface.inline, ["buildReviewArtifactId"])
-    assert.equal(surface.blockNames.length, 72)
+    assert.equal(surface.blockNames.length, 73)
     assert.equal(surface.blockNames.includes("buildReviewArtifactId"), false)
-    assert.equal(surface.blockNames.length + surface.inline.length, 73)
+    assert.equal(surface.blockNames.length + surface.inline.length, 74)
   })
 
   it("gives BtrainError a home even though it is a class", async () => {
@@ -183,7 +183,7 @@ describe("decomposition inventory, export baseline", () => {
     const surface = await checkExportSurface(spans)
 
     assert.ok(surface.baseline, "a baseline must be committed for the check to mean anything")
-    assert.equal(surface.baseline.length, 73)
+    assert.equal(surface.baseline.length, 74)
     assert.deepEqual(surface.added, [], "no name may appear that the baseline does not have")
     assert.deepEqual(surface.removed, [], "no baseline name may disappear")
   })

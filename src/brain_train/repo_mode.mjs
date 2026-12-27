@@ -186,7 +186,7 @@ export const FEATURES = [
   {
     id: "hooks",
     label: "Git guards",
-    description: "pre-commit lock guard and pre-push unresolved-lane guard in .git/hooks",
+    description: "pre-commit lock guard, commit-msg attribution and pre-push unresolved-lane guard in .git/hooks",
     localDefault: true,
   },
   {
@@ -614,6 +614,7 @@ export function renderLocalInstructionsHint(repoRoot) {
 // `btrain features disable hooks`; user-owned hooks are never touched.
 const MANAGED_HOOK_MARKERS = [
   ["pre-commit", "# btrain:pre-commit-hook"],
+  ["commit-msg", "# btrain:commit-msg-hook"],
   ["pre-push", "# btrain:pre-push-hook"],
 ]
 

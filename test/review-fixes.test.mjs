@@ -16,15 +16,15 @@ async function fixture(t) {
   t.after(() => fs.rm(root, { recursive: true, force: true }))
   const cwd = path.join(root, "repo")
   await fs.mkdir(cwd)
-  const run = (cmd, args, agent = "codex") => exec(cmd, args, {
-    cwd, env: { ...withoutLaneScope(), BRAIN_TRAIN_HOME: path.join(root, "home"), BTRAIN_AGENT: agent },
+  const run = (cmd, args, agent = "codex", env = {}) => exec(cmd, args, {
+    cwd, env: { ...withoutLaneScope(), BRAIN_TRAIN_HOME: path.join(root, "home"), BTRAIN_AGENT: agent, ...env },
   })
-  const git = (args, agent) => run("git", args, agent)
+  const git = (args, agent, env) => run("git", args, agent, env)
   const btrain = (args, agent) => run(process.execPath, [cli, ...args], agent)
   await git(["init", "-q", "-b", "main"])
   await git(["config", "user.name", "Test"])
   await git(["config", "user.email", "test@example.com"])
-  await btrain(["init", cwd, "--hooks"])
+  await btrain(["init", cwd, "--hooks", "--tracked", "--core-only", "--agent", "codex", "--agent", "claude"])
   return { cwd, git, btrain }
 }
 
@@ -88,4 +88,124 @@ test("ambiguous attribution and unmeasurable binary edits cannot authorize fixes
   await assert.rejects(verify(await commit("src/file", Buffer.from([0, 2]))), /line count/)
   await git(["commit", "--allow-empty", "-m", "Ambiguous\n\nBtrain-Agent: writer\nBtrain-Agent: peer"])
   await assert.rejects(verify((await git(["rev-parse", "HEAD"])).stdout.trim()), /exactly one/)
+})
+
+const reviewArgs = ["handoff", "update", "--lane", "a", "--status", "needs-review", "--base", "main",
+  "--preflight", "Check feature", "--changed", "feature.mjs", "--verification", "node --test",
+  "--why", "Fix feature", "--gap", "None", "--review-ask", "Check behavior", "--no-dispatch"]
+const submit = ["handoff", "fix", "--lane", "a", "--summary", "Correct the result"]
+const confirm = ["handoff", "confirm-fix", "--lane", "a", "--summary", "Checked the fix range"]
+
+async function reviewed(t, pr = true, { noVerify = false, pickup = false } = {}) {
+  const repo = await fixture(t)
+  const { cwd, git, btrain } = repo
+  const project = path.join(cwd, ".btrain", "project.toml")
+  let config = await fs.readFile(project, "utf8")
+  const bin = path.join(cwd, "..", "bin")
+  await fs.mkdir(bin)
+  for (const name of ["codex", "claude"]) await fs.writeFile(path.join(bin, name), "#!/bin/sh\nexit 0\n", { mode: 0o755 })
+  if (pickup) await fs.writeFile(path.join(bin, "codex"),
+    '#!/bin/sh\nexec "' + process.execPath + '" "' + cli + '" handoff --lane a\n')
+  config = config.replace(/\[agents\.runners\][\s\S]*?\n\[reviews\]/,
+    '[agents.runners]\ncodex = "' + bin + '/codex"\nclaude = "' + bin + '/claude"\n\n[reviews]')
+  if (pr) config = config.replace(/(\[pr_flow\]\n)enabled = false/, "$1enabled = true")
+  await fs.writeFile(project, config + "\n[review]\nother_lab_window = \"1s\"\n")
+  const edit = text => fs.writeFile(path.join(cwd, "feature.mjs"), text)
+  const commit = (agent, text) => git(["commit", "-am", text], agent, {
+    GIT_COMMITTER_DATE: new Date(Date.now() + 2000).toISOString(),
+  })
+  await edit("one\n")
+  await git(["add", "-A"])
+  await git(["commit", "-m", "Base"])
+  await git(["checkout", "-b", "feature"])
+  await btrain(["handoff", "claim", "--task", "Change feature", "--lane", "a", "--owner", "codex",
+    "--reviewer", "claude", "--files", "feature.mjs"])
+  await edit("two\n")
+  await commit("codex", "Work")
+  await btrain(reviewArgs)
+  await btrain(["handoff", "--lane", "a"], "claude")
+  await edit("three\n")
+  if (noVerify) {
+    await git(["commit", "--no-verify", "-am", "Unattributed"], "claude", { GIT_COMMITTER_DATE: new Date(Date.now() + 2000).toISOString() })
+  } else await commit("claude", "Reviewer fix")
+  const events = async () => (await fs.readFile(path.join(cwd, ".btrain/events/lane-a.jsonl"), "utf8"))
+    .trim().split("\n").map(line => JSON.parse(line))
+  return { ...repo, events, edit, commit }
+}
+
+test("manual fix pins the range, blocks reviewer commits, rejects stale confirmation and reopens only the amended range", async t => {
+  const { git, btrain, events, edit, commit } = await reviewed(t)
+  await assert.rejects(btrain(["handoff", "resolve", "--lane", "a", "--summary", "Approve"], "claude"))
+  await btrain(submit, "claude")
+  const proof = (await events()).findLast(event => event.type === "fix-applied").details
+  assert.equal(proof.fixHead, (await git(["rev-parse", "HEAD"])).stdout.trim())
+  assert.equal(proof.fixBase, (await git(["rev-parse", "HEAD^"])).stdout.trim())
+  await assert.rejects(btrain(reviewArgs), /after fixHead/)
+  await edit("four\n")
+  await assert.rejects(commit("claude", "Another fix"), /blocked commit/)
+  await commit("codex", "Amend")
+  await assert.rejects(btrain(confirm), /after fixHead/)
+  await btrain(reviewArgs)
+  const log = await events()
+  const request = log.findLast(event => event.type === "review-request")
+  assert.equal(request.details.base, proof.fixHead)
+  assert.equal(request.details.head, (await git(["rev-parse", "HEAD"])).stdout.trim())
+  assert.equal(log.findLast(event => event.type === "fix-confirmed").details.how, "amend")
+  await btrain(["handoff", "--lane", "a"], "claude")
+  await btrain(["handoff", "resolve", "--lane", "a", "--summary", "Checked amendment"], "claude")
+})
+
+test("local confirmation records approval before terminal resolve and releases locks", async t => {
+  const { btrain, events } = await reviewed(t, false)
+  await btrain(submit, "claude")
+  await btrain(confirm)
+  const log = await events()
+  const index = log.findLastIndex(event => event.type === "fix-confirmed")
+  assert.ok(index > 0)
+  assert.equal(log[index + 1].type, "resolve")
+  assert.equal(log[index + 1].after.status, "resolved")
+  assert.doesNotMatch((await btrain(["locks"])).stdout, /feature\.mjs/)
+})
+
+test("unattributed commits cannot be published as reviewer fixes", async t => {
+  const { btrain, events } = await reviewed(t, true, { noVerify: true })
+  await assert.rejects(btrain(submit, "claude"), /Btrain-Agent/)
+  assert.equal((await events()).some(event => event.type === "fix-applied"), false)
+})
+
+test("an unavailable owner escalates once, then only confirmation authorizes linking a PR", async t => {
+  const { btrain, events, cwd } = await reviewed(t)
+  const { refusePrLinkWithoutReview } = await import("../src/brain_train/local_review.mjs")
+  await btrain(submit, "claude")
+  const pending = (await events()).findLast(event => event.type === "fix-applied")
+  const auth = lane => refusePrLinkWithoutReview(cwd, { lane, laneId: "a", prNumber: "12" })
+  assert.ok(await auth(pending.after))
+  const { checkFixDeadline } = await import("../src/brain_train/review/fixes.mjs")
+  await checkFixDeadline(cwd, "a")
+  assert.equal((await events()).filter(event => event.details?.reason === "fix-unconfirmed").length, 1)
+  await assert.rejects(btrain([...reviewArgs, "--override-id", "not-a-commit"]), /after fixHead/)
+  await assert.rejects(btrain(["handoff", "update", "--lane", "a", "--status", "fix-confirmation"]))
+  await btrain(confirm)
+  const approved = (await events()).findLast(event => event.type === "fix-confirmed")
+  assert.equal(approved.after.status, "ready-for-pr")
+  assert.equal(await auth(approved.after), null)
+  assert.match((await btrain(["locks"])).stdout, /feature\.mjs/)
+})
+
+test("owner pickup in the dispatched round stops escalation without confirming", async t => {
+  const { btrain, events } = await reviewed(t, true, { pickup: true })
+  const result = await btrain(submit, "claude")
+  const log = await events()
+  assert.ok(log.some(event => event.type === "review-pickup" && event.actor === "codex" && event.details.fixHead), result.stdout)
+  assert.equal(log.some(event => event.type === "fix-confirmed" || event.details?.reason === "fix-unconfirmed"), false)
+})
+
+test("a lost confirmation cannot let a reviewer approve their own retained commit", async t => {
+  const { rejectOwnUnconfirmedFix } = await import("../src/brain_train/review/fix-range.mjs")
+  const { cwd, git, events, btrain } = await reviewed(t)
+  await btrain(submit, "claude")
+  const tip = (await git(["rev-parse", "HEAD"])).stdout.trim()
+  await assert.rejects(rejectOwnUnconfirmedFix(cwd, await events(), tip, "claude"), /unconfirmed fix/)
+  await btrain(confirm)
+  await rejectOwnUnconfirmedFix(cwd, await events(), tip, "claude")
 })
