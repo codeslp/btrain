@@ -8,7 +8,7 @@ import { randomUUID } from "node:crypto"
 import fs from "node:fs/promises"
 import path from "node:path"
 
-export const SERVICE_LABEL = "btrain.slack-listen"
+const SERVICE_LABEL = "btrain.slack-listen"
 const UNIT_NAME = "btrain-slack-listen.service"
 const RETRY_SECONDS = 30
 // Control characters break both formats. U+FFFD is a byte that Node could not
@@ -19,15 +19,16 @@ const TOKEN_NOTE = "The service uses the token that btrain slack setup saved, no
 
 const refuse = (line) => ({ code: 1, lines: [line], file: "" })
 
-function valueProblem({ path: searchPath, brainHome, ...values }) {
-  const folders = {
-    HOME: values.home,
-    "The Node program": values.nodePath,
-    "The btrain program": values.cliPath,
-    "The repository": values.workingDirectory,
-    ...(brainHome ? { BRAIN_TRAIN_HOME: brainHome } : {}),
-  }
-  for (const [name, value] of Object.entries({ PATH: searchPath, ...folders })) {
+function valueProblem({ home, path: searchPath, nodePath, cliPath, workingDirectory, brainHome }) {
+  const values = [
+    ["PATH", searchPath],
+    ["HOME", home],
+    ["The Node program", nodePath],
+    ["The btrain program", cliPath],
+    ["The repository", workingDirectory],
+    ...(brainHome ? [["BRAIN_TRAIN_HOME", brainHome]] : []),
+  ]
+  for (const [name, value] of values) {
     if (typeof value !== "string" || !value) return `${name} is not set.`
     if (UNUSABLE.test(value)) return `${name} has a character that a service file cannot hold.`
     if (name !== "PATH" && !path.isAbsolute(value)) return `${name} is not an absolute path.`
