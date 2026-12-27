@@ -8,9 +8,10 @@ Every specs/tla/*.tla file carries a header block:
     \\* Pinned-hash: <sha256>
 
 A pinned section is the prose from its heading line up to (not including)
-the next heading of the same or higher level. The hash is sha256 over the
-UTF-8 concatenation of every pinned section in listed order, each line
-right-stripped, lines joined with newlines, one newline between sections.
+the next heading of the same or higher level. A line in a fenced code block is
+never a heading. The hash is sha256 over the UTF-8 concatenation of every
+pinned section in listed order, each line right-stripped, lines joined with
+newlines, one newline between sections.
 
 Commands:
     tla_pin.py --check [file.tla ...]   exit 0 clean, 1 stale, 2 usage/error
@@ -35,6 +36,9 @@ TLA_DIR = REPO_ROOT / "specs" / "tla"
 PIN_LINE = re.compile(r"^\\\*\s*Pinned to:\s*(?P<path>\S+)\s+§\s+(?P<heading>.+?)\s*$")
 HASH_LINE = re.compile(r"^(?P<prefix>\\\*\s*Pinned-hash:\s*)(?P<hash>[0-9a-f]{64}|UNPINNED)\s*$")
 HEADING = re.compile(r"^(?P<hashes>#{1,6})\s+(?P<title>.+?)\s*$")
+# Text after an opening run of backticks holds no backtick; one that does is
+# inline code.
+FENCE = re.compile(r"^ {0,3}(?P<run>`{3,}(?=[^`]*$)|~{3,})(?P<rest>.*)$")
 
 
 def parse_pins(tla_path: Path):
@@ -55,25 +59,32 @@ def parse_pins(tla_path: Path):
     return pins, hash_index, recorded, lines
 
 
+def headings(lines):
+    """Yield (line index, level, title) of each heading outside fenced code
+    blocks. A fence that is never closed runs to the end of the file."""
+    fence = None
+    for i, line in enumerate(lines):
+        mark = FENCE.match(line)
+        if fence is not None:
+            # Closed by the same character, at least as many, and nothing else.
+            if mark and mark.group("run").startswith(fence) and not mark.group("rest").strip():
+                fence = None
+        elif mark:
+            fence = mark.group("run")
+        else:
+            m = HEADING.match(line)
+            if m:
+                yield i, len(m.group("hashes")), m.group("title")
+
+
 def extract_section(md_path: Path, heading_title: str, contents: str | None = None) -> str:
     """Prose from the heading line to the next same-or-higher heading."""
     text = (md_path.read_text(encoding="utf-8") if contents is None else contents).splitlines()
-    start = None
-    level = None
-    for i, line in enumerate(text):
-        m = HEADING.match(line)
-        if m and m.group("title") == heading_title:
-            start = i
-            level = len(m.group("hashes"))
-            break
+    found = list(headings(text))
+    start, level = next(((i, depth) for i, depth, title in found if title == heading_title), (None, None))
     if start is None:
         raise KeyError(f"heading not found: {md_path}:{heading_title!r}")
-    end = len(text)
-    for i in range(start + 1, len(text)):
-        m = HEADING.match(text[i])
-        if m and len(m.group("hashes")) <= level:
-            end = i
-            break
+    end = next((i for i, depth, _ in found if i > start and depth <= level), len(text))
     return "\n".join(line.rstrip() for line in text[start:end]).rstrip() + "\n"
 
 

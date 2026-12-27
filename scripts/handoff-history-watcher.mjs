@@ -6,6 +6,7 @@ import {
   readdir,
   readFile,
   rename,
+  rm,
   stat,
   watch,
   writeFile,
@@ -28,6 +29,40 @@ const runOnce = process.argv.includes('--once');
 // Long enough to swallow the multi-event burst of one file write, short enough
 // that a reviewer sees the snapshot right after the handoff lands.
 const DEBOUNCE_MS = 150;
+
+// How often the watched repos are looked up again. A repo on a drive that was
+// not connected yet, an entry added to the watch list, and a folder event that
+// was not delivered are all picked up by the next rescan.
+const DEFAULT_RESCAN_MS = 30_000;
+const RESCAN_MS = readRescanMs(process.env.HANDOFF_HISTORY_RESCAN_MS);
+
+function readRescanMs(raw) {
+  const value = /^\d+$/.test(raw ?? '') ? Number(raw) : 0;
+  // A longer delay than a timer can hold would run at once, again and again.
+  return value >= 50 && value <= 2 ** 31 - 1 ? value : DEFAULT_RESCAN_MS;
+}
+
+// A problem that lasts is reported once, not at each rescan. `resolved` ends
+// it, so it is reported again when it comes back.
+const reported = new Map();
+
+function reportOnce(key, message, error) {
+  // The stack is shown but not compared: it differs with the caller.
+  const problem = error === undefined ? message : `${message}${messageOf(error)}`;
+
+  if (reported.get(key) !== problem) {
+    reported.set(key, problem);
+    console.warn(error instanceof Error && error.stack ? `${message}${error.stack}` : problem);
+  }
+}
+
+function resolved(key) {
+  reported.delete(key);
+}
+
+function messageOf(error) {
+  return error instanceof Error ? error.message : String(error);
+}
 
 if (!historyPath) {
   console.error('HANDOFF_HISTORY_PATH is required.');
@@ -89,6 +124,8 @@ function normalizeList(raw) {
     .filter(Boolean);
 }
 
+let watchConfigSeen = false;
+
 async function readWatchConfig() {
   if (!watchConfigPath) {
     return [];
@@ -96,12 +133,15 @@ async function readWatchConfig() {
 
   try {
     const raw = await readFile(watchConfigPath, 'utf8');
+    watchConfigSeen = true;
     return raw
       .split('\n')
       .map((line) => line.trim())
       .filter((line) => line && !line.startsWith('#'));
   } catch (error) {
-    if (error && typeof error === 'object' && 'code' in error && error.code === 'ENOENT') {
+    // No list yet is an empty list. A list that was there and is gone is not:
+    // an editor may be replacing it.
+    if (!watchConfigSeen && error?.code === 'ENOENT') {
       return [];
     }
 
@@ -176,11 +216,12 @@ function sourceAccepts(source, filename) {
 }
 
 async function listSourceTargets(source) {
+  const problem = `source:${path.join(source.collabDir, source.filename)}`;
   if (source.filename) {
     const handoffPath = path.join(source.collabDir, source.filename);
 
     if (!sourceAccepts(source, source.filename)) {
-      console.warn(`Skipping the history file itself: ${handoffPath}`);
+      reportOnce(problem, `Skipping the history file itself: ${handoffPath}`);
       return [];
     }
 
@@ -188,13 +229,14 @@ async function listSourceTargets(source) {
       await access(handoffPath);
     } catch (error) {
       if (isMissingTarget(error)) {
-        console.warn(`Skipping missing handoff file: ${handoffPath}`);
+        reportOnce(problem, `Skipping missing handoff file: ${handoffPath}`);
         return [];
       }
 
       throw error;
     }
 
+    resolved(problem);
     return [targetFor(source, source.filename)];
   }
 
@@ -204,7 +246,7 @@ async function listSourceTargets(source) {
     names = await readdir(source.collabDir);
   } catch (error) {
     if (isMissingTarget(error)) {
-      console.warn(`Skipping missing handoff folder: ${source.collabDir}`);
+      reportOnce(problem, `Skipping missing handoff folder: ${source.collabDir}`);
       return [];
     }
 
@@ -214,7 +256,9 @@ async function listSourceTargets(source) {
   const laneFiles = names.filter((name) => sourceAccepts(source, name)).sort();
 
   if (laneFiles.length === 0) {
-    console.warn(`Skipping handoff folder without lane files: ${source.collabDir}`);
+    reportOnce(problem, `Skipping handoff folder without lane files: ${source.collabDir}`);
+  } else {
+    resolved(problem);
   }
 
   return laneFiles.map((name) => targetFor(source, name));
@@ -276,11 +320,11 @@ async function readState() {
   try {
     parsed = JSON.parse(raw);
   } catch (error) {
-    console.warn(
-      `Ignoring unreadable handoff history state at ${statePath}: ${error instanceof Error ? error.message : String(error)}`,
-    );
+    reportOnce('state', `Ignoring unreadable handoff history state at ${statePath}: ${messageOf(error)}`);
     return {};
   }
+
+  resolved('state');
 
   if (typeof parsed === 'object' && parsed) {
     return parsed;
@@ -296,8 +340,15 @@ async function writeState(nextState) {
   await mkdir(path.dirname(statePath), { recursive: true });
 
   const tempPath = `${statePath}.${process.pid}.tmp`;
-  await writeFile(tempPath, JSON.stringify(nextState, null, 2) + '\n', 'utf8');
-  await rename(tempPath, statePath);
+  try {
+    // `flush` syncs the file, so a power loss cannot leave an empty state behind
+    // the rename.
+    await writeFile(tempPath, JSON.stringify(nextState, null, 2) + '\n', { encoding: 'utf8', flush: true });
+    await rename(tempPath, statePath);
+  } catch (error) {
+    await rm(tempPath, { force: true }).catch(() => {});
+    throw error;
+  }
 }
 
 async function ensureHistoryFile() {
@@ -315,7 +366,21 @@ async function ensureHistoryFile() {
   }
 }
 
+// Longer than every run of backticks in the text, so no line of the text can
+// close the block it is shown in.
+function fenceFor(text) {
+  let length = 3;
+  for (const [run] of text.matchAll(/`+/g)) {
+    length = Math.max(length, run.length + 1);
+  }
+
+  return '`'.repeat(length);
+}
+
 function formatEntry({ content, handoff, target, timestamp, trigger }) {
+  const text = content.trimEnd();
+  const fence = fenceFor(text);
+
   return [
     `## ${timestamp}`,
     `- Trigger: ${trigger}`,
@@ -329,9 +394,9 @@ function formatEntry({ content, handoff, target, timestamp, trigger }) {
     `- Next Action: ${handoff.nextAction || 'unknown'}`,
     `- Base: ${handoff.base || 'unknown'}`,
     '',
-    '```md',
-    content.trimEnd(),
-    '```',
+    `${fence}md`,
+    text,
+    fence,
     '',
   ].join('\n');
 }
@@ -343,14 +408,20 @@ function formatEntry({ content, handoff, target, timestamp, trigger }) {
 let serialize = Promise.resolve();
 
 function enqueueCapture(target, trigger) {
-  serialize = serialize.then(() => captureIfReady(target, trigger)).catch((error) => {
-    console.error(
-      `Failed to capture handoff snapshot for ${target.handoffPath}: ${error instanceof Error ? error.stack || error.message : String(error)}`,
-    );
-  });
+  const problem = `capture:${target.handoffPath}`;
+  serialize = serialize
+    .then(() => captureIfReady(target, trigger))
+    .then(() => resolved(problem))
+    .catch((error) => {
+      reportOnce(problem, `Failed to capture handoff snapshot for ${target.handoffPath}: `, error);
+    });
 
   return serialize;
 }
+
+// What this process last appended or found recorded for each lane. While the
+// state file cannot be written, it keeps a rescan from appending an entry again.
+const lastLogged = new Map();
 
 async function captureIfReady(target, trigger) {
   let content;
@@ -381,17 +452,22 @@ async function captureIfReady(target, trigger) {
   const previous = entries[stateKey];
 
   if (previous?.lastLoggedHash === contentHash) {
+    lastLogged.set(stateKey, { contentHash, timestamp: previous.lastLoggedAt });
     return;
   }
 
-  await ensureHistoryFile();
+  if (lastLogged.get(stateKey)?.contentHash !== contentHash) {
+    await ensureHistoryFile();
 
-  const timestamp = new Date().toISOString();
-  const entry = formatEntry({ content, handoff, target, timestamp, trigger });
-  await appendFile(historyPath, entry, 'utf8');
+    const timestamp = new Date().toISOString();
+    const entry = formatEntry({ content, handoff, target, timestamp, trigger });
+    await appendFile(historyPath, entry, 'utf8');
+    lastLogged.set(stateKey, { contentHash, timestamp });
+    console.log(`Appended review-ready handoff snapshot for ${target.repoName} at ${timestamp}.`);
+  }
 
   entries[stateKey] = {
-    lastLoggedAt: timestamp,
+    lastLoggedAt: lastLogged.get(stateKey).timestamp,
     lastLoggedHash: contentHash,
     repoName: target.repoName,
     repoRoot: target.repoRoot,
@@ -403,40 +479,51 @@ async function captureIfReady(target, trigger) {
     watchConfigPath,
     entries,
   });
-
-  console.log(`Appended review-ready handoff snapshot for ${target.repoName} at ${timestamp}.`);
 }
 
 // One watcher per folder rather than per lane file, so a lane file created
 // after startup is captured too. Sources that share a folder share its watcher.
-async function watchableSources(sources) {
+function groupByFolder(sources) {
   const byFolder = new Map();
 
   for (const source of sources) {
-    try {
-      await access(source.collabDir);
-    } catch (error) {
-      if (isMissingTarget(error)) {
-        continue;
-      }
-
-      throw error;
-    }
-
     const existing = byFolder.get(source.collabDir);
     if (existing) {
       existing.push(source);
-      continue;
+    } else {
+      byFolder.set(source.collabDir, [source]);
     }
-
-    byFolder.set(source.collabDir, [source]);
   }
 
   return byFolder;
 }
 
+// Which folder is at a path now: '' when there is none, and undefined when that
+// cannot be told. A folder that was replaced has another identity.
+async function folderIdentity(collabDir) {
+  try {
+    const { dev, ino } = await stat(collabDir);
+    return `${dev}:${ino}`;
+  } catch (error) {
+    return isMissingTarget(error) ? '' : undefined;
+  }
+}
+
+// A rescan can meet a lane file in the middle of a write. The next rescan reads
+// it, or its own folder event does. A time in the future says nothing.
+async function isSettled(target) {
+  try {
+    const { mtimeMs } = await stat(target.handoffPath);
+    return Math.abs(Date.now() - mtimeMs) >= DEBOUNCE_MS;
+  } catch {
+    // The capture reports what is wrong with the file.
+    return true;
+  }
+}
+
 async function main() {
-  const sources = await collectWatchSources();
+  // The present list: a rescan replaces it, and the shutdown pass reads it.
+  let sources = await collectWatchSources();
   const targets = await collectWatchTargets(sources);
 
   if (targets.length === 0) {
@@ -449,13 +536,6 @@ async function main() {
     return;
   }
 
-  const controller = new AbortController();
-  const folders = await watchableSources(sources);
-  const watchers = [...folders].map(([collabDir, folderSources]) => ({
-    folderSources,
-    watcher: watch(collabDir, { signal: controller.signal }),
-  }));
-
   // A supervisor (launchd, `npm run collab:watch-handoff-history`, a test)
   // stops the watcher with a signal, which is an ordinary end of service and
   // must read as success. The watchers close first, then every lane is checked
@@ -465,92 +545,172 @@ async function main() {
   // Each source is read by itself, so one unreadable folder cannot cost the
   // others their last handoff.
   let stopping = false;
+  let rescanTimer;
+  const watchedFolders = new Map();
   const recordLanes = async (source, trigger) => {
+    const problem = `lanes:${path.join(source.collabDir, source.filename)}`;
     try {
-      const lanes = await collectWatchTargets([source]);
-      await Promise.all(lanes.map((lane) => enqueueCapture(lane, trigger)));
+      const lanes = await listSourceTargets(source);
+      resolved(problem);
+      await Promise.all(
+        lanes.map(async (lane) => {
+          if (trigger !== 'rescan' || (await isSettled(lane))) {
+            await enqueueCapture(lane, trigger);
+          }
+        }),
+      );
     } catch (error) {
-      console.error(error);
+      reportOnce(problem, '', error);
     }
   };
+  const recordAll = (trigger) => Promise.all(sources.map((source) => recordLanes(source, trigger)));
   const close = (exitCode) => {
     if (stopping) {
       return;
     }
 
     stopping = true;
-    controller.abort();
-    void Promise.all(sources.map((source) => recordLanes(source, 'shutdown')))
+    clearTimeout(rescanTimer);
+    for (const folder of watchedFolders.values()) {
+      folder.controller.abort();
+    }
+    void recordAll('shutdown')
       .then(() => serialize)
       .then(() => process.exit(exitCode));
+  };
+
+  const watchFolder = async (collabDir, folder) => {
+    // One timer per lane file, not per folder: a burst of events on lane A
+    // must not postpone or cancel the capture of lane B in the same folder.
+    const debounceTimers = new Map();
+
+    try {
+      for await (const event of watch(collabDir, { signal: folder.controller.signal })) {
+        const filename = event.filename?.toString() ?? '';
+        // A repo entry accepts every lane file in its folder, including one
+        // created after startup; an explicit lane path accepts only itself.
+        const source = folder.sources.find((candidate) => sourceAccepts(candidate, filename));
+
+        if (!source) {
+          continue;
+        }
+
+        const pending = debounceTimers.get(filename);
+        if (pending) {
+          clearTimeout(pending);
+        }
+
+        // An editor or `btrain handoff update` writes a lane file in several
+        // steps; waiting out the burst reads the finished file once.
+        debounceTimers.set(
+          filename,
+          setTimeout(() => {
+            debounceTimers.delete(filename);
+
+            if (stopping) {
+              return;
+            }
+
+            void enqueueCapture(targetFor(source, filename), event.eventType || 'change');
+          }, DEBOUNCE_MS),
+        );
+      }
+    } catch (error) {
+      if (error && typeof error === 'object' && 'name' in error && error.name === 'AbortError') {
+        return;
+      }
+
+      // A folder that is gone is watched again when it comes back.
+      if ((await folderIdentity(collabDir)) === '') {
+        if (watchedFolders.get(collabDir) === folder) {
+          watchedFolders.delete(collabDir);
+        }
+        return;
+      }
+
+      // A folder that can no longer be watched ends the service, so that its
+      // supervisor starts it again. What is waiting is still recorded.
+      console.error(error);
+      close(1);
+    } finally {
+      for (const timer of debounceTimers.values()) {
+        clearTimeout(timer);
+      }
+    }
+  };
+
+  const stopWatching = (collabDir) => {
+    watchedFolders.get(collabDir)?.controller.abort();
+    watchedFolders.delete(collabDir);
+  };
+
+  // Make the folder watches match the present list. A folder that cannot be
+  // looked up now keeps the watch it has.
+  const syncWatches = async () => {
+    const byFolder = groupByFolder(sources);
+
+    for (const [collabDir, folderSources] of byFolder) {
+      const identity = await folderIdentity(collabDir);
+      const watched = watchedFolders.get(collabDir);
+
+      if (stopping) {
+        return;
+      }
+
+      if (watched && (identity === undefined || identity === watched.identity)) {
+        watched.sources = folderSources;
+        continue;
+      }
+
+      stopWatching(collabDir);
+
+      if (identity) {
+        const folder = { controller: new AbortController(), identity, sources: folderSources };
+        watchedFolders.set(collabDir, folder);
+        // `watch` starts at the first read of its iterator, which this call
+        // makes. The lanes are recorded after it: a handoff written in between
+        // would otherwise reach neither one.
+        void watchFolder(collabDir, folder);
+      }
+    }
+
+    for (const collabDir of watchedFolders.keys()) {
+      if (!byFolder.has(collabDir)) {
+        stopWatching(collabDir);
+      }
+    }
+  };
+
+  const rescan = async () => {
+    try {
+      sources = await collectWatchSources();
+      resolved('watch-list');
+    } catch (error) {
+      reportOnce('watch-list', `Keeping the present repos; the watch list cannot be read: ${messageOf(error)}`);
+    }
+
+    await syncWatches();
+
+    if (!stopping) {
+      await recordAll('rescan');
+    }
+  };
+  // The next rescan waits for this one to end.
+  const scheduleRescan = () => {
+    if (!stopping) {
+      rescanTimer = setTimeout(() => void rescan().finally(scheduleRescan), RESCAN_MS);
+    }
   };
 
   process.on('SIGINT', () => close(0));
   process.on('SIGTERM', () => close(0));
 
-  // `watch` starts at the first read of its iterator, which this call makes. The
-  // startup capture comes after it: a handoff written in between would otherwise
-  // reach neither one.
-  const watching = Promise.all(
-    watchers.map(async ({ folderSources, watcher }) => {
-      // One timer per lane file, not per folder: a burst of events on lane A
-      // must not postpone or cancel the capture of lane B in the same folder.
-      const debounceTimers = new Map();
-
-      try {
-        for await (const event of watcher) {
-          const filename = event.filename?.toString() ?? '';
-          // A repo entry accepts every lane file in its folder, including one
-          // created after startup; an explicit lane path accepts only itself.
-          const source = folderSources.find((candidate) => sourceAccepts(candidate, filename));
-
-          if (!source) {
-            continue;
-          }
-
-          const pending = debounceTimers.get(filename);
-          if (pending) {
-            clearTimeout(pending);
-          }
-
-          // An editor or `btrain handoff update` writes a lane file in several
-          // steps; waiting out the burst reads the finished file once.
-          debounceTimers.set(
-            filename,
-            setTimeout(() => {
-              debounceTimers.delete(filename);
-
-              if (stopping) {
-                return;
-              }
-
-              void enqueueCapture(targetFor(source, filename), event.eventType || 'change');
-            }, DEBOUNCE_MS),
-          );
-        }
-      } catch (error) {
-        if (error && typeof error === 'object' && 'name' in error && error.name === 'AbortError') {
-          return;
-        }
-
-        // A folder that can no longer be watched ends the service, so that its
-        // supervisor starts it again. What is waiting is still recorded.
-        console.error(error);
-        close(1);
-      } finally {
-        for (const timer of debounceTimers.values()) {
-          clearTimeout(timer);
-        }
-      }
-    }),
-  );
-
-  await Promise.all(sources.map((source) => recordLanes(source, 'startup')));
+  await syncWatches();
+  await recordAll('startup');
   console.log(
-    `Watching ${folders.size} handoff folder(s) for ${targets.length} handoff file(s): ${targets.map((target) => target.handoffPath).join(', ')}`,
+    `Watching ${watchedFolders.size} handoff folder(s) for ${targets.length} handoff file(s): ${targets.map((target) => target.handoffPath).join(', ')}`,
   );
-
-  await watching;
+  scheduleRescan();
 }
 
 main().catch((error) => {
