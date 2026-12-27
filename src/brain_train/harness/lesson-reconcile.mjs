@@ -158,27 +158,30 @@ export function lessonReconciliation({ root, actor, claim, policy, canReport, hi
       if (gaps.length) return { coverage, incomplete: true, changes: null, nominations: null, proposals: null,
         followUp: gaps.map(({ source }) => ({ source, assignee: actor, action: "rescan" })) }
 
-      const state = await snapshot(guard)
-      function current() {
-        guard()
-        const rows = grants.map(({ scope, filters }, index) => {
-          const row = state.coverage.find(entry => entry.source === scope.source)
-          valid(row && row.filters === filters && row.ticket === receipts.get(scans[index]) &&
-            row.history === synchronous(historyVersion(scope)) && row.through === to)
-          return row
-        })
-        guard()
-        return rows
-      }
-      const rows = current()
-      const report = renderReport({ rows, state, scope: grants[0].scope, sample, recheck,
-        receipt: claim => {
+      const report = await snapshot(guard, state => {
+        function current() {
           guard()
-          const value = synchronous(localReceipt?.({ root, actor, claim, destination: "local" }))
+          const rows = grants.map(({ scope, filters }, index) => {
+            const row = state.coverage.find(entry => entry.source === scope.source)
+            valid(row && row.filters === filters && row.ticket === receipts.get(scans[index]) &&
+              row.history === synchronous(historyVersion(scope)) && row.through === to)
+            return row
+          })
           guard()
-          return value?.claim === claim ? value : null
-        } })
-      current()
+          return rows
+        }
+        const rows = current()
+        const report = renderReport({ rows, state, scope: grants[0].scope, sample, recheck,
+          receipt: claim => {
+            guard()
+            const value = synchronous(localReceipt?.({ root, actor, claim, destination: "local" }))
+            guard()
+            return value?.claim === claim ? value : null
+          } })
+        current()
+        return report
+      })
+      guard()
       return { coverage, incomplete: false, ...report }
     } catch {
       return null

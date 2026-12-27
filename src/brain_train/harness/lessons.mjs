@@ -375,10 +375,20 @@ export function lessonStore({ root, actor, claim, policy, canCapture, canPrompt,
     }, "purge")
   }
   const withLessonPrompt = lessonPrompts({ root, actor, claim, policy, canPrompt, canCapture, location, write, text })
-  async function snapshot(guard) {
+  async function snapshot(guard, project) {
     const loc = await location()
     guard()
-    return read(loc)
+    return withFileLock(loc.file + ".lock", async () => {
+      guard()
+      const state = await read(loc)
+      guard()
+      const report = project(state)
+      // A host callback or external replacement may invalidate the snapshot.
+      guard()
+      requireValid(JSON.stringify(await read(loc)) === JSON.stringify(state))
+      guard()
+      return report
+    }, { timeoutMs: 500 })
   }
   const { reconcileLessons, reportLessons } = lessonReconciliation({ root, actor, claim, policy, canReport,
     historyVersion, scanChanges, write, text, snapshot, recheck, localReceipt })

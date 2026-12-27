@@ -1180,3 +1180,22 @@ test("local report counts retired direct nominations without retaining claim or 
   assert.equal(result.nominations.withdrawn, 1)
   assert.equal(result.nominations.rejected, 1)
 })
+
+test("local report suppresses dispositions after a concurrent purge or newer snapshot during receipt lookup", async t => {
+  const { writeFileSync, readFileSync } = await import("node:fs")
+  for (const change of ["purge", "ticket", "response"]) {
+    const { root, options, item } = await reportFixture(t)
+    const file = path.join(root, ".git/btrain-lessons/records.json")
+    const store = lessonStore({ ...options, scanChanges: ({ to }) => ({ complete: true, through: to,
+      items: [{ ...item, claim: "c1", verifiedLink: true }] }),
+      localReceipt: ({ claim }) => {
+        const state = JSON.parse(readFileSync(file, "utf8"))
+        if (change === "purge") Object.assign(state, { store: "replacement", coverage: [], prompts: [] })
+        if (change === "ticket") state.coverage[0].ticket = "new"
+        if (change === "response") delete state.prompts[0].response
+        writeFileSync(file, JSON.stringify(state))
+        return { claim, reviewMs: 5 }
+      } })
+    assert.equal(await store.reportLessons(["tests"]), null)
+  }
+})
