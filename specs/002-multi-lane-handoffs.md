@@ -76,6 +76,17 @@ These statuses and actors are the designated contract for the spec 014 first mod
 | `resolved` after merge | PR merged | `btrain pr poll --apply` on merge | released |
 | `resolved` after close without merge | PR closed unmerged; the lane is abandoned or replaced | `btrain pr poll --apply` on close, or, when a human or the owner abandons the work, closing the PR on GitHub and then running `btrain pr poll --apply` (a plain `handoff resolve` from a PR-flow status is rejected; spec 015 Phase B step 3, 2026-09-09) | released |
 
+`fix-confirmation` is an active status, not a PR-flow status (spec 023 FR-10). The reviewer enters it with `handoff fix` from `needs-review`; the owner acts next. Locks stay held through `fix-confirmation` and row 17 resync coverage applies as for any other active status.
+
+| Status | Meaning | Who may enter it | Locks |
+|---|---|---|---|
+| `fix-confirmation` | A reviewer from another lab applied a bounded fix. The owner must confirm or amend before review continues | Reviewer via `btrain handoff fix` from `needs-review` (records `fixBase` and `fixHead`, retains peer approval of the owner's work at `fixBase`) | retained |
+| (from `fix-confirmation`) `ready-for-pr` | Owner confirmed the fix range | Owner via `btrain handoff confirm-fix` when PR flow is enabled; local approval already recorded by the fix step | retained |
+| (from `fix-confirmation`) `resolved` | Owner confirmed the fix and the lane completes without PR flow | Owner via `btrain handoff confirm-fix` when PR flow is disabled; locks release on entry | released |
+| (from `fix-confirmation`) `needs-review` | Owner amended or extended work after the fix | Owner via `handoff update --status needs-review` after a commit past `fixHead` (records confirmation of fix commits still in the head; a new review attempt covers commits after `fixHead`) | retained |
+
+No `handoff update --status` may enter or leave `fix-confirmation` except the owner's re-handoff to `needs-review` (spec 015 `AmendFix`). A lane in `fix-confirmation` does not enter `repair-needed`; integrity problems there escalate to a person (spec 024 FR-15).
+
 Non-terminal `btrain pr poll --apply` outcomes (`waiting`, `feedback`, `clear`) apply only to a lane in `pr-review` or `ready-to-merge`, or in PR-flow `changes-requested` with a linked PR (`ready-for-pr` has no linked PR yet); an explicit `--pr` on a lane in any other status is rejected. PR-flow `changes-requested` means the lane entered `changes-requested` through `pr poll --apply` feedback (reason code `pr-review-feedback`) and local approval still stands. If the owner instead re-hands off locally and the reviewer requests changes, that approval is withdrawn and the lane re-enters the PR flow only through a new local approval (`ready-for-pr`). `waiting` observed after `ready-to-merge` (a new head, or a re-requested review) returns the lane to `pr-review`; `clear` observed on PR-flow `changes-requested` advances it to `ready-to-merge`. Designated 2026-09-09 for spec 015 rows 8, 9, 10, 12 (ledger finding 9).
 
 Close without merge is a **terminal lock-release** event. It is not `repair-needed`. Spec 006 `repair-needed` is for workflow-integrity failures and retains locks; GitHub close is an external completion event. The lane becomes `resolved` and locks release.
@@ -274,6 +285,8 @@ All `handoff` subcommands accept `--lane <id>`:
 | `btrain handoff claim --lane a` | Claims a task on lane A |
 | `btrain handoff update --lane a` | Updates lane A's state |
 | `btrain handoff resolve --lane a` | Local approval or terminal resolve. Releases locks only when the lane becomes `resolved`; in PR-flow, local approval keeps locks through merge or close. `--final` is not a reviewer bypass; see `handoff resolve --final`. |
+| `btrain handoff fix --lane a --summary "..." --actor <reviewer>` | When spec 023 FR-11 permits, records `fix-applied`, peer-approves the owner's work at the reviewed head, records the fix range and fix authors, moves `needs-review` to `fix-confirmation`, and dispatches the owner (spec 023 FR-10, FR-11, FR-13). |
+| `btrain handoff confirm-fix --lane a --summary "..." --actor <owner>` | Owner confirms `fixBase..fixHead`. Moves `fix-confirmation` to `ready-for-pr` when PR flow is enabled, else to `resolved` and releases locks. Rejected while lock coverage is suspended (same rule as row 4). Only an owner outside the task’s fix authors may confirm (spec 023 FR-10, FR-12). |
 | `btrain locks` | Lists all active file locks |
 | `btrain locks release --path <p>` | Force-releases a specific lock after a spec 006 audited override |
 | `btrain locks release-lane --lane <id>` | Releases all locks for a lane after a spec 006 audited override |
@@ -292,6 +305,7 @@ Designated 2026-09-09 (spec 015 Phase B steps 3 and 4; open questions Q5 and Q8 
 - `handoff update` that changes only metadata (no `--status`, `--files`, `--owner`, or `--reviewer`) is a lane-agent action: the owner or the reviewer (spec 015 row 19). A `--status` equal to the lane's current status, without `--files`, `--owner`, or `--reviewer`, is the same metadata update (designated 2026-10-06): the lane keeps its status, locks, and repair assignment, and `--status repair-needed` on a `repair-needed` lane is not a new repair entry. `--status resolved` stays rejected on every lane; only `handoff resolve` enters `resolved`.
 - `handoff claim` requires an `idle` or `resolved` lane in single-handoff mode as well as in lane mode; a claim over an active handoff is rejected (spec 015 L13).
 - `handoff request-changes` is the recorded reviewer's action (spec 005 FR-8). An actor verified as someone other than the recorded reviewer is rejected, as today. With no recorded reviewer, or with no verifiable actor at all, the request is accepted with a `transition-advisory` (spec 015 L15) during the advisory window and rejected after it.
+- `handoff fix` is the assigned reviewer's action from `needs-review` only, subject to spec 023 FR-11. `handoff confirm-fix` is the owner's action from `fix-confirmation` only. The owner's `handoff update --status needs-review` from `fix-confirmation` is the amend exit (spec 023 FR-10). A plain `handoff resolve` does not leave `fix-confirmation`; `handoff update --status` must not set `fix-confirmation` or move a lane to `in-progress` from it.
 
 These rules enter spec 015 FR-5 advisory mode when the designating change merges and are enforced after the advisory window.
 

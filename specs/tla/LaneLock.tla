@@ -66,7 +66,7 @@
 \* Pinned to: specs/006-workflow-resilience-and-guardian.md § FR-18: One retry budget before human escalation
 \* Pinned to: specs/006-workflow-resilience-and-guardian.md § FR-20: Lock retention during `repair-needed`
 \* Pinned to: specs/006-workflow-resilience-and-guardian.md § FR-29: `repair-needed` transitions
-\* Pinned-hash: 0c7c720f789f79efc5af01ef10808aefb8b49d320415c6ad296021d9dea3a5a8
+\* Pinned-hash: 10cdb9f7693d7d903fbd4d4e469e2f152af04361fb6d9ea9421f5f0d6256eb75
 EXTENDS Naturals, FiniteSets, TLC
 
 \* Pilot bounds live in LaneLock.cfg (tla-author: small by design; widen only
@@ -93,8 +93,8 @@ Conflicts(p, q) == p = q \/ {p, q} = {"pa", "pnested"}
 FileSets == {{"pa"}, {"pnested"}, {"pb"}, {"pa", "pb"}}
 
 Statuses == {"idle", "in-progress", "needs-review", "changes-requested",
-             "ready-for-pr", "pr-review", "ready-to-merge", "repair-needed",
-             "resolved"}
+             "fix-confirmation", "ready-for-pr", "pr-review", "ready-to-merge",
+             "repair-needed", "resolved"}
 ActiveStatuses == Statuses \ {"idle", "resolved"}
 \* spec 006 FR-29 human decision on a repair-needed lane (see RepairResolve).
 Decisions == {"none", "disposed", "override"}
@@ -121,11 +121,12 @@ VARIABLES
   decision,    \* lane -> FR-29 human decision while repair-needed: none, disposed, override
   priorOwner,  \* lane -> the agent displaced by an owner reassignment this task (spec 005 FR-5 author history)
   outage,      \* lane -> TRUE while an evidenced reviewer outage authorizes the local-review fallback
-  fallbackAdmitted \* lane -> TRUE when the fallback, not a peer, admitted this lane to the PR flow
+  fallbackAdmitted, \* lane -> TRUE when the fallback, not a peer, admitted this lane to the PR flow
+  fixAuthors   \* lane -> author of the pending fix (bounded to one outstanding range)
 
 vars == <<status, owner, reviewer, locked, registry, uncovered, prLinked,
           repairCount, peerApproved, lastActor, repairOwner, approver, decision,
-          priorOwner, outage, fallbackAdmitted>>
+          priorOwner, outage, fallbackAdmitted, fixAuthors>>
 
 \* spec 005 FR-5 author history: with three agents and a reviewer distinct
 \* from every author, a task never has more than two authors, so one prior
@@ -160,6 +161,7 @@ Init ==
   /\ priorOwner = [l \in Lanes |-> NoAgent]
   /\ outage = [l \in Lanes |-> FALSE]
   /\ fallbackAdmitted = [l \in Lanes |-> FALSE]
+  /\ fixAuthors = [l \in Lanes |-> {}]
 
 \* spec 002 CLI Commands: claim requires an idle or resolved lane, files,
 \* exclusive locks, and a peer reviewer distinct from the owner.
@@ -183,6 +185,7 @@ Claim(l, o, r, fs) ==
   /\ priorOwner' = [priorOwner EXCEPT ![l] = NoAgent]
   /\ outage' = [outage EXCEPT ![l] = FALSE]
   /\ fallbackAdmitted' = [fallbackAdmitted EXCEPT ![l] = FALSE]
+  /\ fixAuthors' = [fixAuthors EXCEPT ![l] = {}]
 
 \* spec 005 status model / FR-7: the owner hands off from in-progress or,
 \* after rework, from changes-requested. Locks are retained.
@@ -192,7 +195,8 @@ ToNeedsReview(l, a) ==
   /\ status' = [status EXCEPT ![l] = "needs-review"]
   /\ lastActor' = [lastActor EXCEPT ![l] = a]
   /\ UNCHANGED <<owner, reviewer, locked, registry, uncovered, prLinked,
-                 repairCount, peerApproved, repairOwner, approver, decision, priorOwner, outage, fallbackAdmitted>>
+                 repairCount, peerApproved, repairOwner, approver, decision, priorOwner, outage,
+                 fallbackAdmitted, fixAuthors>>
 
 \* spec 005 FR-2/FR-3/FR-5/FR-10: the reviewer returns findings; the lane
 \* stays active with the same owner, reviewer, and locks.
@@ -207,7 +211,7 @@ RequestChanges(l, a) ==
   /\ outage' = [outage EXCEPT ![l] = FALSE]
   /\ fallbackAdmitted' = [fallbackAdmitted EXCEPT ![l] = FALSE]
   /\ UNCHANGED <<owner, reviewer, locked, registry, uncovered, prLinked,
-                 repairCount, repairOwner, decision, priorOwner>>
+                 repairCount, repairOwner, decision, priorOwner, fixAuthors>>
 
 \* spec 002 v1.1.2: peer resolve at needs-review is local approval — the
 \* reviewer advances the lane to nonterminal ready-for-pr; locks retained.
@@ -223,7 +227,58 @@ PeerResolve(l, a) ==
   /\ outage' = [outage EXCEPT ![l] = FALSE]
   /\ fallbackAdmitted' = [fallbackAdmitted EXCEPT ![l] = FALSE]
   /\ UNCHANGED <<owner, reviewer, locked, registry, uncovered, prLinked,
+                 repairCount, repairOwner, decision, priorOwner, fixAuthors>>
+
+\* spec 023 FR-10 ReviewerFix: a bounded other-lab fix records peer approval
+\* of the owner's work at fixBase, adds the reviewer to fixAuthors, and moves
+\* the lane to fix-confirmation. The model assumes FR-11 checks passed.
+ReviewerFix(l, a) ==
+  /\ IsReviewer(l, a)
+  /\ a # owner[l]
+  /\ status[l] = "needs-review"
+  /\ ~uncovered[l]
+  /\ status' = [status EXCEPT ![l] = "fix-confirmation"]
+  /\ peerApproved' = [peerApproved EXCEPT ![l] = TRUE]
+  /\ approver' = [approver EXCEPT ![l] = a]
+  /\ fixAuthors' = [fixAuthors EXCEPT ![l] = {a}]
+  /\ lastActor' = [lastActor EXCEPT ![l] = a]
+  /\ outage' = [outage EXCEPT ![l] = FALSE]
+  /\ fallbackAdmitted' = [fallbackAdmitted EXCEPT ![l] = FALSE]
+  /\ UNCHANGED <<owner, reviewer, locked, registry, uncovered, prLinked,
                  repairCount, repairOwner, decision, priorOwner>>
+
+\* spec 023 FR-10 ConfirmFix: the owner confirms fixBase..fixHead and
+\* advances the lane. Peer approval and approver from ReviewerFix stay put,
+\* so PrFlowNeedsPeerApproval still holds. The fix author cannot confirm.
+ConfirmFix(l, a) ==
+  /\ IsOwner(l, a)
+  /\ status[l] = "fix-confirmation"
+  /\ ~uncovered[l]
+  /\ a \notin fixAuthors[l]
+  /\ peerApproved[l]
+  /\ approver[l] = reviewer[l]
+  /\ approver[l] # owner[l]
+  /\ status' = [status EXCEPT ![l] = "ready-for-pr"]
+  /\ lastActor' = [lastActor EXCEPT ![l] = a]
+  /\ fixAuthors' = [fixAuthors EXCEPT ![l] = {}]
+  /\ UNCHANGED <<owner, reviewer, locked, registry, uncovered, prLinked,
+                 repairCount, peerApproved, repairOwner, approver, decision,
+                 priorOwner, outage, fallbackAdmitted>>
+
+\* spec 023 FR-10 AmendFix: the owner re-handoffs after amending past fixHead.
+\* Git-derived guards (review context, diff, commit after fixHead) are
+\* abstracted; the model only moves fix-confirmation back to needs-review.
+AmendFix(l, a) ==
+  /\ IsOwner(l, a)
+  /\ status[l] = "fix-confirmation"
+  /\ status' = [status EXCEPT ![l] = "needs-review"]
+  /\ peerApproved' = [peerApproved EXCEPT ![l] = FALSE]
+  /\ approver' = [approver EXCEPT ![l] = NoAgent]
+  /\ lastActor' = [lastActor EXCEPT ![l] = a]
+  /\ fixAuthors' = [fixAuthors EXCEPT ![l] = {}]
+  /\ UNCHANGED <<owner, reviewer, locked, registry, uncovered, prLinked,
+                 repairCount, repairOwner, decision, priorOwner, outage,
+                 fallbackAdmitted>>
 
 \* spec 002 PR-flow actors: the owner creates or links the PR.
 LinkPr(l, a) ==
@@ -234,7 +289,7 @@ LinkPr(l, a) ==
   /\ prLinked' = [prLinked EXCEPT ![l] = TRUE]
   /\ lastActor' = [lastActor EXCEPT ![l] = a]
   /\ UNCHANGED <<owner, reviewer, locked, registry, uncovered, repairCount,
-                 peerApproved, repairOwner, approver, decision, priorOwner, outage, fallbackAdmitted>>
+                 peerApproved, repairOwner, approver, decision, priorOwner, outage, fallbackAdmitted, fixAuthors>>
 
 \* btrain pr poll --apply outcomes (spec 002 PR-flow states, designated
 \* 2026-09-09 for spec 015 rows 8-10): non-terminal outcomes apply to a
@@ -251,7 +306,7 @@ PrClear(l) ==
   /\ status[l] \in {"pr-review", "changes-requested"}
   /\ status' = [status EXCEPT ![l] = "ready-to-merge"]
   /\ UNCHANGED <<owner, reviewer, locked, registry, uncovered, prLinked,
-                 repairCount, peerApproved, lastActor, repairOwner, approver, decision, priorOwner, outage, fallbackAdmitted>>
+                 repairCount, peerApproved, lastActor, repairOwner, approver, decision, priorOwner, outage, fallbackAdmitted, fixAuthors>>
 
 \* spec 015 Q1 (Option A, 2026-09-08): local approval survives GitHub
 \* feedback, so peerApproved and approver are kept; the owner returns the
@@ -265,7 +320,7 @@ PrFeedback(l) ==
   /\ fallbackAdmitted' = [fallbackAdmitted EXCEPT ![l] = FALSE]
   /\ UNCHANGED <<owner, reviewer, locked, registry, uncovered, prLinked,
                  repairCount, peerApproved, approver, lastActor, repairOwner,
-                 decision, priorOwner>>
+                 decision, priorOwner, fixAuthors>>
 
 PrRepoll(l) ==
   /\ prLinked[l]
@@ -274,7 +329,7 @@ PrRepoll(l) ==
   /\ status' = [status EXCEPT ![l] = "pr-review"]
   /\ UNCHANGED <<owner, reviewer, locked, registry, uncovered, prLinked,
                  repairCount, peerApproved, approver, lastActor, repairOwner,
-                 decision, priorOwner, outage, fallbackAdmitted>>
+                 decision, priorOwner, outage, fallbackAdmitted, fixAuthors>>
 
 \* spec 002 PR-flow states (row 12, Q1 Option A): the owner returns a linked
 \* changes-requested lane directly to pr-review after pushing the fix.
@@ -287,7 +342,7 @@ ReturnToPr(l, a) ==
   /\ lastActor' = [lastActor EXCEPT ![l] = a]
   /\ UNCHANGED <<owner, reviewer, locked, registry, uncovered, prLinked,
                  repairCount, peerApproved, approver, repairOwner, decision,
-                 priorOwner, outage, fallbackAdmitted>>
+                 priorOwner, outage, fallbackAdmitted, fixAuthors>>
 
 \* Terminal PR outcomes: merge and close-without-merge are both terminal
 \* resolved plus lock release (spec 002 v1.1.2; close is NOT repair-needed).
@@ -306,6 +361,7 @@ PrTerminal(l) ==
   /\ priorOwner' = [priorOwner EXCEPT ![l] = NoAgent]
   /\ outage' = [outage EXCEPT ![l] = FALSE]
   /\ fallbackAdmitted' = [fallbackAdmitted EXCEPT ![l] = FALSE]
+  /\ fixAuthors' = [fixAuthors EXCEPT ![l] = {}]
   /\ UNCHANGED <<owner, reviewer, lastActor, decision>>
 
 \* Terminal resolve outside the review/PR flow: the owner or reviewer
@@ -330,6 +386,7 @@ AbandonResolve(l, a) ==
   /\ priorOwner' = [priorOwner EXCEPT ![l] = NoAgent]
   /\ outage' = [outage EXCEPT ![l] = FALSE]
   /\ fallbackAdmitted' = [fallbackAdmitted EXCEPT ![l] = FALSE]
+  /\ fixAuthors' = [fixAuthors EXCEPT ![l] = {}]
   /\ UNCHANGED <<owner, reviewer, decision>>
 
 \* spec 006 FR-4/FR-20 with the spec 014 designation: repair-needed enters
@@ -339,7 +396,7 @@ AbandonResolve(l, a) ==
 \* FR-7: repair responsibility goes to the most recent canonical workflow
 \* actor recorded BEFORE the repair transition, never to the watchdog.
 RepairEnter(l) ==
-  /\ status[l] \in ActiveStatuses \ {"repair-needed"}
+  /\ status[l] \in ActiveStatuses \ {"repair-needed", "fix-confirmation"}
   /\ lastActor[l] # NoAgent
   /\ status' = [status EXCEPT ![l] = "repair-needed"]
   /\ repairCount' = [repairCount EXCEPT
@@ -349,7 +406,7 @@ RepairEnter(l) ==
   /\ outage' = [outage EXCEPT ![l] = FALSE]
   /\ fallbackAdmitted' = [fallbackAdmitted EXCEPT ![l] = FALSE]
   /\ UNCHANGED <<owner, reviewer, locked, registry, uncovered, prLinked,
-                 peerApproved, lastActor, approver, decision, priorOwner>>
+                 peerApproved, lastActor, approver, decision, priorOwner, fixAuthors>>
 
 \* spec 006 FR-15 with the spec 014 designation: the responsible repair
 \* actor (FR-7) clears the repair and same-lane work continues. The other
@@ -366,7 +423,7 @@ RepairClear(l, a) ==
   /\ outage' = [outage EXCEPT ![l] = FALSE]
   /\ fallbackAdmitted' = [fallbackAdmitted EXCEPT ![l] = FALSE]
   /\ UNCHANGED <<owner, reviewer, locked, registry, uncovered, prLinked,
-                 repairCount, peerApproved, approver, priorOwner>>
+                 repairCount, peerApproved, approver, priorOwner, fixAuthors>>
 
 \* spec 006 FR-29 (spec 015 row 15; open questions Q3 decided 2026-09-08):
 \* repair exits to resolved only as a terminal disposition backed by a
@@ -381,7 +438,7 @@ RepairDispose(l) ==
   /\ decision' = [decision EXCEPT ![l] = "disposed"]
   /\ UNCHANGED <<status, owner, reviewer, locked, registry, uncovered,
                  prLinked, repairCount, peerApproved, lastActor, repairOwner,
-                 approver, priorOwner, outage, fallbackAdmitted>>
+                 approver, priorOwner, outage, fallbackAdmitted, fixAuthors>>
 
 \* Bounded on purpose: the grant is admitted only during repair-needed and
 \* only while no decision is pending, so one decision slot suffices. btrain
@@ -393,7 +450,7 @@ RepairOverrideGrant(l) ==
   /\ decision' = [decision EXCEPT ![l] = "override"]
   /\ UNCHANGED <<status, owner, reviewer, locked, registry, uncovered,
                  prLinked, repairCount, peerApproved, lastActor, repairOwner,
-                 approver, priorOwner, outage, fallbackAdmitted>>
+                 approver, priorOwner, outage, fallbackAdmitted, fixAuthors>>
 
 RepairResolve(l, a) ==
   /\ status[l] = "repair-needed"
@@ -413,6 +470,7 @@ RepairResolve(l, a) ==
   /\ priorOwner' = [priorOwner EXCEPT ![l] = NoAgent]
   /\ outage' = [outage EXCEPT ![l] = FALSE]
   /\ fallbackAdmitted' = [fallbackAdmitted EXCEPT ![l] = FALSE]
+  /\ fixAuthors' = [fixAuthors EXCEPT ![l] = {}]
   /\ UNCHANGED <<owner, reviewer>>
 
 \* spec 014 rescope designation: the owner replaces the lock set during
@@ -431,7 +489,7 @@ Rescope(l, a, fs) ==
   /\ uncovered' = [uncovered EXCEPT ![l] = FALSE]
   /\ lastActor' = [lastActor EXCEPT ![l] = a]
   /\ UNCHANGED <<status, owner, reviewer, prLinked, repairCount,
-                 peerApproved, repairOwner, approver, decision, priorOwner, outage, fallbackAdmitted>>
+                 peerApproved, repairOwner, approver, decision, priorOwner, outage, fallbackAdmitted, fixAuthors>>
 
 \* spec 005 FR-5 reassignment (spec 015 row 20; Q8 Option C with swap policy
 \* A-i, 2026-09-08): only the owner reassigns the owner, either lane agent
@@ -454,7 +512,7 @@ Reassign(l, a, o2, r2) ==
   \* acting agent if it still holds a role afterwards, else the new owner.
   /\ lastActor' = [lastActor EXCEPT ![l] = IF a \in {o2, r2} THEN a ELSE o2]
   /\ UNCHANGED <<status, locked, registry, uncovered, prLinked, repairCount,
-                 peerApproved, repairOwner, approver, decision, outage, fallbackAdmitted>>
+                 peerApproved, repairOwner, approver, decision, outage, fallbackAdmitted, fixAuthors>>
 
 \* Spec 005 FR-5, 023 FR-7. Policy narrows the set of eligible agents at
 \* runtime. Check every structurally eligible replacement here. No agent
@@ -467,7 +525,7 @@ SystemReassign(l, r2) ==
   /\ reviewer' = [reviewer EXCEPT ![l] = r2]
   /\ lastActor' = [lastActor EXCEPT ![l] = owner[l]]
   /\ UNCHANGED <<status, owner, priorOwner, locked, registry, uncovered, prLinked,
-                 repairCount, peerApproved, repairOwner, approver, decision, outage, fallbackAdmitted>>
+                 repairCount, peerApproved, repairOwner, approver, decision, outage, fallbackAdmitted, fixAuthors>>
 
 \* spec 006 FR-2 lock/status resync with the spec 014 rescope/resync split
 \* (spec 015 row 17; Q2 Option B, 2026-09-08): restore registry coverage for
@@ -486,7 +544,7 @@ Resync(l, a) ==
   /\ uncovered' = [uncovered EXCEPT ![l] = FALSE]
   /\ lastActor' = [lastActor EXCEPT ![l] = IF a = Doctor THEN lastActor[l] ELSE a]
   /\ UNCHANGED <<status, owner, reviewer, locked, prLinked, repairCount,
-                 peerApproved, repairOwner, approver, decision, priorOwner, outage, fallbackAdmitted>>
+                 peerApproved, repairOwner, approver, decision, priorOwner, outage, fallbackAdmitted, fixAuthors>>
 
 \* spec 002 Force-release override + spec 006 FR-2c/FR-2d: an audited,
 \* human-confirmed override suspends matching lock coverage. The handoff
@@ -500,7 +558,7 @@ ForceRelease(l, a) ==
   \* An audited override is not a canonical workflow action (FR-7), so the
   \* requester does not become the responsible actor.
   /\ UNCHANGED <<status, owner, reviewer, locked, prLinked, repairCount,
-                 peerApproved, lastActor, repairOwner, approver, decision, priorOwner, outage, fallbackAdmitted>>
+                 peerApproved, lastActor, repairOwner, approver, decision, priorOwner, outage, fallbackAdmitted, fixAuthors>>
 
 \* Agent-driven actions quantify over the acting agent; the action's own
 \* guard decides whether that agent is authorized. GitHub and watchdog
@@ -519,7 +577,7 @@ ReviewerOutageObserved(l) ==
   /\ outage' = [outage EXCEPT ![l] = TRUE]
   /\ UNCHANGED <<status, owner, reviewer, locked, registry, uncovered, prLinked,
                  repairCount, peerApproved, lastActor, repairOwner, approver,
-                 decision, priorOwner, fallbackAdmitted>>
+                 decision, priorOwner, fallbackAdmitted, fixAuthors>>
 
 \* The window closes, or a reviewer runs again. Authorization returns to
 \* normal peer review: a lane already in the PR flow on the fallback alone
@@ -529,7 +587,7 @@ OutageExpire(l) ==
   /\ outage' = [outage EXCEPT ![l] = FALSE]
   /\ UNCHANGED <<status, owner, reviewer, locked, registry, uncovered, prLinked,
                  repairCount, peerApproved, lastActor, repairOwner, approver,
-                 decision, priorOwner, fallbackAdmitted>>
+                 decision, priorOwner, fallbackAdmitted, fixAuthors>>
 
 \* The evidenced fallback entry into the PR flow. The owner takes the step,
 \* and only while the observed outage stands: no peer approval is recorded,
@@ -550,13 +608,16 @@ FallbackResolve(l, a) ==
   /\ peerApproved' = [peerApproved EXCEPT ![l] = FALSE]
   /\ approver' = [approver EXCEPT ![l] = NoAgent]
   /\ UNCHANGED <<owner, reviewer, locked, registry, uncovered, prLinked,
-                 repairCount, repairOwner, decision, priorOwner, outage>>
+                 repairCount, repairOwner, decision, priorOwner, outage, fixAuthors>>
 
 Next ==
   \/ \E l \in Lanes : \E o \in Agents, r \in Agents, fs \in FileSets : Claim(l, o, r, fs)
   \/ \E l \in Lanes : \E a \in Agents : ToNeedsReview(l, a)
   \/ \E l \in Lanes : \E a \in Agents : RequestChanges(l, a)
   \/ \E l \in Lanes : \E a \in Agents : PeerResolve(l, a)
+  \/ \E l \in Lanes : \E a \in Agents : ReviewerFix(l, a)
+  \/ \E l \in Lanes : \E a \in Agents : ConfirmFix(l, a)
+  \/ \E l \in Lanes : \E a \in Agents : AmendFix(l, a)
   \/ \E l \in Lanes : ReviewerOutageObserved(l)
   \/ \E l \in Lanes : OutageExpire(l)
   \/ \E l \in Lanes : \E a \in Agents : FallbackResolve(l, a)
@@ -601,6 +662,7 @@ TypeOK ==
   /\ priorOwner \in [Lanes -> Agents \union {NoAgent}]
   /\ outage \in [Lanes -> BOOLEAN]
   /\ fallbackAdmitted \in [Lanes -> BOOLEAN]
+  /\ fixAuthors \in [Lanes -> SUBSET Agents]
 
 \* spec 002 Lock Enforcement: no two lanes hold conflicting paths.
 Exclusivity ==
@@ -717,6 +779,21 @@ AuthorSeparation ==
   \A l \in Lanes :
     status[l] \in ActiveStatuses => reviewer[l] \notin Authors(l)
 
+\* The confirming actor must be the owner and cannot be a fix author.
+\* A subsequent owner change is not itself a confirmation.
+FixSeparation ==
+  \A l \in Lanes :
+    IF status[l] = "fix-confirmation"
+      THEN /\ fixAuthors[l] = {reviewer[l]}
+           /\ owner[l] \notin fixAuthors[l]
+      ELSE fixAuthors[l] = {}
+
+ConfirmationByOwner ==
+  [][\A l \in Lanes :
+       (status[l] = "fix-confirmation" /\ status'[l] = "ready-for-pr")
+         => /\ lastActor'[l] = owner[l]
+            /\ lastActor'[l] \notin fixAuthors[l]]_vars
+
 \* spec 002 PR-flow states: pr-review and ready-to-merge always carry a
 \* linked PR (ReturnToPr, PrRepoll, and PrClear require it).
 PrReviewIsLinked ==
@@ -750,20 +827,24 @@ RepairEnterAssignsLastActor ==
        (status[l] # "repair-needed" /\ status'[l] = "repair-needed")
          => repairOwner'[l] = lastActor[l]]_vars
 
-\* spec 002 v1.1.2 with the evidenced fallback: entry into the PR flow happens
-\* on a needs-review lane, and only by the assigned reviewer approving it
-\* (distinct from the owner) or by the owner under an observed reviewer
-\* outage. The fallback entry records no approver, so a reader of the state
-\* can always tell the two apart.
-PrFlowEntryIsAuthorized ==
+\* spec 002 v1.1.2 with the evidenced fallback and spec 023 ConfirmFix:
+\* entry into ready-for-pr happens from needs-review (PeerResolve or
+\* FallbackResolve) or from fix-confirmation after ReviewerFix recorded the
+\* reviewer as approver. ConfirmFix leaves peerApproved and approver alone.
+PrFlowEntryByReviewer ==
   [][\A l \in Lanes :
        (status[l] # "ready-for-pr" /\ status'[l] = "ready-for-pr")
-         => /\ status[l] = "needs-review"
-            /\ \/ /\ approver'[l] = reviewer[l]
-                  /\ approver'[l] # owner[l]
-               \/ /\ outage[l]
-                  /\ approver'[l] = NoAgent
-                  /\ lastActor'[l] = owner[l]]_vars
+         => \/ /\ status[l] = "needs-review"
+               /\ \/ /\ approver'[l] = reviewer[l]
+                     /\ approver'[l] # owner[l]
+                  \/ /\ outage[l]
+                     /\ approver'[l] = NoAgent
+                     /\ lastActor'[l] = owner[l]
+            \/ /\ status[l] = "fix-confirmation"
+               /\ peerApproved[l]
+               /\ approver[l] = reviewer[l]
+               /\ approver[l] # owner[l]
+               /\ approver'[l] = approver[l]]_vars
 
 \* The fallback is rechecked at the step, not carried from the entry: linking
 \* a PR needs a live authorization at the moment it happens.
