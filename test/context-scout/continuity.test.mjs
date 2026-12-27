@@ -1,8 +1,10 @@
 import test from "node:test"
 import assert from "node:assert/strict"
-import { execFileSync } from "node:child_process"
+import { execFileSync, spawn } from "node:child_process"
 import { join } from "node:path"
-import { chmodSync, existsSync, readFileSync } from "node:fs"
+import { chmodSync, existsSync, readdirSync, readFileSync, rmSync, symlinkSync, utimesSync,
+  writeFileSync } from "node:fs"
+import { hostname } from "node:os"
 import { fileURLToPath } from "node:url"
 import { guard } from "./guards.mjs"
 import { setup } from "./continuity.mjs"
@@ -10,8 +12,138 @@ import { store } from "../../src/context_scout/store.mjs"
 import { checkout } from "../../src/context_scout/identity.mjs"
 import { budget } from "../../src/context_scout/limits.mjs"
 
+// Every fixture keeps its private storage inside the temporary home, never the caller's own.
+function privately(t) {
+  const f = setup(t)
+  const home = join(f.base, ".context-scout")
+  f.env.CONTEXT_SCOUT_HOME = home
+  const { id } = f.save()
+  return { f, home, id, lock: join(home, id + ".json.lock"), file: join(home, id + ".json") }
+}
+
+const modules = new URL("../../src/context_scout/", import.meta.url).href
+const opens = id => `
+  import { store } from "${modules}store.mjs"
+  import { checkout } from "${modules}identity.mjs"
+  import { budget } from "${modules}limits.mjs"
+  const storage = store(await checkout(process.argv[1], budget(60000)), "${id}")
+  const record = storage.load()
+  record.revision++
+`
+// The getter runs inside the lock, so the child blocks there until it is killed.
+const holds = id => opens(id) + `
+  const block = new Int32Array(new SharedArrayBuffer(4))
+  storage.save(record, { get aborted() { Atomics.wait(block, 0, 0); return false } })
+`
+const writes = id => opens(id) + `
+  record.spend.searches = Number(process.argv[2])
+  storage.save(record)
+`
+const child = (f, script, ...args) =>
+  spawn(process.execPath, ["--input-type=module", "-e", script, f.repo, ...args],
+    { cwd: f.repo, env: f.env, stdio: ["ignore", "ignore", "pipe"] })
+const exited = process => new Promise(resolve => {
+  let stderr = ""
+  process.stderr.on("data", chunk => { stderr += chunk })
+  process.once("exit", code => resolve({ code, stderr }))
+})
+const leftovers = (home, id) =>
+  readdirSync(home).filter(name => new RegExp(`^${id}\\.json(?:\\.lock)?\\.[a-f0-9]{32}$`).test(name))
+const stale = () => (Date.now() - 11 * 60 * 1000) / 1000
+async function until(ready) {
+  for (let attempt = 0; attempt < 400; attempt++) {
+    if (ready()) return
+    await new Promise(resolve => setTimeout(resolve, 25))
+  }
+  throw new Error("The child never reached the expected state.")
+}
+
+test("a killed lock holder is recovered with its leftovers while a live one stays busy", async t => {
+  const { f, home, id, lock, file } = privately(t)
+  const holder = child(f, holds(id))
+  t.after(() => holder.kill("SIGKILL"))
+  const stopped = exited(holder)
+  await until(() => leftovers(home, id).length === 1)
+  const held = JSON.parse(readFileSync(lock, "utf8"))
+  assert.equal(held.pid, holder.pid)
+  assert.equal(held.host, hostname())
+  assert.match(f.run(["ask", id, "uniqueBeta"], 1).error, /busy/)
+  assert.deepEqual(JSON.parse(readFileSync(lock, "utf8")), held)
+  holder.kill("SIGKILL")
+  await stopped
+  assert.ok(existsSync(lock))
+  assert.equal(f.run(["ask", id, "uniqueBeta"]).revision, 2)
+  assert.equal(f.run(["refresh", id]).revision, 2)
+  assert.equal(leftovers(home, id).length, 1)
+  assert.equal(f.run(["forget", id]).forgotten, true)
+  assert.equal(existsSync(file), false)
+  assert.equal(existsSync(lock), false)
+  assert.deepEqual(leftovers(home, id), [])
+})
+
+test("an old lock is taken over, a running or linked one is not", t => {
+  const { f, home, id, lock, file } = privately(t)
+  writeFileSync(lock, "", { mode: 0o600 })
+  assert.match(f.run(["ask", id, "uniqueBeta"], 1).error, /busy/)
+  // A living process on this host keeps its lock however old the file is.
+  writeFileSync(lock, JSON.stringify({ pid: process.pid, host: hostname(), nonce: "a".repeat(32) }), { mode: 0o600 })
+  utimesSync(lock, stale(), stale())
+  assert.match(f.run(["ask", id, "uniqueBeta"], 1).error, /busy/)
+  // Another host is only judged by age.
+  writeFileSync(lock, JSON.stringify({ pid: process.pid, host: "elsewhere", nonce: "a".repeat(32) }), { mode: 0o600 })
+  assert.match(f.run(["ask", id, "uniqueBeta"], 1).error, /busy/)
+  utimesSync(lock, stale(), stale())
+  assert.equal(f.run(["ask", id, "uniqueBeta"]).revision, 2)
+  assert.equal(existsSync(lock), false)
+  symlinkSync(file, lock)
+  assert.match(f.run(["forget", id], 2).error, /unavailable or invalid/)
+  assert.ok(existsSync(file))
+  rmSync(lock)
+  // An empty lock left by a killed process is taken over once it is old enough.
+  writeFileSync(lock, "", { mode: 0o600 })
+  utimesSync(lock, stale(), stale())
+  assert.equal(f.run(["forget", id]).forgotten, true)
+  assert.equal(existsSync(file), false)
+  assert.equal(existsSync(lock), false)
+  assert.deepEqual(leftovers(home, id), [])
+})
+
+test("two contenders for one abandoned lock publish a single revision", async t => {
+  const { f, id, lock, file } = privately(t)
+  writeFileSync(lock, "", { mode: 0o600 })
+  utimesSync(lock, stale(), stale())
+  const contenders = ["7", "9"].map(searches => child(f, writes(id), searches))
+  t.after(() => { for (const one of contenders) one.kill("SIGKILL") })
+  const results = await Promise.all(contenders.map(exited))
+  assert.equal(results.filter(result => result.code === 0).length, 1)
+  assert.match(results.find(result => result.code !== 0).stderr, /busy|Revision changed/)
+  const { record } = JSON.parse(readFileSync(file, "utf8"))
+  assert.equal(record.revision, 2)
+  assert.ok([7, 9].includes(record.spend.searches))
+})
+
+test("forget clears this investigation's leftovers, keeps other records and repeats safely", t => {
+  const { f, home, id, file } = privately(t)
+  const other = f.save().id
+  const kept = other + ".json." + "e".repeat(32)
+  for (const name of [id + ".json." + "c".repeat(32), id + ".json.lock." + "d".repeat(32), kept]) {
+    writeFileSync(join(home, name), "leftover", { mode: 0o600 })
+  }
+  assert.equal(f.run(["forget", id]).forgotten, true)
+  assert.deepEqual(leftovers(home, id), [])
+  assert.equal(existsSync(file), false)
+  assert.ok(existsSync(join(home, other + ".json")))
+  assert.deepEqual(leftovers(home, other), [kept])
+  // A killed save can leave a temporary file behind with no record at all.
+  writeFileSync(join(home, id + ".json." + "f".repeat(32)), "leftover", { mode: 0o600 })
+  assert.equal(f.run(["forget", id]).forgotten, true)
+  assert.deepEqual(leftovers(home, id), [])
+  assert.equal(f.run(["forget", id]).forgotten, true)
+})
+
 test("installed offline CLI restarts, reuses without discovery and withholds revoked references", t => {
   const f = setup(t)
+  f.env.CONTEXT_SCOUT_HOME = join(f.base, ".context-scout")
   const root = fileURLToPath(new URL("../../", import.meta.url))
   const npm = (...args) => execFileSync("npm", [...args, "--offline", "--ignore-scripts", "--no-audit", "--no-fund"],
     { cwd: f.base, env: f.env, encoding: "utf8" })
