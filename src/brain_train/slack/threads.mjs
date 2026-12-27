@@ -337,7 +337,7 @@ async function readChannelsToSend(homeDir) {
   try {
     return (await readStateForUpdate(channelsPath(homeDir))).value
   } catch (error) {
-    await logStateProblem(channelsPath(homeDir), `${path.basename(CHANNELS_RELATIVE)} cannot be read (${error.code || "unknown error"})`)
+    await logStateProblem(channelsPath(homeDir), `${path.basename(channelsPath(homeDir))} cannot be read (${error.code || "unknown error"})`)
     throw error
   }
 }

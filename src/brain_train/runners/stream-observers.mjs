@@ -8,9 +8,7 @@
 // observer breaks first. Pin tests in test/runners/*.pin.test.mjs exercise
 // each observer against a fixture stream to catch drift early.
 //
-// Exported so tests can import directly. core.mjs currently inlines these
-// same functions; when that file unlocks, import from here and delete the
-// duplicates.
+// core.mjs picks the observer for a runner; the pin tests import it directly.
 // ---------------------------------------------------------------------------
 
 export const MAX_LOOP_LOG_OUTPUT_LINES = 40

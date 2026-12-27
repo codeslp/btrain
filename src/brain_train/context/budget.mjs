@@ -135,10 +135,10 @@ function fitted(state, before, maxBytes) {
   if (records > target && state.entries.some(entry => !before.has(entry.id))) closed()
   if (size <= maxBytes) return text
   if (records > maxBytes) closed()
-  const added = entry => before.get(entry.id) ? 0 : 1
-  saved.sort((a, b) => added(a.entry) - added(b.entry) || a.entry.at - b.entry.at)
+  saved.sort((a, b) => a.entry.at - b.entry.at)
+  const isOld = ({ entry }) => before.get(entry.id) === true
   let left = size
-  for (const { entry, bytes } of saved) {
+  for (const { entry, bytes } of [...saved.filter(isOld), ...saved.filter(item => !isOld(item))]) {
     if (left <= target) break
     delete entry.result
     left -= bytes

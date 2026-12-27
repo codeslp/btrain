@@ -141,7 +141,7 @@ async function readWatchConfig() {
   } catch (error) {
     // No list yet is an empty list. A list that was there and is gone is not:
     // an editor may be replacing it.
-    if (!watchConfigSeen && error && typeof error === 'object' && 'code' in error && error.code === 'ENOENT') {
+    if (!watchConfigSeen && error?.code === 'ENOENT') {
       return [];
     }
 
@@ -487,7 +487,12 @@ function groupByFolder(sources) {
   const byFolder = new Map();
 
   for (const source of sources) {
-    byFolder.set(source.collabDir, [...(byFolder.get(source.collabDir) ?? []), source]);
+    const existing = byFolder.get(source.collabDir);
+    if (existing) {
+      existing.push(source);
+    } else {
+      byFolder.set(source.collabDir, [source]);
+    }
   }
 
   return byFolder;
@@ -634,6 +639,11 @@ async function main() {
     }
   };
 
+  const stopWatching = (collabDir) => {
+    watchedFolders.get(collabDir)?.controller.abort();
+    watchedFolders.delete(collabDir);
+  };
+
   // Make the folder watches match the present list. A folder that cannot be
   // looked up now keeps the watch it has.
   const syncWatches = async () => {
@@ -652,8 +662,7 @@ async function main() {
         continue;
       }
 
-      watched?.controller.abort();
-      watchedFolders.delete(collabDir);
+      stopWatching(collabDir);
 
       if (identity) {
         const folder = { controller: new AbortController(), identity, sources: folderSources };
@@ -665,10 +674,9 @@ async function main() {
       }
     }
 
-    for (const [collabDir, folder] of watchedFolders) {
+    for (const collabDir of watchedFolders.keys()) {
       if (!byFolder.has(collabDir)) {
-        folder.controller.abort();
-        watchedFolders.delete(collabDir);
+        stopWatching(collabDir);
       }
     }
   };
