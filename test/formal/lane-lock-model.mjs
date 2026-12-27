@@ -441,7 +441,7 @@ export class LaneLockModel {
     if (s.status === "fix-confirmation") {
       if (status !== "needs-review" || pr) return this.#reject("fix-confirmation-transition-forbidden")
       if (commitAfterFixHead !== true) return this.#reject("amend-fix-requires-commit-after-fix-head")
-      const rejection = this.#confirmationError(lane, actor)
+      const rejection = this.#pendingFixError(lane, actor)
       if (rejection) return rejection
       s.status = status
       this.#applyUpdateEffects(s, status, actor, reason)
@@ -621,12 +621,11 @@ export class LaneLockModel {
     return this.#accept()
   }
 
-  #confirmationError(lane, actor) {
+  #pendingFixError(lane, actor) {
     const s = this.lane(lane)
     if (s.status !== "fix-confirmation") return this.#reject("confirm-fix-requires-fix-confirmation")
     if (actor !== s.owner) return this.#reject("confirm-fix-requires-owner")
-    if (s.fixAuthors.includes(actor)) return this.#reject("confirm-fix-refuses-fix-author")
-    if (!s.localApproved || s.fixApprover !== s.reviewer || !s.fixAuthors.includes(s.reviewer)) {
+    if (actor === s.fixApprover || !s.localApproved || s.fixApprover !== s.reviewer || !s.fixAuthors.includes(s.reviewer)) {
       return this.#reject("confirm-fix-needs-recorded-approval")
     }
     if (s.uncovered || this.#coverageMismatch(lane)) return this.#reject("confirm-fix-uncovered-lane")
@@ -635,9 +634,10 @@ export class LaneLockModel {
 
   // spec 023 ConfirmFix: owner confirms the fix range, peer approval stands.
   confirmFix({ lane, actor }) {
-    const rejection = this.#confirmationError(lane, actor)
+    const rejection = this.#pendingFixError(lane, actor)
     if (rejection) return rejection
     const s = this.lane(lane)
+    if (s.fixAuthors.includes(actor)) return this.#reject("confirm-fix-refuses-fix-author")
     if (this.prFlowEnabled) {
       s.status = "ready-for-pr"
       s.lastActor = actor

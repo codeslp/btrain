@@ -63,6 +63,12 @@ for (const mode of ["contract", "implementation"]) {
     assert.deepEqual(m.lane(lane).fixAuthors, ["peer", "other"])
     assert.deepEqual(m.invariantViolations(), [])
     assert.equal(m.confirmFix(reviewer).ok, false)
-    assert.equal(m.amendFix({ ...reviewer, commitAfterFixHead: true }).ok, false)
+    assert.equal(m.amendFix(reviewer).ok, false)
+    assert.ok(m.amendFix({ ...reviewer, commitAfterFixHead: true }).ok)
+    assert.equal(m.lane(lane).status, "needs-review")
+    assert.equal(m.lane(lane).localApproved, false)
+    assert.equal(m.lane(lane).reviewer, "other")
+    assert.ok(m.resolve({ lane, actor: "other" }).ok)
+    assert.equal(m.lane(lane).status, "ready-for-pr")
   })
 }

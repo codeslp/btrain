@@ -66,7 +66,7 @@
 \* Pinned to: specs/006-workflow-resilience-and-guardian.md § FR-18: One retry budget before human escalation
 \* Pinned to: specs/006-workflow-resilience-and-guardian.md § FR-20: Lock retention during `repair-needed`
 \* Pinned to: specs/006-workflow-resilience-and-guardian.md § FR-29: `repair-needed` transitions
-\* Pinned-hash: 884d61e96315e9edf9ae624775f0edd9017453d598167c8291122506a0bc17c0
+\* Pinned-hash: 10cdb9f7693d7d903fbd4d4e469e2f152af04361fb6d9ea9421f5f0d6256eb75
 EXTENDS Naturals, FiniteSets, TLC
 
 \* Pilot bounds live in LaneLock.cfg (tla-author: small by design; widen only

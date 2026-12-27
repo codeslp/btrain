@@ -129,7 +129,7 @@ Reassignment (spec 015 open question Q8, Option C with swap policy A-i, decided 
 
 The review coordinator has one system action under [023 FR-7](023-cross-lab-review-and-reviewer-fixes.md#fr-7-fallback-is-a-system-reassignment). It may replace only the reviewer, during `needs-review` with no linked PR, when the review policy authorizes a distinct configured replacement outside the current task’s author history. The owner remains the responsible actor. The system records the previous reviewer, replacement, reason and supporting attempts. The action cannot transfer ownership, change locks, approve work or bypass same-lab eligibility. An agent cannot invoke this action by naming itself as the system.
 
-Reviewer-applied fixes (spec 023 FR-13) record fix-range commits and the fixing reviewer in the lane’s `fixAuthors`, not in author history. Reassignment still must not make any lane author the reviewer; a reviewer who fixed remains eligible to review the owner’s later changes on the same lane. Only the owner may confirm a fix, and the confirming agent must be absent from `fixAuthors`. This check applies to confirmation and re-handoff after amendment.
+Reviewer-applied fixes (spec 023 FR-13) record fix-range commits and the fixing reviewer in the lane’s `fixAuthors`, not in author history. Reassignment still must not make any lane author the reviewer; a reviewer who fixed remains eligible to review the owner’s later changes on the same lane. Only the owner may use `confirm-fix`, and that owner must be absent from `fixAuthors`. An owner who fixed an earlier range may still amend a different reviewer’s pending fix and hand off again after a commit past `fixHead`. This clears approval and requires another review.
 
 ### FR-6: Same-lane rework loop
 
