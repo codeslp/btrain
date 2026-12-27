@@ -1124,7 +1124,12 @@ test("local report routes unanswered and stale work and exposes only local recei
   assert.equal(stale.nominations.stale, 1)
   assert.ok(stale.followUp.some(r => r.claim === "c1" && r.assignee === "lee" && r.action === "revalidate"))
   await f.writer.change(verified, "withdraw")
-  assert.equal((await report()).nominations.withdrawn, 1)
+  f.outcome.conflict = false
+  const retired = await report({ localReceipt: ({ claim }) => claim === "c1" ?
+    { claim, status: "awaitingPronto" } : null })
+  assert.equal(retired.nominations.withdrawn, 1)
+  assert.equal(retired.proposals.stale, 1)
+  assert.ok(retired.followUp.some(r => r.claim === "c1" && r.assignee === "lee" && r.action === "review-retirement"))
 })
 
 test("local report isolates clones, excluded claims, receipts, diagnostics and external identifiers", async t => {

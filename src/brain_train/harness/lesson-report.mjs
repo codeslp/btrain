@@ -74,6 +74,7 @@ export function renderReport({ rows, state, scope, sample, recheck, receipt }) {
       if (stale || retired) status = "stale"
       else if (["awaitingReview", "awaitingPronto", "replayed"].includes(local?.status)) status = local.status
       proposals[status]++
+      if (retired) follow("review-retirement")
     }
     if (stale) follow("revalidate")
   }
