@@ -1453,9 +1453,22 @@ describe("cgraph_adapter", () => {
       await fs.mkdir(category, { recursive: true })
       await fs.chmod(category, 0o500)
       try {
+        // The lane folder cannot even be created.
         assert.equal(await adapter.persistReviewPacket("a", { source: "diff" }), null)
       } finally {
         await fs.chmod(category, 0o700)
+      }
+
+      // And where the lane folder is already there but closed to writing, the
+      // temporary file is the step that fails. Same answer, nothing left.
+      const lane = laneDir(repoRoot, "review-packets")
+      await fs.mkdir(lane, { recursive: true })
+      await fs.chmod(lane, 0o500)
+      try {
+        assert.equal(await adapter.persistReviewPacket("a", { source: "diff" }), null)
+        assert.deepEqual(await fs.readdir(lane), [], "a refused write leaves no file behind")
+      } finally {
+        await fs.chmod(lane, 0o700)
       }
     })
 

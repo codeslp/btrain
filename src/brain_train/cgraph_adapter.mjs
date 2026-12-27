@@ -605,7 +605,8 @@ class CgraphAdapter {
 
   /**
    * Persist a review-packet artifact for a lane's needs-review transition.
-   * Returns the relative artifact path or null on failure.
+   * Returns the path an event should carry (relative to repoRoot, absolute
+   * where the artifact lands outside it) or null on failure.
    */
   async persistReviewPacket(laneId, payload) {
     return this._persistArtifact("review-packets", laneId, payload)
@@ -613,7 +614,8 @@ class CgraphAdapter {
 
   /**
    * Persist an audit summary artifact for a lane's needs-review transition.
-   * Returns the relative artifact path or null on failure.
+   * Returns the path an event should carry (relative to repoRoot, absolute
+   * where the artifact lands outside it) or null on failure.
    */
   async persistAuditSummary(laneId, payload) {
     return this._persistArtifact("audits", laneId, payload)
