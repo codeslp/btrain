@@ -212,7 +212,8 @@ describe("spec 025 FR-11: other platforms and refused values", posix, () => {
   it("prints a systemd user unit on Linux and writes nothing", async (t) => {
     const f = await fixture(t, AWKWARD)
     const before = await tree(f.root)
-    const { code, lines, file } = await f.install({ platform: "linux", write: () => assert.fail("wrote") })
+    const nodePath = "/opt/a & b <c> $v %h ünï/node"
+    const { code, lines, file } = await f.install({ platform: "linux", nodePath, write: () => assert.fail("wrote") })
     assert.equal(code, 0, lines.join("\n"))
     assert.equal(file, "")
     assert.deepEqual(await tree(f.root), before)
@@ -222,7 +223,7 @@ describe("spec 025 FR-11: other platforms and refused values", posix, () => {
     const of = (key) => unit.filter((line) => line.startsWith(`${key}=`)).map((line) => line.slice(key.length + 1))
     const [program, ...args] = quoted(of("ExecStart")[0])
     // systemd reads $ in the arguments, but not in the program or Environment.
-    assert.deepEqual([unSystemd(program), ...args.map((arg) => unSystemd(arg, { variables: true }))], [f.values.nodePath, f.values.cliPath, "slack", "listen"])
+    assert.deepEqual([unSystemd(program), ...args.map((arg) => unSystemd(arg, { variables: true }))], [nodePath, f.values.cliPath, "slack", "listen"])
     assert.ok(args[0].includes("$$v") && !program.includes("$$"))
     assert.deepEqual(of("Environment").map((line) => unSystemd(quoted(line)[0])), [`PATH=${f.values.path}`, `HOME=${f.home}`])
     assert.equal(of("WorkingDirectory")[0].replaceAll("%%", "%"), f.repo)
@@ -239,6 +240,15 @@ describe("spec 025 FR-11: other platforms and refused values", posix, () => {
       await fs.mkdir(workingDirectory)
       assert.equal((await f.install({ platform: "linux", workingDirectory })).code, 1)
       assert.equal((await f.install({ workingDirectory })).code, 0)
+    }
+  })
+
+  it("refuses a Node path that systemd does not run", async (t) => {
+    const f = await fixture(t)
+    for (const sign of ["'", '"', "\\"]) {
+      const { code, lines } = await f.install({ platform: "linux", nodePath: `/opt/a${sign}b/node` })
+      assert.equal(code, 1)
+      assert.match(lines[0], /Node/)
     }
   })
 

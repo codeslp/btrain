@@ -163,6 +163,8 @@ export async function installListener({ platform, home, path: searchPath, nodePa
   try {
     if (!(await fs.stat(workingDirectory)).isDirectory()) return refuse("The repository is not a folder.")
     if (platform === "darwin") return await installLaunchAgent({ ...service, home, uid, brainHome, write })
+    // systemd refuses these in the name of a program, also when they are escaped.
+    if (/["'\\]/.test(nodePath)) return refuse("The path of the Node program has a quote or a backslash, which systemd does not run.")
     // systemd has no quotes for this value: it cuts a space at the end and
     // joins the next line after a backslash.
     if (/[\s\\]$/.test(workingDirectory)) return refuse("The name of the repository folder ends in a character that a systemd unit cannot hold.")
