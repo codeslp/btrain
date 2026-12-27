@@ -13,7 +13,9 @@
 
 import { execFile } from "node:child_process"
 import { promisify } from "node:util"
+import { randomBytes } from "node:crypto"
 import fs from "node:fs/promises"
+import { constants as fsConstants } from "node:fs"
 import path from "node:path"
 import { resolveStateRoot } from "./worktree.mjs"
 import net from "node:net"
@@ -62,6 +64,15 @@ function resolveTimeouts(overrides) {
 const DAEMON_CONNECT_TIMEOUT = 1_000
 const STDERR_MAX_CHARS = 500
 const MAX_BUFFER = 10 * 1024 * 1024 // 10 MB
+
+// How many names one artifact tries before giving up. Each try draws a fresh
+// random part, so a second try means an exact collision and a third is already
+// vanishingly unlikely; the limit is only there so a filesystem that answers
+// EEXIST for some other reason cannot spin forever.
+const ARTIFACT_NAME_ATTEMPTS = 8
+
+// What `link` reports on a filesystem that cannot give one file two names.
+const NO_HARD_LINKS = new Set(["EPERM", "ENOSYS", "ENOTSUP", "EOPNOTSUPP", "EMLINK", "EXDEV"])
 
 // ---------------------------------------------------------------------------
 // Binary resolution
@@ -142,37 +153,171 @@ const DEFAULT_SOCKET = path.join(
 
 /**
  * Try to send a command to the warm daemon via Unix socket.
- * Returns null if the daemon is unreachable (fail-open).
+ * Returns null if the daemon is unreachable or unusable (fail-open).
+ *
+ * @param {string} socketPath - Daemon socket, or falsy for DEFAULT_SOCKET
+ * @param {string} command
+ * @param {string[]} args
+ * @param {number} [timeoutMs] - Whole budget for connecting AND answering.
+ *   Defaults to DAEMON_CONNECT_TIMEOUT. A caller whose own budget is smaller
+ *   than a second must pass its share here, or a daemon that accepts the
+ *   connection and then says nothing spends a full second of it.
+ * @returns {Promise<object|null>} The parsed answer, or null
  */
-async function tryDaemon(socketPath, command, args) {
+async function tryDaemon(socketPath, command, args, timeoutMs = DAEMON_CONNECT_TIMEOUT) {
   socketPath = socketPath || DEFAULT_SOCKET
+  const limit = Number.isFinite(timeoutMs) && timeoutMs > 0
+    ? Math.ceil(timeoutMs)
+    : DAEMON_CONNECT_TIMEOUT
 
   return new Promise((resolve) => {
-    const client = net.createConnection({ path: socketPath }, () => {
-      const request = JSON.stringify({ command, args })
-      client.write(request + "\n")
-    })
+    let client = null
+    let timer = null
+    let settled = false
 
-    let data = ""
-    const timer = setTimeout(() => {
-      client.destroy()
-      resolve(null) // fail-open on timeout
-    }, DAEMON_CONNECT_TIMEOUT)
+    // Every exit runs through here, so the timer is always cleared and the
+    // socket always destroyed -- on the answer, on the time limit, on an
+    // oversized answer and on an error. A leaked timer holds the event loop
+    // open long after the caller has moved on.
+    const finish = (value) => {
+      if (settled) return
+      settled = true
+      if (timer) clearTimeout(timer)
+      try { client?.destroy() } catch { /* already gone */ }
+      resolve(value)
+    }
 
-    client.on("data", (chunk) => { data += chunk.toString() })
-    client.on("end", () => {
-      clearTimeout(timer)
-      try {
-        resolve(JSON.parse(data))
-      } catch {
-        resolve(null)
-      }
-    })
-    client.on("error", () => {
-      clearTimeout(timer)
+    try {
+      client = net.createConnection({ path: socketPath }, () => {
+        try {
+          client.write(JSON.stringify({ command, args }) + "\n")
+        } catch {
+          finish(null)
+        }
+      })
+    } catch {
       resolve(null)
+      return
+    }
+
+    timer = setTimeout(() => finish(null), limit)
+
+    // Answers are collected as bytes and decoded once at the end: a multi-byte
+    // character can straddle two packets, and decoding each packet on its own
+    // turns the halves into replacement characters that silently corrupt the
+    // payload.
+    const chunks = []
+    let size = 0
+
+    client.on("data", (chunk) => {
+      size += chunk.length
+      if (size > MAX_BUFFER) {
+        finish(null) // an answer this large is not worth buffering; use the CLI
+        return
+      }
+      chunks.push(chunk)
     })
+    client.on("end", () => {
+      let parsed = null
+      try {
+        parsed = JSON.parse(Buffer.concat(chunks).toString("utf8"))
+      } catch {
+        parsed = null
+      }
+      finish(parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : null)
+    })
+    client.on("close", () => finish(null))
+    client.on("error", () => finish(null))
   })
+}
+
+// The ways a daemon says "I do not know that command". Compared after
+// normalizing: lowercased, every run of non-alphanumeric characters folded to
+// a single space, ends trimmed -- so `UNKNOWN_COMMAND`, `unknown-command` and
+// `Unknown command.` all arrive here as `unknown command`.
+const UNKNOWN_COMMAND_ANSWERS = [
+  "unknown",
+  "unknown command",
+  "unknown subcommand",
+  "unknown method",
+  "unsupported",
+  "unsupported command",
+  "unsupported operation",
+  "command not found",
+  "method not found",
+  "no such command",
+  "not implemented",
+  "unimplemented",
+]
+
+// The multi-word forms also match inside a longer sentence ("Error: unknown
+// command 'advise'"). The bare words do not: "audit failed, unknown standard
+// id C99" is a real verdict, not a missing command.
+const UNKNOWN_COMMAND_PHRASES = UNKNOWN_COMMAND_ANSWERS
+  .filter((form) => form.includes(" "))
+  .map((form) => form.split(" "))
+
+function normalizeDaemonReason(value) {
+  if (typeof value !== "string") return ""
+  return value.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim()
+}
+
+/**
+ * The words of a daemon reason, for whole-word phrase matching.
+ *
+ * A value with no whitespace is an error code, where `-` and `_` only join its
+ * parts: `unknown-command` and `ERR_UNSUPPORTED_COMMAND` are word lists.
+ *
+ * A value with whitespace is a sentence, and there a hyphen binds a compound
+ * into a single word. That distinction is the whole point of this function:
+ * "Unknown command-line option: --require-hard-zero" names the word
+ * `command-line`, not `command`. It is a rejected flag -- a real verdict --
+ * and matching it as "unknown command" re-ran the command and replaced the
+ * daemon's answer with the second run's.
+ */
+function daemonReasonWords(value) {
+  if (typeof value !== "string") return []
+  const lowered = value.toLowerCase().trim()
+  if (!lowered) return []
+  const separator = /\s/.test(lowered) ? /[^a-z0-9-]+/ : /[^a-z0-9]+/
+  return lowered
+    .split(separator)
+    .map((word) => word.replace(/^-+|-+$/g, "")) // "--scope" and a lone dash
+    .filter(Boolean)
+}
+
+/** Does `words` hold `phrase`'s words next to each other, in order? */
+function containsPhrase(words, phrase) {
+  for (let i = 0; i + phrase.length <= words.length; i++) {
+    if (phrase.every((word, offset) => words[i + offset] === word)) return true
+  }
+  return false
+}
+
+/**
+ * Should execCommand run the subprocess after this daemon answer?
+ *
+ * Only two answers deserve a second run: nothing usable came back, and the
+ * daemon said it does not know the command (an older daemon against a newer
+ * btrain). Every other `ok: false` is a real result -- an audit with hard
+ * violations, a blast-radius the graph could not resolve -- and re-running it
+ * as a subprocess would double the work and report the same failure twice.
+ *
+ * @param {unknown} answer - Whatever the daemon returned, already parsed
+ * @returns {boolean}
+ */
+function daemonAnswerNeedsSubprocess(answer) {
+  if (!answer || typeof answer !== "object" || Array.isArray(answer)) return true
+  if (answer.ok !== false) return false
+
+  for (const field of ["code", "error"]) {
+    const reason = normalizeDaemonReason(answer[field])
+    if (!reason) continue
+    if (UNKNOWN_COMMAND_ANSWERS.includes(reason)) return true
+    const words = daemonReasonWords(answer[field])
+    if (UNKNOWN_COMMAND_PHRASES.some((phrase) => containsPhrase(words, phrase))) return true
+  }
+  return false
 }
 
 // ---------------------------------------------------------------------------
@@ -197,10 +342,14 @@ async function execCommand(binPath, args, kind, opts = {}) {
   const timeout = opts.timeouts?.[kind] || TIMEOUTS[kind] || DEFAULT_TIMEOUT
   const start = Date.now()
 
-  // Try daemon first unless skipped
+  // Try daemon first unless skipped. The daemon is an optimization, so it gets
+  // at most half the command's budget -- and never more than the fixed connect
+  // ceiling. Without that share, `advise`, whose whole budget is 200 ms, spent
+  // a full second on a socket that accepted the connection and never answered.
   if (!opts.skipDaemon) {
-    const daemonResult = await tryDaemon(opts.socketPath, args[0], args.slice(1))
-    if (daemonResult !== null) {
+    const daemonBudget = Math.max(1, Math.min(DAEMON_CONNECT_TIMEOUT, Math.floor(timeout / 2)))
+    const daemonResult = await tryDaemon(opts.socketPath, args[0], args.slice(1), daemonBudget)
+    if (!daemonAnswerNeedsSubprocess(daemonResult)) {
       const latency = Date.now() - start
       const ok = daemonResult.ok !== false
       return {
@@ -216,12 +365,16 @@ async function execCommand(binPath, args, kind, opts = {}) {
     }
   }
 
-  // Subprocess fallback
+  // Subprocess fallback. It gets whatever is left of the budget, and never
+  // less than half of it, so the daemon probe can never leave it no time to
+  // run in at all.
+  const subprocessTimeout = Math.max(Math.ceil(timeout / 2), timeout - (Date.now() - start))
+
   try {
     const { stdout, stderr } = await execFileAsync(binPath, args, {
       cwd: opts.cwd || process.cwd(),
       env: { ...process.env, ...opts.env },
-      timeout,
+      timeout: subprocessTimeout,
       maxBuffer: MAX_BUFFER,
     })
 
@@ -247,7 +400,11 @@ async function execCommand(binPath, args, kind, opts = {}) {
     }
   } catch (error) {
     const latency = Date.now() - start
-    const timedOut = error.killed || /timed out/i.test(error.message || "")
+    // execFile also kills the child when it writes past maxBuffer. That kill
+    // has nothing to do with the clock, so reporting it as a timeout tells the
+    // caller to raise a budget that was never the problem.
+    const overflowed = error.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER"
+    const timedOut = !overflowed && Boolean(error.killed || /timed out/i.test(error.message || ""))
 
     // Try to parse stdout even on non-zero exit (cgraph returns JSON on command failures)
     let payload = null
@@ -269,6 +426,24 @@ async function execCommand(binPath, args, kind, opts = {}) {
       source: "subprocess",
     }
   }
+}
+
+/**
+ * The file names worth handing to `index`, in the order they were given.
+ *
+ * A lane's locked-file list can repeat a path and can hold empty entries (a
+ * trailing comma in `--files`, a blank line in a lock table). Indexing those
+ * spends the shared budget on a repeat of work already done, or on a call that
+ * can only fail.
+ */
+function indexTargets(files) {
+  const targets = new Set()
+  for (const raw of files || []) {
+    if (typeof raw !== "string") continue
+    const file = raw.trim()
+    if (file) targets.add(file)
+  }
+  return [...targets]
 }
 
 // ---------------------------------------------------------------------------
@@ -337,9 +512,7 @@ class CgraphAdapter {
     // Incrementally re-index in-scope files so audit rules see the current
     // working tree, not stale graph state. Best-effort: index failures do
     // not block audit; audit reports against whatever the graph currently has.
-    if (opts.files?.length) {
-      await Promise.all(opts.files.map((f) => this._indexFile(f)))
-    }
+    const index = opts.files?.length ? await this._indexFiles(indexTargets(opts.files)) : null
 
     const args = ["audit", "--format", "json"]
     if (opts.scope) args.push("--scope", opts.scope)
@@ -347,11 +520,47 @@ class CgraphAdapter {
     if (opts.profile) args.push("--profile", opts.profile)
     if (opts.requireHardZero) args.push("--require-hard-zero")
     if (opts.project) args.push("--project", opts.project)
-    return this._exec(args, "audit")
+    const result = await this._exec(args, "audit")
+    return index ? { ...result, index } : result
   }
 
-  async _indexFile(file) {
-    return this._exec(["index", file], "index")
+  /**
+   * Index files one at a time under a single shared budget.
+   *
+   * Fanning these out with Promise.all started one cgraph process per in-scope
+   * file at the same moment, all writing the same graph store, and each one
+   * carrying the full `index` budget -- so a 40-file lane could hold 40
+   * processes for 30 s apiece. One at a time, inside one budget, keeps the
+   * whole step bounded by `index` no matter how many files are in scope.
+   *
+   * @param {string[]} files - Already de-duplicated, non-empty file names
+   * @returns {{indexed: number, failed: number, skipped: number}}
+   */
+  async _indexFiles(files) {
+    const budget = this._timeouts.index || TIMEOUTS.index
+    const deadline = Date.now() + budget
+    let indexed = 0
+    let failed = 0
+    let skipped = 0
+
+    for (let i = 0; i < files.length; i++) {
+      const remaining = deadline - Date.now()
+      if (remaining <= 0) {
+        skipped = files.length - i
+        break
+      }
+      // Cap the call at what is left of the shared budget, so one slow file
+      // cannot spend the next file's time as well.
+      const result = await this._indexFile(files[i], remaining)
+      if (result?.ok) indexed += 1
+      else failed += 1
+    }
+
+    return { indexed, failed, skipped }
+  }
+
+  async _indexFile(file, timeoutMs) {
+    return this._exec(["index", file], "index", { timeoutMs })
   }
 
   async advise(situation, opts = {}, legacyContext = null) {
@@ -396,7 +605,8 @@ class CgraphAdapter {
 
   /**
    * Persist a review-packet artifact for a lane's needs-review transition.
-   * Returns the relative artifact path or null on failure.
+   * Returns the path an event should carry (relative to repoRoot, absolute
+   * where the artifact lands outside it) or null on failure.
    */
   async persistReviewPacket(laneId, payload) {
     return this._persistArtifact("review-packets", laneId, payload)
@@ -404,7 +614,8 @@ class CgraphAdapter {
 
   /**
    * Persist an audit summary artifact for a lane's needs-review transition.
-   * Returns the relative artifact path or null on failure.
+   * Returns the path an event should carry (relative to repoRoot, absolute
+   * where the artifact lands outside it) or null on failure.
    */
   async persistAuditSummary(laneId, payload) {
     return this._persistArtifact("audits", laneId, payload)
@@ -623,35 +834,241 @@ class CgraphAdapter {
 
   // ---- Internal helpers ----
 
-  async _exec(args, kind) {
+  /**
+   * @param {string[]} args - Not mutated: callers may reuse or retry with it
+   * @param {string} kind - Timeout-budget key
+   * @param {object} [opts]
+   * @param {number} [opts.timeoutMs] - Budget for this one call, overriding `kind`
+   */
+  async _exec(args, kind, opts = {}) {
     const project = this.cgraphConfig.project
-    if (project && !args.includes("--project")) {
-      args.push("--project", project)
-    }
-    return execCommand(this.binPath, args, kind, {
+    const argv = project && !args.includes("--project")
+      ? [...args, "--project", project]
+      : [...args]
+    const timeoutMs = opts.timeoutMs
+    const timeouts = Number.isFinite(timeoutMs) && timeoutMs > 0
+      ? { ...this._timeouts, [kind]: Math.ceil(timeoutMs) }
+      : this._timeouts
+    return execCommand(this.binPath, argv, kind, {
       socketPath: this._socketPath,
       cwd: this.repoRoot,
-      timeouts: this._timeouts,
+      timeouts,
     })
   }
 
+  /**
+   * The millisecond stamp an artifact name starts with.
+   *
+   * A seam: tests freeze it to put many artifacts in one millisecond, which is
+   * the collision this naming exists to survive.
+   */
+  _artifactTimestamp() {
+    return new Date().toISOString().replace(/[:.]/g, "-").slice(0, -1)
+  }
+
+  /**
+   * The random part between the stamp and `-needs-review.json`.
+   *
+   * A seam: tests make it repeat, to drive the retry.
+   */
+  _artifactSuffix() {
+    return randomBytes(4).toString("hex")
+  }
+
+  /**
+   * Give the finished temporary file its published name.
+   *
+   * A seam: tests make it fail the way a filesystem without hard links does.
+   */
+  _hardLink(from, to) {
+    return fs.link(from, to)
+  }
+
+  /**
+   * Put a finished file in place under its published name, in one step.
+   *
+   * A seam: tests look at the destination at the one moment it is not there.
+   */
+  _rename(from, to) {
+    return fs.rename(from, to)
+  }
+
+  /**
+   * Write one artifact and return how an event should name it.
+   *
+   * The name used to be the millisecond alone, so two artifacts of one lane
+   * inside one millisecond shared a file: the second overwrote the first while
+   * the first lane event still pointed at it, and the reviewer opened evidence
+   * that was no longer theirs. A random part makes the names distinct, and the
+   * exclusive create makes "distinct" a fact rather than a hope -- whoever
+   * loses the race is told so and draws again.
+   *
+   * @returns {Promise<string|null>} The path for the event, or null on any
+   *   failure (this is fail-open: a missing artifact degrades messaging, it
+   *   never blocks a lane).
+   */
   async _persistArtifact(category, laneId, payload) {
     if (!payload) return null
+    // The lane id becomes a folder name. One that holds a separator, or is `.`
+    // or `..`, would put a lane's evidence somewhere else entirely.
+    if (!isUsableLaneSegment(laneId)) return null
+
+    let tempPath = null
     try {
-      const ts = new Date().toISOString().replace(/[:.]/g, "-").slice(0, -1)
       const dir = path.join(
         resolveStateRoot(this.repoRoot), ".btrain", "artifacts", "cgraph",
         category, `lane-${laneId}`,
       )
       await fs.mkdir(dir, { recursive: true })
-      const filename = `${ts}-needs-review.json`
-      const filePath = path.join(dir, filename)
-      await fs.writeFile(filePath, JSON.stringify(payload, null, 2))
-      return path.relative(this.repoRoot, filePath)
+
+      // The payload is written under a name nothing points at and only then
+      // put in place, in one step, so a reader following the event's path
+      // never opens a half-written file. The temp name carries the pid and its
+      // own random part: two processes persisting at once must not collide
+      // here either.
+      tempPath = path.join(dir, `.tmp-${process.pid}-${randomBytes(6).toString("hex")}`)
+      await fs.writeFile(tempPath, JSON.stringify(payload, null, 2), { flag: "wx" })
+
+      const filePath = await this._placeArtifact(tempPath, dir)
+      return filePath ? artifactPathForEvent(this.repoRoot, filePath) : null
     } catch {
       return null
+    } finally {
+      // On success this drops the second name of a linked file, leaving the
+      // artifact; on failure it drops the whole thing.
+      if (tempPath) await fs.rm(tempPath, { force: true }).catch(() => {})
     }
   }
+
+  /**
+   * Publish `tempPath` under a name no other artifact of this lane holds.
+   *
+   * @param {string} tempPath - The finished file, written but not yet named
+   * @param {string} dir - The lane's artifact folder
+   * @returns {Promise<string|null>} The published path, or null if every name
+   *   this tried was taken
+   */
+  async _placeArtifact(tempPath, dir) {
+    const stamp = this._artifactTimestamp()
+    for (let attempt = 0; attempt < ARTIFACT_NAME_ATTEMPTS; attempt++) {
+      const name = `${stamp}-${this._artifactSuffix()}`
+      const filePath = path.join(dir, artifactFileName(name))
+      try {
+        // link never replaces an existing name: it fails with EEXIST, which is
+        // exactly the "someone got there first" answer a retry needs.
+        await this._hardLink(tempPath, filePath)
+        return filePath
+      } catch (error) {
+        if (error.code === "EEXIST") continue
+        if (!NO_HARD_LINKS.has(error.code)) throw error
+
+        // A filesystem with no hard links (some network and container mounts).
+        const placed = await this._placeWithoutHardLink(tempPath, dir, name)
+        if (placed === null) continue
+        return placed
+      }
+    }
+    return null
+  }
+
+  /**
+   * Publish where one file cannot have two names.
+   *
+   * rename puts the finished file in place in one step, but unlike link it
+   * also replaces whatever the name already holds, so the name has to be
+   * claimed first. The claim is not an empty `-needs-review.json`: that name
+   * is one a lane event points at, so a reader following the event would open
+   * it as damaged evidence, and a process that stopped before its rename would
+   * leave it there for good. The claim is a dot-prefixed copy of the finished
+   * file instead -- a name no event carries and no reader looks for, holding
+   * the whole payload, so the published name goes from absent to complete.
+   *
+   * The exclusive copy keeps another process of the same millisecond off this
+   * name while the rename happens; the existence check covers a name an
+   * earlier artifact already published and then released.
+   *
+   * @param {string} tempPath - The finished file
+   * @param {string} dir - The lane's artifact folder
+   * @param {string} name - Stamp and random part, without the suffix
+   * @returns {Promise<string|null>} The published path, or null if this name
+   *   is taken and the caller should draw another
+   */
+  async _placeWithoutHardLink(tempPath, dir, name) {
+    const filePath = path.join(dir, artifactFileName(name))
+    const claimPath = path.join(dir, `.claim-${name}.json`)
+    try {
+      await fs.copyFile(tempPath, claimPath, fsConstants.COPYFILE_EXCL)
+    } catch (error) {
+      if (error.code === "EEXIST") return null
+      throw error
+    }
+    try {
+      if (await pathExists(filePath)) return null
+      await this._rename(claimPath, filePath)
+      return filePath
+    } finally {
+      // Nothing to drop once the rename moved the claim onto the artifact;
+      // on every other way out this is the claim itself.
+      await fs.rm(claimPath, { force: true }).catch(() => {})
+    }
+  }
+}
+
+/**
+ * The published file name for an artifact's stamp-and-random part.
+ *
+ * `-needs-review.json` is the part readers recognise, so it belongs in one
+ * place: whatever carries this ending is evidence an event can point at.
+ */
+function artifactFileName(name) {
+  return `${name}-needs-review.json`
+}
+
+/** Is there anything at `target`, file or otherwise? */
+async function pathExists(target) {
+  try {
+    await fs.lstat(target)
+    return true
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Can `laneId` stand on its own as a folder name?
+ *
+ * The lane id is joined into the artifact path as `lane-<id>`, so a separator
+ * or a `..` would write a lane's evidence outside the folder that names it --
+ * and `path.join` would quietly accept it. Anything unusable here is refused
+ * like every other failure in _persistArtifact: with a null, never a throw.
+ */
+function isUsableLaneSegment(laneId) {
+  if (typeof laneId !== "string" || !laneId.trim()) return false
+  if (laneId === "." || laneId === "..") return false
+  if (laneId.includes("/") || laneId.includes("\\") || laneId.includes("\0")) return false
+  return true
+}
+
+/**
+ * How a lane event should name an artifact that was written to `filePath`.
+ *
+ * Lane state belongs to the repository, not to one checkout of it, so from a
+ * linked worktree the artifact lands in the main checkout (resolveStateRoot)
+ * -- outside repoRoot. `path.relative` answers `../../main/.btrain/...` there:
+ * a path that resolves from the wrong place for anyone reading it from the
+ * repository root, and from nowhere at all once `git worktree remove` has run.
+ * Those get the absolute path, which stays true wherever it is read.
+ *
+ * Everything inside repoRoot keeps the relative form that handoff output has
+ * always printed, and that resolves from the repository root.
+ */
+function artifactPathForEvent(repoRoot, filePath) {
+  const relative = path.relative(path.resolve(repoRoot), filePath)
+  const escapes = !relative
+    || relative === ".."
+    || relative.startsWith(`..${path.sep}`)
+    || path.isAbsolute(relative)
+  return escapes ? filePath : relative
 }
 
 // ---------------------------------------------------------------------------
@@ -745,6 +1162,7 @@ function flagInconclusiveBlastRadius(result) {
 export {
   CgraphAdapter,
   createAdapter,
+  daemonAnswerNeedsSubprocess,
   execCommand,
   failOpen,
   hasCommand,
@@ -755,6 +1173,7 @@ export {
   // Constants for testing
   DEFAULT_TIMEOUT,
   DAEMON_CONNECT_TIMEOUT,
+  MAX_BUFFER,
   STDERR_MAX_CHARS,
   TIMEOUTS,
 }
