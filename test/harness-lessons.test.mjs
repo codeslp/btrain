@@ -1108,7 +1108,10 @@ test("local report routes unanswered and stale work and exposes only local recei
   const pending = await report()
   assert.equal(pending.nominations.pending, 1)
   assert.equal(pending.changes.unanswered, 1)
-  assert.equal(pending.proposals.awaitingReview, 1)
+  assert.equal(pending.proposals.unknown, 1)
+  assert.equal(pending.proposals.awaitingReview, 0)
+  const queued = await report({ localReceipt: ({ claim }) => claim === "c1" ? { claim, status: "awaitingReview" } : null })
+  assert.equal(queued.proposals.awaitingReview, 1)
   assert.equal(pending.followUp[0].claim, "c2")
   const verified = await f.verifier.change(ref, "verify")
   const result = await report({ localReceipt: ({ claim }) => claim === "c1" ?
@@ -1159,4 +1162,21 @@ test("local report includes direct nominations and marks obsolete generic propos
   assert.equal(report.nominations.pending, 1)
   assert.equal(report.proposals.stale, 1)
   assert.ok(report.followUp.some(r => r.claim === "generic" && r.action === "revalidate"))
+})
+
+test("local report counts retired direct nominations without retaining claim or evidence text", async t => {
+  const { options, item, input, policy, rows } = await reportFixture(t)
+  const claim = "private-direct"
+  policy.reportClaims = [claim]
+  const writer = lessonStore({ ...options, claim })
+  const reviewer = lessonStore({ ...options, claim, actor: "reviewer", canVerify: () => true })
+  const report = lessonStore({ ...options, scanChanges: ({ to }) => ({ complete: true, through: to,
+    items: [{ ...item, claim, verifiedLink: true }] }) })
+  await writer.change(await writer.propose(input), "withdraw")
+  await reviewer.change(await writer.propose({ ...input, check: "separate" }), "reject")
+  const notes = JSON.stringify((await rows()).notes)
+  assert.ok(!notes.includes(claim) && !notes.includes(input.observation))
+  const result = await report.reportLessons(["tests"])
+  assert.equal(result.nominations.withdrawn, 1)
+  assert.equal(result.nominations.rejected, 1)
 })

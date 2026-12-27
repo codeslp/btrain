@@ -1,5 +1,12 @@
 // Trusted local projection only. A matching fingerprint is not an attachment.
 // Only the immutable claim can join an authorized change to its prompt.
+import { createHash } from "node:crypto"
+
+// Keep the disposition join private to this store and this one nomination.
+export function dispositionKey(store, claim, id) {
+  return createHash("sha256").update(JSON.stringify([store, claim, id])).digest("hex")
+}
+
 function eligible(rows, scope) {
   const groups = new Map()
   for (const { source, items } of rows) {
@@ -51,7 +58,8 @@ export function renderReport({ rows, state, scope, sample, recheck, receipt }) {
     if (Number.isSafeInteger(local?.reviewMs) && local.reviewMs >= 0) noise.reviewMs = (noise.reviewMs ?? 0) + local.reviewMs
 
     if (!claim) continue
-    const notes = state.notes.filter(note => note.claim === claim || note.id === prompt?.nomination)
+    const notes = state.notes.filter(note => note.claim === claim || note.id === prompt?.nomination ||
+      (note.dispositionKey && note.dispositionKey === dispositionKey(state.store, claim, note.id)))
     if (prompt?.nomination && !notes.some(note => note.id === prompt.nomination)) nominations.unknown++
     let stale = false, retired = false
     for (const note of notes) {
@@ -65,7 +73,6 @@ export function renderReport({ rows, state, scope, sample, recheck, receipt }) {
       let status = "unknown"
       if (stale || retired) status = "stale"
       else if (["awaitingReview", "awaitingPronto", "replayed"].includes(local?.status)) status = local.status
-      else if (!local?.status && choice === "generic") status = "awaitingReview"
       proposals[status]++
     }
     if (stale) follow("revalidate")

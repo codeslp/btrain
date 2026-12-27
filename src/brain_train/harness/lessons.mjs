@@ -1,5 +1,6 @@
 // Spec 026 D. Internal API for trusted callers. Actor, claim and current
 // owner policy come from the caller, never from worker-provided note text.
+import { dispositionKey } from "./lesson-report.mjs"
 import { lessonReconciliation } from "./lesson-reconcile.mjs"
 import { independent, nominationRow, outcomeId } from "./lesson-outcomes.mjs"
 import { lessonPrompts, promptGuard } from "./lesson-prompts.mjs"
@@ -235,6 +236,7 @@ export function lessonStore({ root, actor, claim, policy, canCapture, canPrompt,
       }
       const next = { id: note.id, version: note.version + 1, updated: Date.now(), by: actor }
       if (action === "withdraw" || action === "reject") {
+        next.dispositionKey = dispositionKey(state.store, note.claim, note.id)
         notes[idx] = action === "withdraw" ? { ...next, status: "withdrawn" } : { ...next, status: "rejected", key: note.key }
       } else if (action === "replace") {
         const replacement = notes.find(n => n.id === successor?.id && n.version === successor.version)
