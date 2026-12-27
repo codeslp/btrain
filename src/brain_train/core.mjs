@@ -1835,7 +1835,7 @@ async function acquireLocks(repoRoot, laneId, owner, files, { publishInsideLock,
 async function releaseLocks(
   repoRoot,
   laneId,
-  { auditInsideLock, publishInsideLock, isPublished } = {},
+  { auditInsideLock, publishInsideLock, isPublished, publishFirst = false } = {},
 ) {
   return withFileLock(getLocksLockfilePath(repoRoot), async () => {
     // Runs inside the registry critical section so the audit cannot be
@@ -1844,8 +1844,11 @@ async function releaseLocks(
     const registry = await readLockRegistry(repoRoot)
     const released = registry.locks.filter((lock) => lock.lane === laneId)
     registry.locks = registry.locks.filter((lock) => lock.lane !== laneId)
+    // Interrupted owner confirmations must retain coverage for retry.
+    // A resolved lane with leftover locks is recoverable by the watchdog.
+    if (publishFirst) await publishInsideLock()
     await writeLockRegistry(repoRoot, registry)
-    if (publishInsideLock) {
+    if (publishInsideLock && !publishFirst) {
       try {
         await publishInsideLock()
       } catch (publishError) {
@@ -8180,6 +8183,7 @@ async function resolveHandoff(repoRoot, options) {
   if (laneId) {
     await releaseLocks(repoRoot, laneId, {
       auditInsideLock: options.fixConfirmation?.[terminalConfirmation] && (() => options.fixConfirmation.checkCoverage(existingCurrent)),
+      publishFirst: !!options.fixConfirmation?.[terminalConfirmation],
       publishInsideLock: publishTerminalResolve,
       isPublished: () => handoffPublished(overrideHandoffPath, terminalLastUpdated),
     })

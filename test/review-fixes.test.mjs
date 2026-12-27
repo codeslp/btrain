@@ -213,17 +213,31 @@ test("a lost confirmation cannot let a reviewer approve their own retained commi
 
 for (const how of ["confirm-fix", "amend"]) {
   test("interrupted owner publication retries exactly once for " + how, async t => {
-    const { btrain, cwd, events, edit, commit, git } = await reviewed(t, false)
+    const { btrain, cwd, events, edit, commit } = await reviewed(t, false)
     await btrain(submit, "claude")
-    const { attemptId, fixHead, commits } = (await events()).findLast(e => e.type === "fix-applied").details
-    const details = { attemptId, fixHead, confirmedCommits: commits, how }
     if (how === "amend") {
       await edit("four\n")
       await commit("codex", "Amend")
-      details.amendHead = (await git(["rev-parse", "HEAD"])).stdout.trim()
     }
-    const receipt = { type: "fix-confirmed", actor: "codex", laneId: "a", details }
-    await fs.appendFile(path.join(cwd, ".btrain/events/lane-a.jsonl"), JSON.stringify(receipt) + "\n")
+    const interrupt = path.join(cwd, "..", "interrupt.mjs")
+    await fs.writeFile(interrupt, `
+      import fs from "node:fs/promises"
+      const append = fs.appendFile
+      fs.appendFile = async (...args) => {
+        await append(...args)
+        if (String(args[0]).endsWith("lane-a.jsonl") && JSON.parse(args[1]).type === "fix-confirmed") process.exit(76)
+      }
+    `)
+    await assert.rejects(exec(process.execPath, ["--import", interrupt, cli, ...(how === "amend" ? reviewArgs : confirm)], {
+      cwd, env: { ...withoutLaneScope(), BRAIN_TRAIN_HOME: path.join(cwd, "..", "home"), BTRAIN_AGENT: "codex" },
+    }), { code: 76 })
+    assert.match((await btrain(["locks"])).stdout, /feature\.mjs/)
+    // Advance only the temporary fixture's dead process tokens past the
+    // stale timeout. The CLI itself must reclaim both mutexes.
+    const dir = cwd
+    for (const name of await fs.readdir(dir, { recursive: true })) {
+      if (path.basename(name).startsWith("owner-")) await fs.utimes(path.join(dir, name), 1, 1)
+    }
     await btrain(how === "amend" ? reviewArgs : confirm)
     const log = await events()
     assert.equal(log.filter(e => e.type === "fix-confirmed").length, 1)
