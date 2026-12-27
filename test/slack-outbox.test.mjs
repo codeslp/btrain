@@ -90,6 +90,72 @@ describe("outbox", () => {
     assert.deepEqual((await fs.readdir(slackDir)).sort(), ["x.json"])
   })
 
+  it("removes the old temporary files of the same target only", async () => {
+    const slackDir = await tempDir()
+    const target = path.join(slackDir, "x.json")
+    await fs.mkdir(slackDir, { recursive: true })
+    const uuid = "00000000-0000-4000-8000-000000000000"
+    const HOUR = 60 * 60 * 1000
+    const put = async (name, ageMs) => {
+      await fs.writeFile(path.join(slackDir, name), "{")
+      const at = new Date(Date.now() - ageMs)
+      await fs.utimes(path.join(slackDir, name), at, at)
+    }
+    await put(`.tmp-x.json-1-${uuid}`, 2 * HOUR)
+    const kept = [`.tmp-x.json-2-${uuid}`, `.tmp-y.json-1-${uuid}`, `.tmp-xxjson-1-${uuid}`, `.tmp-x.json-notes`, "x.json.damaged-20261123T214500000Z-1", `.tmp-x.json-3-${uuid}`]
+    await put(kept[0], HOUR / 6)
+    for (const name of kept.slice(1, 5)) await put(name, 2 * HOUR)
+    await put(kept[5], -2 * HOUR)
+    const directory = `.tmp-x.json-4-${uuid}`
+    await fs.mkdir(path.join(slackDir, directory))
+    const old = new Date(Date.now() - 2 * HOUR)
+    await fs.utimes(path.join(slackDir, directory), old, old)
+    const link = `.tmp-x.json-5-${uuid}`
+    await fs.symlink(kept[1], path.join(slackDir, link))
+    await fs.lutimes(path.join(slackDir, link), old, old)
+    await writeJsonAtomic(target, { a: 1 })
+    assert.deepEqual((await fs.readdir(slackDir)).sort(), [...kept, directory, link, "x.json"].sort())
+  })
+
+  it("leaves no temporary file when the rename fails, and keeps the format and mode", async () => {
+    const slackDir = await tempDir()
+    await fs.mkdir(path.join(slackDir, "x.json", "full"), { recursive: true })
+    await assert.rejects(writeJsonAtomic(path.join(slackDir, "x.json"), { a: 1 }))
+    assert.deepEqual(await fs.readdir(slackDir), ["x.json"])
+    await writeJsonAtomic(path.join(slackDir, "y.json"), { a: [1, "é"] })
+    assert.equal(await fs.readFile(path.join(slackDir, "y.json"), "utf8"), `${JSON.stringify({ a: [1, "é"] }, null, 2)}\n`)
+    assert.equal((await fs.stat(path.join(slackDir, "y.json"))).mode & 0o777, 0o600)
+  })
+
+  it("syncs the file before the rename, and a sync that fails replaces nothing", async (context) => {
+    const slackDir = await tempDir()
+    const target = path.join(slackDir, "x.json")
+    await writeJsonAtomic(target, { a: 1 })
+    const steps = []
+    let failSync = false
+    const { open, rename } = fs
+    context.mock.method(fs, "open", async (...args) => {
+      const handle = await open(...args)
+      const { sync, close } = handle
+      handle.sync = async () => {
+        steps.push("sync")
+        if (failSync) throw Object.assign(new Error("sync failed"), { code: "EIO" })
+        return sync.call(handle)
+      }
+      handle.close = async () => { steps.push("close"); return close.call(handle) }
+      return handle
+    })
+    context.mock.method(fs, "rename", async (...args) => { steps.push("rename"); return rename(...args) })
+    await writeJsonAtomic(target, { a: 2 })
+    assert.deepEqual(steps, ["sync", "close", "rename"])
+    steps.length = 0
+    failSync = true
+    await assert.rejects(writeJsonAtomic(target, { a: 3 }), { code: "EIO" })
+    assert.deepEqual(steps, ["sync", "close"])
+    assert.deepEqual(JSON.parse(await fs.readFile(target, "utf8")), { a: 2 })
+    assert.deepEqual(await fs.readdir(slackDir), ["x.json"])
+  })
+
   it("removes a finished entry, and a second removal is not an error", async () => {
     const slackDir = await tempDir()
     const { name } = await writeEntry(slackDir, { laneId: "e", kind: "claimed" })

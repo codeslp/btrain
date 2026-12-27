@@ -22,6 +22,8 @@ export const DELIVERY_STATE_FILENAME = "delivery-state.json"
 // colon, so names sort in time order and are legal on Windows.
 const ENTRY_NAME = /^\d{8}T\d{9}Z-(?:\d{10}-)?[0-9a-f-]{36}\.json$/
 const TEMP_PREFIX = ".tmp-"
+const TEMP_SUFFIX = /^\d+-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/
+const TEMP_MAX_AGE_MS = 60 * 60 * 1000
 
 export function outboxDir(slackDir) {
   return path.join(slackDir, OUTBOX_DIRNAME)
@@ -35,18 +37,42 @@ export function formatStamp(date) {
 
 /**
  * Write `value` as JSON to `filePath` through a temporary file in the same
- * directory and a rename, so no reader sees a partial file.
+ * directory and a rename, so no reader sees a partial file. The file is synced
+ * before the rename, so a power loss leaves the old content or the new.
  */
 export async function writeJsonAtomic(filePath, value) {
   const dir = path.dirname(filePath)
   await fs.mkdir(dir, { recursive: true })
   const temp = path.join(dir, `${TEMP_PREFIX}${path.basename(filePath)}-${process.pid}-${randomUUID()}`)
   try {
-    await fs.writeFile(temp, `${JSON.stringify(value, null, 2)}\n`, { encoding: "utf8", mode: 0o600 })
+    const text = `${JSON.stringify(value, null, 2)}\n`
+    const handle = await fs.open(temp, "wx", 0o600)
+    try {
+      await handle.writeFile(text, "utf8")
+      await handle.sync()
+    } catch (error) {
+      await handle.close().catch(() => {})
+      throw error
+    }
+    await handle.close()
     await fs.rename(temp, filePath)
   } catch (error) {
     await fs.rm(temp, { force: true }).catch(() => {})
     throw error
+  }
+  await removeOldTemps(filePath).catch(() => {})
+}
+
+// Remove the temporary files that killed writers of this same target left. A
+// name must be exactly one that writeJsonAtomic makes for it.
+async function removeOldTemps(filePath) {
+  const dir = path.dirname(filePath)
+  const prefix = `${TEMP_PREFIX}${path.basename(filePath)}-`
+  for (const name of await fs.readdir(dir)) {
+    if (!name.startsWith(prefix) || !TEMP_SUFFIX.test(name.slice(prefix.length))) continue
+    const temp = path.join(dir, name)
+    const stat = await fs.lstat(temp).catch(() => null)
+    if (stat?.isFile() && Date.now() - stat.mtimeMs > TEMP_MAX_AGE_MS) await fs.unlink(temp).catch(() => {})
   }
 }
 
