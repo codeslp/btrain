@@ -223,7 +223,9 @@ describe("a damaged state file", () => {
 
   it("never moves over an older damaged copy made in the same millisecond", async (context) => {
     const t = await setup()
-    context.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-27T10:00:00.000Z") })
+    // Not mock.timers: its options differ between Node 18 and later versions.
+    const at = Date.parse("2026-12-27T10:00:00.000Z")
+    context.mock.method(Date, "now", () => at)
     for (const text of ["first", "second", "third"]) {
       await fs.writeFile(t.threads, text)
       await setThread(t.slackDir, "new", "c9", { channel: CHANNEL, cardTs: "9.9" })
